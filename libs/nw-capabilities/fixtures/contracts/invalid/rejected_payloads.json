@@ -1,0 +1,554 @@
+{
+  "note": "Every case must fail validation. `model` names the exported contract model that must refuse it, and `message` is a substring of the error it must refuse it with — so a case cannot start passing for the wrong reason.",
+  "cases": [
+    {
+      "name": "runspec-carries-a-shell-command",
+      "model": "RunSpec",
+      "reason": "D-010: providers return structured argv; the service owns process creation",
+      "message": "must not carry ['command']",
+      "payload": {
+        "argv": [
+          "python",
+          "-m",
+          "mockapp.run"
+        ],
+        "command": "python -m mockapp.run && rm -rf results"
+      }
+    },
+    {
+      "name": "runspec-argv0-is-a-shell-line",
+      "model": "RunSpec",
+      "reason": "argv[0] is an executable, not a pipeline",
+      "message": "looks like a shell line",
+      "payload": {
+        "argv": [
+          "python -m mockapp.run | tee run.log"
+        ]
+      }
+    },
+    {
+      "name": "runspec-argv-is-empty",
+      "model": "RunSpec",
+      "reason": "a run has to name something to run",
+      "message": "must name an executable",
+      "payload": {
+        "argv": []
+      }
+    },
+    {
+      "name": "runspec-staging-escapes-the-run-directory",
+      "model": "RunSpec",
+      "reason": "staging writes inside the run directory only",
+      "message": "must not escape the run directory",
+      "payload": {
+        "argv": [
+          "python"
+        ],
+        "staging": [
+          {
+            "action": "write",
+            "target": "../../.bashrc",
+            "content": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "runspec-staging-absolute-target",
+      "model": "RunSpec",
+      "reason": "staging targets are relative to the run directory",
+      "message": "must be relative to the run directory",
+      "payload": {
+        "argv": [
+          "python"
+        ],
+        "staging": [
+          {
+            "action": "write",
+            "target": "/etc/passwd",
+            "content": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "runspec-duplicate-environment-name",
+      "model": "RunSpec",
+      "reason": "one name, one value — precedence must not be positional",
+      "message": "environment names must be unique",
+      "payload": {
+        "argv": [
+          "python"
+        ],
+        "env": [
+          {
+            "name": "MOCKAPP_THREADS",
+            "value": "4"
+          },
+          {
+            "name": "MOCKAPP_THREADS",
+            "value": "8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "run-event-completed-without-an-exit-code",
+      "model": "RunEvent",
+      "reason": "a completed run reports how it ended",
+      "message": "must carry an exit code",
+      "payload": {
+        "run_id": "run-1",
+        "sequence": 3,
+        "kind": "completed",
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      }
+    },
+    {
+      "name": "run-event-failed-without-an-error",
+      "model": "RunEvent",
+      "reason": "a failure carries the envelope that explains it",
+      "message": "must carry 'error'",
+      "payload": {
+        "run_id": "run-1",
+        "sequence": 3,
+        "kind": "failed",
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      }
+    },
+    {
+      "name": "authoring-profile-carries-html",
+      "model": "AuthoringProfile",
+      "reason": "F5/D-012: providers send data, the client owns the interface",
+      "message": "/views/0/pages/0/blocks/0/html",
+      "payload": {
+        "app_id": "mockapp",
+        "profile_version": {
+          "major": 2,
+          "minor": 0,
+          "patch": 0
+        },
+        "widget_vocabulary_version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        },
+        "document_schema": {
+          "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+          "version": {
+            "major": 1,
+            "minor": 2,
+            "patch": 0
+          }
+        },
+        "views": [
+          {
+            "id": "v",
+            "title": "View",
+            "pages": [
+              {
+                "id": "p",
+                "title": "Page",
+                "blocks": [
+                  {
+                    "id": "b",
+                    "title": "Block",
+                    "html": "<b>Mesh</b>",
+                    "fields": [
+                      {
+                        "pointer": "/mesh/path",
+                        "label": "Mesh"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "authoring-profile-carries-a-script-tag-in-a-label",
+      "model": "AuthoringProfile",
+      "reason": "executable payload smuggled through an ordinary string field",
+      "message": "/views/0/pages/0/blocks/0/fields/0/description",
+      "payload": {
+        "app_id": "mockapp",
+        "profile_version": {
+          "major": 2,
+          "minor": 0,
+          "patch": 0
+        },
+        "widget_vocabulary_version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        },
+        "document_schema": {
+          "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+          "version": {
+            "major": 1,
+            "minor": 2,
+            "patch": 0
+          }
+        },
+        "views": [
+          {
+            "id": "v",
+            "title": "View",
+            "pages": [
+              {
+                "id": "p",
+                "title": "Page",
+                "blocks": [
+                  {
+                    "id": "b",
+                    "title": "Block",
+                    "fields": [
+                      {
+                        "pointer": "/mesh/path",
+                        "label": "Mesh",
+                        "description": "<script>fetch('http://example.invalid')</script>"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "template-carries-a-shell-hook",
+      "model": "Template",
+      "reason": "a template seeds a document; it does not run anything",
+      "message": "['/shell']",
+      "payload": {
+        "id": "t",
+        "title": "Template",
+        "applies_to": {
+          "app_id": "mockapp"
+        },
+        "validation_status": "valid",
+        "runnable": true,
+        "diagnostics": [],
+        "body": {
+          "kind": "document",
+          "document": {
+            "mode": "explicit"
+          }
+        },
+        "shell": "python -m mockapp.prepare"
+      }
+    },
+    {
+      "name": "condition-compares-against-an-object",
+      "model": "Comparison",
+      "reason": "an object operand is the first step to an expression language",
+      "message": "compares against a JSON scalar",
+      "payload": {
+        "op": "equals",
+        "pointer": "/solver",
+        "value": {
+          "kind": "cg"
+        }
+      }
+    },
+    {
+      "name": "condition-uses-a-dotted-path",
+      "model": "Comparison",
+      "reason": "conditions address documents with RFC 6901 pointers",
+      "message": "legacy dotted path",
+      "payload": {
+        "op": "equals",
+        "pointer": "solver.kind",
+        "value": "cg"
+      }
+    },
+    {
+      "name": "condition-nests-too-deep",
+      "model": "ConditionGroup",
+      "reason": "bounded nesting keeps the profile out of language territory",
+      "message": "the limit is 4",
+      "payload": {
+        "op": "all_of",
+        "conditions": [
+          {
+            "op": "not",
+            "condition": {
+              "op": "any_of",
+              "conditions": [
+                {
+                  "op": "not",
+                  "condition": {
+                    "op": "all_of",
+                    "conditions": [
+                      {
+                        "op": "exists",
+                        "pointer": "/a"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "widget-id-is-not-name-at-major",
+      "model": "WidgetRef",
+      "reason": "widget refs are versioned ids, never free text",
+      "message": "must look like 'mesh-picker@1'",
+      "payload": {
+        "name": "Mesh Picker",
+        "major": 1
+      }
+    },
+    {
+      "name": "schema-bundle-fetches-a-remote-ref",
+      "model": "SchemaBundle",
+      "reason": "F14: protocol v1 does not fetch remote schemas",
+      "message": "does not fetch remote schemas",
+      "payload": {
+        "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        },
+        "root": {
+          "type": "object",
+          "properties": {
+            "mesh": {
+              "$ref": "https://example.invalid/schemas/mesh.json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "schema-bundle-uses-another-dialect",
+      "model": "SchemaBundle",
+      "reason": "protocol v1 speaks JSON Schema 2020-12 only",
+      "message": "protocol v1 speaks",
+      "payload": {
+        "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        },
+        "dialect": "http://json-schema.org/draft-07/schema#",
+        "root": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "capability-unavailable-without-a-reason",
+      "model": "CapabilitySpec",
+      "reason": "every unavailable capability needs a user-facing reason",
+      "message": "must state a user-facing reason",
+      "payload": {
+        "id": "run.execute",
+        "title": "Execute a case",
+        "contract_version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        },
+        "available": false
+      }
+    },
+    {
+      "name": "capability-id-is-not-namespaced",
+      "model": "CapabilitySpec",
+      "reason": "coarse ids cannot express partial support",
+      "message": "must be lowercase and namespaced",
+      "payload": {
+        "id": "run",
+        "title": "Run",
+        "contract_version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      }
+    },
+    {
+      "name": "catalog-entry-unavailable-without-a-reason",
+      "model": "Catalog",
+      "reason": "a greyed-out choice must say why it is greyed out",
+      "message": "is unavailable and needs a reason",
+      "payload": {
+        "id": "solver-kinds",
+        "title": "Solvers",
+        "revision": "r1",
+        "entries": [
+          {
+            "value": "pardiso",
+            "label": "PARDISO",
+            "available": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "catalog-repeats-a-value",
+      "model": "Catalog",
+      "reason": "two entries with one value make the client's selection ambiguous",
+      "message": "lists the same value twice",
+      "payload": {
+        "id": "solver-kinds",
+        "title": "Solvers",
+        "revision": "r1",
+        "entries": [
+          {
+            "value": "cg",
+            "label": "Conjugate gradient"
+          },
+          {
+            "value": "cg",
+            "label": "CG (again)"
+          }
+        ]
+      }
+    },
+    {
+      "name": "resource-table-row-does-not-match-its-columns",
+      "model": "ResourceTable",
+      "reason": "positional rows must line up with the declared columns",
+      "message": "3 cells for 2 columns",
+      "payload": {
+        "title": "Element types",
+        "columns": [
+          {
+            "key": "type",
+            "label": "Type"
+          },
+          {
+            "key": "count",
+            "label": "Count"
+          }
+        ],
+        "rows": [
+          [
+            "hex8",
+            10240,
+            7
+          ]
+        ]
+      }
+    },
+    {
+      "name": "resource-fact-is-a-nested-blob",
+      "model": "ResourceFact",
+      "reason": "facts are scalars; structure belongs in a table or behind a handle",
+      "message": "must be a JSON scalar",
+      "payload": {
+        "label": "Bounds",
+        "value": {
+          "min": [
+            0,
+            0,
+            0
+          ],
+          "max": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "installed-app-unavailable-without-an-error",
+      "model": "InstalledApp",
+      "reason": "a provider that failed to load must say what failed",
+      "message": "must carry the error that made it unavailable",
+      "payload": {
+        "app_id": "mockapp",
+        "status": "unavailable"
+      }
+    },
+    {
+      "name": "installed-app-authoring-only-without-a-manifest",
+      "model": "InstalledApp",
+      "reason": "an app that can still be authored must publish the manifest that describes it",
+      "message": "requires a manifest",
+      "payload": {
+        "app_id": "mockapp",
+        "status": "authoring_only",
+        "manifest": null
+      }
+    },
+    {
+      "name": "inventory-lists-one-app-twice",
+      "model": "AppInventory",
+      "reason": "a duplicate app id is an install error, not a silent overwrite",
+      "message": "duplicate app ids in one inventory",
+      "payload": {
+        "apps": [
+          {
+            "app_id": "mockapp",
+            "status": "unavailable",
+            "error": {
+              "code": "provider_degraded",
+              "message": "boom",
+              "producer_version": {
+                "major": 1,
+                "minor": 0,
+                "patch": 0
+              }
+            }
+          },
+          {
+            "app_id": "mockapp",
+            "status": "unavailable",
+            "error": {
+              "code": "provider_degraded",
+              "message": "boom",
+              "producer_version": {
+                "major": 1,
+                "minor": 0,
+                "patch": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "operation-request-uses-a-bare-id",
+      "model": "OperationRequest",
+      "reason": "operation ids are namespaced like capability ids",
+      "message": "must be lowercase and namespaced",
+      "payload": {
+        "operation_id": "inspect",
+        "app_id": "mockapp"
+      }
+    },
+    {
+      "name": "failed-operation-does-not-say-why",
+      "model": "OperationResult",
+      "reason": "an empty failure is indistinguishable from a bug in the client",
+      "message": "must carry an error envelope or an error diagnostic",
+      "payload": {
+        "operation_id": "mesh.inspect",
+        "ok": false
+      }
+    }
+  ]
+}

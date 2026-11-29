@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-wb7c",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.fe_operators.adapters",
+    "file": "apps/tifem/src/tifem/fe_operators/adapters.py",
+    "symbol": "MechanicalOperatorPartial.assemble_residual",
+    "line_hint": "Apply mechanical external force to the resolved residual destination."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Ran an ordinary YAML explicit forward-Euler spall manager with a dead nodal traction at 25 N per top node on frozen source 3875511d."
+  },
+  "symptom": "The first attempted step stopped in the Taichi subtract kernel with AttributeError for shape on NoneType. The paired prescribed-displacement case without dead traction advanced normally.",
+  "root_cause": "The explicit strategy requested in-place assembly with out_r=None. The adapter assembled internal force into Sim.Force but passed the omitted output argument to external-force subtraction. The scalar phase operator also inherited the vector mechanical load context.",
+  "fix": "Resolve the in-place destination to Sim.Force and preserve an explicit caller destination. Withhold the mechanical load context from forward-Euler phase operators while retaining strategy-owned phase pinning.",
+  "prevention": "Check ordinary loaded and load-free managers against independently assembled vector force and scalar phase residual across five steps. Also pass a separate vector destination and verify that it receives the net force while Sim.Force retains internal force.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-5rpk"
+  ]
+}

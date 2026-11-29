@@ -1,0 +1,32 @@
+{
+  "id": "L132",
+  "date_found": "2026-08-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-13",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge.mech_step",
+    "line_hint": "finite-strain zero-increment no-op before snapshot and rollover"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "R9-4 independent xhigh re-review hostile zero-increment lifecycle analysis"
+  },
+  "symptom": "A registered finite-plastic zero increment returned success before refreshing the live candidate, after which the bridge snapshotted stale stress and rolled stale candidate history into be_t and ep_t; the same path could commit residue left by a rejected prior step. F_t remained current because rollback restored the active strain before rollover.",
+  "root_cause": "SimManager correctly treated a zero load as a no-op, but SimDataBridge interpreted every successful finite-strain return as a newly evaluated accepted constitutive state and unconditionally ran snapshot and history rollover.",
+  "fix": "The finite-strain bridge now returns accepted zero-increment diagnostics before syncing F, snapshotting P, or rolling history, preserving committed state and any uncommitted candidate/cache byte-for-byte.",
+  "prevention": "R9-4 live registered-J2 bridge regressions cover both the first zero increment and a zero increment after a deliberately failed plastic trial, asserting committed state, candidate fields, caches, and bridge snapshots remain byte-identical.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L001"
+  ]
+}

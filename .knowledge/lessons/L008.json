@@ -1,0 +1,30 @@
+{
+  "id": "L008",
+  "date_found": "2026-06-24",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_GTN.py",
+    "symbol": "MechanicalIntegrator._check_element_failure_kernel / Force_update",
+    "line_hint": "GTN element-deletion nfrct and force snapshot"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "GTN V-6 element-deletion oracle parity"
+  },
+  "symptom": "Element-deletion bookkeeping risks either accumulating failed-GP counts across steps or capturing force snapshots more than once.",
+  "root_cause": "The oracle semantics reset NFRC each step and use a one-time vanish transition; a stateful accumulation or float sentinel would drift from the oracle.",
+  "fix": "Use a fresh per-step nfrct reduction, assignment to Frac, and a tri-state is_vanished latch that captures exactly once before ramping.",
+  "prevention": "GTN V-6 tests and oracle-parity review in PR #569 keep deletion/ramp semantics pinned.",
+  "references": {
+    "commit": "7da2c309",
+    "issue": "#537",
+    "pr": "#569",
+    "plan": ""
+  },
+  "related": []
+}

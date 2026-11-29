@@ -1,0 +1,30 @@
+{
+  "id": "L049",
+  "date_found": "2026-07-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tests.plan_tests.tifft_ux.test_P3_2",
+    "file": "libs/tiprpo/tests/plan_tests/tifft_ux/test_P3_2.py",
+    "symbol": "test_relocated_sources_do_not_import_legacy_tifem_iopost",
+    "line_hint": "canonical relocated-source boundary"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #678 tiprpo parity drift"
+  },
+  "symptom": "A current tiprpo test failed whenever a relocated module legitimately evolved after its historical pure-move commit.",
+  "root_cause": "The test enforced byte-for-byte equality with pre-relocation tifem files forever, even after tiprpo became the canonical implementation.",
+  "fix": "Replace historical source parity with an AST check that canonical tiprpo modules do not import the legacy tifem.IOPost package.",
+  "prevention": "Relocation tests retain import coverage and enforce the dependency direction without freezing future library improvements.",
+  "references": {
+    "commit": "9c706dca",
+    "issue": "#678",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

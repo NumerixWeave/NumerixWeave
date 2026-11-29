@@ -1,0 +1,31 @@
+{
+  "id": "L329",
+  "date_found": "2026-09-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-21",
+  "date_fixed_precision": "exact",
+  "related": [],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.reduced_schur",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/reduced_schur.py",
+    "symbol": "ReducedSchurNewton.step",
+    "line_hint": "alpha = trust_radius / step_inf followed by `while alpha >= alpha_floor`"
+  },
+  "found_by": {
+    "type": "external review, then confirmed in code",
+    "trigger": "The review computed the case: trust radius 0.05, direction with |dd|_inf = 0.4, unconverged-solve floor 0.25 -> initial alpha 0.125 < 0.25 -> the loop body never runs."
+  },
+  "symptom": "Latent on the arms that ran it: on the short-ladder arms (154206 c1 and c3) any reduced direction from a capped solve with |dd|_inf > 0.2 would have been refused as schur_unconverged_direction with ZERO trials, although the trust region had already limited the damage move to 0.05 -- exactly the candidate the ladder exists to try. Arm c3's step log shows it never fired there (alpha_initial >= 0.78 on all 41 refused steps, |dd|_inf small), so the wall those arms hit is L328's, not this.",
+  "root_cause": "The trust-region scaling and the backtracking fraction were one number, and the ladder floor (introduced in af843b6f as alpha_min_unconverged=0.25) was compared against their product. A floor meant to stop backtracking was vetoing the trust region's first trial.",
+  "fix": "alpha_trust = min(1, trust_radius/|dd|_inf) and a separate backtracking fraction beta from 1.0 down to the floor; the trial alpha is alpha_trust*beta. Records carry alpha_trust, beta per trial and backtrack_floor (renamed from alpha_floor so no reader can mistake the semantics).",
+  "prevention": "libs/tisolvers/tests/unit/nonlinear/test_reduced_schur.py::test_a_large_capped_direction_still_gets_its_trust_limited_first_trial: radius 1e-3 against an O(1) capped direction with floor 0.25 must produce three trials at alpha_trust*{1, 1/2, 1/4}. The rule: a floor on a RELATIVE quantity must never be compared against a product that includes an ABSOLUTE scaling.",
+  "references": {
+    "commit": "9c4f5590",
+    "issue": "",
+    "pr": "",
+    "plan": "reduced Schur coupled damage-mechanics (ADR), S6 repairs on poc_lit"
+  },
+  "notes": "Introduced by the 153878 post-mortem fix (af843b6f) and shipped in the 154206 deck. Confirmed from the algebra and by the unit test, not from a run: c3's refused directions were all small enough that the product stayed above the floor. It would bite on exactly the large capped directions a repaired preconditioner is expected to start producing, which is why it was fixed before the next run rather than after."
+}

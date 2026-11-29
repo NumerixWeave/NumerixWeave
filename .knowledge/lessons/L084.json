@@ -1,0 +1,30 @@
+{
+  "id": "L084",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Sim_managers.strategies.implicit_fd",
+    "file": "apps/tipf/src/tipf/Sim_managers/strategies/implicit_fd.py",
+    "symbol": "ImplicitFDStrategy._eval_residual",
+    "line_hint": "step-start state restoration in a finally block"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tipf/tests/plan_tests/tipf_boundary_conditions/test_P4_3.py::test_repeated_residual_and_jvp_evaluations_restore_step_start_state"
+  },
+  "symptom": "If a model pre-advance stage raised after mutating phis, c_i, or temperature, the implicit residual callback exited with the model left at the failed nonlinear trial state.",
+  "root_cause": "Residual cleanup ran only on the normal return path, so a Python stage exception bypassed all three snapshot restores during Newton or finite-difference JVP evaluation.",
+  "fix": "Wrap candidate recovery, warm-start setup, model rate stages, and residual assembly in try/finally so phis, c_i, and temperature always return to their step-start snapshots.",
+  "prevention": "The P4-3 residual regression injects an exception after a mutating pre-advance kernel and requires byte-exact restoration; it also exercises repeated residual and real NewtonKrylov finite-difference JVP calls.",
+  "references": {
+    "commit": "pending",
+    "issue": "#712",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

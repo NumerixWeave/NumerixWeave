@@ -1,0 +1,134 @@
+{
+  "admissibility_samples": [
+    {
+      "J_minus_det": 1.05644,
+      "J_minus_lemma": 1.05644,
+      "J_plus_det": 1.05644,
+      "J_plus_lemma": 1.05644,
+      "a_xyz": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.0,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 1.5846600000000002,
+      "J_minus_lemma": 1.58466,
+      "J_plus_det": 0.52822,
+      "J_plus_lemma": 0.52822,
+      "a_xyz": [
+        -0.275,
+        0.0,
+        0.165
+      ],
+      "admissible": true,
+      "beta": -0.275,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 0.52822,
+      "J_minus_lemma": 0.52822,
+      "J_plus_det": 1.5846600000000002,
+      "J_plus_lemma": 1.58466,
+      "a_xyz": [
+        0.275,
+        -0.165,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.275,
+      "volume_average_residual": 0.0
+    }
+  ],
+  "derived": {
+    "F_bar_asymmetry": 0.0,
+    "J_bar": 1.05644,
+    "beta_hi": 0.55,
+    "beta_lo": -0.55,
+    "c_minus": 0.5,
+    "eta": 0.9090909090909091,
+    "m_beta_xyz": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "macro_J_valid": true,
+    "normal_unit_xyz": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "q_xyz": [
+      0.9090909090909091,
+      0.0,
+      0.0
+    ],
+    "sigma0_pair": 134.6153846153846
+  },
+  "fixture": "identical_phases",
+  "inputs": {
+    "F_bar": [
+      [
+        1.1,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.98,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.98
+      ]
+    ],
+    "a_seed_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "c_plus": 0.5,
+    "material_minus": {
+      "E": 100.0,
+      "lam": 57.69230769230769,
+      "model": "neo_hookean_logj",
+      "mu": 38.46153846153846,
+      "nu": 0.3,
+      "parameterization": "E_nu",
+      "sigma0": 134.6153846153846
+    },
+    "material_plus": {
+      "E": 100.0,
+      "lam": 57.69230769230769,
+      "model": "neo_hookean_logj",
+      "mu": 38.46153846153846,
+      "nu": 0.3,
+      "parameterization": "E_nu",
+      "sigma0": 134.6153846153846
+    },
+    "normal_raw_xyz": [
+      1.0,
+      0.0,
+      0.0
+    ]
+  },
+  "intentional_degeneracy": "law\u207a \u2261 law\u207b, so a = 0 is the exact solution, r \u2261 0 at the seed and \u0394A \u2261 0 \u2014 the whole condensation term of A_eff vanishes. A transposed, mis-signed or dropped condensation is INVISIBLE here. F\u0304 is diagonal and n = e_x, so index permutations also survive. This is the oracle, never the discriminator.",
+  "local_solver_options": {
+    "abs_tol": 0.0,
+    "max_iter": 20,
+    "rel_tol": 1e-10,
+    "selective_backprojection": true,
+    "warm_start": true
+  },
+  "may_certify": [
+    "average_F_identity",
+    "average_J_identity",
+    "zero_jump_exactness"
+  ],
+  "plan_section": "F0.3"
+}

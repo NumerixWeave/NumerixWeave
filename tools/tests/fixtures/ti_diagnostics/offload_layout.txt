@@ -1,0 +1,87 @@
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [diag_c84_0] Typechecked:
+kernel {
+  <f64> $0 = const 0
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [diag_c84_0] Offloaded:
+kernel {
+  $0 = offloaded
+  body {
+    <f64> $1 = const 0
+    <[Tensor (2) f64]> $2 = [$1, $1]
+    <*[Tensor (2) f64]> $3 = global tmp var (offset = 0 B)
+    $4 : global store [$3 <- $2]
+    <*i32> $5 = global ptr [S2place<i32>], index [] activate=false
+    <i32> $6 = global load $5
+    <*i32> $7 = global tmp var (offset = 16 B)
+    $8 : global store [$7 <- $6]
+    <[Tensor (3, 3) f64]> $9 = [$1, $1, $1, $1, $1, $1, $1, $1, $1]
+    <*[Tensor (3, 3) f64]> $10 = global tmp var (offset = 20 B)
+    $11 : global store [$10 <- $9]
+    <*f64> $12 = global tmp var (offset = 104 B)
+    $13 : global store [$12 <- $1]
+  }
+  $14 = offloaded range_for(0, 9) grid_dim=0 block_dim=32
+  body {
+    <i32> $15 = loop $14 index 0
+    <*i32> $16 = global tmp var (offset = 16 B)
+    <i32> $17 = global load $16
+    <*[Tensor (3, 3) f64]> $18 = global tmp var (offset = 20 B)
+    <*f64> $19 = shift ptr [$18 + $15]
+    <f64> $20 = global load $19
+    <*f64> $21 = global tmp var (offset = 104 B)
+    <f64> $22 = global load $21
+    <*f64> $23 = global ptr [S4place<f64>], index [$15] activate=true
+    $24 : global store [$23 <- $20]
+  }
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [diag_c84_0] Simplified III:
+kernel {
+  $0 = offloaded
+  body {
+    <f64> $1 = const 0
+    <[Tensor (2) f64]> $2 = [$1, $1]
+    <*[Tensor (2) f64]> $3 = global tmp var (offset = 0 B)
+    $4 : global store [$3 <- $2]
+    <*i32> $5 = global ptr [S2place<i32>], index [] activate=false
+    <i32> $6 = global load $5
+    <*i32> $7 = global tmp var (offset = 16 B)
+    $8 : global store [$7 <- $6]
+    <[Tensor (3, 3) f64]> $9 = [$1, $1, $1, $1, $1, $1, $1, $1, $1]
+    <*[Tensor (3, 3) f64]> $10 = global tmp var (offset = 20 B)
+    $11 : global store [$10 <- $9]
+    <*f64> $12 = global tmp var (offset = 96 B)
+    $13 : global store [$12 <- $1]
+  }
+  $14 = offloaded range_for(0, 9) grid_dim=0 block_dim=32
+  body {
+    <i32> $15 = loop $14 index 0
+    <*i32> $16 = global tmp var (offset = 16 B)
+    <i32> $17 = global load $16
+    <*[Tensor (3, 3) f64]> $18 = global tmp var (offset = 20 B)
+    <*f64> $19 = shift ptr [$18 + $15]
+    <f64> $20 = global load $19
+    <*f64> $21 = global tmp var (offset = 96 B)
+    <f64> $22 = global load $21
+    <*f64> $23 = global ptr [S4place<f64>], index [$15] activate=true
+    $24 : global store [$23 <- $20]
+  }
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [diag_c84_0] Start offload_to_executable:
+kernel {
+  $0 = offloaded
+  body {
+    <f64> $1 = const 0
+    <[Tensor (2) f64]> $2 = [$1, $1]
+    <*[Tensor (2) f64]> $3 = global tmp var (offset = 0 B)
+    $4 : global store [$3 <- $2]
+    <*i32> $5 = global ptr [S2place<i32>], index [] activate=false
+    <i32> $6 = global load $5
+    <*i32> $7 = global tmp var (offset = 16 B)
+    $8 : global store [$7 <- $6]
+    <[Tensor (3, 3) f64]> $9 = [$1, $1, $1, $1, $1, $1, $1, $1, $1]
+    <*[Tensor (3, 3) f64]> $10 = global tmp var (offset = 20 B)
+    $11 : global store [$10 <- $9]
+    <*f64> $12 = global tmp var (offset = 96 B)
+    $13 : global store [$12 <- $1]
+  }
+}

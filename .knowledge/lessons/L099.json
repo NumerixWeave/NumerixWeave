@@ -1,0 +1,32 @@
+{
+  "id": "L099",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.update_with_tangent / _algorithmic_tangent",
+    "line_hint": "final multi-right-hand-side tangent solve and transactional reversion"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-4 focused singular-final-Jacobian tangent regression"
+  },
+  "symptom": "A local state could satisfy the stress and yield residuals even though the final multiple-right-hand-side tangent factorization rejected the same Jacobian, risking a converged state paired with a zero or placeholder tangent.",
+  "root_cause": "Tangent factorization success was not part of the constitutive-update transaction, so local-state acceptance and the exact derivative contract could diverge.",
+  "fix": "Differentiate the converged residual with one solve7_multi6 call using the final 7-by-7 Jacobian and [C;0] right-hand side; if that solve fails, revert stress, multiplier, convergence flag, and tangent together.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity_tangent.py constructs a converged state with a singular final Jacobian and requires original state, zero tangent, and converged false; it also enforces one final multi-RHS solve.",
+  "references": {
+    "commit": "99efd126",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L091"
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "name": "escaping-and-unicode",
+  "note": "Map keys that a naive dotted-path or split('.') implementation gets wrong, plus non-ASCII keys and values. Simulation documents carry Greek symbols and units routinely.",
+  "document": {
+    "materials": [
+      { "name": "σ_yield", "value": 250.0, "unit": "MPa" },
+      { "name": "ε̇_plastic", "value": 1e-3, "unit": "1/s" }
+    ],
+    "a.b": "dotted key, not a path",
+    "a/b": "slash key",
+    "a~b": "tilde key",
+    "~/": "both",
+    "": "empty key",
+    " ": "space key",
+    "键": "non-latin key",
+    "🧪": "astral-plane key",
+    "nested": { "": { "": "doubly empty" } },
+    "nulls": [null, false, 0, "", []]
+  },
+  "resolve": [
+    { "pointer": "/materials/0/name", "value": "σ_yield" },
+    { "pointer": "/materials/1/unit", "value": "1/s" },
+    { "pointer": "/a.b", "value": "dotted key, not a path" },
+    { "pointer": "/a~1b", "value": "slash key" },
+    { "pointer": "/a~0b", "value": "tilde key" },
+    { "pointer": "/~0~1", "value": "both" },
+    { "pointer": "/", "value": "empty key" },
+    { "pointer": "/ ", "value": "space key" },
+    { "pointer": "/键", "value": "non-latin key" },
+    { "pointer": "/🧪", "value": "astral-plane key" },
+    { "pointer": "/nested//", "value": "doubly empty" },
+    { "pointer": "/nulls/0", "value": null },
+    { "pointer": "/nulls/1", "value": false },
+    { "pointer": "/nulls/2", "value": 0 },
+    { "pointer": "/nulls/3", "value": "" },
+    { "pointer": "/nulls/4", "value": [] }
+  ],
+  "round_trip_tokens": [
+    ["materials", "0", "name"],
+    ["a.b"],
+    ["a/b"],
+    ["a~b"],
+    ["~/"],
+    [""],
+    [" "],
+    ["键"],
+    ["🧪"],
+    ["nested", "", ""]
+  ]
+}

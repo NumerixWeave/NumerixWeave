@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-xcsy",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.bc_loads.constraints",
+    "file": "apps/tifem/src/tifem/bc_loads/constraints.py",
+    "symbol": "set_dirichlet",
+    "line_hint": "Setup upload of nodal constraint indices"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Several independent generalized GTN fixtures shared one Taichi 1.7.4 arm64 CPU runtime. The fifth manager crashed before stepping. Ordinary single-owner setup on frozen source b12ea8367 without the grouped prototype reproduced the fifth-manager failure, including in a separate upload-instrumented probe."
+  },
+  "symptom": "Initializing a later simulation in the same runtime can segfault during a scalar Dirichlet field upload.",
+  "root_cause": "The instrumented pre-prototype run accumulated 107, 214, 321 and 428 SNode trees after four initializations and reached 512 before the failing fifth-manager upload. The native failure mechanism at that boundary remains undetermined.",
+  "fix": "Initialize a fresh Taichi runtime for each independent generalized GTN test. Keep the source and target of the restart test in that test's same runtime.",
+  "prevention": "Use fresh runtimes across independent allocation-heavy tests. Exercise both managers in the restart test and check field and SNode reuse across warmed accepted and rejected attempts.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-b6tj"
+  ]
+}

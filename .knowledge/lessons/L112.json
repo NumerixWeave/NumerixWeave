@@ -1,0 +1,30 @@
+{
+  "id": "L112",
+  "date_found": "2026-07-19",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-19",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit",
+    "module": "tests.plan_tests.test_P5-1",
+    "file": "libs/ticonstit/tests/plan_tests/test_P5-1.py",
+    "symbol": "_interpolate_coefficients call sites",
+    "line_hint": "lines 47,60 called _interpolate_coefficients(peeq); P5-3 signature became (peeq, active_peeq)"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #747 finding N1: red plan test (TaichiSyntaxError) reproduced at aniso-blocks_phase-5 head"
+  },
+  "symptom": "A sibling plan test from an earlier same-phase task (test_P5-1) went red with a TaichiSyntaxError at branch head, so the merged branch shipped a broken plan test even though the task that broke it (P5-3) was itself green.",
+  "root_cause": "Gate-drift: P5-3 changed _interpolate_coefficients from (peeq) to (peeq, active_peeq), but Gate C ran only the current task's tests, not all prior same-phase plan tests. A later task's signature change silently broke an earlier task's frozen test with nothing re-running it.",
+  "fix": "Two-line arity fix on aniso-blocks_phase-5 (pass peeq, peeq), commit 4caffe10. Root-cause gate-policy fix R-12/P1-12: from Phase R onward Gate C always re-runs all prior same-phase plan tests, and scaffolded plan tests are namespaced per plan to avoid ID collisions.",
+  "prevention": "Standing gate policy: Gate C re-runs every prior same-phase plan test (R-12). Namespace plan tests per plan (e.g. plan_tests/<plan>/) so task-ID reuse across plans cannot collide.",
+  "references": {
+    "commit": "4caffe10",
+    "issue": "",
+    "pr": "#747",
+    "plan": ""
+  },
+  "related": []
+}

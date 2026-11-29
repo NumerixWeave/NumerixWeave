@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-vgxx",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.state_registry",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/state_registry.py",
+    "symbol": "resolve_state_field",
+    "line_hint": "Resolution of named attributes and FieldSet storage"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "The legacy explicit NumPy fallback test archived mock-backed displacement and velocity on the baseline and failed after registry-backed field resolution."
+  },
+  "symptom": "The NumPy fallback returns without updating the requested archive even when live and archived field attributes exist.",
+  "root_cause": "An attribute proxy can synthesize callable has_field and get attributes. Treating them as a declared FieldSet interface bypasses the actual live and archived attributes.",
+  "fix": "Check for a declared has_field attribute before calling that interface. Resolve the requested name directly for other owners, including attribute proxies.",
+  "prevention": "Exercise the legacy attribute-based fallback and production FieldSet alias resolution with the same state registry.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-t1ah"
+  ]
+}

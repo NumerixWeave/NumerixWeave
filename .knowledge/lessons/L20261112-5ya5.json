@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-5ya5",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "Observed in isolated source 10ba8e38a1a7098ed214ec6718d16101c198c45e42e1f56e77bcbb1061cab653; corrected in 5a744149d994f6bec496e8f56bbb2b68124775be471af0b8e2315ac1e1d4189b",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "CheckpointManager.register_grouped_erosion",
+    "line_hint": "Rebind grouped erosion host state after restart initialization"
+  },
+  "found_by": {
+    "type": "Cold public normal-manager restart control",
+    "trigger": "Attempt a grouped active-wall restart with duplicate candidate nodes. Repair the archive and call run again on the same reader."
+  },
+  "symptom": "Malformed restart truncated the optional step diagnostics CSV before validating the archive. The repaired checkpoint still failed because a second initialization tried to register an already bound grouped erosion driver.",
+  "root_cause": "Each public execute initializes a new host erosion driver. The checkpoint manager retained the previous binding and refused all re-registration. Diagnostics opened before grouped archive prevalidation.",
+  "fix": "Reuse the registered frozen device field and allow a refreshed grouped driver only with the same supplemental field identities. Open step diagnostics after successful grouped erosion restart validation.",
+  "prevention": "Exercise malformed then repaired public restart on one manager. Require no checkpoint upload or output change on failure, identical supplemental fields, restored active wall and accepted step count, and successful continuation.",
+  "related": [
+    "L20261112-gz35"
+  ]
+}

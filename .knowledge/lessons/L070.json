@@ -1,0 +1,34 @@
+{
+  "id": "L070",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "schema-driven form renderer, discriminated/plain union control",
+    "file": "gui/src/form_renderer.ts",
+    "symbol": "renderUnion",
+    "line_hint": "initial arm selection + tag-select change handler for non-discriminated unions"
+  },
+  "found_by": {
+    "type": "code inspection + jsdom reproduction",
+    "trigger": "Tracing the 'GUI state is resetting' symptom: a curated card's embedded form is rebuilt on every full shell render(), and a plain union snapped back to its first arm."
+  },
+  "symptom": "In a curated workflow step, a plain (non-discriminated) union field reset to its first arm on any full shell re-render (toggling another material block, add/remove material, region-assignment change, or step navigation), visually discarding the user's selected arm and stranding its filled-in values on a hidden arm.",
+  "root_cause": "The union's initial arm was recovered from state only for discriminated unions (via the persisted discriminator). A plain union stores its selected arm only at the synthetic '__variant' path, which L067 deliberately keeps out of SimConfig, so on rebuild the initial arm always fell back to variantKeys[0]. Switching arms also left the previous arm's exclusive keys in state, making shape recovery ambiguous.",
+  "fix": "For a plain union, infer the active arm from the shape of the value already in state (inferPlainUnionArm: pick the object arm whose declared field names best match the value's keys; ties resolve to the earliest arm; no arm-identifying keys keeps the default). On an explicit arm switch, prune sibling-arm-exclusive keys (pruneToUnionArm) so the value conforms to exactly one arm and the next render infers unambiguously. Discriminated unions are unchanged.",
+  "prevention": "gui/tests/form_renderer.test.ts (render_union_state_integrity) asserts a plain union restores its selected arm from state shape after a fresh renderForm rebuild, and that switching arms prunes the prior arm's exclusive keys.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L067",
+    "L068",
+    "L069"
+  ]
+}

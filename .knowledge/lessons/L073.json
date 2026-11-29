@@ -1,0 +1,33 @@
+{
+  "id": "L073",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "schema-driven form renderer, array control",
+    "file": "gui/src/form_renderer.ts",
+    "symbol": "renderArray/renderNumericVector",
+    "line_hint": "numeric list[float]/list[int] renders one comma/space-separated input"
+  },
+  "found_by": {
+    "type": "E2E live telemetry + user report",
+    "trigger": "Instrumented GUI: a traction LoadBC value (list[float]|float) could only be entered as a scalar; the array arm forced add-a-scalar-row-at-a-time, so users could not author a vector."
+  },
+  "symptom": "For a load whose value is a numeric vector (traction/body_force), the GUI offered no way to type a vector — only a single scalar or a tedious add-one-row-per-component editor — so a valid vector value was effectively unreachable.",
+  "root_cause": "renderArray always rendered the add/remove row editor. For a numeric-element array that is a poor fit: each element is a separate scalar row, and there is no single-field vector entry.",
+  "fix": "renderArray now detects a numeric item spec (float/int) and delegates to renderNumericVector, a single text input parsing comma/space-separated numbers into number[] (invalid mid-typed tokens kept visible until they parse). Object/other arrays keep the row editor.",
+  "prevention": "gui/tests/form_renderer.test.ts (numeric_vector_field) asserts a list[float] renders one data-numeric-vector input (no row editor), parses '0, 0, -1e6' to [0,0,-1000000], and prefills/space-parses an existing vector.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L069",
+    "L071"
+  ]
+}

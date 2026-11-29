@@ -1,0 +1,32 @@
+{
+  "id": "L20261125-fred",
+  "date_found": "2026-11-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN_Uni; ticonstit.GTN.generalized_stress_return; ticonstit.bricks.hencky_anisotropic",
+    "file": "libs/ticonstit/src/ticonstit/GTN_Uni.py",
+    "symbol": "constitutive_model (the _gtn_params_scalar() call sites followed by the palette gather, and the hook calls that read fc, Xk, q1, q2 and the nucleation values); GeneralizedGTNReturn._rate_floor_p; HenckyAssociativePlasticityBlock._C_op/_Cbar_op",
+    "line_hint": "every place where a ti.func evaluated the construction-time scalar value and then overwrote it with the gathered palette value"
+  },
+  "found_by": {
+    "type": "measurement",
+    "trigger": "Two-process offline-cache checks over a fresh cache directory: a changed card value that the kernel already read from a palette row still added a kernel file."
+  },
+  "symptom": "On routes that already gathered their values from a parameter palette, changing the value on a card still compiled a new kernel: measured for classical GTN q1 and sigma0 and for generalized GTN edot0 in payload mode; the Hencky elastic constants had the same pattern in the code. The results were right; only the offline cache missed.",
+  "root_cause": "Taichi keys its offline cache on a hash of the frontend IR. The code computed the construction-time value first (a Python float turned into a kernel constant) and then replaced it with the gathered value. The overwritten value is dead code that the optimizer removes later, but it is already in the frontend IR, so every card value stayed in the cache key.",
+  "fix": "Each site is a static if/else: the palette branch never evaluates the scalar value, and the scalar branch stays for the non-palette construction (classical GTN on 2026-11-24; the Hencky and small-strain blocks and the generalized GTN rate floor on 2026-11-25). Parameter changes on these routes now hit the cache.",
+  "prevention": "A value that must stay out of the cache key must not be evaluated at all on the runtime path, not just overwritten. Check it as a cache hit, not by reading the code: libs/ticonstit/tests/_helpers/offline_cache.py runs a kernel with value A, resets Taichi, runs it with value B over a fresh cache directory and asserts no new kernel file and a changed result, with a negative control that must add a file (libs/ticonstit/tests/integration/compile_cache/, libs/ticonstit/tests/integration/gtn/test_runtime_parameter_cache.py).",
+  "references": {
+    "commit": "127454b21, 157081452, 2271756a5 (branch runtime_parameters_main)",
+    "issue": "1117",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L441"
+  ]
+}

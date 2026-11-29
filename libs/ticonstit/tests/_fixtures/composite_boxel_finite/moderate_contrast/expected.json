@@ -1,0 +1,135 @@
+{
+  "admissibility_samples": [
+    {
+      "J_minus_det": 1.03791,
+      "J_minus_lemma": 1.03791,
+      "J_plus_det": 1.03791,
+      "J_plus_lemma": 1.03791,
+      "a_xyz": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.0,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 1.3838800000000002,
+      "J_minus_lemma": 1.38388,
+      "J_plus_det": 0.5189550000000002,
+      "J_plus_lemma": 0.5189550000000002,
+      "a_xyz": [
+        -0.212252995401925,
+        -0.09803474127801523,
+        -0.04677088379694343
+      ],
+      "admissible": true,
+      "beta": -0.20445346825292574,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 0.6919399999999998,
+      "J_minus_lemma": 0.69194,
+      "J_plus_det": 1.5568650000000002,
+      "J_plus_lemma": 1.5568650000000002,
+      "a_xyz": [
+        0.1887735661920381,
+        -0.04793471713802419,
+        0.13753713580601415
+      ],
+      "admissible": true,
+      "beta": 0.20445346825292576,
+      "volume_average_residual": 0.0
+    }
+  ],
+  "derived": {
+    "F_bar_asymmetry": 0.05291502622129181,
+    "J_bar": 1.03791,
+    "beta_hi": 0.6133604047587773,
+    "beta_lo": -0.4089069365058516,
+    "c_minus": 0.6,
+    "eta": 0.9782176928032521,
+    "m_beta_xyz": [
+      0.6717213696201758,
+      0.31025253875418685,
+      0.6727062983146336
+    ],
+    "macro_J_valid": true,
+    "normal_unit_xyz": [
+      0.6666666666666666,
+      0.3333333333333333,
+      0.6666666666666666
+    ],
+    "q_xyz": [
+      0.6570897283964889,
+      0.3034945226464722,
+      0.6580532030715571
+    ],
+    "sigma0_pair": 269.2307692307692
+  },
+  "fixture": "moderate_contrast",
+  "inputs": {
+    "F_bar": [
+      [
+        1.04,
+        0.03,
+        -0.02
+      ],
+      [
+        0.01,
+        0.99,
+        0.05
+      ],
+      [
+        -0.03,
+        0.02,
+        1.01
+      ]
+    ],
+    "a_seed_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "c_plus": 0.4,
+    "material_minus": {
+      "E": 100.0,
+      "lam": 40.0,
+      "model": "neo_hookean_logj",
+      "mu": 40.0,
+      "nu": 0.25,
+      "parameterization": "E_nu",
+      "sigma0": 120.0
+    },
+    "material_plus": {
+      "E": 200.0,
+      "lam": 115.38461538461539,
+      "model": "neo_hookean_logj",
+      "mu": 76.92307692307692,
+      "nu": 0.3,
+      "parameterization": "E_nu",
+      "sigma0": 269.2307692307692
+    },
+    "normal_raw_xyz": [
+      2.0,
+      1.0,
+      2.0
+    ]
+  },
+  "intentional_degeneracy": "only 2\u00d7 contrast in E, so \u2016\u0394A\u2016 is small and the condensation term is a modest correction; a sign error in it is O(\u0394A\u00b2)-small. Use high_contrast for condensation magnitude. n = (2,1,2)/3 is exact in binary and fully 3-D.",
+  "local_solver_options": {
+    "abs_tol": 0.0,
+    "max_iter": 20,
+    "rel_tol": 1e-10,
+    "selective_backprojection": true,
+    "warm_start": true
+  },
+  "may_certify": [
+    "effective_tangent_fd",
+    "general_local_solve",
+    "normal_reversal",
+    "residual_jacobian_fd"
+  ],
+  "plan_section": "F0.3"
+}

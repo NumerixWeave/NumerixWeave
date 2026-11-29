@@ -1,0 +1,32 @@
+{
+  "id": "L395",
+  "date_found": "2026-10-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/lobpcg.py",
+    "symbol": "LOBPCGSolver._finish_status / _enforce_admissibility / _unpack",
+    "line_hint": "terminal-status latch in the non-final residual certificate; inactive projector callbacks zero AX/AP"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Two independent optimization agents (P1 launch scheduling, P4 preconditioning) traced projected device LOBPCG solves on the periodic-Laplacian and damage_free N=16 fixtures and found the reported iteration count far above the iteration at which the certificate first passed (55 vs 11; 51 vs 2)."
+  },
+  "symptom": "Projected solves reported inflated iteration counts and the device status alternated CONVERGED -> RUNNING -> CONVERGED on successive iterations after convergence. Final certificates were still correct, so no wrong eigenpair was returned, but every projected iteration count in the Athena 169523 ledger (damage-free 237 and 179) is an over-count, and early exit on device convergence could not match the fixed schedule.",
+  "root_cause": "After convergence the status mask makes callbacks inactive, but _enforce_admissibility still schedules the operator on X and P and _unpack writes zeros into AX and AP for inactive columns. The next non-final residual certificate then computes R = -lambda X, fails the residual test, and _finish_status allowed any status <= 2 to drop back to RUNNING, so the solve resumed from a zeroed image. Lesson L393 claimed terminal-state retention as its prevention, but only guarded the copy kernels, not the status transition.",
+  "fix": "A non-final certificate can no longer revise CONVERGED; only the final certificate may change it (to MAXITER). The residual/orthogonality/status chain is one fused kernel so the latch and the certificate are evaluated in one launch. Regression test test_launch_schedule.py checks that the result is independent of the remaining iteration budget on projected cases, and that the opt-in status poll reproduces the fixed schedule bitwise.",
+  "prevention": "Any device solver that masks work by a status field must latch terminal states explicitly and have a budget-independence test (same result at maxiter = first-converged iteration and at a much larger budget) on every path that keeps launching inactive callbacks, projected paths included. Treat a converged-then-unconverged status trace as a defect, never as cluster noise. Iteration counts quoted from runs before this fix (job 169523 projected cases) must be re-measured before use as evidence.",
+  "references": {
+    "commit": "91a57aad6",
+    "issue": "",
+    "pr": "",
+    "plan": "docs/libs/tisolvers/eigen-optimization-todo.md Priority 1; eig/p1-launch-schedule @ 1adc1308b"
+  },
+  "related": [
+    "L393"
+  ]
+}

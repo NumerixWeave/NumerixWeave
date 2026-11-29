@@ -1,0 +1,33 @@
+{
+  "id": "L444",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit",
+    "module": "tests.cross_package.aniso_plasticity_block.test_P10_6_gtn_pf_ordering",
+    "file": "tests/cross_package/aniso_plasticity_block/test_P10_6_gtn_pf_ordering.py",
+    "symbol": "runtime",
+    "line_hint": "Taichi fixture scope and explicit dependency on directory _fresh_taichi reset"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Parent independent P10-6 cross-package test replay exited 139; /private/tmp/aniso-parent-P10-6-cross.log recorded Fatal Python error: Segmentation fault while reconfiguring the shared test criterion."
+  },
+  "symptom": "The first P10-6 finite-F GTN/PF ordering test segfaulted in taichi/lang/field.py setter via matrix._write_host_access and KnottedHillSDCriterion.configure, before any numerical acceptance result. The same consumer had passed its standalone ticonstit file, so isolated success did not cover the cross-directory runtime lifecycle.",
+  "root_cause": "The new cross test used a module-scoped fixture that allocated the shared criterion/carrier fields and consumer objects. The existing directory conftest.py then ran its function-scoped autouse _fresh_taichi fixture, calling ti.reset()/ti.init() before each test. That reset invalidated the fields already held by the module fixture; the first criterion reconfiguration attempted a host write through stale native field handles. This is a test-fixture ownership/lifetime conflict, not evidence of a generalized GTN, PF split or PK2 numerical defect.",
+  "fix": "Make only the new cross test runtime fixture function-scoped and explicitly depend on _fresh_taichi. Allocate the shared field-owning test objects after that reset, clear their dictionaries during fixture teardown, and let the existing directory fixture perform its reset afterward. The existing conftest.py and production constitutive/kinematic source are unchanged.",
+  "prevention": "Before adding field-owning Taichi fixtures, inspect all applicable conftest.py lifecycle fixtures. Field lifetime must not exceed the reset owner's scope. Use an explicit fixture dependency to enforce reset-before-allocation ordering; execute the test at its actual directory path rather than relying on a standalone supporting module. Keep both P10-6 cross tests in the replay gate so teardown/reallocation across test boundaries is exercised.",
+  "references": {
+    "commit": "",
+    "issue": "741",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L050"
+  ],
+  "notes": "Repair is uncommitted on aniso_blocks_gtn-rebased, campaign base 1ea58433ccabc89fe71d6899ce133bec71749a87. Successful independent parent replay: /private/tmp/aniso-parent-P10-6-cross-round2.log, 2 passed, 0 skipped, 0 failed in 48.27s. The changed fixture and existing conftest lifecycle were inspected directly. CPU arm64 Taichi 1.7.4; no GPU or full finite-strain FE qualification follows."
+}

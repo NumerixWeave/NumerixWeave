@@ -1,0 +1,364 @@
+{
+  "name": "solver_types",
+  "description": "Configuration showcasing different solver types (CG, GMRES, BiCGSTAB) for frontend-backend consistency testing",
+  "analysis_type": "dynamic_implicit",
+  "materials": [
+    {
+      "kind": "j2_plasticity",
+      "name": "Steel_J2",
+      "description": "Structural steel with J2 plasticity",
+      "assigned_sets": [
+        {
+          "name": "all_elements",
+          "kind": "element"
+        }
+      ],
+      "youngs_modulus": {
+        "raw": 200000000000.0,
+        "dimension": "pressure"
+      },
+      "poissons_ratio": 0.3,
+      "yield_stress": {
+        "raw": 350000000.0,
+        "dimension": "pressure"
+      },
+      "hardening_modulus": {
+        "raw": 1000000000.0,
+        "dimension": "pressure"
+      },
+      "density": {
+        "raw": 7850.0,
+        "dimension": "density"
+      }
+    }
+  ],
+  "solver_configurations": {
+    "_comment": "This section demonstrates various solver configurations for testing",
+    "cg_solver": {
+      "description": "Conjugate Gradient solver for SPD systems",
+      "linear": {
+        "solver_type": "cg",
+        "rtol": 1e-8,
+        "atol": 1e-12,
+        "max_iterations": 500,
+        "residual_replace_period": 50,
+        "preconditioner": "diagonal",
+        "preconditioner_eps": 1e-12,
+        "reduction_mode": "pairwise"
+      }
+    },
+    "gmres_solver": {
+      "description": "GMRES solver for general non-symmetric systems",
+      "linear": {
+        "solver_type": "gmres",
+        "rtol": 1e-8,
+        "atol": 1e-12,
+        "max_iterations": 500,
+        "gmres_restart": 30,
+        "use_mgs": true,
+        "gmres_reorth": false,
+        "preconditioner": "diagonal",
+        "preconditioner_eps": 1e-12,
+        "reduction_mode": "pairwise"
+      }
+    },
+    "gmres_fused_solver": {
+      "description": "GMRES with fused orthogonalization kernels",
+      "linear": {
+        "solver_type": "gmres_fused",
+        "rtol": 1e-8,
+        "atol": 1e-12,
+        "max_iterations": 500,
+        "gmres_restart": 25,
+        "gmres_reorth": true,
+        "gmres_use_two_phase": true,
+        "preconditioner": "diagonal",
+        "preconditioner_eps": 1e-12,
+        "reduction_mode": "kahan"
+      }
+    },
+    "bicgstab_solver": {
+      "description": "BiCGSTAB solver for non-symmetric systems",
+      "linear": {
+        "solver_type": "bicgstab",
+        "rtol": 1e-8,
+        "atol": 1e-12,
+        "max_iterations": 500,
+        "residual_replace_period": 100,
+        "preconditioner": "diagonal",
+        "preconditioner_eps": 1e-12,
+        "reduction_mode": "pairwise"
+      }
+    },
+    "minres_solver": {
+      "description": "MINRES solver for symmetric indefinite systems",
+      "linear": {
+        "solver_type": "minres",
+        "rtol": 1e-8,
+        "atol": 1e-12,
+        "max_iterations": 500,
+        "preconditioner": "none",
+        "reduction_mode": "pairwise"
+      }
+    }
+  },
+  "nonlinear_solver_configurations": {
+    "_comment": "Different nonlinear solver configurations",
+    "lbfgs_solver": {
+      "description": "L-BFGS quasi-Newton optimizer",
+      "nonlinear": {
+        "solver_type": "lbfgs",
+        "rtol": 1e-6,
+        "atol": 1e-10,
+        "max_iterations": 100,
+        "line_search": "strong_wolfe",
+        "armijo_c1": 1e-4,
+        "wolfe_c2": 0.9,
+        "lbfgs_history_size": 15,
+        "lbfgs_gamma_rule": "sTy/yTy",
+        "lbfgs_factr": 1e7,
+        "lbfgs_max_consecutive_failures": 5
+      }
+    },
+    "newton_krylov_solver": {
+      "description": "Jacobian-free Newton-Krylov solver",
+      "nonlinear": {
+        "solver_type": "newton_krylov",
+        "rtol": 1e-6,
+        "atol": 1e-10,
+        "max_iterations": 50,
+        "line_search": "armijo",
+        "armijo_c1": 1e-4,
+        "max_ls_iterations": 20,
+        "nk_method": "gmres",
+        "nk_eta_choice": "eisenstat_walker",
+        "nk_eta_constant": 1e-4,
+        "nk_krylov_maxiter": 100,
+        "nk_krylov_restart": 30,
+        "nk_fd_epsilon": 1e-8
+      }
+    },
+    "ncg_solver": {
+      "description": "Fletcher-Reeves nonlinear CG optimizer",
+      "nonlinear": {
+        "solver_type": "fr_ncg",
+        "rtol": 1e-6,
+        "atol": 1e-10,
+        "max_iterations": 200,
+        "line_search": "armijo",
+        "armijo_c1": 1e-4,
+        "armijo_rho": 0.5,
+        "max_ls_iterations": 30,
+        "initial_step_size": 1.0,
+        "ncg_restart_period": 50
+      }
+    },
+    "newton_raphson_solver": {
+      "description": "Classical Newton-Raphson with nested linear solver",
+      "nonlinear": {
+        "solver_type": "newton_raphson",
+        "rtol": 1e-6,
+        "atol": 1e-10,
+        "max_iterations": 30,
+        "line_search": "armijo",
+        "armijo_c1": 1e-4,
+        "max_ls_iterations": 15,
+        "initial_step_size": 1.0,
+        "linear_solver": {
+          "solver_type": "cg",
+          "rtol": 1e-10,
+          "atol": 1e-14,
+          "max_iterations": 1000,
+          "preconditioner": "diagonal"
+        }
+      }
+    }
+  },
+  "damage_solver_configurations": {
+    "_comment": "Different damage solver configurations for phase-field problems",
+    "fista_solver": {
+      "description": "FISTA for phase-field damage",
+      "damage": {
+        "solver_type": "fista",
+        "max_iterations": 500,
+        "tolerance": 1e-6,
+        "check_interval": 10,
+        "adaptive_restart": true,
+        "lipschitz_safety_factor": 1.1,
+        "ub_scalar": 1.0,
+        "reduction_mode": "pairwise"
+      }
+    },
+    "pdas_cg_solver": {
+      "description": "Primal-Dual Active Set with CG",
+      "damage": {
+        "solver_type": "pdas_cg",
+        "max_iterations": 500,
+        "tolerance": 1e-6,
+        "check_interval": 10,
+        "max_pdas_iter": 50,
+        "max_cg_iter": 100,
+        "tol_cg": 1e-8,
+        "tol_pdas": 1e-6,
+        "eps_active": 1e-10,
+        "ub_scalar": 1.0,
+        "reduction_mode": "pairwise"
+      }
+    },
+    "pdas_vi_solver": {
+      "description": "Primal-Dual Active Set variational inequality",
+      "damage": {
+        "solver_type": "pdas_vi",
+        "max_iterations": 500,
+        "tolerance": 1e-6,
+        "check_interval": 10,
+        "max_pdas_iter": 50,
+        "tol_pdas": 1e-6,
+        "pdas_vi_inner_method": "cg",
+        "pdas_vi_inner_maxiter": 200,
+        "pdas_vi_inner_rtol": 1e-8,
+        "pdas_vi_inner_atol": 1e-12,
+        "pdas_vi_eps_x": 1e-8,
+        "pdas_vi_eps_g": 1e-10,
+        "ub_scalar": 1.0,
+        "reduction_mode": "pairwise"
+      }
+    },
+    "hybrid_solver": {
+      "description": "Hybrid FISTA warmup + PDAS refinement",
+      "damage": {
+        "solver_type": "hybrid",
+        "max_iterations": 500,
+        "tolerance": 1e-6,
+        "check_interval": 10,
+        "adaptive_restart": true,
+        "lipschitz_safety_factor": 1.1,
+        "fista_warmup_iters": 100,
+        "skip_fista": false,
+        "skip_pdas": false,
+        "max_pdas_iter": 50,
+        "max_cg_iter": 100,
+        "tol_cg": 1e-8,
+        "tol_pdas": 1e-6,
+        "eps_active": 1e-10,
+        "ub_scalar": 1.0,
+        "reduction_mode": "pairwise"
+      }
+    }
+  },
+  "solver": {
+    "nonlinear": {
+      "solver_type": "lbfgs",
+      "rtol": 1e-6,
+      "atol": 1e-10,
+      "max_iterations": 100,
+      "line_search": "strong_wolfe",
+      "armijo_c1": 1e-4,
+      "wolfe_c2": 0.9,
+      "lbfgs_history_size": 15,
+      "lbfgs_gamma_rule": "sTy/yTy"
+    },
+    "linear": {
+      "solver_type": "cg",
+      "rtol": 1e-8,
+      "atol": 1e-12,
+      "max_iterations": 500,
+      "residual_replace_period": 50,
+      "preconditioner": "diagonal",
+      "preconditioner_eps": 1e-12,
+      "reduction_mode": "pairwise"
+    },
+    "strategy": "staggered"
+  },
+  "time_settings": {
+    "time_steps": 100,
+    "total_time": 0.01,
+    "integration": {
+      "integrator_type": "newmark_average_accel",
+      "hht_alpha": 0.05,
+      "rho_infinity": 0.9,
+      "explicit_gamma": 0.5
+    },
+    "adaptive": {
+      "enabled": true,
+      "strategy": "iteration_based",
+      "dt_initial": 1e-4,
+      "dt_min": 1e-8,
+      "dt_max": 1e-4,
+      "safety_factor": 0.9,
+      "growth_factor": 1.5,
+      "shrink_factor": 0.5,
+      "tolerance": 1e-4,
+      "target_iterations": 5,
+      "max_iterations": 10
+    }
+  },
+  "boundary_conditions": [
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "support",
+        "kind": "node"
+      },
+      "description": "Fixed support",
+      "enabled": true,
+      "dofs": [0, 1, 2],
+      "values": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ]
+    },
+    {
+      "kind": "pressure",
+      "set_ref": {
+        "name": "loaded_surface",
+        "kind": "face"
+      },
+      "description": "Applied pressure load",
+      "enabled": true,
+      "pressure": {
+        "raw": 100000000.0,
+        "dimension": "pressure"
+      }
+    },
+    {
+      "kind": "traction",
+      "set_ref": {
+        "name": "side_surface",
+        "kind": "face"
+      },
+      "description": "Applied traction",
+      "enabled": true,
+      "traction": [
+        {"raw": 50000000.0, "dimension": "stress"},
+        {"raw": 0.0, "dimension": "stress"},
+        {"raw": 0.0, "dimension": "stress"}
+      ]
+    },
+    {
+      "kind": "force",
+      "set_ref": {
+        "name": "point_load",
+        "kind": "node"
+      },
+      "description": "Concentrated force at node",
+      "enabled": true,
+      "force": [
+        {"raw": 0.0, "dimension": "force"},
+        {"raw": -10000.0, "dimension": "force"},
+        {"raw": 0.0, "dimension": "force"}
+      ]
+    }
+  ],
+  "output_settings": {
+    "output_directory": "./output/solver_test",
+    "output_frequency": 5,
+    "output_format": "vtu",
+    "fields_to_output": ["displacement", "velocity", "acceleration", "stress", "strain", "peeq", "von_mises_stress", "principal_stress"],
+    "simulation_name": "solver_types_test",
+    "delete_existing": true,
+    "homogenize": false,
+    "checkpoint_frequency": 25
+  }
+}

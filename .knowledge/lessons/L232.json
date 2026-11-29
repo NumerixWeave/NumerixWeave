@@ -1,0 +1,32 @@
+{
+  "id": "L232",
+  "date_found": "2026-09-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.unified_manager",
+    "file": "apps/tifft/src/tifft/Sim_managers/unified_manager.py",
+    "symbol": "composite_runtime_materials_for",
+    "line_hint": "composite-boxel damage gate, ahead of the composite_pf= threading in UnifiedSimManager.__init__"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Adjudicating a disputed spectral_material_ids guard report: a deck-valid ComBo-PF SimConfig was built and handed to composite_runtime_materials_for, which raised 'composite boxel MVP does not support damage'."
+  },
+  "symptom": "Homogenized-boxel phase-field fracture (ComBo-PF) was unreachable through UnifiedSimManager. Every deck carrying composite_boxel.pf validated at the schema level and then raised ValueError('composite boxel MVP does not support damage') during manager construction, so the composite_pf= argument UnifiedSimManager passes to SimDataBridge was dead code and the feature ran only from hand-built bridges in tests.",
+  "root_cause": "The ComBo-PF feature commit a9e98a6a added the composite_pf threading, the relaxed small-strain constituent gate, and a SimConfig validator that REQUIRES enabled staggered phase_field damage whenever composite_boxel.pf is set, but left the pre-feature blanket gate in composite_runtime_materials_for, which rejected any composite-boxel deck with damage enabled. The schema thus mandated exactly the condition the runtime gate refused, making the two validators mutually unsatisfiable.",
+  "fix": "Narrow the gate to fire only when the ComBo-PF carrier is absent: reject damage on a composite deck when config.composite_boxel.pf is None, and let it through when the carrier is present. The rejection message now names the missing carrier instead of claiming composite boxels cannot be damaged at all. The finite path is unaffected because composite_boxel.pf is small-strain only.",
+  "prevention": "test_combo_pf_smallstrain.py::TestComBoPFThroughUnifiedSimManager::test_manager_wires_the_carrier_and_runs_a_step builds a real UnifiedSimManager from a ComBo-PF deck, asserts the CompositeBoxelPFModel is live on every composite domain and no pure one, and runs a load step; test_composite_boxel_l3.py::test_composite_runtime_materials_for_admits_damage_with_combo_pf pins the narrowed gate while ::test_composite_runtime_materials_for_rejects_damage_without_combo_pf keeps the case the gate actually protects. General lesson: when a feature adds a validator that REQUIRES a condition, search for pre-existing gates that FORBID it before declaring the feature wired - a construction test that never runs the manager cannot see it.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L222"
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "L297",
+  "date_found": "2026-09-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-13",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_strain",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py",
+    "symbol": "the outer mechanics<->damage stagger",
+    "line_hint": "the fixed-point loop bounded by --max-stagger"
+  },
+  "found_by": {
+    "type": "cluster experiment with a pre-committed falsifier",
+    "trigger": "An external audit observed that a retained residual series was DECREASING about 7.3% per pass rather than sitting on a floor, and proposed simply continuing the iteration for a declared budget -- an experiment nobody had run. Job 147567 raised --max-stagger from 70 to 85 with one token changed."
+  },
+  "symptom": "Load steps rejected to a substep floor while the material response is still essentially elastic. Nine parameter experiments and one structural change all failed to move it.",
+  "root_cause": "The outer stagger is a LINEARLY CONVERGENT MAP that is simply far too slow. Measured over 85 consecutive passes of the failing step's full increment (h = 1.0): a perfectly steady contraction of rho = 0.975 per pass, ending at 1.2375e-03 against a 1e-5 acceptance gate, with no flattening and no stall. Reaching the gate from there needs about 190 further passes, roughly 275 in total.\n\nThis is neither a floor nor a budget problem. It is a convergence-RATE problem, which is a different class of remedy from every experiment tried before it: not a material number, not a tolerance, not a penalty, but acceleration of a known-linear fixed-point map. Anderson acceleration has been `off` in every arm run.",
+  "fix": "Not yet established. More budget is a real but insufficient lever: raising the cap to 85 advanced the failing step's applied fraction from 0.875 to 0.9375 and got the h = 0.125 substep accepted where the reference rejected it, at 12% more wall time. The rate itself has to change.",
+  "prevention": "Before attributing a failure to a mechanism, measure the CONVERGENCE RATE of the iteration that is failing. Eighty-five consecutive residuals at a steady 0.975 settle in one run what nine parameter ablations could not: the map converges, so nothing that changes a coefficient value was ever going to be the answer.\n\nAnd check which series an extrapolation belongs to. I justified this experiment with a ratio of 0.927 taken from four residuals that turned out to belong to a much finer SUBSTEP of a DIFFERENT job. On the coarse increment the numbers are two orders larger -- 1.82e-03 at h = 1.0 against 2.14e-05 at h = 0.125 -- so the 'two passes short' claim was wrong by about 190 passes. The experiment was still worth running; the reasoning that motivated it was not sound.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "external audit 2026-09-13, Test A",
+    "pr": ""
+  },
+  "related": [
+    "L296",
+    "L295",
+    "L288"
+  ],
+  "notes": "The pre-committed falsifier FIRED and is unresolved: steps 0-17 were required to reproduce the reference exactly, since none of them approached the 70-pass budget, and two did not -- step 3 (9 -> 10) and step 6 (11 -> 10). The differences are small and bidirectional, which is consistent with run-to-run nondeterminism rather than the budget reaching back into steps that never hit it, but that is NOT established. If these runs are not bit-reproducible, every fine-grained comparison in this campaign carries that noise floor.\n\nPer-substep residuals of the reference's failing step, showing how strongly the regime depends on increment size: h=1.0 -> 1.8168e-03 (182x the gate), h=0.5 -> 8.4575e-04 (85x), h=0.25 -> 5.3183e-04 (53x), h=0.125 -> 2.1376e-05 (2.1x).\n\nCluster jobs: athena 147567, athena 146919, athena 146734.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-13 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

@@ -1,0 +1,48 @@
+# PF-CZM penny-crack demo — explicit FFT equilibrium (default engine).
+#
+# `seeding` round-trips through tiprpo.pre.damage_seeding.schema.DamageSeedingConfig
+# (Task P3-1); `run` is this demo's own loader convention (grid/voxel-query
+# geometry the schema does not own — see run.py). Compare against
+# config_implicit.yaml for the injected-tisolvers swap.
+version: "1.0"
+name: demo02_pf_czm_penny_crack_explicit
+
+seeding:
+  pattern:
+    type: penny
+    center: [8.0e-3, 8.0e-3, 8.0e-3] # grid centre: grid_size * (ell0/spacing_divisor) / 2
+    normal: [0.0, 0.0, 1.0]
+    radius: 3.0e-3 # 6 * ell0
+    ell0: 0.5e-3
+    profile: gaussian
+  law:
+    name: czm_linear
+    Gf: 100.0 # fracture energy [J/m^2]
+    ell0: 0.5e-3 # regularization length [m]
+    ft: 3.0e6 # tensile strength [Pa]
+    E0: 30.0e9 # Young's modulus [Pa]
+  equilibrium:
+    method: explicit_fft
+    # A handful of small, damped passes. At these real (concrete-like)
+    # material scales the CZM history H is strongly saturated near the
+    # crack (see README "Interpreting the equilibrium diagnostics"): the
+    # FFT-preconditioned explicit relaxation does not fully converge in a
+    # demo-sized budget and honestly reports converged=False — sharp CZM
+    # softening is known to converge slowly. The emitted field stays admissible
+    # (bounded by d_seed) regardless.
+    explicit_fft:
+      max_iterations: 5
+      tolerance: 1.0e2
+      step: 0.01
+      edge_taper_factor: 5.0
+      constraint_mode: seed_limited
+      keep_core: true
+      core_threshold: 0.9
+
+run:
+  d0: 0.98
+  grid_size: [96, 96, 96]
+  spacing_divisor: 3.0 # spacing = ell0 / spacing_divisor
+  residual_tol: 1.0e-4
+  use_laplacian_history: true
+  output: damage.vti

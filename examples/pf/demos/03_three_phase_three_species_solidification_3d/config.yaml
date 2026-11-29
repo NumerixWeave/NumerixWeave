@@ -1,0 +1,131 @@
+version: "2.0"
+name: 03_three_phase_three_species_solidification_3d
+
+# SCAFFOLD — physics not yet supplied.
+#
+# This config is a PLACEHOLDER for a 3D three-phase three-species
+# solidification demo.  The run.py guard will raise NotImplementedError
+# until the user has:
+#   1. Filled in all TODO physics values below.
+#   2. Removed the physics_complete: false line (or flipped it to true).
+#
+# Once physics_complete: true is set, SimConfig validation will run and
+# any remaining null/placeholder values will be rejected by Pydantic.
+#
+# Transition contract (tested by test_P4-9.py::test_demo_03_not_implemented_then_transitions):
+#   physics_complete: false  → NotImplementedError raised in run.py before
+#                              SimConfig construction.
+#   physics_complete: true   → SimConfig validation runs; raises
+#                              ValidationError / ConfigError if TODO fields
+#                              remain (as they do in this placeholder).
+
+# Sentinel — the run.py guard reads this key directly from the raw YAML dict
+# BEFORE constructing SimConfig, so it works even when the config is not
+# yet valid against the schema.
+physics_complete: false
+
+grid:
+  dims: 3
+  physical_domain:
+  - 1.2e-07   # 120 nm
+  - 1.2e-07   # 120 nm
+  - 1.2e-07   # 120 nm
+  space_step: 1.0e-09
+  stencil_scheme: 3
+  n_cells_interface: 14   # TODO: adjust for your interface width
+
+# Schema v2 field-keyed boundary policies (fully periodic on every 3-D face for
+# both `phis` and `c`). NOTE: this demo is still a SCAFFOLD (physics_complete:
+# false); until the user supplies real physics AND a species arity a registered
+# model supports, SimConfig validation stays intentionally rejected -- the
+# field-keyed form here just keeps the BC block forward-consistent for when the
+# user unlocks the run.
+bc:
+  fields:
+    phis:
+      x_min: {kind: periodic}
+      x_max: {kind: periodic}
+      y_min: {kind: periodic}
+      y_max: {kind: periodic}
+      z_min: {kind: periodic}
+      z_max: {kind: periodic}
+    c:
+      x_min: {kind: periodic}
+      x_max: {kind: periodic}
+      y_min: {kind: periodic}
+      y_max: {kind: periodic}
+      z_min: {kind: periodic}
+      z_max: {kind: periodic}
+
+materials:
+  n_phases: 3
+  n_species: 3
+  gas_constant: 8.31446
+  molar_volume: 1.0e-05        # TODO: set molar volume for your alloy [m^3/mol]
+  solvent_melting_temp: 1000.0  # TODO: set solvent melting temperature [K]
+  interactions:
+    "12":
+      interface_energy: 1.0    # TODO: γ₁₂ [J/m^2 in non-dimensional units]
+      mobility: 1.0e-12        # TODO: M₁₂ [m^4/(J·s)]
+      antitrapping_correction: false  # TODO: enable if solid-liquid pair
+      mobility_correction: false      # TODO: enable if solid-liquid pair
+    "13":
+      interface_energy: 1.0    # TODO: γ₁₃
+      mobility: 1.0e-12        # TODO: M₁₃
+      antitrapping_correction: false
+      mobility_correction: false
+    "23":
+      interface_energy: 1.0    # TODO: γ₂₃
+      mobility: 1.0e-12        # TODO: M₂₃
+      antitrapping_correction: false
+      mobility_correction: false
+  phase_species:
+    "1_1":
+      diffusion: 1.0e-12  # TODO: D₁₁ [m^2/s]
+      slope: -10000.0     # TODO: liquidus slope for phase 1, species 1 [K/at.frac]
+    "1_2":
+      diffusion: 1.0e-12  # TODO: D₁₂
+      slope: -10000.0     # TODO
+    "1_3":
+      diffusion: 1.0e-12  # TODO: D₁₃
+      slope: -10000.0     # TODO
+    "2_1":
+      diffusion: 1.0e-12  # TODO: D₂₁
+      slope: -10000.0     # TODO
+    "2_2":
+      diffusion: 1.0e-12  # TODO: D₂₂
+      slope: -10000.0     # TODO
+    "2_3":
+      diffusion: 1.0e-12  # TODO: D₂₃
+      slope: -10000.0     # TODO
+    "3_1":
+      diffusion: 1.0e-10  # TODO: D₃₁ (liquid — typically higher)
+      slope: -105.0       # TODO
+    "3_2":
+      diffusion: 1.0e-10  # TODO: D₃₂
+      slope: -105.0       # TODO
+    "3_3":
+      diffusion: 1.0e-10  # TODO: D₃₃
+      slope: -105.0       # TODO
+
+time:
+  dt: 1.0e-09              # TODO: set time step [s]
+  n_steps: 1000            # TODO: set number of steps
+
+solver:
+  kind: explicit_fd
+  newton_max_iter: 100
+  newton_norm_tol: 1.0e-06
+  newton_res_tol: 1.0e-06
+
+output:
+  directory: results/
+  frequency: 100
+  format: npz
+  fields:
+  - phis
+  - c
+  handoff: both
+
+optimization:
+  ti_type: f64

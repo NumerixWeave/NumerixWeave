@@ -1,0 +1,32 @@
+{
+  "id": "L20261108-xrhc",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Plastic / tifem.FE_integrators._tl_assembly / tifem.Sim_managers.factories.solver_factory",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Plastic.py and apps/tifem/src/tifem/FE_integrators/_tl_assembly.py and apps/tifem/src/tifem/Sim_managers/factories/operator_factory.py and apps/tifem/src/tifem/Sim_managers/factories/solver_factory.py and examples/fem/demos/11_impdyn_tl_evp_thermorad/config.yaml",
+    "symbol": "TL corotational tangent under ti.static(self._geometric_stiffness) (pullback_stress_modulus + _tl_total_tangent K_geo); _create_nonlinear_solver / _NK_INNER_METHOD_MAP inner solver choice",
+    "line_hint": "if ti.static(self._geometric_stiffness): C_mat = C_mat + self._kinematics.pullback_stress_modulus(...)"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-08, owner decision D43 audit: examples/fem/demos/11_impdyn_tl_evp_thermorad (formulation total_lagrangian, newton_krylov + cg + block_jacobi) with average-acceleration Newmark and the D43 cutback took 265 dt cuts in 179 steps from step 55, 5x slower than the damped run; geometric_stiffness false halved the cuts (135, from step 108)."
+  },
+  "symptom": "Under plastic flow the average-acceleration TL implicit-dynamic run of demo 11 needed hundreds of dt cutbacks (265 in 179 steps from step 55), running about 5x slower than the dissipative-Newmark run; switching geometric_stiffness off halved the cuts and delayed their onset.",
+  "root_cause": "The total-Lagrangian corotational tangent with geometric_stiffness (K_geo plus the pull-back stress modulus) becomes indefinite under plastic flow: element tangent eigenvalues reach about -1e8 against a maximum of 5e8 by step 50, the same on the pre-D43 base. The inner solvers CG/PCG assume an SPD operator, so they break down (see the PCG breakdown guard) and Newton loses its direction. Note: under newton_krylov, solver_factory maps linear_solver 'minres' to inner method 'cg' (_NK_INNER_METHOD_MAP), so selecting minres there does not give an indefinite-capable inner solve.",
+  "fix": "OPEN, not fixed. Workaround: demo 11 keeps the dissipative Newmark step (beta 0.3025, gamma 0.6) in config.yaml and stays retired. Options awaiting owner decision D44: an indefinite-capable inner solver (MINRES/GMRES) on this route, or correcting the geometric term of the TL tangent.",
+  "prevention": "Before choosing CG/PCG as the inner solver on a TL route with geometric_stiffness, check tangent definiteness: compute the smallest eigenvalue of sampled element tangents over the loading history (plastic flow included). If it goes negative, use an indefinite-capable Krylov method, and verify the factory actually wires that method (the NK inner map, not just the config label).",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D43 (audit), follow-up decision D44 pending; branch d43-solver-robustness-r"
+  },
+  "related": [
+    "L20261108-mxnw"
+  ]
+}

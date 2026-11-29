@@ -1,0 +1,23 @@
+{
+  "case_id": "diffusion_n16",
+  "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+  "source_files": {
+    "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+    "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+    "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+    "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+  },
+  "seed": 1729,
+  "description": "variable diffusion contrast100",
+  "n": 16,
+  "kind": "diffusion",
+  "symmetric": true,
+  "project_free_required": false,
+  "oracle": "scipy.linalg.eigh_tridiagonal",
+  "oracle_max_residual": 6.35839287175981e-14,
+  "effective_n": 16,
+  "artifact_sha256": {
+    "matrix.npz": "ffb75de522fd306706d2a0fdd2b0eee7530977df4e1c1a823024c95e02b1aacb",
+    "oracle.npz": "5571220ec6cffe85d6482e39a2c66e5cea24c1539442af16079a8ee27cba4e19"
+  }
+}

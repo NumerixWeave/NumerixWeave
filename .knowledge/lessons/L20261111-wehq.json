@@ -1,0 +1,34 @@
+{
+  "id": "L20261111-wehq",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.sub_solvers.thermal",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/thermal.py",
+    "symbol": "ThermalSubSolver._solve_checked_backward_euler",
+    "line_hint": "Device-staged full-support thermal acceptance"
+  },
+  "found_by": {
+    "type": "integration fault injection",
+    "trigger": "After two accepted loaded full-support Fourier steps, inject active NaN source for forward Euler and limit the actual backward-Euler CG solve to one iteration."
+  },
+  "symptom": "Both legacy attempts returned converged. Forward Euler overwrote current and archived temperature with eight nonfinite entries. Backward Euler overwrote current and archived temperature and the accepted increment after CG exhaustion.",
+  "root_cause": "The full-support explicit update mutated accepted temperature before checking its norm. The legacy backward-Euler wrapper discarded the CG return status and applied its host-read increment unconditionally.",
+  "fix": "For bounded full-support exterior heat flux, stage the device increment and publish temperature, increment and GP interpolation only after checked acceptance. Classify source and assembled RHS validity on device and fold it into the existing update result or the checked solver norm. Propagate CG status and preserve accepted fields on exceptions.",
+  "prevention": "Verify accepted increments and GP temperatures independently after finite steps. Inject NaN, both infinities, exhausted CG and exceptions after solver writes. Assert exact accepted-state preservation, same-time retry and unchanged host-observation budget.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus full-support prototype source, snapshot 739c72b405686b7023c10f0688f6d31f1249e866042cd86f5e386ad04e7cfb4c",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-yccf",
+    "L20261111-wndy",
+    "L20261111-rqyr"
+  ]
+}

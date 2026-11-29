@@ -1,0 +1,31 @@
+{
+  "id": "L20261104-29md",
+  "date_found": "2026-11-04",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-04",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators._pf_base",
+    "file": "apps/tifem/src/tifem/FE_integrators/_pf_base.py",
+    "symbol": "PFIntegratorBase.PF_R / PF_K spall branch; _spall_drive_strain",
+    "line_hint": "strain fed to PF_Spall.psi_drive / psi_drive_instant"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "public-beta demo V&V on macOS arm64 CPU, 2026-11-04, demo 12 (explicit TL Johnson-Cook + coupled PF) divergence analysis."
+  },
+  "symptom": "At 3 us of a compressive 200 m/s impact, 200 elements at the impact face were fully spall-damaged (phi > 0.9) with a compressive mean pressure of -505 MPa; 44 of them had J < 1. Their Green-Lagrange trace was 0.01-0.19 while ln J was 0.001-0.02.",
+  "root_cause": "The spall drive K/2 <tr eps>+^2 read Sim.Strain, which on the total-Lagrangian route is the Green-Lagrange strain E. tr E = (tr C - 3)/2 is not volumetric at finite strain: for isochoric plastic flow (det F = 1) tr C >= 3, so tr E > 0 even in compression (0.15 at PEEQ 0.3). The comment 'J2 flow is isochoric' held only for small strain, so the spall branch was driven wherever the metal yielded, about 1000x above the PF-CZM threshold ft^2/(2E).",
+  "fix": "On the TL route (Sim.config.physics.mechanics.formulation == 'total_lagrangian', resolved at JIT) the spall drive gets (ln J / 3) I, i.e. the logarithmic volumetric strain ln J of the current configuration, the measure the corotational pressure follows; det F <= 0 gives no tensile drive. The small-strain route and the stored Sim.Strain output are unchanged. With the stagger fix, demo 12 has no spall damage at 3 us (was 200 elements).",
+  "prevention": "At finite strain a volumetric split must use J (ln J or J - 1), never tr E or tr of any Lagrangian strain; check a tension/compression gate with a pure isochoric deformation (it must give zero drive).",
+  "references": {
+    "commit": "a3e91783e",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

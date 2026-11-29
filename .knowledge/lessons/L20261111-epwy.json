@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-epwy",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.staggered",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/staggered.py",
+    "symbol": "StaggeredMultiPhysicsStrategy._step_transient_coupled",
+    "line_hint": "One coupled attempt and accepted-state rollback"
+  },
+  "found_by": {
+    "type": "ordinary manager fault injection",
+    "trigger": "After five accepted steps with two independent PowerLaw owner blocks, exhaust the actual thermal backward-Euler CG solve after one iteration."
+  },
+  "symptom": "The legacy coupled step reported convergence with thermal CG info=1, iterations=1 and residual 0.011868641781816715. It changed current and archived mechanics, heat source, nodal temperature, accepted increment and Gauss-point thermal mirrors.",
+  "root_cause": "The legacy thermal update discarded the CG return status and published its host-read increment. The coupled strategy used mechanics convergence as its acceptance condition, and the existing grouped snapshot lacked the published heat source, temperature increment and Gauss-point temperature.",
+  "fix": "For fully prescribed fixed-step grouped implicit dynamics, bind the checked thermal device trial and reject the whole attempted step on either solve failure. Reuse the existing grouped device transaction with the accepted heat channels in its state snapshot, and skip thermal evaluation when mechanics fails.",
+  "prevention": "Exercise real thermal CG and constitutive failures and a postarchive exception. Assert exact rollback and same-time retry, compare independent Fourier heat/temperature with the observed mechanical work, and verify changed-permutation restart and missing-channel refusal before any state upload. Measure the existing checked norms, returned scalar and array observations across paired warm steps.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus coupled baseline bf35773d432f6bd20b14325d29d878a66f11c48a9a11732f917312442aae1a86 and checked prototype 0c7229a9a2358c429b5a30aa1b6a46345cb11e55430412a4bd62e4c1c8a473ff",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-ners",
+    "L20261111-0ebd"
+  ]
+}

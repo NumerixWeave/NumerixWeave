@@ -1,0 +1,54 @@
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [two_task_c3_0] Offloaded:
+kernel {
+  $0 = offloaded
+  body {
+    <f64> $1 = const 1.0
+    <*f64> $2 = alloca
+    <[Tensor (3) f64]> $3 = [$1, $1, $1]
+    <f64> $4 : local store [$2 <- $3]
+  }
+  $5 = offloaded range_for(0, 3) grid_dim=0 block_dim=32
+  body {
+    <f64> $6 = const 1.0
+    <*f64> $7 = alloca
+    <f64> $8 : local store [$7 <- $6]
+  }
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [two_task_c3_0] Start offload_to_executable:
+kernel {
+  $0 = offloaded
+  body {
+    <f64> $1 = const 1.0
+    <*f64> $2 = alloca
+    <[Tensor (3) f64]> $3 = [$1, $1, $1]
+    <f64> $4 : local store [$2 <- $3]
+  }
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [two_task_c3_0] Bit struct stores optimized:
+kernel {
+  $0 = offloaded
+  body {
+    <f64> $1 = const 1.0
+    <*f64> $2 = alloca
+    <[Tensor (3) f64]> $3 = [$1, $1, $1]
+    <f64> $4 : local store [$2 <- $3]
+  }
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [two_task_c3_0] Start offload_to_executable:
+kernel {
+  $0 = offloaded range_for(0, 3) grid_dim=0 block_dim=32
+  body {
+    <f64> $1 = const 1.0
+    <*f64> $2 = alloca
+    <f64> $3 : local store [$2 <- $1]
+  }
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [two_task_c3_0] Bit struct stores optimized:
+kernel {
+  $0 = offloaded range_for(0, 3) grid_dim=0 block_dim=32
+  body {
+    <f64> $1 = const 1.0
+    <*f64> $2 = alloca
+    <f64> $3 : local store [$2 <- $1]
+  }
+}

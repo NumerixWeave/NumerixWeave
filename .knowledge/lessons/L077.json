@@ -1,0 +1,32 @@
+{
+  "id": "L077",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "GUI sidecar server, /api/validate",
+    "file": "apps/tifem/src/tifem/gui/server.py",
+    "symbol": "validate",
+    "line_hint": "offload the flowtrace preview to a worker thread (run_sync)"
+  },
+  "found_by": {
+    "type": "E2E live telemetry",
+    "trigger": "Clicking 'Show execution path' (flowtrace) produced 'Backend Error: Sidecar health check failed 3 times. Please verify your Python environment path.' and the flowtrace fetch failed with 'Load failed'."
+  },
+  "symptom": "Requesting the flowtrace preview made the GUI report the sidecar unhealthy ('health check failed 3 times') and dropped the request — the venv/env was fine; the message was misleading.",
+  "root_cause": "The async /api/validate handler ran the ~16 s CPU-bound flowtrace preview() inline, blocking the event loop. GET /api/healthz (same loop) could not answer, so the Rust shell's health poll (5 s timeout, ~2 s cadence) hit its 3-consecutive-failure threshold and emitted sidecar://unhealthy, dropping the in-flight flowtrace request.",
+  "fix": "Offload preview() to a worker thread via anyio.to_thread.run_sync inside the handler. The CPU-bound thread yields the GIL periodically, so the event loop stays free to answer /api/healthz and the sidecar stays healthy through the long flowtrace.",
+  "prevention": "apps/tifem/tests/integration/gui/test_flowtrace_offloading.py fires a slow (monkeypatched) include_flowtrace request and asserts /api/healthz still responds in <0.5 s (vs ~1 s of blocking) while validate completes with a flowtrace.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L064"
+  ]
+}

@@ -1,0 +1,58 @@
+# Zerilli-Armstrong isotropic hardening law — authoritative expression source.
+#
+# mechdsl-lawgen example law spec — Zerilli-Armstrong (isotropic hardening).
+#
+# PROVENANCE (R4 backfill, hand-authored): net-new Cycle-2 source. No MechDSL
+# upstream YAML exists yet; the P2-2 `.py` carrier is hand-authored. MechDSL YAML
+# backfill logged as debt on Project #3.
+#
+# Model (Zerilli & Armstrong, 1987) — dislocation-mechanics flow stress.
+# The BCC and FCC lattices have DIFFERENT kinetics and share this one YAML via a
+# `variant` selector (`BCC` | `FCC`); the P2-2 lawgen picks the branch under
+# `variants[variant]`. `expressions.R` mirrors the active (`variant`) branch so
+# the isotropic R/H/Q surface is always well-formed.
+#
+#   BCC:  sigma_y = C0 + C1*exp((-C3 + C4*ln(edot))*T) + C5*p**n
+#   FCC:  sigma_y = C0 + C2*sqrt(p)*exp((-C3 + C4*ln(edot))*T)
+#
+# where C0 is the athermal stress (grain-size / solute contribution), C1/C2 set
+# the thermal-activation amplitude, C3/C4 the temperature-rate coupling, C5 the
+# BCC strain-hardening modulus and n the BCC strain exponent.
+#
+# Thermal/rate SPLIT DECISION (documented, per Execution-Decisions §Zerilli):
+# ZA does NOT factorise into independent H(edot)*Q(T) multiplicative factors: the
+# thermal-activation term exp((-C3 + C4*ln(edot))*T) = exp(-C3*T) * edot**(C4*T)
+# couples T and edot (the rate exponent itself depends on T). A clean
+# rate-only H(edot) and temperature-only Q(T) split is therefore impossible, so
+# the FULL flow stress (including the coupled thermal-rate kinetics) is folded
+# into R(p, edot, T); H and Q are the neutral factor `1`. This is the deliberate,
+# documented departure from the JohnsonCook R*H*Q factorisation.
+
+name: ZerilliArmstrong
+kind: isotropic
+
+# Active lattice variant; the lawgen selects variants[variant] as R. BCC | FCC.
+variant: BCC
+
+# C0 athermal stress (Pa); C1 BCC thermal amplitude (Pa); C2 FCC thermal amplitude
+# (Pa); C3 (1/K), C4 (1/K) temperature-rate coupling; C5 BCC strain modulus (Pa);
+# n BCC strain exponent.
+parameters: [C0, C1, C2, C3, C4, C5, n]
+
+variables: [p, edot, T]
+
+expressions:
+  # Active R = variants[variant].R below (BCC by default). Thermal-rate kinetics
+  # are intrinsic to R (see the SPLIT DECISION note); H and Q stay neutral.
+  R: "C0 + C1*exp((-C3 + C4*log(edot))*T) + C5*p**n"
+  H: "1"
+  Q: "1"
+
+# Both lattice branches; the lawgen substitutes variants[variant].R into R.
+variants:
+  BCC:
+    # Athermal + thermally-activated (strain-independent) + power-law strain term.
+    R: "C0 + C1*exp((-C3 + C4*log(edot))*T) + C5*p**n"
+  FCC:
+    # Athermal + sqrt(strain)-scaled thermal activation (no separate C5*p**n term).
+    R: "C0 + C2*sqrt(p)*exp((-C3 + C4*log(edot))*T)"

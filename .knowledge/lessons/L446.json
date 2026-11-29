@@ -1,0 +1,31 @@
+{
+  "id": "L446",
+  "date_found": "2026-10-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "FE_integrators.FE_integrator_Disp_Generalized_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Generalized_GTN.py",
+    "symbol": "MechanicalIntegrator._seed_history",
+    "line_hint": "initial chi_max before the first mechanical update"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Independent Phase 10 construction review compared the new FEM fresh-history initializer and porous harness sentinel against frozen G0 section 10.0; a two-step real-PF stress-nucleation regression reproduced the consequence."
+  },
+  "symptom": "A zero or negative sentinel initial peak arms stress nucleation during an elastic compressive unloading step even though the physical detector has not exceeded its initial maximum. The old one-step-lag gate then causes excess porosity on the next plastic loading. CPU witness: porosity difference 0.00016535122535680374 and output stress relative difference 0.0020542919563392064.",
+  "root_cause": "The new FEM adapter inherited the legacy zero-initialized SNUMX field and the new harness used a negative sentinel instead of the generalized G0 initial static zero-rate strength at actual old PF damage and initial temperature plus initial mean stress. The scalar peak is irreversible history; reconstructing it after a later damage change is also incorrect.",
+  "fix": "Add an initial_peak helper to the registered porous brick that delegates to existing coupling.degradation_pair and core._static_strength_p, then adds the pressure of the supplied pre-split stress. Resolve old nodal or GP damage before fresh FEM history seeding. The material-point harness uses the same helper by default and permits an explicit committed peak override. Committed peaks are not rescaled on later PF changes; legacy GTN_Uni and core equations are unchanged.",
+  "prevention": "Retain test_spatial_porous_initial_peak.py checks of independent Voce, zero-rate factor, thermal factor, old PF and initial pressure, plus unloading-to-loading stress-nucleation lag and deliberately wrong zero-seed witnesses. Retain the real FEM test_fresh_history_peak_uses_old_nodal_pf_and_initial_pressure. Rerun through tests/plan_tests/test_P10-8.py.",
+  "references": {
+    "commit": "",
+    "issue": "741",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Discovered in uncommitted Phase 10 completion correction over b0876ec1bb9c69e208dcb4653f3b5bf8622ef88a. Worker receipt /private/tmp/spatial-porous-initial-peak-third.log: 2 passed, 0 skipped, 0 failed in22.31s; parent inspected source, independent oracle and receipt and is rerunning the full final gate. CPU arm64 f64 bounded optimizer settings only. No global memory promotion or legacy-path modification."
+}

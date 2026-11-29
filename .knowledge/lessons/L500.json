@@ -1,0 +1,36 @@
+{
+  "id": "L500",
+  "date_found": "2026-10-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.LogStrainHill",
+    "file": "libs/ticonstit/src/ticonstit/LogStrainHill.py",
+    "symbol": "LogStrainHill._pk2_pullback (and LogStrainJ2._pk2_pullback): `Cv = r4_to_voigt6(Cmat)`",
+    "line_hint": "the 6x6 Voigt read of the pulled-back dS/dE, one (k<=l) triangle only"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 270107 (R32 lane, 2026-10-24, x64 and CUDA) and reruns 271396 / 272522 (CFG off): apps/tifem/tests/integration/orientation/test_oriented_hill_history_tl_route.py, the two tests that compare the assembled single-element HEX8 tangent against the live numpy reference HillReferenceHencky at plastic steps: 576/576 entries off, max 1.64e-2 / 1.83e-2 relative at rtol 1e-9, identical across lanes and backends. Fint, be and ep pass at 1e-9; the elastic step passes K at 1e-9. Diagnosed by a desk investigation that reproduced ACTUAL (production read-off applied to the reference dP/dF) and DESIRED (the test's 0.25-symmetrised read) to 1e-13 in numpy."
+  },
+  "symptom": "The oriented history total-Lagrangian tangent is 1.6-1.8 % off the reference at every plastic step with Hill coefficients, while the J2-reduction sibling passes at 1e-9. On macOS arm64 the mismatch was absorbed by the staged 1-10 % tolerance bands in the test (June 2026 gate note: \"tangent 1.3-1.5 % at gap 0.07\", blamed on ti.sym_eig; the value matches this defect at step 2 exactly), so it first surfaced on Linux.",
+  "root_cause": "The Hencky-Hill law applies a FIXED spatial Hill metric to the Kirchhoff stress (coeffs rotated once by the construction-time R, never by the deformation), so it is not objective: a superposed 0.05 rad rotation of F changes S by 0.3 % (8e-15 for J2). Its pulled-back material tangent C_MjlQ = F^-1_Mi F^-1_Qk (dP_ij/dF_kl - delta_ik S_lj) is therefore NOT minor-symmetric in (l, Q) in the plastic regime (relative asymmetry 2e-3 to 4e-3; 2.5e-16 at the elastic step and for J2). `r4_to_voigt6` reads one triangle, C[M,j,l,Q] for l<=Q with the shear column doubled, which contracts 2*C[l,q]*dE_lq: it injects the skew part of C against a symmetric dE and the result depends on the frame. The test reference symmetrised (0.25 average) before the Voigt read. Two tests pinned the two contracts: test_log_strain_wrappers.py `_pk2_Cv_from_pk1` (raw triangle, docstring arguing it avoids assuming a minor symmetry) and the tifem route test (symmetrised). Not a stale oracle (live numpy, FD-verified to 4e-10), not a platform or optimizer effect (identical with CFG on and off, x64 and CUDA).",
+  "fix": "Symmetric projection in both pull-backs: new `r4_to_voigt6_minor_sym` in utils/tensor_spectral.py (M[a,b] = w_b * 0.25 * (C_ijkl + C_jikl + C_ijlk + C_jilk); identical to r4_to_voigt6 on minor-symmetric input, witness kernel checked), used by LogStrainHill._pk2_pullback and LogStrainJ2._pk2_pullback (a no-op up to rounding for J2); the wrappers test twin symmetrises the same way and its docstring states why. The shared `r4_to_voigt6` / `R4_to_voigt6_direct` are unchanged. The symmetrised PK2 tangent is the best a 6x6 dS = C:dE interface can carry (0.059 vs 0.129 against the exact element stiffness at step 1) but is still not the consistent tangent for this law; the consistent one is the unsymmetric PK1 assembly K = sum grad(N)^T dP/dF grad(N) vol0, added as the `tl_tangent='exact'` path of the oriented history route (same knob as #929). Linux confirmation: cluster class-E lane rerun of the two route tests + test_log_strain_wrappers.py::TestLogStrainHill::test_pk2_measure_and_static_eval_branch.",
+  "prevention": "A PK2 tangent pulled back from a PK1 brick is minor-symmetric only if the law is objective. Before reading an R4 into a 6x6 Voigt matrix, state whether minor symmetry holds; if the law is anisotropic with a spatial metric that does not co-rotate, it does not, and a one-triangle read is a frame-dependent error, not a convention choice. Use the symmetric projection for the PK2/E interface and the full PK1 tensor for a consistent tangent. Do not loosen a tangent tolerance on one platform to absorb a deterministic percent-level mismatch: the June arm64 bands (1-10 %) hid a real defect for four months; measure the platform effect on a test that is known-good elsewhere, then bound it. The deeper fix (a co-rotating / Lagrangian log-strain Hill law, which would make the PK2 tangent exact again) is a modelling change tracked separately.",
+  "references": {
+    "commit": "6ab0d837b",
+    "issue": "",
+    "pr": "",
+    "plan": "R32 compile-bound lane follow-up, class E (jobs 270107, 271396, 272522)"
+  },
+  "related": [
+    "L018",
+    "L127",
+    "L129",
+    "L493",
+    "L126"
+  ]
+}

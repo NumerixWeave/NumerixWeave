@@ -1,0 +1,31 @@
+{
+  "id": "L343",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "incremental variational energy accounting",
+    "package": "ticonstit and tifft",
+    "module": "CompositeLocalEnergy and energy_reference_backend",
+    "file": "libs/ticonstit/src/ticonstit/CompositeLocalEnergy.py and apps/tifft/src/tifft/Sim_managers/strategies/energy_reference_backend.py",
+    "symbol": "LocalLaminateEnergy.energy_density_change and CompositeEnergyReferenceBackend.stable_energy_change",
+    "line_hint": "termwise local-potential differences used by the transactional line search"
+  },
+  "found_by": {
+    "type": "Wave 2 independent numerical review",
+    "trigger": "A one-ULP damage trial beside a large stored elastic energy exposed that subtracting two accumulated local totals lost a physically resolved energy decrement."
+  },
+  "symptom": "The trial and base objectives could differ in their constitutive terms while direct FP64 subtraction quantized or substantially distorted the increment, making an energy line search accept or reject using the wrong small change.",
+  "root_cause": "The stable global fracture increment was combined with an unstable subtraction of already accumulated local-energy totals. Compensated summation cannot recover digits that were lost before the subtraction.",
+  "fix": "Constituent, interface-recoverable and interface-dissipation increments are evaluated from endpoint algebra and work identities before accumulation. Voxel contributions are then combined with math.fsum, alongside the existing stable fracture increment.",
+  "prevention": "test_termwise_local_energy_change_resolves_one_ulp_damage_step and the reference-backend transaction tests require the termwise formula to retain a one-ULP trial that direct total subtraction cannot resolve. The rule is: incremental merit must be formed from stable termwise differences, never from two large accumulated totals.",
+  "references": {
+    "commit": "",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Caught before the Wave 2 packet was committed; recorded manually because the pinned failure-memory package was unavailable in this environment."
+}

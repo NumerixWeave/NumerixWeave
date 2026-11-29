@@ -1,0 +1,36 @@
+{
+  "id": "L134",
+  "date_found": "2026-08-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-14",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_strain / tifft.Sim_managers.wiring.sim_data_bridge / tifft.SimManager.SimManager",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py and apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py and apps/tifft/src/tifft/SimManager/SimManager.py and apps/tifft/src/tifft/Sim_managers/unified_manager.py",
+    "symbol": "MacroStrainStrategy.execute / SimDataBridge load-step transaction and mech_reequilibrate / SimManager.step",
+    "line_hint": "fixed-load PFF outer stagger and whole-load-step rollback"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "R9-7 independent Sol-xhigh review Attempt 2 of base f401b3d266c5e2a341181890c08be2096bc494e6 plus stable composite 2c7a112ac022c8ac991a0bdb43826750d6c87c1562b63a402948d4ae01510931"
+  },
+  "symptom": "A damage-enabled load step passed the full scheduled macro-strain increment to every mechanical outer stagger, so max_stagger=2 and eps_xx=0.01 accumulated eps_xx=0.02. If a later stagger rejected after an earlier accepted mechanics/PFF pair, only the last mechanics call rolled back; active strain, gathered damage, History, and any committed/candidate constitutive state from the earlier stagger remained advanced even though no StepResult, time, or output was emitted.",
+  "root_cause": "The outer stagger conflated a load increment with a fixed-load re-equilibration and delegated transaction ownership to SimManager.step, whose snapshot is intentionally only per mechanics call. No owner retained the state from before the complete mechanics-PFF load step, so neither repeated-load prevention nor cross-stagger atomic rollback was possible.",
+  "fix": "The strategy applies the scheduled macro increment only on the first stagger and calls a narrow bridge re-equilibration seam on later staggers; that seam reuses the existing tisolvers Newton-Krylov solve with a zero macro increment and an explicit reequilibrate flag, so mechanics re-solves at the same macro target after damage changes. Production PFF wiring begins one bridge load-step transaction before pinning damage_prev and commits it only after every accepted stagger, so a rejection or exception at any stagger restores the load-step-start state rather than only the last mechanics call. Enforcing that hook set on every executable damage path, and making the restored carrier set complete, were separate defects found one review later; see L135.",
+  "prevention": "apps/tifft/tests/strategies/test_rejected_load_step.py drives the live UnifiedSimManager/SimDataBridge path for an accepted two-stagger fixed-load solve, a first-stagger rejection, and a mutation-then-late rejection. It proves the 0.01 macro increment is applied exactly once, that mechanics runs twice at the same target, and that no rejected step emits a result, time, or output or consumes a later target. Existing PFF, stagger, zero-increment, and rejected-state groups remain required regressions.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L001",
+    "L021",
+    "L132",
+    "L133",
+    "L135"
+  ]
+}

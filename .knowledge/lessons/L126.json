@@ -1,0 +1,35 @@
+{
+  "id": "L126",
+  "date_found": "2026-07-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.hencky_anisotropic",
+    "file": "libs/ticonstit/src/ticonstit/bricks/hencky_anisotropic.py",
+    "symbol": "HenckyAnisotropicBlock.eval_pk1_state_diagnostics / _algorithmic_tangent",
+    "line_hint": "fused Yld finite-strain dP/dF assembly into a dynamically indexed local R4"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "AutViam_C aniso-blocks P8-6 Gate B production-configuration review and test_finite_strain_yld.py::TestFiniteStrainYldCertification::test_pk1_tangent_matches_history_fixed_central_finite_difference[yld2004_18p]"
+  },
+  "symptom": "Under Taichi 1.7.4's default optimizer configuration, the fused Yld2004 finite-strain kernel returned converged finite stress/history beside an almost-zero 81-component dP/dF tangent; the history-fixed central finite-difference comparison failed with relative error 1.000002 instead of the CFG-disabled result 1.168e-4.",
+  "root_cause": "A controlled optimizer matrix isolated the wrong result to Taichi's CFG optimization stage: the same source and oracle fail with advanced optimization on, opt_level=1 and cfg_optimization=true, but pass when only cfg_optimization is false; opt_level=0 and full advanced-optimization disable also pass. The exact faulty CFG subpass is not yet proven. The strongest mechanism hypothesis is incorrect store-to-load forwarding or dead-store elimination on the dynamically indexed/scalarized local R4 inside the unusually large inlined Yld spectral kernel, consistent with Taichi upstream issue #8675.",
+  "fix": "Scoped process workaround: run P8-6 and subsequent anisotropy development/certification with TI_CFG_OPTIMIZATION=0 while retaining advanced optimization and opt_level=1. The repository-wide production default is unchanged; the workaround remains until a structural source correction or upstream Taichi fix passes the same controlled matrix.",
+  "prevention": "The history-fixed PK1 and PK2 finite-difference tangent certifications in libs/ticonstit/tests/constitutive_harness/test_finite_strain_yld.py remain mandatory and must not be weakened or skipped. Relevant anisotropy verification commands record TI_CFG_OPTIMIZATION=0, while the CFG investigation record preserves the explicit default-CFG failure canary and the removal criterion: a future Taichi/source change must make the default-CFG lane match the same oracle before the workaround is retired.",
+  "references": {
+    "commit": "pending",
+    "issue": "NumerixWeave #739; taichi-dev/taichi #8675",
+    "pr": "taichi-dev/taichi #8691",
+    "plan": ""
+  },
+  "related": [
+    "L123",
+    "L124",
+    "L125"
+  ],
+  "notes": "Diagnosed on branch aniso-blocks_phase-8 during P8-6. Full evidence, optimizer matrix, scope boundary, and working policy are kept in the CFG investigation record. This entry records a compiler-triggered wrong result plus an accepted scoped workaround, not a claim that the constitutive equations are defective and not proof of the exact internal CFG subpass."
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L034",
+  "date_found": "2026-05-31",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-31",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.gmres",
+    "file": "libs/tisolvers/src/tisolvers/linear/gmres.py",
+    "symbol": "GMRESSolver._arnoldi_block_dot",
+    "line_hint": "scalar args avoid per-call re-JIT"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #366 portability and variant-cap review"
+  },
+  "symptom": "Passing loop scalars as ti.template() caused per-call re-JIT and variant explosion in GMRES block-MGS kernels.",
+  "root_cause": "Taichi specializes ti.template arguments by value/shape; using it for scalar loop bounds and coefficients turned iterations into new kernel variants.",
+  "fix": "Keep scalar arguments as Python int/float annotations and reserve ti.template() for fields.",
+  "prevention": "tools/tests/plan_tests/test_P1-1.py and GMRES variant-cap tests guard kernel variant counts.",
+  "references": {
+    "commit": "ff65ce4b",
+    "issue": "",
+    "pr": "#366",
+    "plan": ""
+  },
+  "related": []
+}

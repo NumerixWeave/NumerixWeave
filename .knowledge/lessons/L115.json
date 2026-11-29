@@ -1,0 +1,33 @@
+{
+  "id": "L115",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.__init__",
+    "line_hint": "selected-dtype rate-floor ratio validation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 Gate B domain review"
+  },
+  "symptom": "A finite f32 Nixon card with an extreme positive reference rate could silently produce zero rate factor and zero rate derivative at the prescribed positive floor.",
+  "root_cause": "Construction validated each input after f32 conversion but did not require the derived ratio peeq_rate_floor/edot0 to remain positive and representable in the selected dtype.",
+  "fix": "Compute the derived floor ratio during host construction and reject the card when the selected-dtype value is non-finite or nonpositive.",
+  "prevention": "tests/plan_tests/test_P5-4.py::TestTaskP5_4::test_nixon_hardening_rejects_bad_inputs_and_detects_wrong_variants covers an edot0=3e38 f32 card that previously underflowed the derived ratio.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L114",
+    "L116"
+  ]
+}

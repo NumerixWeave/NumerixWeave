@@ -1,0 +1,32 @@
+{
+  "id": "L441",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN.generalized_anisotropic",
+    "file": "libs/ticonstit/src/ticonstit/GTN/generalized_anisotropic.py",
+    "symbol": "GeneralizedAnisotropicGTNPotential",
+    "line_hint": "constructor; every ti.cast(<python float>, self.float_ti) site"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "dtype probe in libs/ticonstit/tests/unit/gtn/test_generalized_anisotropic_potential.py while implementing P10-2 (generalized anisotropic GTN potential) on branch aniso_blocks_gtn-rebased"
+  },
+  "symptom": "Under ti.init(default_fp=ti.f32), an f64 potential's baked constants are f32-rounded even though every Python float goes through ti.cast(x, ti.f64) or a Python-scope ti.Matrix(..., ti.f64): the probe 1/3 arrives in the kernel as 0.3333333432674408 (error 9.93e-9), so an f64 brick constructed under an f32 runtime silently loses precision in every constant.",
+  "root_cause": "Taichi 1.7.4 builds the constant BEFORE the cast: taichi/lang/ops.py:76 value_cast(expr.Expr(obj).ptr, dtype) and taichi/lang/expr.py:108 constant_dtype = impl.get_runtime().default_fp if dtype is None, so a Python float literal is typed as default_fp first and only then cast. The repo-wide dtype-generic pattern ti.cast(self.x, self.float_ti) is therefore exact only when default_fp matches or exceeds the target precision (default_fp=f64).",
+  "fix": "Tests assert the runtime dtype (ti.cfg.default_fp == ti.f64 for f64 bricks) and the P10-2 potential documents that f64 exactness requires default_fp=f64; constants that must stay exact under an f32 runtime are passed as numpy float64 kernel arguments or ti.field values instead of baked Python floats.",
+  "prevention": "Run f64 bricks under default_fp=f64 and assert it in tests; never rely on ti.cast of a Python float to recover precision lost at constant creation; treat this as the same family as L125 (float constants near the f32 ceiling) when reviewing dtype-generic Taichi code.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": "docs/libs/ticonstit/generalized_anisotropic_gtn_spec.md"
+  },
+  "related": [
+    "L125"
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "L137",
+  "date_found": "2026-08-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge.commit_load_step_transaction / SimDataBridge.mech_step",
+    "line_hint": "deferred plastic commit gating and exception safety"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Independent opus review of the R9-8 follow-up candidate, frozen composite digest 68b3f032bc85a1c47ddcdb4875aa9adf77e69f6e059a416703132a228097fa76"
+  },
+  "symptom": "Two defects introduced by deferring the plastic commit to commit_load_step_transaction (L136). First, the deferred rollover_history fired whenever has_plastic_finite_strain was set, with no check that a converged non-trivial solve had actually run in the transaction. Because mech_step's finite-strain branch early-returns on an accepted zero macro increment before the return map, and SimData.finalize leaves be_new/ep_new zero-filled, a finite-strain plastic damage-enabled load step whose staggers were all accepted no-ops could commit be_t = 0 — a singular elastic Finger tensor whose next log-strain return map would evaluate log(0). Second, if the deferred commit itself raised, the transaction snapshot was never cleared, so the transaction stayed active forever and the next begin_load_step_transaction raised 'already active'.",
+  "root_cause": "The deferral moved the commit from inside mech_step — where it was already gated on a converged, non-trivial solve — to the transaction boundary, without carrying that gate across. Nothing recorded whether the transaction had produced a candidate worth committing. Separately, the commit ran outside any try, and the strategy invokes commit_load_step_fn from the else: arm of its try/except, so its rollback handler could not fire for a failure raised here.",
+  "fix": "SimDataBridge tracks _deferred_plastic_commit_pending. mech_step sets it only when a solve inside an active transaction both converged and was not an accepted zero-increment no-op; a fixed-load re-equilibration counts as a real solve. begin_load_step_transaction clears it, rollback_load_step_transaction clears it, and commit_load_step_transaction performs the deferred commit only when it is set. The commit body is wrapped so that any failure rolls the whole load step back and closes the transaction before propagating, making a failed commit a rejected load step rather than a half-accepted one or a permanently open transaction.",
+  "prevention": "apps/tifft/tests/plan_tests/aniso/test_R9_8.py covers a transaction whose only stagger is an accepted zero-increment no-op, asserting no commit occurs and history carriers stay at their load-step-start values, and a commit that raises, asserting the load-step-start state is restored and a subsequent begin/commit cycle succeeds.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L132",
+    "L134",
+    "L135",
+    "L136"
+  ]
+}

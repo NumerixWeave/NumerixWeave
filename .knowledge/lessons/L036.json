@@ -1,0 +1,30 @@
+{
+  "id": "L036",
+  "date_found": "2026-06-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._estimate_stable_dt",
+    "line_hint": "mesh-derived CFL characteristic length"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "explicit dynamics CFL review"
+  },
+  "symptom": "Every mesh could use the 1 mm fallback characteristic length, overestimating stable dt for smaller or anisotropic elements.",
+  "root_cause": "The strategy read sim.h_min, but the active Sim object did not set that attribute, so getattr always fell back to the default.",
+  "fix": "Estimate the minimum element edge length from the mesh and use the fallback only when no valid mesh length can be computed.",
+  "prevention": "Explicit-dynamics dt tests and demo stability checks cover mesh-dependent dt selection.",
+  "references": {
+    "commit": "ed67a25d",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

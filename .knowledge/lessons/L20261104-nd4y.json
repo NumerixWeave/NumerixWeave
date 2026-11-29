@@ -1,0 +1,35 @@
+{
+  "id": "L20261104-nd4y",
+  "date_found": "2026-11-04",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-04",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.PFF_Elastic",
+    "file": "libs/ticonstit/src/ticonstit/PFF_Elastic.py",
+    "symbol": "constitutive_model.Crack_driving_force_CZ: `g, _, __ = self.degradation(...)` then `PS, _ = self.calculate_principal_stresses(...)`",
+    "line_hint": "lines ~213-214; `_` is typed f64 by dg, then the 3x3 eigenvector matrix AN is stored into it"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Sweep after PR #960 for every remaining `_` bound to two shapes in Taichi-compiled code in ticonstit/tifem/tifft/tipf (AST scan of every @ti.func/@ti.kernel/@ti.pyfunc for functions binding an all-underscore name twice, then a return-shape check per site). Confirmed with `python -m tools.ti_diagnostics capture --cfg-off` plus `stores --all-stages` on a scratch kernel calling Crack_driving_force_CZ: `local store` of `[Tensor (3, 3) f64]` into `*f64` slots from the first printed stage."
+  },
+  "symptom": "None observed in production: PFF_Elastic has no importer and its CZ-like branch is unreachable (PFtype is hard-coded to AT1, and the constructor passes ti_type into MechBase's is_eng slot, so the class cannot be built as written). Any kernel that inlined Crack_driving_force_CZ would abort at launch on the assertion-enabled Linux LLVM in the TI_CFG_OPTIMIZATION=0 lane (#909).",
+  "root_cause": "The L498/L501 mechanism, but the sweep also established that the direction matters. Taichi types `_` by its FIRST binding. A later scalar bound to a tensor-typed `_` is lowered to a broadcast (`[Tensor (3, 3) f64] $34 = [$33, $33, ...]`, then a well-typed store), so `_, tangent, _, _ = eval_small_strain(...)` (3x3 first, then f64) and `_, first, _, active = transformed_spectral_state(...)` (Tensor(6) first, then f64) emit no mismatched store and cannot abort. Only a tensor bound to a `_` first typed as a scalar (or as a tensor of another shape) stores the wrong type. A scratch witness compiled both orders: tensor-first 0 mismatched stores, scalar-first 6.",
+  "fix": "`PS, _AN = ...` in Crack_driving_force_CZ (witness kernel: mismatched stores before, 0 after, same value 11.163747098931072). The broadcast-only sites were renamed too, so no Taichi function repeats `_` across shapes: ElasticSpectralDamage.apply_tangent, Yld2004/Yld2011 `_equivalent_stress`, GTN_Uni.Stress_Update_substepped_elem (non-converged branch), tifem PFIntegratorBase.PF_K (`_J`), the tifft spectral stress kernels (SimData._calc_stress_domain_spectral, SimDataBridge._snapshot_stress_domain_spectral, mechanical_response._apply_split_stress_domain) and three test kernels. No numerical change.",
+  "prevention": "Name every discarded return in Taichi code. When you triage a `_` rebinding, find the type of the FIRST binding in the scope: scalar-then-tensor (or tensor A then tensor B) is the #909 abort, and tensor-then-scalar is a legal broadcast store. The `stores` scanner reports only the first case, so a clean scan of a tensor-first site does not mean the scan missed something. Static-if bodies are inner scopes that write into an existing outer `_` (PF_K: `_` = J at the Gauss-point level, then scalar phase_coeffs returns inside `if ti.static(...)`).",
+  "references": {
+    "commit": "032d1916d",
+    "issue": "#909",
+    "pr": "",
+    "plan": "post-#960 `_` rebinding sweep (2026-11-04)"
+  },
+  "related": [
+    "L494",
+    "L498",
+    "L501"
+  ],
+  "notes": ""
+}

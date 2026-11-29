@@ -1,0 +1,40 @@
+{
+  "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+  "version": { "major": 1, "minor": 2, "patch": 0 },
+  "revision": "r7",
+  "dialect": "https://json-schema.org/draft/2020-12/schema",
+  "root": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://numerixweave.invalid/schemas/mockapp/case",
+    "title": "Mock application case",
+    "type": "object",
+    "required": ["mesh", "solver"],
+    "properties": {
+      "mode": { "enum": ["explicit", "implicit"], "default": "explicit" },
+      "mesh": { "$ref": "#/$defs/mesh" },
+      "solver": { "$ref": "#/$defs/solver" },
+      "output": {
+        "type": "object",
+        "properties": { "directory": { "type": "string" } }
+      }
+    },
+    "$defs": {
+      "mesh": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "units": { "enum": ["mm", "m"], "default": "mm" }
+        }
+      },
+      "solver": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string" },
+          "max_iterations": { "type": "integer", "minimum": 1, "default": 100 },
+          "rtol": { "type": "number", "exclusiveMinimum": 0, "default": 1e-10 }
+        }
+      }
+    }
+  }
+}

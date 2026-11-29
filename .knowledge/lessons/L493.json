@@ -1,0 +1,30 @@
+{
+  "id": "L493",
+  "date_found": "2026-10-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Plastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Plastic.py",
+    "symbol": "MechanicalIntegrator._tl_store_cmat_kernel / get_E_tangent (TL branch); TLCorotated.pullback_stress_modulus",
+    "line_hint": "C_mat = push_spatial_c_to_material_C(Cep_end, F) + pullback_stress_modulus(S_pk2, F, ...)"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "apps/tifem/tests/regression/test_plasticity_consistency.py tangent-gap probe (stable-prep 9891f63c7): |dr/dh - K U| / |K U| = 0.500 eps on an elastic uniaxial HEX8, FD-step independent; issue #929."
+  },
+  "symptom": "The corotational Hughes-Winget TL plastic tangent was not the derivative of its residual: the relative gap was first order in the strain. It measured 0.5 eps with K assembled before the residual, 1.0 eps in Newton-Krylov order (residual first, so K_geo is live), and 1.07 / 1.02 eps at 1.5x / 3x yield. Converged answers were unaffected; Newton needed extra iterations.",
+  "root_cause": "The residual pulls a mid-frame Cauchy stress back with the end F, S = J F^-1 sigma F^-T, but the tangent was the end-configuration modulus c pushed to C_mat plus K_geo. The variation of the pull-back at fixed sigma, S (C^-1 : dE) - C^-1 dE S - S dE C^-1, is O(sigma) and therefore first order in the strain; it was missing. The issue blamed the midpoint strain factor (I + H/2)^-1. That is wrong: its derivative differs from the end rate only by a commutator with the step, which is zero on a stretch and couples to spin (#333). The probe that reported 0.5 eps assembled K while Sim.Stress was still zero, which also hid the K_geo half of the gap.",
+  "fix": "TLCorotated.pullback_stress_modulus(S, F, symmetric) returns the term as a tensorial-Voigt 6x6, added to C_mat at both TL tangent sites and in the continuum dump kernel, under geometric_stiffness (it pairs with K_geo). S (x) C^-1 is unsymmetric because a hypoelastic Cauchy update is not a potential gradient. The default MechanicalIntegrator._tl_tangent_symmetric = True keeps the major-symmetric part, since the shipped configs use CG; False assembles the exact operator. Measured gap: 0.362 eps symmetric and 0.25 eps^2 exact (elastic); 5e-4 / 9e-4 eps exact at 1.5x / 3x yield. Newton on a 3x3x3 clamped cube to 3x yield: 28 -> 25 iterations (CG and GMRES, symmetric) and 23 (GMRES, exact). The residual is bit-identical.",
+  "prevention": "Two tests guard it. test_plasticity_consistency.py::test_tangent_gap_to_fd_residual_derivative (slow) pins the symmetric gap band and an exact-tangent ceiling, elastic and yielded, with K assembled after the residual as NewtonKrylov.step does. test_tl_integrator_routes.py checks the exact tangent against an FD directional derivative on a pre-stressed coaxial step, that the shipped tangent equals sym(K_exact), and that the K_local and split-kernel tangents agree. When an FD-gap probe reads stress-dependent tangent terms, evaluate the residual first; assembling K on a stale (zero) stress measures a different tangent from the one Newton uses.",
+  "references": {
+    "commit": "bf294c710",
+    "issue": "#929",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

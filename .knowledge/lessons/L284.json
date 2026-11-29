@@ -1,0 +1,33 @@
+{
+  "id": "L284",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.local_tangent",
+    "line_hint": "the traction contraction, which read self.sd.strain directly"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Raised independently by two separate reviews of the composite tangent, neither of which was looking for it."
+  },
+  "symptom": "None observed directly. The composite tangent linearised about a different strain than the history refresh it is supposed to differentiate, so its opening `delta` was not production's `delta`.",
+  "root_cause": "`local_tangent` contracted the effective stiffness against `self.sd.strain[I]` unconditionally, while the production composite history refresh (sim_data_bridge.py:3327) and the `yarn_tangent` call site both use `strain_nr if staggered else strain`. The two differ whenever `staggered` is set, and it always is for this correction: `solver_tag = 'Implicit_Stag' if self._damage_enabled else 'Basic'` (sim_data_bridge.py:966) and `SimData.staggered = Solver == 'Implicit_Stag'` (SimData.py:247), so every run the reduced correction has ever made had staggered true. The yarn path was always correct because `assemble` passes the resolved field in; only the composite kernel reached for the bridge's field itself.",
+  "fix": "`local_tangent` takes the strain field as a parameter and `assemble` passes `self.sd.strain_nr if self.sd.staggered else self.sd.strain`, exactly as the yarn call already did.",
+  "prevention": "A kernel that reaches through `self.sd` for a field its sibling receives as an argument is worth a second look: the asymmetry is usually the bug. This one survived because the composite and yarn kernels are adjacent and look alike, and because nothing downstream fails loudly -- a tangent about the wrong linearisation point degrades Newton convergence rather than raising.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "",
+    "pr": ""
+  },
+  "related": [
+    "L282"
+  ],
+  "notes": "PREREQUISITE for closing T4, not optional: T4's validity rests on `delta` being production's opening, which it was not while the linearisation point differed. Fixed ahead of the T4 work for that reason. The paired enabling change also landed: `cohesive_opening_derivative_ti` now exposes the `(delta, delta')` pair that `cohesive_drive_derivative_ti` computed and discarded, which is what `refreshed_a1_derivative_ti` takes. The drive function keeps its original final contraction rather than routing through `cohesive_drive_opening_derivative_ti` -- the two are algebraically identical but not bit-identical, and its value is pinned by a unit test. T4 itself is NOT yet wired into local_tangent.\n\nCluster jobs: athena 146195."
+}

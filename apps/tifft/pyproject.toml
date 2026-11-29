@@ -1,0 +1,135 @@
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[project]
+name = "nw-tifft"
+version = "0.3.1"
+description = "Taichi-based FFT–Galerkin framework for GPU-accelerated micromechanics and homogenization"
+readme = "README.md"
+requires-python = ">=3.11, <3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Shmuel Osovski" },
+]
+maintainers = [
+    { name = "Shmuel Osovski", email = "shmuliko@technion.ac.il" },
+]
+keywords = [
+    "fourier-galerkin",
+    "fft",
+    "taichi-lang",
+    "computational-mechanics",
+    "homogenization",
+    "micromechanics",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+# Core runtime: enough to run FFT homogenization + IO.
+# torch is core because tifft.Math.fft_pytorch is the production FFT backend
+# (CUDA/MPS), with the Taichi ti.f64 backend acting as the validation reference.
+# torch index routing (CUDA vs CPU) is declared once at the workspace root.
+dependencies = [
+    "taichi>=1.7.4,<1.8",
+    "torch>=2.6.0",
+    "numpy",
+    "scipy",
+    "sympy",
+    "pandas",
+    "pyyaml",
+    "matplotlib",
+    "opt_einsum>=3.4.0",
+    "h5py>=3.13",
+    "meshio>=5.3.5",
+    "nw-ticonstit>=0.18.0,<0.19",
+    "nw-tisolvers>=0.3.0,<0.4",
+    "nw-tiprpo>=0.6.0,<0.7",
+    "nw-capabilities>=0.2.0,<0.3",
+]
+
+[project.optional-dependencies]
+mesh = [
+    "pygmsh>=7.1.17",
+    "gmsh>=4.13.1",
+]
+viz = [
+    "pyvista>=0.45.0",
+    "plotly",
+    "scienceplots>=2.1.1",
+]
+ml = [
+    # torch is in core deps; ml extra adds the rest of the torch ecosystem
+    "torchvision>=0.21",
+    "torchaudio>=2.6",
+    "lightning",
+    "torch_geometric>=2.3",
+    "pyro-ppl",
+    "mlx>=0.18;            sys_platform == 'darwin'",
+    "mlx-graphs;           sys_platform == 'darwin'",
+    "mlx-data;             sys_platform == 'darwin'",
+]
+notebooks = [
+    "ipykernel",
+]
+full = [
+    "nw-tifft[mesh,viz,ml,notebooks]",
+]
+
+[project.entry-points."numerixweave.capability_providers"]
+tifft = "tifft_capability_descriptor:registration"
+
+[project.urls]
+Homepage = "https://github.com/NumerixWeave/NumerixWeave"
+Repository = "https://github.com/NumerixWeave/NumerixWeave"
+Issues = "https://github.com/NumerixWeave/NumerixWeave/issues"
+Documentation = "https://numerixweave.github.io/NumerixWeave/"
+Changelog = "https://github.com/NumerixWeave/NumerixWeave/blob/main/CHANGELOG.md"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = ["tifft", "tifft_capability_descriptor"]
+
+[tool.ruff]
+# `extend` is what makes these per-package settings *overrides* rather than a
+# replacement: ruff resolves the nearest config per file and does not merge
+# parent configs on its own, so without it this member would be linted with
+# ruff's built-in defaults (a much smaller ruleset) instead of the workspace
+# ruleset in the root pyproject.
+extend = "../../pyproject.toml"
+
+# SIM102/SIM108 are ignored for the same reason across every Taichi member:
+# `ti.static(...)` marks a *compile-time* branch, so collapsing
+# `if ti.static(a): if b: ...` into `if ti.static(a) and b: ...` makes the whole
+# test a runtime one and Taichi then compiles the body unconditionally. That
+# turned a guarded criterion call into an AttributeError for criteria that never
+# reach it (see lesson L211).
+# A member's per-file-ignores REPLACE (not merge with) the ones pulled in via
+# `extend`, so the workspace-wide entries are repeated here deliberately.
+# E402 in tests: suites that reach a module by path (importlib
+# `spec_from_file_location`, sys.path bootstrap, `ti.init` first) must import
+# after that setup. F401 in `__init__.py`: that file is the re-export surface.
+# B023 in tests: the Taichi idiom here is to define a `@ti.kernel` inside a
+# parametrisation loop and call it on the very next line, so the closure never
+# outlives the iteration that built it. Every current site is that shape.
+[tool.ruff.lint.per-file-ignores]
+"src/**/__init__.py" = ["F401"]
+# Taichi kernel files use `I` for the grouped multi-index and `l`/`O` as tensor
+# indices — E741 ("ambiguous variable name") is idiomatic across this Taichi
+# member, so it is ignored member-wide for src + tests via globs (root
+# `[tool.ruff]` is NOT inherited by members). This replaces the per-file E741
+# churn ("add the new kernel file to the list"). Non-E741 file-specific ignores
+# stay explicit below (ruff UNIONs all matching patterns' ignores per file).
+"src/**/*.py"                           = ["E741", "SIM102", "SIM108"]
+"tests/**/*.py"                         = ["B023", "E402", "E741", "SIM102", "SIM108"]
+"src/tifft/Math/fft_refact.py"          = ["E402", "E702", "F811"]
+"src/tifft/IOPost/PostPro.py"           = ["F403", "F405"]
+"src/tifft/tryouts/*"                   = ["E701", "E702", "E402", "F811", "F841"]

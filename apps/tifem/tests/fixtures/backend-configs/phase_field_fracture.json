@@ -1,0 +1,189 @@
+{
+  "name": "phase_field_fracture",
+  "description": "Phase-field fracture simulation with damage solver for frontend-backend consistency testing",
+  "analysis_type": "phase_field_fracture",
+  "materials": [
+    {
+      "kind": "linear_elastic",
+      "name": "Steel_PFF",
+      "description": "Structural steel with phase-field fracture",
+      "assigned_sets": [
+        {
+          "name": "all_elements",
+          "kind": "element"
+        }
+      ],
+      "youngs_modulus": {
+        "raw": 210000000000.0,
+        "dimension": "pressure"
+      },
+      "poissons_ratio": 0.3,
+      "density": {
+        "raw": 7850.0,
+        "dimension": "density"
+      },
+      "phase_field": {
+        "pf_type": "coupled",
+        "params": {
+          "asb": {
+            "Gc": {"raw": 2700.0, "dimension": "fracture_energy"},
+            "ell": {"raw": 0.001, "dimension": "length"},
+            "kappa": 1e-6,
+            "xi": 1.0,
+            "m": 2.0,
+            "a1": 4.0,
+            "a2": -0.5,
+            "a3": 0.0,
+            "eta_d": 0.0
+          },
+          "spall": {
+            "Gc": {"raw": 5000.0, "dimension": "fracture_energy"},
+            "ell": {"raw": 0.002, "dimension": "length"},
+            "kappa": 1e-6,
+            "xi": 1.0,
+            "m": 2.0,
+            "a1": 4.0,
+            "a2": -0.5,
+            "a3": 0.0,
+            "eta_d": 0.0
+          }
+        }
+      }
+    },
+    {
+      "kind": "phase_field_fracture",
+      "name": "Fracture_Model",
+      "description": "AT2 phase-field fracture model parameters",
+      "assigned_sets": [],
+      "Gc": {"raw": 2700.0, "dimension": "fracture_energy"},
+      "ell": {"raw": 0.001, "dimension": "length"},
+      "kappa": 1e-6,
+      "xi": 1.0,
+      "m": 2.0,
+      "a1": 4.0,
+      "a2": -0.5,
+      "a3": 0.0,
+      "eta_d": 0.0,
+      "damage_mode": "coupled"
+    }
+  ],
+  "solver": {
+    "nonlinear": {
+      "solver_type": "lbfgs",
+      "rtol": 1e-6,
+      "atol": 1e-10,
+      "max_iterations": 200,
+      "line_search": "strong_wolfe",
+      "armijo_c1": 1e-4,
+      "wolfe_c2": 0.9,
+      "lbfgs_history_size": 15,
+      "lbfgs_gamma_rule": "sTy/yTy",
+      "lbfgs_factr": 1e7,
+      "lbfgs_max_consecutive_failures": 5
+    },
+    "linear": {
+      "solver_type": "cg",
+      "rtol": 1e-8,
+      "atol": 1e-12,
+      "max_iterations": 1000,
+      "residual_replace_period": 50,
+      "preconditioner": "diagonal",
+      "preconditioner_eps": 1e-12,
+      "reduction_mode": "pairwise"
+    },
+    "staggered": {
+      "enabled": true,
+      "stagger_tol": 1e-6,
+      "max_stagger": 20,
+      "n_phi_skip": 1,
+      "n_T_skip": 1,
+      "check_residual": true,
+      "relaxation_factor": 1.0
+    },
+    "damage": {
+      "solver_type": "hybrid",
+      "max_iterations": 500,
+      "tolerance": 1e-6,
+      "check_interval": 10,
+      "verbose": false,
+      "adaptive_restart": true,
+      "lipschitz_safety_factor": 1.1,
+      "ub_scalar": 1.0,
+      "max_pdas_iter": 50,
+      "max_cg_iter": 100,
+      "tol_cg": 1e-8,
+      "tol_pdas": 1e-6,
+      "eps_active": 1e-10,
+      "fista_warmup_iters": 100,
+      "skip_fista": false,
+      "skip_pdas": false,
+      "reduction_mode": "pairwise"
+    },
+    "strategy": "staggered"
+  },
+  "time_settings": {
+    "time_steps": 100,
+    "total_time": 0.001,
+    "integration": {
+      "integrator_type": "newmark_average_accel",
+      "hht_alpha": 0.05,
+      "rho_infinity": 0.9,
+      "explicit_gamma": 0.5
+    },
+    "adaptive": {
+      "enabled": true,
+      "strategy": "physics_based",
+      "dt_initial": 1e-6,
+      "dt_min": 1e-10,
+      "dt_max": 1e-5,
+      "safety_factor": 0.9,
+      "growth_factor": 1.5,
+      "shrink_factor": 0.5,
+      "tolerance": 1e-4,
+      "max_damage_increment": 0.05,
+      "max_plastic_strain_increment": 0.01
+    }
+  },
+  "boundary_conditions": [
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "bottom_face",
+        "kind": "node"
+      },
+      "description": "Fixed support at bottom",
+      "enabled": true,
+      "dofs": [0, 1, 2],
+      "values": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ]
+    },
+    {
+      "kind": "displacement",
+      "set_ref": {
+        "name": "top_face",
+        "kind": "node"
+      },
+      "description": "Prescribed displacement for fracture loading",
+      "enabled": true,
+      "displacement": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0001, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ],
+      "constrained_dofs": [0, 1, 2]
+    }
+  ],
+  "output_settings": {
+    "output_directory": "./output/pff",
+    "output_frequency": 5,
+    "output_format": "vtu",
+    "fields_to_output": ["displacement", "stress", "strain", "damage", "phase_field", "history_field"],
+    "simulation_name": "phase_field_fracture",
+    "delete_existing": true,
+    "homogenize": true,
+    "checkpoint_frequency": 20
+  }
+}

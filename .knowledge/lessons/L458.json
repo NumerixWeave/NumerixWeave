@@ -1,0 +1,30 @@
+{
+  "id": "L458",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen profiling",
+    "module": "profile_cfp1",
+    "file": "tools/eigen/profile_cfp1.py",
+    "symbol": "Observer.install",
+    "line_hint": "native compile request identity"
+  },
+  "found_by": {
+    "type": "profiling artifact audit",
+    "trigger": "Athena172394 sparse setup:299 new Python variants but285 native request identities;14 slow repeats all occur during hierarchy setup"
+  },
+  "symptom": "Transient sparse setup kernel specializations disappear from native first-request accounting and their compilation costs are misclassified as repeat requests.",
+  "root_cause": "Native request rows used id(kernel), which can be reused after transient C++ Python wrappers are released. Materialization already supplies a stable kernel-counter/instance label but the native row identity ignored it.",
+  "fix": "Use the materialized kernel specialization label as native request identity. Pinned raw captures remain unchanged; report lists14 unmatched sparse setup variants and labels native first/repeat split incomplete.",
+  "prevention": "A focused observer regression forces object ID aliasing across two distinct kernels and requires two separate first-request rows. Compare specialization labels with native request labels before interpreting slow repeats as recompilation.",
+  "references": {
+    "commit": "7a7009cb07e4edd7d2bfd67a610a331bdf993aee",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

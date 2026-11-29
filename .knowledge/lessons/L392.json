@@ -1,0 +1,30 @@
+{
+  "id": "L392",
+  "date_found": "2026-10-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.block_ops",
+    "file": "libs/tisolvers/src/tisolvers/eigen/block_ops.py",
+    "symbol": "finite / ProjectedJacobi.solve_device / LOBPCGSolver",
+    "line_hint": "IEEE exponent classification used by projected algebra and residual acceptance"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Independent review of the first device-only eigensolver prototype reproduced an all-NaN projected 3x3 matrix returning success with zero eigenvalues and zero defect on Taichi CPU f64 under the normal fast_math setting."
+  },
+  "symptom": "Invalid numerical input could receive a successful projected eigensolve certificate, while invalid starting vectors could be misclassified as rank breakdown rather than nonfinite arithmetic.",
+  "root_cause": "The prototype classified NaNs with value != value and relied on max-based norms. Compiler fast-math assumptions invalidate self-inequality NaN tests, and a maximum reduction alone is not a reliable detector of nonfinite operands.",
+  "fix": "Use an f64 IEEE exponent-bit test through ti.bit_cast for NaN and infinity classification, propagate invalid arithmetic into device failure status, and require finite projected algebra and true residual certificates before accepting eigenpairs. No global fast_math setting change is required.",
+  "prevention": "The new eigen unit and integration suites exercise NaN and infinity in projected matrices, starting blocks and operator outputs under the normal Taichi initialization. GPU backend verification remains a separate pending gate; CPU results do not establish CUDA qualification.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": "docs/libs/tisolvers/device-eigensolver-plan.md"
+  },
+  "related": []
+}

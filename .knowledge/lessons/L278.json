@@ -1,0 +1,33 @@
+{
+  "id": "L278",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection",
+    "line_hint": "the material-only support built by mark() from yarn/composite domains"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "Athena job 146117, the first run whose host reconstruction passed its own 2e-9 consistency gate, so its fieldwise localisation could be trusted."
+  },
+  "symptom": "Baseline fires roughly 1,494 reduced corrections per run and the primary KKT residual does not move; every arm ends at a substep floor. Earlier evidence recorded that 'the existing selected correction does not improve the limiting full-field defect' without explaining why.",
+  "root_cause": "The correction's support is a fixed material list -- yarn_material_ids=(1,), include_composites=False -- while the limiting degree of freedom is somewhere else entirely. Across all 12 baseline captures the global maximum of the natural map was OUTSIDE the mask, on the Gc=0.019 materials 4 and 7. At the six rejected load steps the global max was 8.35e-06 to 9.95e-06 while the in-mask max was 4.58e-10 to 1.28e-09: ratios of 7,310x to 21,086x. Material 1, the only material the mask covers, ranked LAST by peak residual. The correction was polishing an already-converged population while what blocked acceptance sat four orders higher, out of reach. Voxel [17, 28, 34] on material 4 recurred in four of the six rejected steps.",
+  "fix": "Opt-in residual-driven support with hysteresis: ReducedCohesiveCorrection gains support_enter / support_exit, as fractions of the KKT tolerance. A voxel joins the free set at |N| >= support_enter * tol and stays while |N| >= support_exit * tol, where N is the same natural map the certificate gates on; the cohesive base is never dropped. The set is chosen once per attempt from the ENTRY residual and then frozen, because the Krylov solve needs a fixed unknown set and a support that moved under the solver would not be the problem the merit test compares against. Both thresholds default to None, which reproduces the material-only support exactly.",
+  "prevention": "A hard-coded material selector encodes an assumption about where the defect lives, and that assumption was never measured until the audit could be trusted. Prefer a criterion built from the quantity the acceptance gate actually tests. Note the counter-example in the same job: the wu arm's peaks sit INSIDE the mask on material 1, so the limiting population is not a property of the geometry and a second hard-coded list would have been wrong too. The two-threshold band is what lets a population leave again without oscillating in and out on a hovering residual.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "rescue plan section 3.C",
+    "pr": ""
+  },
+  "related": [
+    "L276"
+  ],
+  "notes": "NOT YET QUALIFIED ON THE CLUSTER: the feature is implemented and default-off, and no run has yet used it. Enabling it widens the set of unknowns the reduced Newton solves, so the derivative and the coefficient guards must be qualified on the admitted population before any result from it is trusted -- the rescue plan is explicit that support expansion without a qualified derivative is not progress.\n\nCluster jobs: athena 146117."
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L325",
+  "date_found": "2026-09-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "composite local-CZM device state / bulk phase-field drive",
+    "package": "tifft",
+    "module": "local CZM device record",
+    "file": "apps/tifft/src/tifft/domains/local_czm_fields.py",
+    "symbol": "LocalCZMDomainData.transaction_fields",
+    "line_hint": "the returned tuple, and the docstring paragraph justifying which device outputs are omitted from it"
+  },
+  "found_by": {
+    "type": "readiness review",
+    "trigger": "A readiness review of the per-constituent split asked which device state a rejected trial must restore. Enumerating transaction_fields against the driver's actual readers showed trace_yarn/trace_matrix were read but not restored."
+  },
+  "symptom": "Latent, and silent: no crash and no failing test. Under --bulk-anderson a REJECTED Anderson trial restores the parent slot and returns WITHOUT re-solving mechanics, so the next outer pass's _live_drive_inner read pair-boxel recovered traces left behind by the rejected trial and built the bulk drive from them. The ordinary bisection path is unaffected because rollback re-solves mechanics before the next drive. Job 152041 ran aa04g_anderson, so the exposed configuration is one that produced published results.",
+  "root_cause": "transaction_fields omits the solve's auxiliary outputs, and its docstring justifies the omission with a claim about CONSUMERS -- that those outputs 'are derived from these plus the live strain on every refresh and are read by nothing in between'. That was true when written. The POC driver function _live_drive_inner (sve96_chen21.py) later became exactly such a reader, consuming trace_yarn/trace_matrix to build the pair-boxel drive, which falsified the premise without touching the file that stated it. Nothing connected the two: the justification lived in tifft, the new consumer in a POC driver.",
+  "fix": "The recovered per-constituent outputs are transactional. trace_yarn/trace_matrix joined transaction_fields alongside the new psi_plus/psi_minus per constituent and the closed-set bitmasks, and the docstring's consumer claim was corrected to say what is actually true of them.",
+  "prevention": "A field placed in the 'derived, not restored' set is justified by a statement about who reads it, not about what it is -- so the justification expires whenever a new consumer appears. Concretely for this tree: any device field read by the driver's drive, certificate or branch-signature path must be in transaction_fields. Rollback bit-exactness is pinned by tests at both the tifft and driver level (test_local_czm_with_pf_carrier.py, test_sve96_chen21_device_drive.py), so a future field that skips the transactional set now fails a test rather than leaking quietly.",
+  "references": {
+    "commit": "5de87d73",
+    "issue": "",
+    "pr": "",
+    "plan": "constituent-consistent phase-field split integration (poc_lit); device split ed8d0f97"
+  },
+  "related": [],
+  "notes": "Found while scoping, not while debugging: the run it affects does not fail, it produces a slightly wrong drive on the passes following a rejected acceleration trial."
+}

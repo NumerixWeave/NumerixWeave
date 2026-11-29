@@ -1,0 +1,32 @@
+{
+  "id": "L20261108-q7p9",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.unified_manager",
+    "file": "apps/tifem/src/tifem/Sim_managers/unified_manager.py",
+    "symbol": "UnifiedSimManager._initialize_primary_fields_from_config (El_Temp / El_Temp0 seeding)",
+    "line_hint": "for name in (\"El_Temp\", \"El_Temp0\"): getattr(self, name).fill(t_init)"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "2026-11-08, owner decision D43 audit of examples/fem/demos/11_impdyn_tl_evp_thermorad; after the fix the demo-12 digest moved (stress up to 2.4 MPa, 0.24 %, apps/tifem/tests/regression/test_demo12_erosion_off_digest.py) and the HEX8 hourglass damaged-mode test (apps/tifem/tests/integration/time_integration/test_hex8_hourglass_explicit_vpf.py) needed tolerance 1e-5 instead of 1e-6."
+  },
+  "symptom": "With the thermal PDE off, the Gauss-point temperature El_Temp started at 0 K, so the return maps' thermal softening ran at 0 K: JohnsonCook/PowerLaw showed no softening and Voce stiffened.",
+  "root_cause": "Nothing seeded El_Temp/El_Temp0 when the config had no thermal block (only the thermal path filled the temperature fields). At 0 K the thermal softening factor sits at its zero-slope point, which also hid the temperature dependence that the HEX8 hourglass test's 1e-6 tolerance silently relied on.",
+  "fix": "El_Temp and El_Temp0 start at physics.thermal.initial_temperature (ROOM_TEMPERATURE_K = 293.15 K without a thermal block) on every route, in UnifiedSimManager._initialize_primary_fields_from_config. Demo-12 digest and the hourglass tolerance updated. Commit 1a28f0166.",
+  "prevention": "Every state field a constitutive law reads must be seeded on every route, not only on the route that evolves it. apps/tifem/tests/integration/manager/test_initial_gp_temperature.py (test_gp_temperature_is_seeded_at_setup across routes with and without thermal, test_first_plastic_step_softens_at_room_temperature).",
+  "references": {
+    "commit": "1a28f0166",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D43 (implicit solver robustness); branch d43-solver-robustness-r"
+  },
+  "related": [
+    "L20261108-5em8"
+  ]
+}

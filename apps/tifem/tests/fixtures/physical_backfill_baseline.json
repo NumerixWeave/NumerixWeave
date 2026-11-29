@@ -1,0 +1,756 @@
+{
+  "examples/fem/demos/00_elastic_smoke/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/01_taylor_impact/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 8960.0,
+        "eos_present": true,
+        "eos_rho0": 8960.0,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 385.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/02_plate_with_hole/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7800.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/03_notched_bar_pff/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7800.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/04_gtn_round_bar/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7800.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/04b_gtn_round_bar_quasistatic/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7800.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/05_quench_block/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7800.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/10_qs_tl_powerlaw_plastic/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/11_impdyn_tl_evp_thermorad/config.debug_short.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/11_impdyn_tl_evp_thermorad/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/11_impdyn_tl_evp_thermorad/config_dissipative.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/11_impdyn_tl_evp_thermorad/config_initial_velocity.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/11_impdyn_tl_evp_thermorad/config_initial_velocity_dissipative.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 450.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/elastic_front_probe/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/elastic_front_probe/config_full_integration.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/elastic_front_probe/config_full_integration_low_cfl.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/elastic_front_probe/config_low_cfl.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 450.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/13_qs_tl_powerlaw_volumetric_pff/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 450.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/15_qs_two_ring_cracks_shear_tension/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/16_qs_tl_powerlaw_volumetric_pff/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/17_expdyn_jc_pff_seeded_penny/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.6,
+        "thermal_specific_heat": 450.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/18_qs_two_ring_cracks_shear_tension/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.0,
+        "thermal_specific_heat": 460.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/20_spall_plate_impact_explicit/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 8930.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 385.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/20_spall_plate_impact_explicit/reproduction/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 8924.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 385.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/21_expanding_shell_coupled/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 500.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/22_layered_ply_orientation/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 1600.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/23_oriented_fibre_hgo/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": false,
+        "elastic_rho": null,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/24_anisotropic_plasticity/config.yaml": {
+    "error_locs": [
+      "backend",
+      "boundary_conditions",
+      "dtype",
+      "materials",
+      "mesh",
+      "name",
+      "physics",
+      "probes",
+      "solver"
+    ],
+    "status": "invalid"
+  },
+  "examples/fem/demos/24_cohesive_interface/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7850.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      },
+      {
+        "elastic_present": false,
+        "elastic_rho": null,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 1,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/25_zhang2023_plate_impact_spall/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 8924.0,
+        "eos_present": true,
+        "eos_rho0": 8924.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/25_zhang2023_plate_impact_spall/config_ss304l.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config_2d.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config_3d.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_fbar.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_hourglass.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_no_eos.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_subcycled.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 7900.0,
+        "eos_present": true,
+        "eos_rho0": 7900.0,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/27_composite_boxel_perfect_bond/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 2000.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/28_composite_boxel_chen_interface/config.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 2000.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      },
+      {
+        "elastic_present": true,
+        "elastic_rho": 1500.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 1,
+        "thermal_present": false,
+        "thermal_qt_factor": null,
+        "thermal_specific_heat": null
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/demo_RMT/config_adiabatic.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 14250.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 285.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/demo_RMT/config_implicit.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 14250.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 285.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/demo_RMT/config_thermal.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 14250.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 285.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/demo_RMT/config_thermal_60us.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 14250.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 285.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/demo_RMT/config_thermal_mcv.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 14250.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 285.0
+      }
+    ],
+    "status": "ok"
+  },
+  "examples/fem/demos/demo_RMT/config_thermal_short.yaml": {
+    "materials": [
+      {
+        "elastic_present": true,
+        "elastic_rho": 14250.0,
+        "eos_present": false,
+        "eos_rho0": null,
+        "id": 0,
+        "thermal_present": true,
+        "thermal_qt_factor": 0.9,
+        "thermal_specific_heat": 285.0
+      }
+    ],
+    "status": "ok"
+  }
+}

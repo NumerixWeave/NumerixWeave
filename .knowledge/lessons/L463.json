@@ -1,0 +1,30 @@
+{
+  "id": "L463",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "cudss_real_b_probe",
+    "file": "tools/eigen/experiments/cudss_real_b_probe.py",
+    "symbol": "main",
+    "line_hint": "strict JSON receipt serialization"
+  },
+  "found_by": {
+    "type": "cross-track source review and CPU regression",
+    "trigger": "A nonfinite residual correctly fails numerical acceptance but strict JSON serialization raises and loses the diagnostic failure receipt."
+  },
+  "symptom": "A nonfinite residual correctly fails numerical acceptance but strict JSON serialization raises and loses the diagnostic failure receipt.",
+  "root_cause": "The report retains NaN/Inf values and json.dumps(allow_nan=False) rejects them during final receipt writing.",
+  "fix": "Recursively sanitize nonfinite scalar diagnostics to null while retaining accepted=false and explicit nonfinite diagnostic names.",
+  "prevention": "CPU regression serializes NaN/Inf error values under allow_nan=False and verifies rejected acceptance and null fields survive. Real GPU qualification remains separate.",
+  "references": {
+    "commit": "0b40c1179",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

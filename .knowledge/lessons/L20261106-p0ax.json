@@ -1,0 +1,33 @@
+{
+  "id": "L20261106-p0ax",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.sub_solvers.thermal; tifem.FE_integrators.FE_integrator_Thermal",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/thermal.py and apps/tifem/src/tifem/FE_integrators/FE_integrator_Thermal.py",
+    "symbol": "_initialize_explicit, _explicit_step, ThermalIntegrator (lumped capacity, Gershgorin stable step, forward-Euler update)",
+    "line_hint": "_initialize_explicit in thermal.py; regression test apps/tifem/tests/integration/thermal/test_explicit_thermal_route.py"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Numpy-fallback inventory (owner decision D18, 2026-11-06); a demo-05 block probe with solver.thermal.type explicit."
+  },
+  "symptom": "Explicit thermal used a lumped capacity of 1 per node (sum 4913 against rho c_p V = 56.06), a time step of 8e-7 s against a stable step of about 5.8e-2 s, and the first step raised 'Contract violation: x must be sim.Temperature'.",
+  "root_cause": "The explicit thermal kernels lived on Sim_HeatTransfer.SimHeatExplicit and were deleted with the legacy sims in 31294494e (2026-10-19). The sub-solver probed op.compute_lumped_capacity / op.compute_dt_cfl_thermal, which never existed on the operator, and fell back to np.ones and 1e-6 s; the route was tested only with mocks, so nothing ran it on a real sim.",
+  "fix": "ThermalIntegrator kernels assemble the lumped capacity, compute a Gershgorin stable step and apply the forward-Euler update, and are required at setup; a non-positive lumped capacity or a coupled dt above the thermal stable step raises, and explicit thermal on the quasi-static staggered route raises instead of solving steady. Commit 8904d6a68.",
+  "prevention": "Every solver.*.type literal the schema accepts needs one integration test on a real sim. No numpy fallback for a missing kernel: fail at setup.",
+  "references": {
+    "commit": "8904d6a68",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D18 (numpy-fallback inventory, correctness group)"
+  },
+  "related": [
+    "L20261106-s84w"
+  ],
+  "notes": "Branch fallback-correctness. Legacy kernels removed in 31294494e (2026-10-19). Found in the same inventory as lesson L20261106-s84w (PF history route)."
+}

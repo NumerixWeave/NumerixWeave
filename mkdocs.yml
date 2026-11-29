@@ -1,0 +1,97 @@
+site_name: NumerixWeave
+site_description: Taichi-based numerical tools for computational mechanics research
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: docs
+
+# mkdocs-monorepo-plugin mounts each member's docs under `<member>-documentation/`
+# (`numerixweave-developer-tools/` for docs/tools). The same files also sit in
+# docs_dir under libs/, apps/ and tools/; those raw copies are excluded so each page
+# is built and validated once, at its mounted path. Cross-member links are therefore
+# written relative to the mounted path, e.g. `../tisolvers-documentation/fgmres.md`.
+# GitHub-facing README files are excluded in the mounted locations too, where they
+# would collide with index.md.
+exclude_docs: |
+  /libs/
+  /apps/
+  /tools/
+  tifem-documentation/README.md
+  tipf-documentation/README.md
+
+theme:
+  name: material
+  font:
+    text: Inter
+    code: JetBrains Mono
+  palette:
+    - scheme: default
+      primary: deep orange
+      accent: deep orange
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: deep orange
+      accent: deep orange
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.arithmatex:
+      generic: true
+  - toc:
+      permalink: true
+  - tables
+
+extra_css:
+  - stylesheets/numerixweave.css
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+plugins:
+  - search
+  - monorepo
+  - minify:
+      minify_html: true
+
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - Capability Service and Studio: capabilities/studio-setup.md
+  - Testing Strategy: testing_strategy.md
+  - Backend Support: backend_support.md
+  - f32 Production Profile: performance/f32_production_profile.md
+  - First Run and the Kernel Cache: performance/kernel_cache.md
+  - Libraries:
+      - tiConstit: '!include ./docs/libs/ticonstit/mkdocs.yml'
+      - tiSolvers: '!include ./docs/libs/tisolvers/mkdocs.yml'
+      - tiPRPO: '!include ./docs/libs/tiprpo/mkdocs.yml'
+      - nw-flowtrace: '!include ./docs/libs/nw-flowtrace/mkdocs.yml'
+  - Apps:
+      - tiFEM: '!include ./docs/apps/tifem/mkdocs.yml'
+      - tiFFT: '!include ./docs/apps/tifft/mkdocs.yml'
+      - tiPF: '!include ./docs/apps/tipf/mkdocs.yml'
+  - Developer Tools: '!include ./docs/tools/mkdocs.yml'

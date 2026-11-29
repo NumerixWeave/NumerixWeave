@@ -1,0 +1,30 @@
+{
+  "id": "L201",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": ".github.workflows.ci",
+    "file": ".github/workflows/ci.yml",
+    "symbol": "jobs.test",
+    "line_hint": "fast PR tests versus full manual member suite"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #793 required member matrix and prior six-hour workflow_dispatch runs"
+  },
+  "symptom": "The required per-PR member matrix ran release-scale slow, E2E, GPU, GUI, and optional-environment tests and historically occupied runners for roughly six hours before failing.",
+  "root_cause": "ci.yml used the same unfiltered pytest command for fast pull-request validation and the full milestone suite, conflating two gates with different latency and environment contracts.",
+  "fix": "Run the explicit unit tier on pull requests while excluding GPU, GUI, display, gmsh, pyvista, and meshio requirements; run nw-flowtrace's two lightweight tests directly until they receive tier markers; retain the complete member suites for manual dispatch.",
+  "prevention": "The workflow keeps separate event-conditional commands, and the required CI member-suite aggregate blocks main/stable until every fast PR leg and cross-package/tools job passes.",
+  "references": {
+    "commit": "70824c1c",
+    "issue": "",
+    "pr": "#793",
+    "plan": ""
+  },
+  "related": []
+}

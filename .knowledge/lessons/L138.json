@@ -1,0 +1,33 @@
+{
+  "id": "L138",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": ".github.workflows.knowledge-integrity",
+    "file": ".github/workflows/knowledge-integrity.yml",
+    "symbol": "jobs.package-integrity",
+    "line_hint": "private AKMS checkout in pull-request CI"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #792 package-integrity job"
+  },
+  "symptom": "The deterministic-failure-memory carrier PR was red because ordinary pull-request CI tried to checkout the private AKMS sibling repository with the current repository GITHUB_TOKEN and received Repository not found.",
+  "root_cause": "The workflow conflated the credential-free project projection contract with the private pinned-package provenance gate; a repository-scoped GITHUB_TOKEN cannot read a separate private repository, and no AKMS credential was configured.",
+  "fix": "Limit the workflow's pull-request trigger to main and stable, keep the credential-free projection job on those PRs, and run the private AKMS package/wheel identity job only by explicit workflow dispatch with the AKMS_READ_TOKEN secret.",
+  "prevention": "The workflow contract test pins the main/stable base filter, manual-only package job, and named private-read secret while the package gate remains fail-closed when explicitly dispatched.",
+  "references": {
+    "commit": "40366574",
+    "issue": "",
+    "pr": "#792",
+    "plan": ""
+  },
+  "related": [
+    "L086",
+    "L087"
+  ]
+}

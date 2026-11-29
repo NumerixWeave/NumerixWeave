@@ -1,0 +1,32 @@
+{
+  "id": "L103",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.bricks.test_anisotropic_substepping",
+    "file": "libs/ticonstit/tests/bricks/test_anisotropic_substepping.py",
+    "symbol": "test_source_contract_splits_time_and_keeps_plain_path_tangent_free",
+    "line_hint": "public behavior retry-alias source assertions"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-5 Gate C full focused verification after package-compatibility repair"
+  },
+  "symptom": "Fourteen current focused cases passed before the source-contract test failed because it still required the old public tangent-helper name.",
+  "root_cause": "The package regression repair deliberately imported retry helpers under neutral private aliases, but the P3-5 source guard was not updated with the same compatibility decision.",
+  "fix": "Assert `_plain_retry(` and `_tangent_retry(` at the public device methods while continuing to inspect the actual tangent helper body for composed-sensitivity work.",
+  "prevention": "Keep the ordinary-path compatibility source test and this P3-5 private-alias source test in the same package gate whenever retry dispatch names or placement change.",
+  "references": {
+    "commit": "0006e558",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L102"
+  ]
+}

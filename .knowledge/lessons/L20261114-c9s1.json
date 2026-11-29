@@ -1,0 +1,30 @@
+{
+  "id": "L20261114-c9s1",
+  "date_found": "2026-11-13",
+  "date_fixed": "2026-11-14",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "Sim_managers.strategies.sub_solvers.mechanical",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/mechanical.py",
+    "symbol": "MechanicalSubSolver._implicit_dynamic_step / _start_from_previous_displacement",
+    "line_hint": "Newton start of the implicit-dynamic step (Newmark predictor vs last accepted displacement)"
+  },
+  "found_by": {
+    "type": "integration test of a new route",
+    "trigger": "Rate-form plastic card, physics.mechanics.eigenstrains [thermal], implicit_dynamic, laterally free HEX8 bar, initial temperature 300 K against stress_free_temperature 280 K (initial eigenstress at t = 0), dt = 1 s."
+  },
+  "symptom": "Step 1 Newton stopped after one iteration as 'diverged' (residual 2.3e14 N, NewtonKrylov's ||F|| > 1e10 guard) and kept failing down to the cut-back floor (dt = 1/64 s), with CG or GMRES. The same bar on the elastic total-form route 'converged' in one iteration but with the displacement quantised at 7.6e-6 m (0.0006485 m against the exact discrete 0.000624 m, 4 % off) and spurious shear stress.",
+  "root_cause": "The Newmark predictor u_pred = u_n + dt v_n + (1/2 - beta) dt^2 a_n was used as the Newton start. A load present at t = 0 on a light body gives a consistent a_0 = M^-1 f that is huge against what the time step resolves (omega dt >> 1): a_0 = 2.4e11 m/s^2 put u_pred at 6e10 m for a solution of 6.2e-4 m, and the trapezoidal rule's a_{n+1} ~ -a_n repeats it every step. On the rate form the return map at a strain of 6e10 has no useful tangent; on a linear residual the solve lost the answer to cancellation. The relative tolerance rtol * r0 was anchored on the predictor's residual (2.4e22 N), so 2.4e10 N passed as converged. The start acceleration and the start state were consistent; only the Newton start was wrong.",
+  "fix": "After the tangent and residual at u_pred, when the predictor shift is nonzero and ||r_eff(u_pred)|| exceeds its inertia force ||M (u_pred - u_n)|| / (beta dt^2), also evaluate r_eff at u_n (with the step's Dirichlet values) and start Newton there (tangent rebuilt) when its norm is strictly smaller; otherwise re-evaluate u_pred so the step is bit for bit unchanged. Nonlinear and linear-fallback implicit-dynamic paths.",
+  "prevention": "Test implicit dynamics in the unresolved regime (omega dt >> 1) with a load present at t = 0 against an exact discrete Newmark reference at f64 rtol 1e-10, including a linear (elastic) route: 'converged' with a tolerance relative to a huge start residual can hide a wrong answer. Do not assume the predictor is a good Newton start when a_n is large against the resolved time step.",
+  "references": {
+    "commit": "8250a5b3c",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

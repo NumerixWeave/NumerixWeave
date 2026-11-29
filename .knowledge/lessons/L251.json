@@ -1,0 +1,30 @@
+{
+  "id": "L251",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "SimManager.SimData",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "Calc_Stress; _dispatch_small_strain_tangent",
+    "line_hint": "per-domain writes into external FFT buffers"
+  },
+  "found_by": {
+    "type": "frozen-state CPU/f64, CPU/f32, Metal/f32 replay",
+    "trigger": "Metal accepted first increment differed by 9.59 percent in homogenized stress norm"
+  },
+  "symptom": "On Metal the FFT stress carrier retained only the last material domain, although the separate Taichi stress field contained all four voxels. The corrupted mechanical residual falsely certified equilibrium.",
+  "root_cause": "Taichi 1.7.4 Metal external-array handling for a write-only kernel clears untouched entries of a host Torch output tensor on each launch. Independent material-domain launches therefore erase earlier domains. A four-entry partial-write probe reproduces this independently of constitutive code or FFT.",
+  "fix": "Diagnostic-only workaround: use persistent native Taichi ndarrays across all material-domain launches and copy completed buffers to Torch once. Frozen residual falls from 12.9774 to 1.3487e-6; stress and tangent match f32 accuracy. First increment stress error drops to 1.1144e-7 with exploratory mech_rtol=1e-5. Production implementation is still outstanding; Metal remains unqualified.",
+  "prevention": "Preserve the partial-write probe and frozen operator/state NPZ evidence. Any production fix must cover both residual and tangent dispatch, test native Metal with multiple material domains, and compare a full loading path against f64. CPU tests alone miss this backend-specific loss.",
+  "references": {
+    "commit": "a674d4f3a13f84404b900d92f26b9a502b6e6295 (base)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

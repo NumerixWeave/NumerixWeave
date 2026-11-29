@@ -1,0 +1,30 @@
+{
+  "id": "L252",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "damage.fista",
+    "file": "libs/tisolvers/src/tisolvers/damage/fista.py",
+    "symbol": "FISTASolver.solve",
+    "line_hint": "optional diagonal majorizer and metric restart"
+  },
+  "found_by": {
+    "type": "user report",
+    "trigger": "Athena crop remained on increment zero; frozen primary QP comparison isolated scaling."
+  },
+  "symptom": "Scalar-step FISTA had natural-map KKT 0.99964 after 200 iterations on a real P0 crop; live damage calls exhausted 60000 iterations.",
+  "root_cause": "The largest cohesive tangent mass is 284 million while the smallest is about 20. A single Lipschitz step applies that worst curvature to all voxels. Acceleration alone does not remove the disparity.",
+  "fix": "Add opt-in diagonal majorization and metric-consistent projected restart to FISTA, with device updates and physical stopping units. Application assembly recovers the current mass from A*1 for constant-null gradient operators and supplies a conservative per-channel bound. Production frozen replay reaches KKT 4.345e-5 at 400 iterations with three restarts and full Armijo acceptance. Complete coupled convergence remains under test.",
+  "prevention": "f32/f64 NumPy-reference solver checks; invalid-metric rejection; disconnected anisotropic compact-domain majorization and rebuild checks; archived real frozen-state replay; retain independent physical KKT and Armijo.",
+  "references": {
+    "commit": "pending (base a674d4f3)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

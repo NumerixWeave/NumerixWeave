@@ -1,0 +1,35 @@
+generation_date: "2026-05-19"
+repo: NumerixWeave
+base_revision: "e2a6cdd1cebc05b65833d824f211f6d2b91c6951"
+package: "libs/ticonstit"
+output_mode: markdown
+profiles:
+  - scientific-compute
+generated_scope:
+  - docs/libs/ticonstit/document.md
+  - docs/libs/ticonstit/index.md
+  - docs/libs/ticonstit/api_reference.md
+  - docs/libs/ticonstit/examples.md
+  - docs/libs/ticonstit/architecture.md
+  - docs/libs/ticonstit/composite_boxel.md
+  - docs/libs/ticonstit/composite_boxel_finite_strain.md
+  - docs/libs/ticonstit/glossary.md
+  - docs/libs/ticonstit/validation.md
+  - docs/libs/ticonstit/performance.md
+  - docs/libs/ticonstit/simulation_workflow_guide.md
+  - libs/ticonstit/README.md
+  - libs/ticonstit/src/ticonstit/README.md
+authored_scope:
+  - docs/libs/ticonstit/anisotropic-plasticity.md
+source_methods:
+  - Python AST signature inventory
+  - direct source reads
+quality_gates:
+  - git diff --check on touched documentation paths
+  - python3 tools/check_dependency_graph.py
+known_unknowns:
+  - "EVP_Uni is the current builder-backed small-strain API; ElastoViscoPlastic_Single remains only as a temporary compatibility import path."
+inference_policy:
+  - "No invented modules/classes/functions."
+  - "Code-derived facts are stated as current behavior."
+  - "Historical documents are retained only as historical records."

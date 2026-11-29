@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-vdh3",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "CheckpointLayout.from_components",
+    "line_hint": "Resolved exterior heat-flux face identity"
+  },
+  "found_by": {
+    "type": "integration regression",
+    "trigger": "Write actual full and compact loaded Fourier checkpoints, then move the inlet to another exterior face under the same mesh node-set name without changing coordinates, connectivity or authored load values."
+  },
+  "symptom": "Both v2 archives loaded under an equal layout identity. The continuation applied +20 W to the new face and produced a 0.6555555555556225 K spatial temperature change from the unchanged-load trajectory. Both runs still supplied the same 14 W net heat.",
+  "root_cause": "Mesh identity hashed coordinates and connectivity, and the route hashed authored region names, values and the quadrature rule. Neither identified the faces actually selected by the node-set membership.",
+  "fix": "Retain canonical original owner-element and face-node rows from the setup quadrature binding. Include those rows per authored load in v2 identity and compare them before any state upload. Refuse historical loaded archives that omit the resolved identity.",
+  "prevention": "Require no-upload refusal for changed same-name face membership and authentic older loaded archives, plus an unchanged-face restart across material reorder and mesh permutation. Compare spatial trajectories and warmed observations, including cases with the same total energy.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus red2b7c210991f8683715b841cfad05c54e4cfbb0fa2ec6903f4efd414135663220 and corrected bef6aa03a27b6878524378d8e3ea16ef9ab39255f46bc5c580565ed44ab5f4f8",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-vap2",
+    "L20261112-m3gw"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L342",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "mixed incremental-energy vector metric",
+    "package": "tisolvers and tifft",
+    "module": "tisolvers.utils.energy_block and composite incremental energy assembly",
+    "file": "libs/tisolvers/src/tisolvers/utils/energy_block.py and apps/tifft/src/tifft/domains/composite_incremental_energy.py",
+    "symbol": "EnergyBlockVector.dot and CompositeIncrementalEnergy gradient/HVP chain rule",
+    "line_hint": "dimensionless mechanical coordinate metric and two-sided mechanical Hessian scaling"
+  },
+  "found_by": {
+    "type": "Wave 2 contract integration review",
+    "trigger": "The Wave 0 metric regression divided the mechanical pairing by strain_scale squared even though the stored coordinate was already e_hat = e / strain_scale."
+  },
+  "symptom": "A solver direction in the declared dimensionless mechanical coordinate would have been measured in a second, unintended scaled metric. The associated Riesz gradient would then require a strain_scale-squared conversion, contradicting ADR section 8 and the physical directional derivative.",
+  "root_cause": "The physical-to-dimensionless coordinate transformation was applied once when defining the stored mechanical block and a second time inside the vector dot product. Coordinate scaling and metric weighting were conflated.",
+  "fix": "The mixed-vector dot product now applies only normalized voxel weights to the stored dimensionless e_hat and d blocks. Candidate installation applies e = strain_scale*e_hat; the mechanical gradient applies strain_scale*P(sigma)/energy_scale; and a mechanical-mechanical Hessian action applies the strain scale on both input and output sides.",
+  "prevention": "test_energy_block_contract.py and test_composite_incremental_energy_wave2.py independently check the dimensionless chain rule, off-equilibrium directional derivatives, gradient-difference HVPs, and weighted bilinear symmetry. The rule is: a declared coordinate transformation belongs once in installation and derivative chain rules, never again as an unrelated row weight in the coordinate metric.",
+  "references": {
+    "commit": "",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Caught before the Wave 2 packet was committed. The pinned akms-failure-memory package was unavailable in this environment, so the append-only registry entry was added manually and validated with the repository JSON and CI checks available here."
+}

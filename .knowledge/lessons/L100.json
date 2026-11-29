@@ -1,0 +1,32 @@
+{
+  "id": "L100",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.update / update_with_tangent",
+    "line_hint": "non-tangent update bypasses final tangent factorization"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C P3-4 Gate B attempt 1"
+  },
+  "symptom": "Plain update could revert a fully converged stress and history state when an unused final tangent factorization rejected a singular Jacobian, and every explicit update paid the 7-by-13 tangent cost.",
+  "root_cause": "The shared result seam unconditionally ran solve7_multi6 and coupled tangent validity to all constitutive updates instead of only the tangent-requesting API.",
+  "fix": "Return the converged state and final Jacobian blocks from the single return-map execution; plain update consumes the state directly, while update_with_tangent alone factorizes [C;0] and owns transactional tangent-failure rollback.",
+  "prevention": "Paired singular-final-J tests require plain update to preserve its converged stress, peeq, multiplier, and diagnostics while update_with_tangent reverts with a zero tangent; source guards forbid solve7_multi6 on the plain path.",
+  "references": {
+    "commit": "c3cb5635",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L099"
+  ]
+}

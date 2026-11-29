@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-jy43",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.allocation.field_allocator",
+    "file": "apps/tifem/src/tifem/Sim_managers/allocation/field_allocator.py",
+    "symbol": "resolve_manager_allocation_mode",
+    "line_hint": "Resolve and gate production allocation before field construction"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Traced optimization.field_allocation through UnifiedSimManager to FieldAllocator.allocate."
+  },
+  "symptom": "Requested compact or adaptive allocation silently created global fields because the manager omitted the mode argument.",
+  "root_cause": "The standalone allocator defaults to global and the production constructor never resolved the configured mode. Existing kernels index state in original order, so forwarding compact blindly would corrupt indexing.",
+  "fix": "Resolve configured global or adaptive mode before allocation. Explicitly reject effective compact layouts until mapped kernels have qualified layout equivalence, and pass the supported effective global mode to the allocator.",
+  "prevention": "Host tests cover global, full and empty adaptive support, explicit compact refusal and partial-support adaptive refusal. Future compact enablement requires production global/compact/adaptive equivalence.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks"
+  ]
+}

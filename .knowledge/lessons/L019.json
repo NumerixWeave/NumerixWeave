@@ -1,0 +1,30 @@
+{
+  "id": "L019",
+  "date_found": "2026-06-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.factories.fft_backend_factory",
+    "file": "apps/tifft/src/tifft/Sim_managers/factories/fft_backend_factory.py",
+    "symbol": "FFTBackendFactory",
+    "line_hint": "torch_device auto resolution"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "adversarial review F1"
+  },
+  "symptom": "Direct factory callers that passed the public torch_device='auto' value could forward that literal into torch.device.",
+  "root_cause": "The factory assumed callers had pre-resolved the public config string and only resolved None.",
+  "fix": "Normalize both None and raw public config values through resolve_torch_device before constructing the PyTorch FFT backend.",
+  "prevention": "apps/tifft/tests/test_fft_backend_factory.py covers torch_device='auto', explicit accelerators, and MPS/f64 rejection.",
+  "references": {
+    "commit": "043e76fc",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

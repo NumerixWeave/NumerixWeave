@@ -1,0 +1,24 @@
+{
+  "case_id": "damage_free_n16",
+  "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+  "source_files": {
+    "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+    "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+    "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+    "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+  },
+  "seed": 1729,
+  "description": "mixed-active damage Hessian restricted to free coordinates",
+  "n": 16,
+  "kind": "damage_free",
+  "symmetric": true,
+  "project_free_required": true,
+  "oracle": "scipy.linalg.eigh_tridiagonal",
+  "oracle_max_residual": 2.1334777765716796e-14,
+  "effective_n": 10,
+  "artifact_sha256": {
+    "arrays.npz": "4aa5a823e209fc60307f31f1d8a0cdb50be03085f9206e0cc4b8d5591abbd26c",
+    "matrix.npz": "1c4b25ca76933a4127c6042260df8e082c333e101b034a82c073b96949ecf579",
+    "oracle.npz": "f40459b548d7672dfc3db0ffb9a1995a6d6b721f4e0b9dd619105f000716ec8a"
+  }
+}

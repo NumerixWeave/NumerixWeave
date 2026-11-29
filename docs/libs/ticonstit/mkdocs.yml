@@ -1,0 +1,26 @@
+site_name: ticonstit Documentation
+site_description: Constitutive model library for Taichi-based consumers
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+
+nav:
+  - Home: index.md
+  - Package Manual: document.md
+  - Architecture: architecture.md
+  - Anisotropic plasticity: anisotropic-plasticity.md
+  - Constitutive codegen: constitutive_codegen.md
+  - Eigenstrains: eigenstrains.md
+  - Generalized anisotropic GTN (specification): generalized_anisotropic_gtn_spec.md
+  - Composite boxels: composite_boxel.md
+  - Composite boxels (finite strain): composite_boxel_finite_strain.md
+  - API Reference: api_reference.md
+  - Stability: stability.md
+  - Glossary: glossary.md
+  - Validation: validation.md
+  - Examples: examples.md
+  - Profiles: _profiles.md

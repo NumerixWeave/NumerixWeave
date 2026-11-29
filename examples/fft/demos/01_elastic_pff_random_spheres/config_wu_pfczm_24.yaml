@@ -1,0 +1,129 @@
+version: "1.0"
+name: sim01_wu_pfczm_24
+
+# Reuses demo 01's production runner and seeded-crack recipe at 24^3. The
+# only material-model change is the per-phase Wu PF-CZM calibration surface.
+grid:
+  dims: [24, 24, 24]
+  spacing: 0.0625
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_viscosity: 0.0
+    initial_damage:
+      - type: pattern
+        pattern: penny
+        family: pfczm
+        center: [0.75, 0.75, 0.75]
+        normal: [1.0, 0.0, 0.0]
+        radius: 0.15
+        d0: 0.5
+        profile: gaussian
+        ell0: 0.125
+        Gf: 4.7
+        ft: 100.0
+        E0: 20800.0
+        grid_size: [32, 32, 32]
+        spacing: 0.0417
+        residual_tol: 1.0e-5
+        use_laplacian_history: true
+
+materials:
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: { K: 17.3e3, G: 8.0e3 }
+    PF_model:
+      pf_type: spall
+      params:
+        model: wu_pfczm
+        Gc: 4.7
+        ell: 0.125
+        ft: 100.0
+        softening: linear
+        kappa: 1.0e-3
+  - id: 1
+    phase: inclusion
+    type: Elastic
+    Elastic: { K: 5.77e3, G: 1.0e3 }
+    PF_model:
+      pf_type: spall
+      params:
+        model: wu_pfczm
+        Gc: 1.7
+        ell: 0.1875
+        ft: 30.0
+        softening: cornelissen
+        kappa: 1.0e-3
+
+microstructure:
+  type: random_spheres
+  params:
+    nphases: 2
+    volume_fraction: 0.10
+    r_min: 1.0
+    r_max: 3.0
+    seed: 42
+
+loading:
+  control: strain
+  components:
+    - field: eps_xx
+      value: { type: ramp, start: 0.0, end: 0.0015, t_start: 0.0, t_end: 1.0 }
+    - field: eps_yy
+      value: 0.0
+    - field: eps_zz
+      value: 0.0
+    - field: eps_xy
+      value: 0.0
+    - field: eps_yz
+      value: 0.0
+    - field: eps_zx
+      value: 0.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 2
+    dt: 0.5
+  fft:
+    backend: pytorch
+    mechanical_scheme: rotated
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-6
+    atol: 1.0e-7
+    maxiter: 500
+  damage:
+    type: staggered_iteration
+    max_stagger: 1
+    stagger_tol: 1.0e-4
+    phi_solver:
+      type: fista
+      rtol: 1.0e-3
+      maxiter: 50
+      preconditioner: none
+
+output:
+  directory: results/sim01_wu_pfczm_24
+  frequency: 1
+  format: vti
+  fields: [stress, strain, damage, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

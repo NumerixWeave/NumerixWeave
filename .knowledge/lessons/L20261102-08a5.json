@@ -1,0 +1,30 @@
+{
+  "id": "L20261102-08a5",
+  "date_found": "2026-11-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-02",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers tests (backend probes)",
+    "file": "libs/tisolvers/tests/unit/nonlinear/test_lbfgs_box.py",
+    "symbol": "Metal/CUDA availability probes in test_lbfgs_box.py and unit/gpu/test_solver_backend_smoke.py",
+    "line_hint": "the probe that calls ti.init(arch=...) to decide whether to skip"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #941 (main -> stable) on GitHub ubuntu-latest: test_complete_metal_solve_with_populated_history_certifies_the_box_qp asserted Arch.metal == Arch.x64."
+  },
+  "symptom": "A Metal-only test ran on Linux and failed on its arch assertion; on macOS the CUDA smoke tests 'passed' while silently running on the CPU.",
+  "root_cause": "ti.init(arch=metal|cuda) does not raise when the backend is unavailable: Taichi logs a warning and falls back to the CPU. The probes treated a successful ti.init as proof the backend exists.",
+  "fix": "Probes read ti.lang.impl.current_cfg().arch after ti.init and skip unless it is the requested arch; only the backend-specific test is skipped (not a module-level pytestmark that also skipped the CPU tests). Commit 73eff21c3.",
+  "prevention": "Never infer backend availability from ti.init succeeding; assert current_cfg().arch (or ti.lang.impl.current_cfg().arch) equals the requested arch in every backend probe and backend-specific test, and keep backend skips per test.",
+  "references": {
+    "commit": "73eff21c3",
+    "issue": "",
+    "pr": "941",
+    "plan": "pre-beta promotion CI triage 2026-11-02 (branch ci941-fixes)"
+  },
+  "related": []
+}

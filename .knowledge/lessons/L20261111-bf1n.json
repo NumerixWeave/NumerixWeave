@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-bf1n",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Elastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Elastic.py",
+    "symbol": "MechanicalIntegrator._material_pk2",
+    "line_hint": "Bound stateless PK2 material dispatch"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A real full-HEX8 YAML model with differing anisotropic stiffnesses and nonidentity rotations was compared to independently rotated fourth-order stiffnesses. The unbound counterfactual used the same prescribed affine displacement."
+  },
+  "symptom": "The original-order orientation palette can rotate a different material card stiffness into the element frame. The middle owner differed from the independent Cauchy stress by 315.807 Pa in the affine probe.",
+  "root_cause": "The oriented stateless TL integrator gathered orientation per element but evaluated eval_pk2 through one simulation-wide constitutive object.",
+  "fix": "Use the concrete bound law on each validated original-element range. Keep the existing Pattern-2 stress and tangent rotations and reject unsupported distinct-law dispatch. Check that orientation cell sets contain only elements owned by the card.",
+  "prevention": "Verify rotated PK2 assembly, Cauchy output, shared loaded equilibrium, tangent and diagonal against independent quadrature. Sweep residual directional differences and test rollback, reordered cards, permutation and cross-owner orientation refusal.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L010",
+    "L20261111-0mty"
+  ]
+}

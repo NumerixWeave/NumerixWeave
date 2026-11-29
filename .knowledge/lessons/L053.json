@@ -1,0 +1,32 @@
+{
+  "id": "L053",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.relaxation",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/relaxation.py",
+    "symbol": "damage_to_solver_coordinates / damage_from_solver_coordinates / ExplicitSpectralRelaxation.solve",
+    "line_hint": "round-off-safe bounds and one-time spectral invariants"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Gemini Code Assist review on PR #691"
+  },
+  "symptom": "Solver-coordinate round trips could reject floating-point boundary noise, and windowed outer passes rebuilt invariants and squared their taper at termination.",
+  "root_cause": "The conversion guards used exact comparisons, while the fixed-history routine rebuilt solve-invariant arrays for each outer pass and reapplied the taper on return.",
+  "fix": "Accept and clip only 1e-14 boundary noise, build wave numbers and the edge window once per solve, and return the already-windowed iterate directly.",
+  "prevention": "tests/plan_tests/test_P2-2.py covers round-off clipping; tests/plan_tests/test_P1-2.py covers one-time invariant allocation and a single terminal taper.",
+  "references": {
+    "commit": "b6532304",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": [
+    "L051"
+  ]
+}

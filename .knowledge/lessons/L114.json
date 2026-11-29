@@ -1,0 +1,32 @@
+{
+  "id": "L114",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.static_yield",
+    "line_hint": "rate-free hardening trial gate"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 Gate B domain review"
+  },
+  "symptom": "Intermediate trial stresses that were below the rate-free Nixon yield resistance could be classified as plastic and sent into the corrector.",
+  "root_cause": "static_yield multiplied the resistance and slope by the zero-rate floor factor H(0), but the shared anisotropic hardening adapter defines the trial gate as the rate-free pair R*Q and dR*Q.",
+  "fix": "Return the rate-free resistance and peeq slope from static_yield while keeping rate dependence inside eval_components for the plastic corrector.",
+  "prevention": "tests/plan_tests/test_P5-4.py::TestTaskP5_4::test_nixon_hardening_uses_rate_free_trial_gate_through_block drives the public anisotropic block update at a stress between the floored-rate and rate-free thresholds.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L115"
+  ]
+}

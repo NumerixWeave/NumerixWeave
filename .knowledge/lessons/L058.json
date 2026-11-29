@@ -1,0 +1,32 @@
+{
+  "id": "L058",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": "GitHub Actions workspace setup",
+    "file": ".github/workflows/ci.yml",
+    "symbol": "test / cross-package / tools checkout steps",
+    "line_hint": "nw-flowtrace sibling checkout before uv sync"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #691 manual CI run 29166775824"
+  },
+  "symptom": "Every CI job exited during uv sync before running tests because the editable nw-flowtrace source path did not exist on GitHub runners.",
+  "root_cause": "The workspace source map points nw-flowtrace at a sibling checkout for editable local development, but CI checked out only NumerixWeave; its documented remote fallback was never performed.",
+  "fix": "Clone the documented nw_flowtrace_impl main branch into the expected sibling path before uv sync in every CI job.",
+  "prevention": "The manual CI workflow now materializes the source before each sync, and the workspace source-map comment points to this lesson.",
+  "references": {
+    "commit": "aac23b5e",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": [
+    "L057"
+  ]
+}

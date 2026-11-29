@@ -1,0 +1,63 @@
+# MkDocs configuration for the tiprpo pre/post-processing library docs.
+# Included into the root site via the monorepo plugin
+# (`!include ./docs/libs/tiprpo/mkdocs.yml`).
+
+site_name: tiprpo Documentation
+site_description: Pre/post-processing library for Taichi-based consumers
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.arithmatex:
+      generic: true
+  - toc:
+      permalink: true
+  - tables
+
+plugins:
+  - search
+  - minify:
+      minify_html: true
+
+nav:
+  - Home: index.md
+  - Preprocessing API: pre.md
+  - Postprocessing API: post.md
+  - Damage-seeding guide: damage_seeding/DOCS.md
+  - Phase-field contracts: contracts.md

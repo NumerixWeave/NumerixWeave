@@ -1,0 +1,31 @@
+{
+  "id": "L306",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge.pff_residual_scale_provider",
+    "line_hint": "primary phase residual-scale cache lifecycle"
+  },
+  "found_by": {
+    "type": "four-agent forensic audit and mode-mix source trace",
+    "trigger": "The primary natural-map unit was cached once even though cohesive History rewrites gc_scale from the live Benzeggagh-Kenane mode mix when G_IIc differs from G_Ic."
+  },
+  "symptom": "The reported KKT/a0 certificate and a0-scaled inner tolerances drifted from the live phase operator after mode mix changed. A rejected candidate could also leave a host scale computed from device fields that rollback had restored.",
+  "root_cause": "SimDataBridge treated every cohesive gc_scale field as a geometric constant. The cache had no dependency generation and candidate or load restoration did not invalidate host-derived scale data.",
+  "fix": "A host generation now invalidates the cached primary residual scale after every potentially mode-dependent cohesive History refresh and after candidate or load rollback. The provider recomputes once for the new generation and reuses that value until the next mutation. Viscosity obtains its primary scale through the same generation-aware provider.",
+  "prevention": "An integration test changes yarn mode mix with G_IIc unequal to G_Ic, verifies that the primary scale follows the live gc_scale maximum, and then verifies that candidate restoration returns the scale to its saved value. Repeated reads within a generation remain cached.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The invalidation decision is host-only and adds no device reduction. A fresh generation performs the existing gc_scale maximum reduction once; neutral-toughness cohesive families do not invalidate because their gc_scale is mode independent."
+}

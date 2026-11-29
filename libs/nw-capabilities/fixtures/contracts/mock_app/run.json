@@ -1,0 +1,97 @@
+{
+  "note": "A structured run: argv, environment, staging, and limits as data. There is no shell string anywhere, and no field one could be put in.",
+  "run_spec": {
+    "argv": ["python", "-m", "mockapp.run", "--case", "case.yaml", "--threads", "4"],
+    "cwd": "",
+    "env": [
+      { "name": "MOCKAPP_THREADS", "value": "4" },
+      { "name": "MOCKAPP_LOG_FORMAT", "value": "json" }
+    ],
+    "env_passthrough": ["PATH", "HOME", "TMPDIR"],
+    "staging": [
+      { "action": "mkdir", "target": "results" },
+      {
+        "action": "write",
+        "target": "case.yaml",
+        "content": "mode: implicit\nmesh:\n  path: beam.msh\n  units: mm\nsolver:\n  kind: cg\n  max_iterations: 500\n"
+      },
+      { "action": "copy", "target": "beam.msh", "source": "mesh:beam.msh" }
+    ],
+    "limits": {
+      "wall_time_seconds": 3600,
+      "memory_bytes": 8589934592,
+      "max_output_bytes": 16777216,
+      "cpu_count": 4
+    },
+    "artifacts": [
+      { "name": "results", "path": "results/*.vtu", "media_type": "application/vnd.vtk" },
+      { "name": "log", "path": "results/run.log", "media_type": "text/plain", "optional": false }
+    ]
+  },
+  "events": [
+    {
+      "run_id": "run-4f2a",
+      "sequence": 0,
+      "kind": "started",
+      "version": { "major": 1, "minor": 0, "patch": 0 },
+      "timestamp": "2026-08-17T18:30:00Z"
+    },
+    {
+      "run_id": "run-4f2a",
+      "sequence": 1,
+      "kind": "log",
+      "version": { "major": 1, "minor": 0, "patch": 0 },
+      "log": { "stream": "stdout", "text": "mockapp 0.1.0 starting\n" }
+    },
+    {
+      "run_id": "run-4f2a",
+      "sequence": 2,
+      "kind": "progress",
+      "version": { "major": 1, "minor": 0, "patch": 0 },
+      "progress": { "fraction": 0.5, "stage": "solve", "step": 250, "total_steps": 500 }
+    },
+    {
+      "run_id": "run-4f2a",
+      "sequence": 3,
+      "kind": "diagnostic",
+      "version": { "major": 1, "minor": 0, "patch": 0 },
+      "diagnostic": {
+        "code": "slow_convergence",
+        "severity": "warning",
+        "message": "the linear solve needed 480 of 500 iterations",
+        "source": "provider",
+        "pointer": "/solver/max_iterations"
+      }
+    },
+    {
+      "run_id": "run-4f2a",
+      "sequence": 4,
+      "kind": "artifact",
+      "version": { "major": 1, "minor": 0, "patch": 0 },
+      "artifact": {
+        "name": "results",
+        "handle": {
+          "handle": "artifact:run-4f2a/results/step_0500.vtu",
+          "kind": "dataset",
+          "media_type": "application/vnd.vtk",
+          "byte_length": 2048576
+        }
+      }
+    },
+    {
+      "run_id": "run-4f2a",
+      "sequence": 5,
+      "kind": "heartbeat",
+      "version": { "major": 1, "minor": 1, "patch": 0 },
+      "details": { "note": "an event kind a newer service added; an older client carries it through" }
+    },
+    {
+      "run_id": "run-4f2a",
+      "sequence": 6,
+      "kind": "completed",
+      "version": { "major": 1, "minor": 0, "patch": 0 },
+      "exit_code": 0,
+      "timestamp": "2026-08-17T18:34:12Z"
+    }
+  ]
+}

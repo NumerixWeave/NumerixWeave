@@ -1,0 +1,31 @@
+{
+  "id": "L20261106-mmp1",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.bc_loads.contact; tifem.Sim_managers.factories.bc_factory",
+    "file": "apps/tifem/src/tifem/bc_loads/contact.py and apps/tifem/src/tifem/Sim_managers/factories/bc_factory.py",
+    "symbol": "RigidWallContact.enforce_velocity, RigidWallContact._compressive_on_faces, hex20_contact_faces, quad8_face_mass",
+    "line_hint": "the quad8 face-consistent hold test in _compressive_on_faces / enforce_velocity; regression tests apps/tifem/tests/integration/manager/test_explicit_contact_hex20.py"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "fem/12 HEX20 runs with after_ramp: contact (2026-11-06): right after the ramp the wall replaced the velocity BC and the contact face split into lifted corners and touching mid-sides."
+  },
+  "symptom": "On HEX20 meshes all 121 corner nodes of the contact face lifted about 47 um off the rigid wall at 5.03 us, right after the ramp handed over to contact, while the 220 mid-side nodes stayed in contact until about 58 us. HEX8 runs released the face as a whole at 58-60 us.",
+  "root_cause": "RigidWallContact held a touching node only while its own free velocity pointed into the wall (a per-node unilateral test). On a serendipity quad8 face the consistent nodal force of a uniform pressure is negative at the corners (int N_a dA = -A/12 per face, so an interior corner shared by four faces gets -A/3 against +2A/3 at a mid-edge node). Under compression the internal force therefore pulls the corners outward (measured corner/mid-side ratio -0.46), and the per-node test released every corner. The HRZ corner mass only made the lift-off faster; it was not the cause.",
+  "fix": "On quad8 contact faces the corrector recovers the contact pressure from the touching nodes' reaction impulses by the L2 projection M_c p = I (M_c = int N_a N_b dA, reference configuration, factorised once at setup) and holds every touching node of a face whose resultant int_f p dA is compressive; a node is released only when it moves off the wall and all its faces are tensile, so a face leaves the wall as a whole. bc_factory hands the wall its HEX20 faces (hex20_contact_faces). Walls without quad8 faces (HEX8) keep the per-node path, bitwise unchanged. fem/12 HEX20: the whole 341-node face stays on the wall until 54.4 us and is fully released by 58.5 us. Commit 9e271f8e9.",
+  "prevention": "Any nodal unilateral constraint, contact or release criterion on higher-order (serendipity) elements must use face-consistent quantities (recovered pressure or face resultants), never the sign of a single nodal force or velocity, because consistent corner loads can be negative. Test that a pressed quad8 face keeps its corners in contact, alongside a HEX8 bitwise-unchanged check.",
+  "references": {
+    "commit": "9e271f8e9",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Branch impact-stack. Same root as the HEX20 phase-field reaction lumping fix aed93499f on demo-fixes (negative int N_i at serendipity corners). Tests: apps/tifem/tests/integration/manager/test_explicit_contact_hex20.py (held-then-released block, legacy corner lift-off reproduced, face resultants, HEX8 bitwise)."
+}

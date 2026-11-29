@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-95j0",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.capabilities.test_domain_material_composition",
+    "file": "apps/tifem/tests/capabilities/test_domain_material_composition.py",
+    "symbol": "_coupled_fourier_config",
+    "line_hint": "Building a coupled fixture from normalized material cards"
+  },
+  "found_by": {
+    "type": "capability schema regression",
+    "trigger": "Derive two coupled thermal cards from an already normalized mechanical fixture and change their heat capacity and Taylor-Quinney values."
+  },
+  "symptom": "The new fixture failed SimConfig validation because Physical.taylor_quinney=0.9 conflicted with the changed Thermal.QT_factor values 0.35 and 0.85. The intended composition checks never ran.",
+  "root_cause": "Normalized material cards carry canonical Physical values and explicit block mirrors. Modifying only the Thermal block leaves two disagreeing declarations; schema reconciliation deliberately rejects the conflict instead of choosing precedence.",
+  "fix": "Update canonical Physical.cp and Physical.taylor_quinney together with Thermal.specific_heat and Thermal.QT_factor before revalidating the derived fixture. Keep scalar Dirichlet values and the required thermal solver configuration valid as separate fixture construction constraints.",
+  "prevention": "Revalidate the complete derived fixture before testing receipt classification. Keep explicit positive and negative coupled-composition tests and normalized-config roundtrip checks; do not weaken mirror conflict validation.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus authority overlay 5cb7ee74baf96461888eb0ddda0ee32c753a70ff3a0837ffe2dcf73889207e56",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-xny4"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L370",
+  "date_found": "2026-09-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "device local variational branch validity",
+    "package": "ticonstit",
+    "module": "CompositeLocalEnergyDevice",
+    "file": "libs/ticonstit/src/ticonstit/CompositeLocalEnergyDevice.py",
+    "symbol": "DeviceLocalLaminateEnergy._evaluate_local",
+    "line_hint": "interface envelope and contact branch margins"
+  },
+  "found_by": {
+    "type": "saved-checkpoint CPU f64 V1 replay",
+    "trigger": "After stable local energy increments, trust-region target 8 had a passing mechanical certificate but 18 invalid trials at the interface initiation tie."
+  },
+  "symptom": "Fifty interface voxels with local KKT near 1e-11 were reported LOCAL_REDUCED_NONSMOOTH near q=1, preventing trial evaluation and exhausting the trust-region radius.",
+  "root_cause": "The device margin test classified every near-tie as an invalid reduced derivative. The host oracle instead supplies a selected one-sided generalized tangent at envelope and contact ties and omits those tie distances from its remaining smoothness margin.",
+  "fix": "Match the host branch-margin contract: at a declared envelope or contact tie, use the selected one-sided device tangent and exclude only that tie distance from the rejection margin; keep all other margin, convergence and positive-factor gates.",
+  "prevention": "Keep a host/device initiation-tie parity regression and a saved-checkpoint target-8 replay; require CUDA qualification before claiming device continuation closure.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L353",
+    "L354",
+    "L369"
+  ]
+}

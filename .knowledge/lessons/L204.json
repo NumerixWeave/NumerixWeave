@@ -1,0 +1,33 @@
+{
+  "id": "L204",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": ".github.workflows.ci",
+    "file": ".github/workflows/ci.yml",
+    "symbol": "jobs.test",
+    "line_hint": "required member matrix and ticonstit-manual opt-in job"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #794 required ticonstit jobs on ubuntu-latest and macos-latest"
+  },
+  "symptom": "The required policy PR remained blocked on both ticonstit matrix legs after the other bounded jobs completed because the selected ticonstit set was substantially larger and slower than the intended fast PR gate.",
+  "root_cause": "The positive unit-marker fallback treated ticonstit's broad historical marker inventory as a measured fast tier even though no runtime-bounded, CI-qualified ticonstit subset had been selected.",
+  "fix": "Remove libs/ticonstit from the automatic required member matrix and expose the full suite only through an explicit workflow_dispatch run_ticonstit opt-in job that is not a dependency of the required aggregate.",
+  "prevention": "tools/tests/test_ci_workflows.py asserts that ticonstit is absent from the required matrix, its manual input defaults to false, its job requires explicit workflow_dispatch opt-in, and the required aggregate does not depend on it.",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "#794",
+    "plan": ""
+  },
+  "related": [
+    "L201",
+    "L203"
+  ]
+}

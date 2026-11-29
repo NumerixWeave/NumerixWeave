@@ -1,0 +1,30 @@
+{
+  "id": "L339",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.deflation",
+    "file": "libs/tisolvers/src/tisolvers/linear/deflation.py",
+    "symbol": "RitzCoarseSpaceBuilder.build",
+    "line_hint": "start vector, Ritz harvest, and the per-column polish"
+  },
+  "found_by": {
+    "type": "hardware run",
+    "trigger": "Athena 159162_1 (deflate_recycle160) died at its first coupled pass with ValueError: a coarse column has non-positive energy z^T A z, from CoarseSpace.assemble via _SchurRoute._refresh_coarse_space."
+  },
+  "symptom": "The recycle deflation arm crashed before a single accepted step; the band arm on the same deck and every unit test passed.",
+  "root_cause": "The Galerkin tangent A = G C G is exactly zero on incompatible strain fields, so P_x A has exact zero eigenvalues there. The builder started Arnoldi from a raw random vector (incompatible part included) and harvested the smallest |Ritz| values, i.e. that null space: z^T A z = 0. Seeding inside range(P A) alone is not enough: with the bulk of P A clustered at one the Arnoldi subdiagonal is ~1e-3 and each normalisation amplifies rounding-level null components (basis vectors 12-18 of 20 were 78-99 percent null on the constrained model), which produces spurious machine-zero Ritz values whose vectors are the null space. The unit models were SPD with no null space, so none could see it.",
+  "fix": "Seed through the operator (start vector = P A of a random vector), drop Ritz values at or below null_floor (1e-12) times the largest, and pass every harvested column through the operator once (polish), which removes any null component exactly. build() reports the number of columns actually harvested and the driver assembles that many, not the number it asked for.",
+  "prevention": "libs/tisolvers/tests/unit/linear/test_deflation.py carries a constrained operator (SPD on a compatible subspace, zero off it, band inside): the old builder and seeding-alone both harvest the null space (off-range > 0.5), the default builder stays in range (< 1e-8), spans the band and assembles. tools/tests/test_sve96_block_precond_x_deflate.py pins that the driver assembles only the harvested count. Any generic builder tested on SPD models must also be tested on an operator with the real problem's null space.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

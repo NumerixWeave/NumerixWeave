@@ -1,0 +1,32 @@
+{
+  "id": "L466",
+  "date_found": "2026-10-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "run_native_shifted_athena",
+    "file": "tools/eigen/run_native_shifted_athena.sh",
+    "symbol": "r3_steps",
+    "line_hint": "dense control explicit architecture and completed receipt gate"
+  },
+  "found_by": {
+    "type": "Athena terminal report audit",
+    "trigger": "Job173254 dense original control summary actual_arch=cpu while sparse CUDA arms ran successfully."
+  },
+  "symptom": "The requested fresh dense GPU control silently ran on CPU, invalidating the GPU comparison row.",
+  "root_cause": "The launcher exported TI_BACKEND=cuda but omitted qualify_cfp1 --arch cuda; its argparse default cpu selected ti.cpu explicitly, overriding the intent of the environment variable.",
+  "fix": "Pass --arch cuda explicitly, preserve strict no-fallback initialization, and require completed summary actual_arch and summary.arch to equal cuda before any remaining arms; abort on dense child failure.",
+  "prevention": "CPU-only launcher validation must prove explicit CUDA argument, reject CPU/missing/malformed receipt evidence, accept a completed CUDA receipt, and keep bounded child caps and allocation refusal intact. Actual GPU execution is qualified separately from these launch tests.",
+  "references": {
+    "commit": "6e586688011590a8c667588e8c889db539c251e1",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L465"
+  ]
+}

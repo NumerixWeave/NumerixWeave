@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-ners",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/base.py",
+    "symbol": "SolveStrategyBase._run_material_trial",
+    "line_hint": "Implicit grouped return-map status and trial rollback"
+  },
+  "found_by": {
+    "type": "review and runtime test",
+    "trigger": "A grouped compact quasi-static manager drove the real CPP with a deliberately exhausted local iteration budget on material 101. Every displacement component was prescribed."
+  },
+  "symptom": "The step reported convergence at t=0.1 with no cutback and zero projected residual, even though the second material had raised its sticky device failure flag. Trial stress stayed finite.",
+  "root_cause": "The CPP records its own convergence in a material-owned device flag. Residual projection, norm convergence, and finiteness of the returned fields do not carry that status. The implicit strategy could archive the failed trial before reading any material flag.",
+  "fix": "Reset all bound flags on device before each attempted trial. The existing residual squared-norm observation encodes a failed flag in its scalar accumulator, and the solver checks the tag before accepting or using a residual. Leave the residual field unchanged. Restore the device snapshot and retry with cutback; restore and raise when cutback is unavailable.",
+  "prevention": "Exercise a finite failed CPP with fully prescribed DOFs through the real quasi-static and implicit Newmark managers, including rollback and acceptance of smaller substeps. Cover no-cutback and standalone solve rollback, tangent-only and candidate residual failures, and equal scalar reads for ordinary and checked norms on both reduction modes.",
+  "references": {
+    "commit": "base 2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-cx2q",
+    "L20261111-6t3d"
+  ]
+}

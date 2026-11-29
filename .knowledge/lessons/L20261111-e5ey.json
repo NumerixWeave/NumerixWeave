@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-e5ey",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.post.fast_dump",
+    "file": "libs/tiprpo/src/tiprpo/post/fast_dump.py",
+    "symbol": "FastDumpManager",
+    "line_hint": "Output-directory ownership and checked raw-v1 append"
+  },
+  "found_by": {
+    "type": "normal manager output and checkpoint preservation audit",
+    "trigger": "Inspect checked standalone Fourier configured for the default raw writer, then reopen an existing raw output root containing disposable byte copies of a genuine nested version 2 checkpoint."
+  },
+  "symptom": "The thermal manager wrote NumPy files because the output mesh lookup omitted the thermal owner. The legacy raw writer's default reopening removed all previous raw step data and both copied checkpoint files in the shared root.",
+  "root_cause": "The base output mesh fallback only used mechanical operators. FastDumpManager had replace and refuse modes without a validated append path or shared writer ownership.",
+  "fix": "Opt checked standalone Fourier into a validated raw-v1 append writer using the existing output mesh view. Use one exclusive directory owner, preserve existing files and verify the raw manifest and current mesh before appending only later steps. Publish a complete new step before updating the manifest and preserve any step already referenced after an interrupted commit.",
+  "prevention": "Exercise full and compact same-root checkpoint restarts with byte preservation. Refuse malformed and occupied NumPy roots, duplicate steps, invalid mesh and overlapping writers. Inject failures before and after manifest replacement, and confirm established NumPy and sequential legacy writer behavior.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus exact default dispatch red e452ba3fbf51241625e6f9e3ae86e130977b0b283b609f8f5ded14995e79d532 and checked output proof 5098c37a52a755a66b38080c7baea304b2c258076c07de87bd995a1a0c305950",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-cvkd",
+    "L20261111-0ebd"
+  ]
+}

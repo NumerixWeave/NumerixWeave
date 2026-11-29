@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-tdtv",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.eos_coupling",
+    "file": "libs/ticonstit/src/ticonstit/bricks/eos_coupling.py",
+    "symbol": "eos_bulk_tangent",
+    "line_hint": "Differentiate tensile-positive hydrostatic Cauchy stress with respect to log volume."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Differenced actual EOSCoupling.compose_stress in log volume at fixed internal energy, in tension and compression."
+  },
+  "symptom": "The adapter returned a bulk tangent with the opposite sign from the composed Cauchy stress derivative. At ln J=-0.04 and zero energy it returned about -184.707 GPa while the stress finite difference gave +184.707 GPa.",
+  "root_cause": "The calculation included dmu/dlnJ=-(1+mu) but omitted the conversion from compression-positive pressure to tensile-positive mean Cauchy stress. The old oracle repeated the pressure derivative sign.",
+  "fix": "Form the rank-one fixed-energy bulk block with Kt=(1+mu) dp/dmu. The derivative holds internal energy fixed. The finite-element EOS dispatch and energy update are unchanged.",
+  "prevention": "Compare the composed tangent against the converging central difference of composed stress in compression and tension at zero and nonzero fixed energy. Keep missing-EOS identity and wrong bulk-replacement cases.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261105-ykfs",
+    "L499"
+  ]
+}

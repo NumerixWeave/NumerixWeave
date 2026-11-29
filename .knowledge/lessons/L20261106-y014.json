@@ -1,0 +1,33 @@
+{
+  "id": "L20261106-y014",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.damage.fista; tifem.Sim_managers.strategies._pf_helper; tifem.Sim_managers.strategies.explicit_dynamic_pff",
+    "file": "libs/tisolvers/src/tisolvers/damage/fista.py",
+    "symbol": "FISTASolver.estimate_lipschitz; consumers tifem solve_phase_field (_pf_helper.py) and ExplicitDynamicPFFStrategy._step (explicit_dynamic_pff.py)",
+    "line_hint": "the Ax_norm < 1e-14 break in the estimate_lipschitz power-iteration loop; regression test libs/tisolvers/tests/regression/damage/test_fista_lipschitz_null_space_seed.py"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "fem/12 Gc calibration on HEX8 F-bar with PF erosion, Gc_asb 1.5e4 and 1.65e4, step 245 (t = 12.149 us), 2026-11-06."
+  },
+  "symptom": "At step 245 phi_spall jumped to 1 on 2782 live nodes over z = 1-50 mm, mostly in compressed material. The next step eroded 4580 elements and KE fell from 153 J to 7 J. No error or warning was logged.",
+  "root_cause": "After erosion the only nonzero phi values are orphan nodes pinned to 1, and the PF operator skips eroded elements, so those rows and columns of A are zero. estimate_lipschitz seeds its power iteration with phi, so A*seed = 0, the loop breaks on Ax_norm < 1e-14, and L = 0 is clamped to L_FLOOR = 1e-12, a step of 1e12. The L060 fix only re-seeded an all-zero seed, not a nonzero seed in the null space of A. When live nodes first got a positive load, each FISTA iteration pushed phi = 1 one ring further through the Laplacian until the 100-iteration cap (converged=False). Every non-convergence was accepted silently: _pf_helper ignored result['converged'], the stagger loop (max_stagger 3) kept the last (bad) iterate, and the run loop only warns when residual_norm != 0.0, which the explicit PFF strategy always reports as 0.0.",
+  "fix": "estimate_lipschitz re-seeds once from _fill_power_seed when a nonzero seed gives Ax_norm < 1e-14 (restarting the iteration count). tifem solve_phase_field logs a WARNING when a box solve returns converged=False (iterations, residual, L, lipschitz_clamped), and ExplicitDynamicPFFStrategy._step logs a WARNING when the PF stagger is exhausted and the last iterate is accepted. Regression test test_fista_lipschitz_null_space_seed_does_not_saturate: a 24x24 Laplacian with a dead block seeded only on the dead block checks L against the dense lambda_max, a converged unclamped solve against a dense reference, and no saturated live dofs. Uncommitted at recording time, on a worktree detached at 9cfa60b4d.",
+  "prevention": "A power-iteration Lipschitz estimate must not trust a warm-start seed: re-seed when the image A*seed vanishes, or mix in a random component. Never accept an unconverged inner box solve or an exhausted stagger silently; log or fail on converged=False, and do not rely on a residual_norm that a strategy hard-codes to 0.0.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": "fem/12 Gc calibration (Gc_asb 1.5e4 / 1.65e4), base 9cfa60b4d"
+  },
+  "related": [
+    "L060"
+  ],
+  "notes": "Open: on the box path tifem does not pass phi_solver.rtol / maxiter / preconditioner to FISTASolver.solve(), so the defaults max_iter=100, tol=1e-6 apply; noted, not fixed here."
+}

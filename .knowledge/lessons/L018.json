@@ -1,0 +1,32 @@
+{
+  "id": "L018",
+  "date_found": "2026-06-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.utils.tensor_spectral",
+    "file": "libs/ticonstit/src/ticonstit/utils/tensor_spectral.py",
+    "symbol": "sym_eig3",
+    "line_hint": "macOS arm64 ti.sym_eig eigenvector cliff"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "tifft finite-strain FFT case-2 divergence diagnostics"
+  },
+  "symptom": "Finite-strain plastic FFT diverged when local be_s tensors were off-diagonal on macOS arm64.",
+  "root_cause": "Taichi 1.7.4 ti.sym_eig returned inaccurate eigenvectors for off-diagonal symmetric inputs, corrupting spd_log, spd_exp, dlog_spd, stress, and tangent calculations.",
+  "fix": "Replace ti.sym_eig in tensor_spectral with the robust in-module sym_eig3 closed-form eigensolver.",
+  "prevention": "libs/ticonstit plan tests around LS/aniso tensor_spectral and tifft finite-strain diagnostics exercise the robust spectral path.",
+  "references": {
+    "commit": "aca0a3e7",
+    "issue": "",
+    "pr": "#489",
+    "plan": "apps/tifft/dev/demos_inv/tifft06.md"
+  },
+  "related": [
+    "L012"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-qvbh",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.bc_loads.contact",
+    "file": "apps/tifem/src/tifem/bc_loads/contact.py",
+    "symbol": "RigidWallContact._planar_seed_plane",
+    "line_hint": "Grouped HEX8 erosion wall activation"
+  },
+  "found_by": {
+    "type": "Source review and focused host regression",
+    "trigger": "The grouped wall refresh adds surviving candidates at one fixed plane, while the inherited activation accepts a noncoplanar deformed seed."
+  },
+  "symptom": "A noncoplanar seed can activate with unequal absolute normal coordinates even though newly added live candidates are assigned the median wall plane. The shared nodal wall then carries two geometric conventions.",
+  "root_cause": "Inherited nodal activation preserves each seed displacement independently. It computes a median plane for topology refresh without validating the deformed seed spread. Adding displacement to a large absolute mesh origin before checking the spread can erase a small physical deviation.",
+  "fix": "Require a finite planar deformed seed only for grouped erosion activation. Compute normal spread from coordinates and displacement relative to the first seed and compare with a local floating-point geometric tolerance. Reuse the existing activation observations and reject before writing wall or nodal kinematics, so the outer grouped transaction restores the attempted release.",
+  "prevention": "Exercise the real host activation with planar, roundoff, deformed-planar, translated nonplanar, nonfinite and empty seeds. On refusal assert unchanged wall state and no kinematic reads or writes. Preserve a legacy nonplanar compatibility case.",
+  "references": {
+    "commit": "Integrated source seal 0fdcc5c679d0a640eb236224117a838f5bbd9b0e5fe442d574e5cfb1133ed178",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-gz35"
+  ],
+  "notes": "Focused fake-field checks are in apps/tifem/tests/integration/manager/test_explicit_contact_release.py. They verify the actual activation method and host read budget. A full grouped manager replay is separate evidence."
+}

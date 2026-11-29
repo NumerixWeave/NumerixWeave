@@ -1,0 +1,30 @@
+{
+  "id": "L048",
+  "date_found": "2026-07-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.plan_tests.test_P2-1 / tests.plan_tests.test_P2-2",
+    "file": "libs/ticonstit/tests/plan_tests/test_P2-1.py and libs/ticonstit/tests/plan_tests/test_P2-2.py",
+    "symbol": "retired TipF subprocess regression checks",
+    "line_hint": "stale graduated-test paths"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #678 serial ticonstit suite triage"
+  },
+  "symptom": "ticonstit migration tests failed before running assertions because they invoked TipF test files deleted by the graduation workflow.",
+  "root_cause": "Historical cross-package subprocess checks outlived the plan-test relocation and pointed to paths no longer owned by TipF.",
+  "fix": "Remove the obsolete bridge checks and retain the ticonstit-owned import and dependency-graph assertions.",
+  "prevention": "Migration tests no longer encode retired sibling test paths; current TipF behavior remains covered in its own graduated suite.",
+  "references": {
+    "commit": "9c706dca",
+    "issue": "#678",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

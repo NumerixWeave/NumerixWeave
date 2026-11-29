@@ -1,0 +1,34 @@
+{
+  "id": "L20261106-19f6",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.damage.fista",
+    "file": "libs/tisolvers/src/tisolvers/damage/fista.py",
+    "symbol": "FISTASolver.estimate_lipschitz",
+    "line_hint": "the Rayleigh-quotient fallback after the power-iteration loop (lam_max <= 0.5 * ax_norm -> ||Ax||); regression test libs/tisolvers/tests/regression/damage/test_fista_lipschitz_indefinite.py"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "refined fem/12 run under the new PF raise policy (4808922d8), 2026-11-06: PhaseFieldSolveError at t = 6.22 us, the box solve stopping at residual 2 on its retry too."
+  },
+  "symptom": "Refined fem/12 raised PhaseFieldSolveError at 6.22 us: the FISTA box solve, and its retry, ended at residual 2 instead of converging.",
+  "root_cause": "At shear-band nucleation the phase-field increment is non-convex (AT1 with the rational degradation), so the operator is indefinite with a dominant eigenvalue of about -4.2e-4. The power iterate aligns with that negative eigenvalue, and when the loop does not meet its convergence test the fallback returned the signed Rayleigh quotient x.Ax, which is negative. The L_FLOOR clamp of 1e-12 then made the FISTA step 1/L = 1e12. The gradient's Lipschitz constant is the spectral radius, not a signed quotient.",
+  "fix": "458324f42: after the loop, estimate_lipschitz uses ||Ax|| (with ||x|| = 1, a lower bound of the spectral radius) when the Rayleigh quotient is <= 0.5 ||Ax||, so a converging SPD estimate is unchanged; coarse fem/12 is unchanged to 1e-11. Regression test test_fista_lipschitz_indefinite.py fails before the fix and passes after.",
+  "prevention": "A Lipschitz or step-size estimate must estimate the spectral radius (|lambda|, e.g. ||Ax|| at unit x), never a signed Rayleigh quotient, unless the operator is proven SPD. Treat a lower clamp such as L_FLOOR as a symptom to log, not a safe default: a floor on L is a ceiling-free step.",
+  "references": {
+    "commit": "458324f42",
+    "issue": "",
+    "pr": "",
+    "plan": "fem/12 refined run under the PF non-convergence policy, branch pf-policy"
+  },
+  "related": [
+    "L20261106-y014",
+    "L20261106-z9aq"
+  ],
+  "notes": "Second estimate_lipschitz collapse after L20261106-y014 (null-space seed); surfaced only because L20261106-z9aq made an unconverged box solve raise instead of passing silently."
+}

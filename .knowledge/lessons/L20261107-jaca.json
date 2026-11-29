@@ -1,0 +1,31 @@
+{
+  "id": "L20261107-jaca",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.integrators.implicit_c",
+    "file": "apps/tipf/src/tipf/integrators/implicit_c.py",
+    "symbol": "LinearlyImplicitConcentrationStage.__call__; consumers tipf.Sim_managers.strategies.implicit_fd ImplicitFDStrategy (backward-Euler phi Newton) and tisolvers NewtonKrylov finite-difference JVP",
+    "line_hint": "model.repartition() after _add_increment(model.c, ...) and the boundary write-back"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "athena job 298018 (A100, 224^3 3-D KKS, D3 linearly implicit concentration arm at dt = 20 dt_c): RuntimeError 'ImplicitFDStrategy backward-Euler Newton solve did not converge (status=failed, newton_iters=3, F_norm=2.0e-3, 202 Krylov)' at step 458/600; the sub-cycled arm passed. Not reproduced at 96^3 (the case scales with the domain, so the physics differs); reproduced step for step on 224x224x4 with newton_tol and finite_diff_epsilon scaled by sqrt(4/224)."
+  },
+  "symptom": "The backward-Euler phi Newton solve failed with status 'failed' at step 458 of 600: the line search returned alpha 0 after GMRES hit maxiter twice with a residual 440x the right-hand side. The FD Jacobian-vector product had about 10 % error independent of the FD step eps, i.e. the residual was non-smooth.",
+  "root_cause": "The D3 stage updated c but left the phase concentrations c_i partitioned at c^n. The next phi residual seeds its per-cell partition Newton from that stale c_i (1.8e-3 away from the root), and the 1e-6 partition stopping tolerance (copied from the explicit case) makes the stopped point jump with phi, so the residual seen by the FD JVP is non-smooth. Wrong assumption: 'the local Newton's seed only affects its cost'; inside an FD-JVP residual, a local solve's seed and stopping tolerance determine the residual's smoothness. Secondary: tisolvers' FD step (eps/||v||) and newton_tol are absolute global L2 quantities, so they effectively tighten by sqrt(N) with grid size, and a smaller rehearsal grid is not faithful unless both are scaled.",
+  "fix": "LinearlyImplicitConcentrationStage.__call__ calls model.repartition() after the concentration update, so c_i is partitioned at (phi^{n+1}, c^{n+1}) (24b508f8a on kks-gpu-timing, 6fb9c63ec on kks-implicit-r). The KKS large-dt cluster kit runs the implicit arms with partition tolerances 1e-10 (14cf303a4). With the fix the D3 arm ran 600/600 steps. Test test_linearly_implicit_stage_leaves_c_i_partitioned_at_the_new_c asserts that a repartition after the stage moves c_i by <= 1e-12.",
+  "prevention": "Keep derived state consistent after every stage that changes its inputs (re-solve c_i whenever c or phi changes). Pair a finite-difference JVP with tight inner (local Newton) tolerances, since a loosely stopped local solve makes the outer residual non-smooth. When rehearsing a large-grid failure on a smaller grid, scale the absolute global-L2 newton_tol and finite_diff_epsilon by sqrt(N_small/N_large). Gate: apps/tipf/tests/integration/strategies/test_implicit_fd.py::test_linearly_implicit_stage_leaves_c_i_partitioned_at_the_new_c.",
+  "references": {
+    "commit": "6fb9c63ec",
+    "issue": "#977",
+    "pr": "",
+    "plan": "branch kks-implicit-r (fix 6fb9c63ec); branch kks-gpu-timing (fix 24b508f8a, kit tolerances 14cf303a4); athena job 298018"
+  },
+  "related": [],
+  "notes": "Also affected: apps/tipf/src/tipf/Sim_managers/strategies/implicit_fd.py (ImplicitFDStrategy, where the failure surfaced), libs/tisolvers NewtonKrylov FD JVP (absolute eps/||v|| and newton_tol), the private KKS large-dt cluster kit (partition tolerances)."
+}

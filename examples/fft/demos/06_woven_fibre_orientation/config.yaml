@@ -1,0 +1,156 @@
+version: "1.0"
+name: sim06_woven_fibre_orientation
+
+# Demo 06 — Woven fibre-HGO ply (per-tow local orientation).
+#
+# A finite-strain FFT-Galerkin homogenization of a plain-weave composite on a
+# 24^3 voxel grid. Three phases: an isotropic Neo-Hookean matrix, warp tows, and
+# weft tows. The warp and weft tows are the SAME oriented HGO fibre material —
+# they differ ONLY by their local orientation (a palette entry per tow family),
+# which is the whole point of the per-voxel orientation wiring (Phase 4).
+#
+# Orientation source (documented in README.md):
+#   PER-TOW PHASES. The weave geometry (microstructure.npz) carries integer phase
+#   ids only (0 matrix / 1 warp / 2 weft). The per-tow fibre ORIENTATION is the
+#   per-phase orient_id == f(mat_id) mechanism from P4-1: each tow material owns
+#   an `orientation` palette whose single entry is that tow's material->global
+#   rotation R. This reuses the shipped palette/orient_id field (a small R_palette
+#   + an int32 per-voxel index) with NO dense per-voxel quaternion plumbing.
+#
+# Load OFF the rotation axis (README + Phase-3 lesson #8): the macroscopic
+# deformation is a SHEAR (F_xy) plus a transverse stretch, so the in-plane-tilted
+# warp/weft fibres are NOT aligned with a principal load direction and the
+# oriented anisotropy is visible (warp and weft carry different stress).
+
+grid:
+  dims: [24, 24, 24]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    # finite_strain selects the 9-component deformation-gradient DOF, the
+    # non-symmetric finite-strain Green operator, and the oriented HGO PK1 /
+    # ∂P/∂F path (the rotate-in/out around a single material-frame law).
+    formulation: finite_strain
+    analysis_type: quasi_static
+
+materials:
+  # Phase 0 — isotropic Neo-Hookean matrix (no orientation => orient_id 0 => R=I,
+  # a byte-identical no-op through the oriented kernel).
+  - id: 0
+    phase: matrix
+    type: HyperElasticHGO
+    HGO:
+      model: hgo
+      mu: 1.0
+      kappa: 10.0
+      # A vanishingly soft fibre family keeps this phase effectively isotropic
+      # (Neo-Hookean) while reusing the single HGO law object for all phases.
+      fibers:
+        - { a0: [1.0, 0.0, 0.0], k1: 1.0e-9, k2: 1.0 }
+    # orientation omitted => identity (isotropic no-op path).
+
+  # Phase 1 — warp tows. Stiff HGO fibre family along the material x-axis; the
+  # tow is oriented +25 deg in-plane (about z) with a +8 deg crimp (about x).
+  - id: 1
+    phase: warp_tow
+    type: HyperElasticHGO
+    HGO:
+      model: hgo
+      mu: 1.0
+      kappa: 10.0
+      fibers:
+        - { a0: [1.0, 0.0, 0.0], k1: 50.0, k2: 8.0 }
+    orientation:
+      # Single palette entry => this whole phase takes orient_id 1 (the warp R).
+      # explicit_R is the composed braid(+25 deg, z) * crimp(+8 deg, x) rotation
+      # (a genuinely SHEAR-COUPLED R — off-diagonal terms mix >1 axis pair).
+      palette:
+        - input_form: explicit_R
+          R:
+            - [0.906307787037, -0.418505369869, 0.058817094009]
+            - [0.422618261741, 0.897487661954, -0.126133665146]
+            - [0.000000000000, 0.139173100960, 0.990268068742]
+
+  # Phase 2 — weft tows. Same HGO fibre material as the warp; oriented -25 deg
+  # in-plane with a -8 deg crimp (the mirror tow family).
+  - id: 2
+    phase: weft_tow
+    type: HyperElasticHGO
+    HGO:
+      model: hgo
+      mu: 1.0
+      kappa: 10.0
+      fibers:
+        - { a0: [1.0, 0.0, 0.0], k1: 50.0, k2: 8.0 }
+    orientation:
+      palette:
+        - input_form: explicit_R
+          R:
+            - [0.906307787037, 0.418505369869, 0.058817094009]
+            - [-0.422618261741, 0.897487661954, 0.126133665146]
+            - [0.000000000000, -0.139173100960, 0.990268068742]
+
+microstructure:
+  # Plain-weave phase array (0 matrix / 1 warp / 2 weft) produced by
+  # make_microstructure.py. Path is resolved relative to this config by run.py.
+  type: voxel_file
+  params:
+    type: voxel_file
+    path: ./microstructure.npz
+
+loading:
+  # Off-axis finite-strain control: a simple shear F_xy on top of the identity.
+  # The warp fibres (+25 deg) and weft fibres (-25 deg) sit symmetrically about
+  # the x-axis, so an F_xy shear loads them ASYMMETRICALLY — the warp family is
+  # stretched along its fibre while the weft family is (relatively) unloaded,
+  # making the per-tow orientation visible in the P field.
+  control: deformation_gradient
+  components:
+    - { field: F_xx, value: 1.0 }
+    - { field: F_xy, value: 0.10 }
+    - { field: F_xz, value: 0.0 }
+    - { field: F_yx, value: 0.0 }
+    - { field: F_yy, value: 1.0 }
+    - { field: F_yz, value: 0.0 }
+    - { field: F_zx, value: 0.0 }
+    - { field: F_zy, value: 0.0 }
+    - { field: F_zz, value: 1.0 }
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    # Stateless HGO gives a symmetric tangent => CG is fine for the elastic
+    # (HGO) variant. The oriented-Hill variant (config_hill.yaml) switches to
+    # MINRES for its symmetric-INDEFINITE plastic tangent.
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-7
+    atol: 1.0e-9
+    maxiter: 2000
+
+output:
+  directory: results/sim06_woven_fibre_orientation
+  frequency: 1
+  format: vti
+  # P / F are the finite-strain output fields (non-symmetric 3×3 -> 9 components
+  # in the vti decomposition); phase_indicator is the per-voxel material id
+  # (colour by it in ParaView to see warp vs weft tows).
+  fields: [P, F, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: true

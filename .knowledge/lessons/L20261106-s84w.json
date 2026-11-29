@@ -1,0 +1,33 @@
+{
+  "id": "L20261106-s84w",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators._pf_base; tifem.Sim_managers.strategies.quasi_static, .staggered, .explicit_dynamic_pff, .sub_solvers.phase_field",
+    "file": "apps/tifem/src/tifem/FE_integrators/_pf_base.py and apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py and apps/tifem/src/tifem/Sim_managers/strategies/staggered.py and apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic_pff.py and apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "_update_history (four drivers), PFIntegratorBase.update_history, _pf_helper.update_history",
+    "line_hint": "PFIntegratorBase.update_history in _pf_base.py; regression test apps/tifem/tests/integration/pff/test_history_route_accumulates.py"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Numpy-fallback inventory (owner decision D18, 2026-11-06) flagged the hasattr-probed history methods as defined nowhere; a probe of a shrunk demo 17 showed History bit-identical after 40 steps."
+  },
+  "symptom": "With solver_approach history, the History field stayed at 0 (or the initial-damage seed floor) for the whole run. The PF drive fell below its past maximum at 1020 of 1024 Gauss points, so damage followed the instantaneous psi and healed on unloading. Demo 14 mean Phi at 30 us was 0.1916 against 0.2022 after the fix.",
+  "root_cause": "The history updates were written against hasattr-probed seams (sim.Update_History, sim.Psi_plus, sim.PsiPlus, op.update_history) that no field allocator or integrator ever defined. Only mock tests supplied those attributes, so on a real sim every probe was False and the update was skipped silently.",
+  "fix": "A device kernel PFIntegratorBase.update_history sets H = max(H, drive) per GP from the same drive PF_R assembles (_gp_drive, shared with drive_at_gp), reached through PhaseFieldOperatorPartial.update_history and _pf_helper.update_history from every driver; a missing operator or History field raises. Commit 8904d6a68.",
+  "prevention": "No hasattr dispatch for physics state updates: a required update either exists or raises. An integration test on a real compiled sim checks that History equals the running max of the drive. Mock tests must not invent sim attributes the real allocator does not create.",
+  "references": {
+    "commit": "8904d6a68",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D18 (numpy-fallback inventory, correctness group)"
+  },
+  "related": [
+    "L20261106-p0ax"
+  ],
+  "notes": "Branch fallback-correctness. Demos 14 and 17 change; demo 15 changes only its History output (monotonic loading). Found in the same inventory as lesson L20261106-p0ax (explicit thermal route)."
+}

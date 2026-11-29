@@ -1,0 +1,330 @@
+{
+  "step": 4,
+  "time": 5e-05,
+  "dt": 1e-05,
+  "config_hash": "",
+  "n_fields": 36,
+  "field_names": [
+    "Acceleration",
+    "Displacement",
+    "Displacement0",
+    "EPrate",
+    "EPrate0",
+    "El_Temp",
+    "El_Temp0",
+    "Force",
+    "GlobalDiag",
+    "Heat_Flux",
+    "Heat_Source",
+    "K_thermal",
+    "Ktangent",
+    "Lumped_Capacity",
+    "Lumped_Capacity_inv",
+    "M_thermal",
+    "Mass",
+    "PEEQ",
+    "PEEQ0",
+    "Residual_T",
+    "Strain",
+    "Strain0",
+    "Stress",
+    "Stress0",
+    "T_GP",
+    "T_fixed",
+    "T_prescribed",
+    "Temperature",
+    "Temperature0",
+    "Thermal_GlobalDiag",
+    "Thermal_PreC",
+    "Time",
+    "Velocity",
+    "Velocity0",
+    "dTemperature",
+    "dU"
+  ],
+  "layout_version": 2,
+  "identity": {
+    "storage": "global-original",
+    "mesh_sha256": "ee7056ac9481ac835d932d32e6a9fa1486360ef1e429f4f0098e2f31d9b83358",
+    "original_element_ids": [
+      0,
+      1,
+      2
+    ],
+    "element_type_ids": [
+      0,
+      0,
+      0
+    ],
+    "quadrature": {
+      "type": "hex8",
+      "integration": "full",
+      "gauss_points": 8
+    },
+    "material_ids": [
+      7,
+      101,
+      7
+    ],
+    "physics_masks": [
+      131,
+      131,
+      131
+    ],
+    "physics_channels": [
+      "Displacement",
+      "Temperature"
+    ],
+    "constitutive_hash": "c64e8d70281905c0",
+    "route_hash": "7178dea19705a985"
+  },
+  "field_schema": {
+    "Acceleration": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "Displacement": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "Displacement0": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "EPrate": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "EPrate0": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "El_Temp": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "El_Temp0": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Force": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "GlobalDiag": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "Heat_Flux": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Heat_Source": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "K_thermal": {
+      "shape": [
+        3,
+        8,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Ktangent": {
+      "shape": [
+        3,
+        24,
+        24
+      ],
+      "dtype": "<f8"
+    },
+    "Lumped_Capacity": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Lumped_Capacity_inv": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "M_thermal": {
+      "shape": [
+        3,
+        8,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Mass": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "PEEQ": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "PEEQ0": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Residual_T": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Strain": {
+      "shape": [
+        3,
+        8,
+        6
+      ],
+      "dtype": "<f8"
+    },
+    "Strain0": {
+      "shape": [
+        3,
+        8,
+        6
+      ],
+      "dtype": "<f8"
+    },
+    "Stress": {
+      "shape": [
+        3,
+        8,
+        6
+      ],
+      "dtype": "<f8"
+    },
+    "Stress0": {
+      "shape": [
+        3,
+        8,
+        6
+      ],
+      "dtype": "<f8"
+    },
+    "T_GP": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "T_fixed": {
+      "shape": [
+        16
+      ],
+      "dtype": "|i1"
+    },
+    "T_prescribed": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Temperature": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Temperature0": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Thermal_GlobalDiag": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "Thermal_PreC": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Time": {
+      "shape": [],
+      "dtype": "<f8"
+    },
+    "Velocity": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "Velocity0": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    },
+    "dTemperature": {
+      "shape": [
+        16
+      ],
+      "dtype": "<f8"
+    },
+    "dU": {
+      "shape": [
+        16,
+        3
+      ],
+      "dtype": "<f8"
+    }
+  },
+  "aliases": {},
+  "controls": {}
+}

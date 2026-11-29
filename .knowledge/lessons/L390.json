@@ -1,0 +1,33 @@
+{
+  "id": "L390",
+  "date_found": "2026-10-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.smoothed_aggregation / tisolvers.linear.multigrid_vcycle / tisolvers.linear.base",
+    "file": "libs/tisolvers/src/tisolvers/linear/smoothed_aggregation.py and libs/tisolvers/src/tisolvers/linear/multigrid_vcycle.py and libs/tisolvers/src/tisolvers/linear/base.py",
+    "symbol": "_block_frobenius_csr / _block_gershgorin_lambda_max / SmoothedAggregationAMGPreconditioner.assemble (consumed through tifem hp_multigrid)",
+    "line_hint": "sparse AMG setup helpers (nodal block-Frobenius strength CSR; block-Jacobi Gershgorin lambda_max) and the per-Newton assemble() refresh"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "athena job 169333 (2026-10-05, CFP-1 GPU bench) OOM-killed: the tifem cg + hp_multigrid child on the r = 3 plate (43,662 DOF) reached MaxRSS 24.9 GB of 24 GB (issue #899). The CPU benchmark also took about 300 s per solve."
+  },
+  "symptom": "setup() grew RSS from 0.87 to 5.2 GB; the V-cycle build took 290 s at more than 63 GB; every solve_static rebuilt the whole hierarchy.",
+  "root_cause": "The scipy-free ports of two sparse setup steps went through dense intermediates: _block_frobenius_csr used a dense nnodes x nnodes Taichi field plus a host copy (3.4 GB, never freed), and _block_gershgorin_lambda_max used A.toarray() with a dense R and R*A*R (15.5 GB each at n = 43,992) and two O(n^3) matmuls. In addition, the per-Newton SmoothedAggregationAMGPreconditioner.assemble() re-pulled the tangent and rebuilt the hierarchy on every solve with no revision check.",
+  "fix": "O(nnz) Taichi kernels on CSR/BSR for both setup steps; for block size 3 the work runs on the device with a single scalar read back. Setup is keyed on MechanicalOperatorPartial.tangent_revision (revision_provider wired in tifem component_factory), and tifem exposes hp_multigrid.refresh: on_change | frozen. At r = 3: peak RSS 2.3 GB, V-cycle build 2.4 s, solve at unchanged stiffness 3.8 s.",
+  "prevention": "libs/tisolvers/tests/unit/linear/test_amg_setup_memory_and_reuse.py exercises the setup helpers at 60k nodes, a size where a dense intermediate cannot be allocated, and checks revision-gated reuse. Review check: sparse setup helpers must never call toarray() or allocate n x n / nnodes x nnodes arrays, and any refresh hook driven per Newton step needs a revision gate (same family as L387: constant-tangent caches must key on the stiffness revision).",
+  "references": {
+    "commit": "dbf53653f",
+    "issue": "#899",
+    "pr": "",
+    "plan": "CFP-1"
+  },
+  "related": [
+    "L387"
+  ],
+  "notes": "Open remainder, tracked on #899: Taichi fields leak 0.3-0.5 GB per refresh, and the default hierarchy stalls below level 1."
+}

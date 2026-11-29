@@ -1,0 +1,97 @@
+mesh:
+  file: "ModeI_Plate.inp"
+  type: "hex20"
+
+materials:
+  - id: 0 #Matrix material
+    type: "GTN" # Gurson-Tvergaard-Needleman model
+    Elastic:
+      E: 70000  # Young's modulus in MPa
+      nu: 0.3 # Poisson's ratio
+      rho: 7600.0  # Density in kg/m^3 -> 7.6 10⁻³ MPa/(m/s)²
+    Plastic: #we use g(\bar{ε},T) = σ₀(1 + (ε/ε₀)^N) * G(T)
+      yield_stress: 300.  # σ₀ in MPa
+      hardening_exp: 0.1 # N
+      eps0: 0.00429 #σ₀/E
+    Thermal: # we use G(T) = 1+b_G*exp(-x*(T0-273))*[exp(-c*(T-T0)) - 1]
+      thermal_expansion:  0.00001 # Coefficient of thermal expansion in 1/K (Not being used)
+      #thermal_conductivity:  # Thermal conductivity in W/(m*K
+      specific_heat: 465.  # Specific heat in J/(kg*K)
+      QT_factor: 0.9  # Quinney Taylor coefficient of plastic work conversion to heat
+      T_ref: 293.  # Reference temperature in K
+      #T_melt: 1793.15  # Melting temperature in K (for JC model)
+      b_G: 0.1406 # Thermal softening parameter
+      c: 0.00793 # Thermal softening parameter in 1/K
+    Rate: # we use: \dot{\bar{ε}} = \dot{ε₀} [\bar{σ}/g(\bar{ε},T)]^(1/m)
+      rate_sensitivity: 0.01 # Rate sensitivity power m
+      ref_strain_rate: 1000.  # Reference strain rate \dot{ε₀} in 1/s 
+    GTN:
+      Phi:
+        q1: 1.25
+        q2: 1.0
+        f0: 0. # initial void volume fraction
+        fc: 0.12 # Void volume fraction for coalescence
+        ff: 0.25 # Void volume fraction for fracture
+      Strain_Nucleation: 
+        nucleation_strain: 0.3 #εₙ
+        gaussian_width: 0.1 #Sₙ
+        f_N: 0.04 # Void volume fraction for nucleation
+      Stress_Nucleation:
+        nucleation_stress: 1.5 #σₙ/σ₀
+        gaussian_width: 0.2 #Sₙ/σ₀
+        f_N: 0.0 # Void volume fraction for nucleation
+  - id: 1 #Inclusion material
+    type: "GTN"
+    Elastic:
+      E: 70000  # Young's modulus in MPa
+      nu: 0.3 # Poisson's ratio
+      rho: 7600.0  # Density in kg/m^3 -> 7.6 10⁻³ MPa/(m/s)²
+    Plastic: #we use g(\bar{ε},T) = σ₀(1 + (ε/ε₀)^N) * G(T)
+      yield_stress: 300.  # σ₀ in MPa
+      hardening_exp: 0.1 # N
+      eps0: 0.00429 #σ₀/E
+    Thermal: # we use G(T) = 1+b_G*exp(-x*(T0-273))*[exp(-c*(T-T0)) - 1]
+      # thermal_expansion:  0.00001 # Coefficient of thermal expansion in 1/K (Not being used)
+      #thermal_conductivity:  # Thermal conductivity in W/(m*K
+      specific_heat: 465.  # Specific heat in J/(kg*K)
+      QT_factor: 0.9  # Quinney Taylor coefficient of plastic work conversion to heat
+      T_ref: 293.  # Reference temperature in K
+      #T_melt: 1793.15  # Melting temperature in K (for JC model)
+      b_G: 0.1406 # Thermal softening parameter
+      c: 0.00793 # Thermal softening parameter in 1/K
+    Rate: # we use: \dot{\bar{ε}} = \dot{ε₀} [\bar{σ}/g(\bar{ε},T)]^(1/m)
+      rate_sensitivity: 0.01 # Rate sensitivity power m
+      ref_strain_rate: 1000  # Reference strain rate \dot{ε₀} in 1/s 
+    GTN:
+      Phi:
+        q1: 1.25
+        q2: 1.0
+        f0: 0. # initial void volume fraction
+        fc: 0.12 # Void volume fraction for coalescence
+        ff: 0.25 # Void volume fraction for fracture
+      Strain_Nucleation: 
+        nucleation_strain: 0.3 #εₙ
+        gaussian_width: 0.1 #Sₙ
+        f_N: 0.04 # Void volume fraction for nucleation
+      Stress_Nucleation:
+        nucleation_stress: 1.5 #σₙ/σ₀
+        gaussian_width: 0.2 #Sₙ/σ₀
+        f_N: 0.04 # Void volume fraction for nucleation
+
+boundary_conditions:
+  type: "CRKBC" # crack tip boundary condition
+  location: ["left", "right", "top", "bottom", "crack_faces"] #physical groups names
+  value: 100000  # \dot{K}_I in MPa*m^0.5/s (can benormalized by \dot{ε}_0σ₀√h) with h being element size
+
+    
+solver:
+  type: "New" # if "New" we start a new sim, if "Restart" we restart from a previous sim
+  #time_0: #the time at which the simulation restart from
+  dt_scale: 0.8
+  total_time: 0.001  # seconds
+  
+output:
+  directory: "results/"
+  frequency: 10000 # output every 10,000 time steps
+  variables: ["displacement", "stress", "void_fraction", "plastic_strain"]
+  format: "vtk"

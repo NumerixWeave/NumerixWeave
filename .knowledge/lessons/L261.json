@@ -1,0 +1,30 @@
+{
+  "id": "L261",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "linear.bicgstab",
+    "file": "libs/tisolvers/src/tisolvers/linear/bicgstab.py",
+    "symbol": "BiCGSTABSolver.solve",
+    "line_hint": "Signed beta recurrence"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Investigation of array 492077 BiCGSTAB ZeroDivisionError in the finite-difference Jacobian action."
+  },
+  "symptom": "Negative recurrence denominators were replaced by 1e-300, producing invalid search directions; an infinite direction norm makes the finite-difference step zero.",
+  "root_cause": "max(rho, 1e-300) and max(omega, 1e-300) destroy the signs of valid BiCGSTAB recurrence coefficients. Newton finite differences also lacked finite norm and representable step checks.",
+  "fix": "Preserve signed nonzero denominators and report breakdown for invalid coefficients. Reject nonfinite or unrepresentable finite-difference directions before evaluating physics; return zero for a zero direction. The coupled trial restores its checkpoint on FloatingPointError.",
+  "prevention": "Signed negative-definite operator tests cover fused/unfused BiCGSTAB. Zero, NaN, Inf and overflowed direction tests verify no physics evaluation or state mutation. Production trial tests check invalid-direction rollback.",
+  "references": {
+    "commit": "pending (base 46859bcec0d276dc79769e180e9b4ab4668faeb9)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,36 @@
+axis_order: xyz
+block_shape_xyz:
+- 2
+- 2
+- 2
+block_voxels: 8
+coarse_shape_xyz:
+- 4
+- 4
+- 2
+description: Planar 0|1 interface on the plane x+y=8 (fine voxel index units). Unit normal
+  from plus(0) to minus(1) is (1,1,0)/sqrt(2).
+domain_lengths_xyz:
+- 1.0
+- 1.0
+- 1.0
+exact_normal_plus_to_minus:
+- 0.7071067811865475
+- 0.7071067811865475
+- 0.0
+fine_shape_xyz:
+- 8
+- 8
+- 4
+hdf5_spatial_order: zyx
+interface_plane: x + y = 8 (fine index units, phase0 when x+y < 8)
+labels_dataset: phases
+name: planar_oblique
+normal_component_order: xyz
+pairs_omitted_reason: Only phases 0 and 1 occur; other pair files omitted (§6.1).
+pairs_present:
+- - 0
+  - 1
+phase_ids:
+- 0
+- 1

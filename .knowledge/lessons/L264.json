@@ -1,0 +1,30 @@
+{
+  "id": "L264",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending (poc_lit working tree)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.anderson_controller",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/anderson_controller.py",
+    "symbol": "run_anderson_coupled_step",
+    "line_hint": "sparse primary ablation audit"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Array 492100 composite-damage ablation and frozen audit 492109; direct sparse-domain regression."
+  },
+  "symptom": "AA summary reports phase_inner_converged true although raw primary solve returns converged false, maxiter=1500, KKT=1 and a line-search failure.",
+  "root_cause": "AA discarded actual primary solve diagnostics after fresh evaluation and hard-coded inner convergence, zero iterations, and evaluation-only stop reasons, obscuring maxiter and line-search failures.",
+  "fix": "Retain the actual primary solve payload and iteration/stop/convergence fields in observer records; evaluation-only payloads claim convergence only when the primary certificate passes.",
+  "prevention": "test_failed_primary_solve_is_not_overwritten_by_evaluation and test_evaluation_only_primary_payload_does_not_claim_uncertified_success preserve failed-solve evidence."
+}

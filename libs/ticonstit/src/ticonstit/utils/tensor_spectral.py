@@ -1,0 +1,435 @@
+"""Spectral helpers for symmetric 3×3 tensors (``@ti.func``, f64).
+
+Entry points: :func:`sym_eig3`, :func:`spd_log`, :func:`spd_exp`, :func:`dlog_spd`, the
+GooseFFT-convention identities :func:`I4`, :func:`I4rt`, :func:`I4s`, :func:`II`, and
+:func:`r4_to_voigt6`. Eigenvalues ascend; eigenvectors are matrix columns. ``R4`` is the
+flat 81-vector ``i*27 + j*9 + k*3 + l``. see lesson L018 (ti.sym_eig)
+"""
+
+import taichi as ti
+
+from .math_utils import R4
+
+# Silent eigenvalue floor before ln(λ): a non-SPD input is masked, not reported.
+_EIG_FLOOR = 1e-300
+
+# Voigt order xx, yy, zz, xy, xz, yz (Pattern-2, ``is_eng=2``).
+_VOIGT_INDICES = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
+
+_TWO_THIRDS_PI = 2.0943951023931953
+
+# Relative isotropy threshold on the rescaled (max|A_ij| = 1) deviator norm; an
+# exact p == 0 test misses isotropic tensors by ~1 ulp and NaNs the eigenvectors.
+# Twin of ``_ISO_RTOL`` in ``tisolvers/utils/eig3.py``; keep the two equal.
+_ISO_RTOL = 1e-12
+
+
+# sym_eig3: Eberly's robust closed-form method ("A Robust Eigensolver for 3×3
+# Symmetric Matrices"): one extreme root from the trigonometric form, the other two
+# from the exact 2×2 problem in its orthogonal complement.
+
+
+@ti.func
+def _sym3_isolated_eigvec(
+    n00: ti.f64,
+    n11: ti.f64,
+    n22: ti.f64,
+    n01: ti.f64,
+    n02: ti.f64,
+    n12: ti.f64,
+    beta: ti.f64,
+) -> ti.math.vec3:
+    """Unit eigenvector of the isolated root ``beta`` of ``N = (As − qI)/p``: largest-norm row cross product of ``N − βI``.
+
+    ``+1e-300`` keeps the result finite for a numerically isotropic operand.
+    """
+    r0 = ti.Vector([n00 - beta, n01, n02], dt=ti.f64)
+    r1 = ti.Vector([n01, n11 - beta, n12], dt=ti.f64)
+    r2 = ti.Vector([n02, n12, n22 - beta], dt=ti.f64)
+    c01 = r0.cross(r1)
+    c02 = r0.cross(r2)
+    c12 = r1.cross(r2)
+    d01 = c01.dot(c01)
+    d02 = c02.dot(c02)
+    d12 = c12.dot(c12)
+    c = c01
+    d = d01
+    if d02 > d:
+        c = c02
+        d = d02
+    if d12 > d:
+        c = c12
+        d = d12
+    return c / ti.sqrt(d + 1e-300)
+
+
+@ti.func
+def _sym3_complement_eigenpair(
+    n00: ti.f64,
+    n11: ti.f64,
+    n22: ti.f64,
+    n01: ti.f64,
+    n02: ti.f64,
+    n12: ti.f64,
+    W: ti.template(),
+):
+    """Return ``(vec2(mu_lo, mu_hi), v_lo)`` from the 2×2 problem orthogonal to ``W``.
+
+    The 2×2 ``mid ± rad`` form keeps a near-degenerate pair at the f64 floor, where
+    the closed-form ``acos`` roots are limited to ~1e-9.
+    """
+    U = ti.Vector([0.0, 0.0, 0.0], dt=ti.f64)
+    if ti.abs(W[0]) > ti.abs(W[1]):
+        inv = 1.0 / ti.sqrt(W[0] * W[0] + W[2] * W[2])
+        U = ti.Vector([-W[2] * inv, 0.0, W[0] * inv], dt=ti.f64)
+    else:
+        inv = 1.0 / ti.sqrt(W[1] * W[1] + W[2] * W[2])
+        U = ti.Vector([0.0, W[2] * inv, -W[1] * inv], dt=ti.f64)
+    V = W.cross(U)
+    BU = ti.Vector(
+        [
+            n00 * U[0] + n01 * U[1] + n02 * U[2],
+            n01 * U[0] + n11 * U[1] + n12 * U[2],
+            n02 * U[0] + n12 * U[1] + n22 * U[2],
+        ],
+        dt=ti.f64,
+    )
+    BV = ti.Vector(
+        [
+            n00 * V[0] + n01 * V[1] + n02 * V[2],
+            n01 * V[0] + n11 * V[1] + n12 * V[2],
+            n02 * V[0] + n12 * V[1] + n22 * V[2],
+        ],
+        dt=ti.f64,
+    )
+    t00 = U.dot(BU)
+    t01 = U.dot(BV)
+    t11 = V.dot(BV)
+    mid = 0.5 * (t00 + t11)
+    rad = ti.sqrt(0.25 * (t00 - t11) * (t00 - t11) + t01 * t01)
+    mu0 = mid - rad
+    mu1 = mid + rad
+    m00 = t00 - mu0
+    m01 = t01
+    m11 = t11 - mu0
+    a00 = ti.abs(m00)
+    a01 = ti.abs(m01)
+    a11 = ti.abs(m11)
+    low = U  # fallback when the 2x2 block is numerically zero
+    if a00 >= a11:
+        if ti.max(a00, a01) > 0.0:
+            if a00 >= a01:
+                t = m01 / m00
+                s = 1.0 / ti.sqrt(1.0 + t * t)
+                low = (t * s) * U - s * V
+            else:
+                t = m00 / m01
+                s = 1.0 / ti.sqrt(1.0 + t * t)
+                low = s * U - (t * s) * V
+    else:
+        if ti.max(a11, a01) > 0.0:
+            if a11 >= a01:
+                t = m01 / m11
+                s = 1.0 / ti.sqrt(1.0 + t * t)
+                low = s * U - (t * s) * V
+            else:
+                t = m11 / m01
+                s = 1.0 / ti.sqrt(1.0 + t * t)
+                low = (t * s) * U - s * V
+    return ti.Vector([mu0, mu1], dt=ti.f64), low
+
+
+@ti.func
+def sym_eig3(A: ti.template()):
+    """Return ``(eigenvalues, eigenvectors)`` of symmetric ``A``: ascending ``vec3`` and unit columns of a ``mat3``."""
+    amax = 0.0
+    for i in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            amax = ti.max(amax, ti.abs(A[i, j]))
+
+    vals = ti.Vector([0.0, 0.0, 0.0], dt=ti.f64)
+    vecs = ti.Matrix.identity(ti.f64, 3)
+    if amax > 0.0:
+        As = A * (1.0 / amax)  # scale for conditioning; eigenvectors unchanged
+        a00 = As[0, 0]
+        a11 = As[1, 1]
+        a22 = As[2, 2]
+        a01 = As[0, 1]
+        a02 = As[0, 2]
+        a12 = As[1, 2]
+        q = (a00 + a11 + a22) / 3.0
+        b00 = a00 - q
+        b11 = a11 - q
+        b22 = a22 - q
+        p2 = (b00 * b00 + b11 * b11 + b22 * b22 + 2.0 * (a01 * a01 + a02 * a02 + a12 * a12)) / 6.0
+        p = ti.sqrt(p2)
+        if p <= _ISO_RTOL:
+            # Triple eigenvalue: any orthonormal basis is correct; keep I.
+            vals = ti.Vector([q * amax, q * amax, q * amax], dt=ti.f64)
+        else:
+            ip = 1.0 / p
+            n00 = b00 * ip
+            n11 = b11 * ip
+            n22 = b22 * ip
+            n01 = a01 * ip
+            n02 = a02 * ip
+            n12 = a12 * ip
+            c00 = n11 * n22 - n12 * n12
+            c01 = n01 * n22 - n12 * n02
+            c02 = n01 * n12 - n11 * n02
+            det = n00 * c00 - n01 * c01 + n02 * c02
+            half = ti.max(-1.0, ti.min(1.0, 0.5 * det))
+            angle = ti.acos(half) / 3.0
+            # sign(half) picks the extreme root best separated from the other two.
+            extreme_is_max = half >= 0.0
+            beta_ext = 2.0 * ti.cos(angle)
+            if half < 0.0:
+                beta_ext = 2.0 * ti.cos(angle + _TWO_THIRDS_PI)
+            W = _sym3_isolated_eigvec(n00, n11, n22, n01, n02, n12, beta_ext)
+            pair, low = _sym3_complement_eigenpair(n00, n11, n22, n01, n02, n12, W)
+            # see lesson L130 (declare before a runtime if)
+            v0 = ti.Vector([0.0, 0.0, 0.0], dt=ti.f64)
+            v1 = ti.Vector([0.0, 0.0, 0.0], dt=ti.f64)
+            v2 = ti.Vector([0.0, 0.0, 0.0], dt=ti.f64)
+            if extreme_is_max:
+                vals = ti.Vector(
+                    [
+                        (q + p * pair[0]) * amax,
+                        (q + p * pair[1]) * amax,
+                        (q + p * beta_ext) * amax,
+                    ],
+                    dt=ti.f64,
+                )
+                v0 = low
+                v2 = W
+                v1 = v2.cross(v0)
+            else:
+                vals = ti.Vector(
+                    [
+                        (q + p * beta_ext) * amax,
+                        (q + p * pair[0]) * amax,
+                        (q + p * pair[1]) * amax,
+                    ],
+                    dt=ti.f64,
+                )
+                v0 = W
+                v1 = low
+                v2 = v0.cross(v1)
+            vecs = ti.Matrix(
+                [
+                    [v0[0], v1[0], v2[0]],
+                    [v0[1], v1[1], v2[1]],
+                    [v0[2], v1[2], v2[2]],
+                ],
+                dt=ti.f64,
+            )
+    return vals, vecs
+
+
+@ti.func
+def spd_log(A: ti.template()) -> ti.math.mat3:
+    """Return ``log(A) = Σ ln(λ_k) v_k⊗v_k`` for SPD ``A``; eigenvalues are floored at ``1e-300``."""
+    eigenvalues, eigenvectors = sym_eig3(A)
+    result = ti.math.mat3(0.0)
+    for k in ti.static(range(3)):
+        lam = eigenvalues[k]
+        if lam < _EIG_FLOOR:
+            lam = _EIG_FLOOR
+        log_lam = ti.log(lam)
+        vk = ti.Vector([eigenvectors[0, k], eigenvectors[1, k], eigenvectors[2, k]])
+        for i in ti.static(range(3)):
+            for j in ti.static(range(3)):
+                result[i, j] += log_lam * vk[i] * vk[j]
+    return result
+
+
+@ti.func
+def spd_exp(A: ti.template()) -> ti.math.mat3:
+    """Return ``exp(A) = Σ exp(λ_k) v_k⊗v_k`` for symmetric ``A`` (e.g. a Hencky strain)."""
+    eigenvalues, eigenvectors = sym_eig3(A)
+    result = ti.math.mat3(0.0)
+    for k in ti.static(range(3)):
+        exp_lam = ti.exp(eigenvalues[k])
+        vk = ti.Vector([eigenvectors[0, k], eigenvectors[1, k], eigenvectors[2, k]])
+        for i in ti.static(range(3)):
+            for j in ti.static(range(3)):
+                result[i, j] += exp_lam * vk[i] * vk[j]
+    return result
+
+
+# GooseFFT index convention: I4_ijkl = δ_il δ_jk (I4 : A = Aᵀ), I4rt_ijkl = δ_ik δ_jl,
+# I4s = (I4 + I4rt)/2, II_ijkl = δ_ij δ_kl. ``R4_contract_R2`` contracts the last
+# pair kl, so there ``R4_contract_R2(I4rt, A) = A``.
+
+
+@ti.func
+def _idx(i, j, k, l) -> ti.i32:
+    """Flat ``R4`` index for element ijkl (``i*27 + j*9 + k*3 + l``)."""
+    return i * 27 + j * 9 + k * 3 + l
+
+
+@ti.func
+def I4() -> R4:
+    """GooseFFT ``I4_ijkl = delta_il delta_jk`` as an ``R4`` 81-vector."""
+    C = R4(0.0)
+    for i in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            for k in ti.static(range(3)):
+                for l in ti.static(range(3)):
+                    C[_idx(i, j, k, l)] = float((i == l) and (j == k))
+    return C
+
+
+@ti.func
+def I4rt() -> R4:
+    """GooseFFT ``I4rt_ijkl = delta_ik delta_jl`` as an ``R4`` 81-vector."""
+    C = R4(0.0)
+    for i in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            for k in ti.static(range(3)):
+                for l in ti.static(range(3)):
+                    C[_idx(i, j, k, l)] = float((i == k) and (j == l))
+    return C
+
+
+@ti.func
+def I4s() -> R4:
+    """GooseFFT symmetriser ``I4s = (I4 + I4rt) / 2`` as an ``R4`` 81-vector."""
+    return 0.5 * (I4() + I4rt())
+
+
+@ti.func
+def II() -> R4:
+    """GooseFFT ``II_ijkl = delta_ij delta_kl`` (= ``dyad22(I, I)``) as ``R4``."""
+    C = R4(0.0)
+    for i in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            for k in ti.static(range(3)):
+                for l in ti.static(range(3)):
+                    C[_idx(i, j, k, l)] = float((i == j) and (k == l))
+    return C
+
+
+@ti.func
+def dyad22(A: ti.template(), B: ti.template()) -> R4:
+    """Outer product of two 3x3 tensors: ``(A (x) B)_ijkl = A_ij B_kl``."""
+    C = R4(0.0)
+    for i in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            for k in ti.static(range(3)):
+                for l in ti.static(range(3)):
+                    C[_idx(i, j, k, l)] = A[i, j] * B[k, l]
+    return C
+
+
+@ti.func
+def dyad11(a: ti.template(), b: ti.template()) -> ti.math.mat3:
+    """Outer product of two 3-vectors: ``(a (x) b)_ij = a_i b_j`` -> 3x3."""
+    C = ti.math.mat3(0.0)
+    for i in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            C[i, j] = a[i] * b[j]
+    return C
+
+
+# Pair-relative degeneracy threshold for dlog_spd: |λ_n − λ_m| < rtol·max(|λ_m|, |λ_n|).
+# A spectrum-absolute threshold misclassifies well-separated small pairs. The same
+# band is where arm64 ti.sym_eig loses eigenvector accuracy (the dlog FD test xfails there).
+_DLOG_DEGEN_RTOL = 1e-6
+
+
+@ti.func
+def dlog_spd(A: ti.template()) -> R4:
+    """Return ``d log(A)/dA = Σ_mn gc_mn (v_m⊗v_n)⊗(v_m⊗v_n)`` as ``R4`` (GooseFFT ``dln2_d2``).
+
+    ``gc_mn = (ln λ_n − ln λ_m)/(λ_n − λ_m)``, replaced by ``1/λ_mid`` for a
+    near-degenerate pair. Major- but not minor-symmetric; contract it with a
+    symmetric increment.
+    """
+    eigenvalues, eigenvectors = sym_eig3(A)
+
+    result = R4(0.0)
+    for m in ti.static(range(3)):
+        for n in ti.static(range(3)):
+            lam_m = eigenvalues[m]
+            lam_n = eigenvalues[n]
+            # Floor as in spd_log; ln(λ ≤ 0) would NaN the tangent.
+            if lam_m < _EIG_FLOOR:
+                lam_m = _EIG_FLOOR
+            if lam_n < _EIG_FLOOR:
+                lam_n = _EIG_FLOOR
+            # ti.select evaluates both arms, so the discarded one must stay finite.
+            denom = lam_n - lam_m
+            pair_scale = ti.max(ti.abs(lam_m), ti.abs(lam_n))
+            is_degen = ti.abs(denom) < _DLOG_DEGEN_RTOL * pair_scale
+            lam_mid = 0.5 * (lam_m + lam_n)
+            denom_safe = denom + ti.select(is_degen, 1.0, 0.0)
+            divided_diff = (ti.log(lam_n) - ti.log(lam_m)) / denom_safe
+            gc = ti.select(is_degen, 1.0 / lam_mid, divided_diff)
+
+            vm = ti.Vector([eigenvectors[0, m], eigenvectors[1, m], eigenvectors[2, m]])
+            vn = ti.Vector([eigenvectors[0, n], eigenvectors[1, n], eigenvectors[2, n]])
+            vmn = dyad11(vm, vn)  # (v_m ⊗ v_n)_ij  -> 3x3
+            result += gc * dyad22(vmn, vmn)
+    return result
+
+
+@ti.func
+def r4_to_voigt6(C: ti.template()) -> ti.types.matrix(6, 6, ti.f64):
+    """Project a minor-symmetric ``R4`` to a 6×6 Pattern-2 Voigt matrix (shear columns doubled).
+
+    Twin of ``math_utils.R4_to_voigt6_direct`` (separate to avoid a circular
+    import); keep the two in sync.
+    """
+    M = ti.types.matrix(6, 6, ti.f64)(0.0)
+    for a in ti.static(range(6)):
+        i, j = ti.static(_VOIGT_INDICES[a])
+        for b in ti.static(range(6)):
+            k, l = ti.static(_VOIGT_INDICES[b])
+            weight = ti.static(1.0 if k == l else 2.0)
+            M[a, b] = C[_idx(i, j, k, l)] * weight
+    return M
+
+
+@ti.func
+def r4_to_voigt6_minor_sym(C: ti.template()) -> ti.types.matrix(6, 6, ti.f64):
+    """Minor-symmetric projection of an ``R4`` to a 6×6 Pattern-2 Voigt matrix.
+
+    ``M[a, b] = w_b · ¼ (C_ijkl + C_jikl + C_ijlk + C_jilk)`` with the shear columns
+    doubled. On a minor-symmetric tensor this equals :func:`r4_to_voigt6`; on one that is
+    not (a PK2 tangent pulled back from a non-objective law, e.g. Hencky-Hill with a fixed
+    spatial Hill metric) it keeps exactly the part a symmetric ``dS = ℂ : dE`` interface
+    can carry, where the one-triangle read of :func:`r4_to_voigt6` injects the skew part
+    against a symmetric ``dE`` and depends on the frame. see lesson L500
+    """
+    M = ti.types.matrix(6, 6, ti.f64)(0.0)
+    for a in ti.static(range(6)):
+        i, j = ti.static(_VOIGT_INDICES[a])
+        for b in ti.static(range(6)):
+            k, l = ti.static(_VOIGT_INDICES[b])
+            weight = ti.static(0.25 if k == l else 0.5)
+            M[a, b] = weight * (
+                C[_idx(i, j, k, l)]
+                + C[_idx(j, i, k, l)]
+                + C[_idx(i, j, l, k)]
+                + C[_idx(j, i, l, k)]
+            )
+    return M
+
+
+@ti.func
+def voigt6_to_r4(M: ti.template()) -> R4:
+    """Inverse of :func:`r4_to_voigt6` on minor-symmetric tensors."""
+    C = R4(0.0)
+    for a in ti.static(range(6)):
+        i, j = ti.static(_VOIGT_INDICES[a])
+        for b in ti.static(range(6)):
+            k, l = ti.static(_VOIGT_INDICES[b])
+            weight = ti.static(1.0 if k == l else 2.0)
+            val = M[a, b] / weight
+            # Broadcast over both minor symmetries (ij<->ji, kl<->lk).
+            C[_idx(i, j, k, l)] = val
+            C[_idx(j, i, k, l)] = val
+            C[_idx(i, j, l, k)] = val
+            C[_idx(j, i, l, k)] = val
+    return C

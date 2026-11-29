@@ -1,0 +1,72 @@
+{
+  "templates": [
+    {
+      "id": "minimal-explicit",
+      "title": "Minimal explicit case",
+      "description": "The smallest case that runs.",
+      "applies_to": {
+        "app_id": "mockapp",
+        "schema_version": {
+          "domain": "document-schema",
+          "min_inclusive": { "major": 1, "minor": 0, "patch": 0 },
+          "max_exclusive": { "major": 2, "minor": 0, "patch": 0 }
+        }
+      },
+      "body": {
+        "kind": "document",
+        "document": {
+          "mode": "explicit",
+          "mesh": { "path": "beam.msh", "units": "mm" },
+          "solver": { "max_iterations": 100 }
+        }
+      },
+      "validation_status": "valid",
+      "runnable": true,
+      "diagnostics": [],
+      "evidence": [{ "kind": "demo", "reference": "examples/mockapp/demos/01_cg" }]
+    },
+    {
+      "id": "switch-to-implicit",
+      "title": "Switch this case to implicit",
+      "description": "Applies to a case the user already has.",
+      "applies_to": {
+        "app_id": "mockapp",
+        "required_capabilities": ["document.evaluate"]
+      },
+      "body": {
+        "kind": "patch",
+        "patch": [
+          { "op": "replace", "path": "/mode", "value": "implicit" },
+          { "op": "add", "path": "/solver/kind", "value": "cg" }
+        ]
+      },
+      "validation_status": "valid",
+      "runnable": false,
+      "diagnostics": ["Patch templates require an existing compatible document."],
+      "evidence": [
+        { "kind": "lesson", "reference": ".knowledge/lessons/L001.json", "note": "illustrative" }
+      ]
+    }
+  ],
+  "workflows": [
+    {
+      "id": "first-run",
+      "title": "Run your first case",
+      "applies_to": { "app_id": "mockapp", "required_capabilities": ["run.execute"] },
+      "seed": {
+        "kind": "document",
+        "document": { "mode": "explicit", "mesh": { "path": "beam.msh" }, "solver": {} }
+      },
+      "steps": [
+        {
+          "id": "pick-mesh",
+          "title": "Pick a mesh",
+          "view_id": "case-setup",
+          "completion": [{ "pointer": "/mesh/path", "message": "A mesh file is required." }]
+        },
+        { "id": "inspect", "title": "Check what is in it", "operation_id": "mesh.inspect" },
+        { "id": "run", "title": "Run it", "action_id": "run-case" }
+      ]
+    }
+  ]
+}

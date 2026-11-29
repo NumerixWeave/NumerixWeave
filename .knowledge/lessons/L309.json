@@ -1,0 +1,34 @@
+{
+  "id": "L309",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.domains.snapback_fence",
+    "file": "apps/tifft/src/tifft/domains/snapback_fence.py and apps/tifft/src/tifft/domains/composite_boxel_fields.py and apps/tifft/src/tifft/domains/yarn_cohesive_fields.py",
+    "symbol": "enforce_snapback_fence",
+    "line_hint": "cohesive and fiber-domain attachment after laminate condensation"
+  },
+  "found_by": {
+    "type": "four-agent forensic audit with a laminate margin sweep",
+    "trigger": "The production campaign card used ft=sigma_s=299.81 MPa and G_Ic=G_IIc=0.019 N/mm, yet attachment emitted only a RuntimeWarning even though almost every pair boxel was outside the strain-control fence."
+  },
+  "symptom": "Known-nonadmissible cohesive cards attached and entered the nonlinear solve. The warning used a misleading matrix-modulus interpretation, omitted the fiber-rupture plane, and did not print the admissible strength or toughness region needed to repair a card.",
+  "root_cause": "The snap-back estimate was discussed using the matrix P-wave modulus (about 440 GPa), while each composite pair boxel actually sees the condensed laminate acoustic tensor A_L. Its normal and tangential series moduli are harmonic/series combinations (about 82--306 GPa in the audited SVE), so the old estimate overstated the fence margin. The mode-II and P0 fiber-plane checks were also not governed by one fail-closed policy.",
+  "fix": "ticonstit now computes both mode margins and the equivalent admissible strength/toughness limits from the per-boxel condensed A_L. tifft applies that result uniformly to pair, yarn, and cohesive fiber planes. The schema defaults damage.snapback_fence to reject; warn is the explicit compatibility override and off deliberately skips the check. Rejections report violating boxel counts, worst margins, and admissible sigma/Gc limits, and state that beta cancels from the fence.",
+  "prevention": "Keep the fence calculation in ticonstit and the attachment policy in tifft. Unit tests pin the harmonic laminate series modulus and both modal limits; integration tests require an inside-fence card to attach, the audited campaign card to reject with the pair-boxel count, and the warn override to attach only with a RuntimeWarning. Never substitute a constituent modulus for the condensed boxel tensor.",
+  "references": {
+    "commit": "df66a69e",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L300",
+    "L245"
+  ],
+  "notes": "No existing material JSON was changed. The default rejection is intentionally strict; operators who need to reproduce an old nonadmissible card must opt into warn explicitly with damage.snapback_fence or --allow-snapback-violation."
+}

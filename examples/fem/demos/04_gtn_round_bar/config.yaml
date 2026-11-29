@@ -1,0 +1,100 @@
+# ============================================================================
+# Demo 04: Notched Round Bar — GTN Ductile Damage
+# ============================================================================
+# Quarter-symmetry notched round bar under dynamic tension with
+# Gurson-Tvergaard-Needleman (GTN) ductile damage.  Void nucleation,
+# growth, and coalescence lead to element failure.
+#
+# Material: Voce hardening + GTN void model.
+# Element:  HEX8, Total Lagrangian, explicit dynamics.
+# Solver:   Central difference (explicit).
+# ============================================================================
+
+name: gtn_round_bar
+
+mesh:
+  file: meshes/round_bar_quarter.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: gtn
+
+materials:
+  - id: 0
+    regions: [0]
+    type: VoceHardening
+    Elastic:
+      E: 210.0e9
+      nu: 0.3
+      rho: 7800.0
+    Plastic:
+      sigma0: 400.0e6             # Initial yield stress [Pa]
+      Q_inf: 200.0e6              # Saturation hardening [Pa]
+      b: 10.0                     # Hardening rate
+      m: 0.0                      # Rate sensitivity (0 = rate-independent)
+      edot0: 1.0                  # Reference strain rate [1/s]
+      alpha: 0.0                  # Thermal softening
+      T_ref: 293.0                # Reference temperature [K]
+    Thermal:
+      thermal_expansion: 0.0
+      specific_heat: 460.0
+      QT_factor: 0.0
+    GTN:
+      q1: 1.5
+      q2: 1.0
+      fc: 0.15                    # Critical void fraction (onset of coalescence)
+      ff: 0.25                    # Failure void fraction
+      f_N: 0.04                   # Nucleation volume fraction
+      nucleation_strain: 0.3      # Mean nucleation strain
+      gaussian_width: 0.1         # Nucleation strain std dev
+      initial_void_fraction: 0.001
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: sym_x
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: sym_y
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: fixed_end
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: loaded_end
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: 2.0e-3               # 2 mm total displacement [m]; Dirichlet values are
+                                  # not scaled by mesh.scale_factor (coordinates only)
+        t_start: 0.0
+        t_end: 1.0e-3             # over 1 ms
+
+solver:
+  time:
+    total: 1.0e-3
+    dt: auto
+    cfl_factor: 0.8
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+
+output:
+  directory: results/gtn_bar
+  frequency: 20
+  # volfrc = GTN void volume fraction f (porosity); triaxiality = sigma_m / sigma_eq
+  # of the Cauchy stress, per Gauss point.
+  fields: [displacement, stress, peeq, volfrc, triaxiality]

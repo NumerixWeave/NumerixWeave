@@ -1,0 +1,33 @@
+{
+  "id": "L293",
+  "date_found": "2026-09-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "_relinearise_once / _kkt_certificate_verdict",
+    "line_hint": "the re-linearisation certificate, comparing against the injected acceptance gate"
+  },
+  "found_by": {
+    "type": "owner review",
+    "trigger": "Owner review of the recovery branch observed that the tolerance split separated two of THREE stopping decisions, and asked for the entry -> FISTA-exit -> rebuilt-channel -> next-refresh chain to be instrumented before any further tolerance change."
+  },
+  "symptom": "A deck that asks for a 1e-6 inner solve gets one, and the channel still commits a state at ~1e-5. On job 146734: 898 of 916 solves ended with a rebuilt-channel maximum in (1e-6, 1e-5) -- above the request, below the injected gate -- median 6.32e-06 (0.632x the gate, 6.32x the request), tail at 9.9996e-06, none at or above the gate. Only 18 reached the requested 1e-6. Meanwhile all 3613 inner FISTA solves honoured their certificate at a median maximum of 7.16e-07.",
+  "root_cause": "Three stopping decisions ride on one helper. (1) the frozen FISTA subproblem, ended by certificate_tol from cfg.kkt_tol; (2) the nonlinear channel loop, ended by _kkt_certificate_verdict on each re-linearisation; (3) physical coupled acceptance, which reads the ENTRY certificate and requires zero iterations. In combined mode the verdict compares the maximum against the INJECTED kkt_max_tolerance and ignores the `tolerance` argument it is handed -- even though the call site passes float(cfg.kkt_tol), plainly intending it to be used. install_strict_gates(solve_maximum=...) separated 1 from 3 (L291) and left 2 reading the acceptance gate, so the committed state had no margin and the next pass's entry residual came back over it -- the L288 mechanism, one level in.",
+  "fix": "`_kkt_certificate_verdict(..., tighten_max_to_requested=True)` narrows the max leg to min(injected gate, requested tolerance) for DECISION 2 ONLY: the re-linearisations after a solve has run (gated on ctx['bounded_solves']) and the newton small-update final rebuild. The ENTRY certificate keeps the owner's gate -- narrowing it would push an already-acceptable state into a solve, make iterations != 0, and DENY the acceptance it had earned. The RMS leg is untouched (the max was the closer of the two in 916/916 solves; median rms/rms-tol 0.064). Narrowing can never loosen: min() with the injected value.",
+  "prevention": "Count the stopping decisions before tuning any of them. Two were separated and the third was assumed to follow; it did not, and the deck's tolerance reached the subproblem while the loop above it still stopped at the acceptance gate.\n\nAlso: `solver_diagnostics[].residual_norm` is FISTA's pg_norm, i.e. projected_residual_l2 (fista.py:628, 706), while every certificate compares a MAX norm. Comparing that field against a gate is apples-to-oranges and it was done in this session's own analysis. The chain telemetry now emits exit_kkt_over_a0 = projected_residual_inf so the comparable quantity is the one at hand.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "owner review of 1769c1da, item B",
+    "pr": ""
+  },
+  "related": [
+    "L288"
+  ],
+  "notes": "NOT yet qualified on the cluster: no completed run has used it. Expected cost is more re-linearisations per solve (146734 averaged 3613/916 = 3.9); the controlled saved-tail replay (the POC driver tail_replay.py) is what should measure whether the extra work buys passes.\n\nCluster jobs: athena 146734."
+}

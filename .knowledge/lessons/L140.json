@@ -1,0 +1,33 @@
+{
+  "id": "L140",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "cross-package",
+    "module": "aniso_plasticity_block.oracle_import",
+    "file": "tests/cross_package/aniso_plasticity_block/independent_oracle.py and tests/cross_package/aniso_plasticity_block/test_finite_strain_homogeneous_parity.py",
+    "symbol": "_TICONSTIT_TEST_HELPERS",
+    "line_hint": "Yld2004 independent-oracle import root after NW_tests migration"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "pytest tests/cross_package -x --collect-only"
+  },
+  "symptom": "Cross-package test collection stopped with ModuleNotFoundError: No module named 'oracles' before any anisotropy parity case could run.",
+  "root_cause": "The P9-4 test carrier still added libs/ticonstit/tests to sys.path after NW_tests moved the shared oracle package beneath libs/ticonstit/tests/_helpers.",
+  "fix": "Point both the independent oracle and its finite-strain parity consumer at libs/ticonstit/tests/_helpers while preserving the existing from-oracles import contract.",
+  "prevention": "Collect the cross-package anisotropy block in fast CI so migrated test-helper imports must resolve before numerical lanes are scheduled.",
+  "references": {
+    "commit": "5402fe77d",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L126",
+    "L139"
+  ]
+}

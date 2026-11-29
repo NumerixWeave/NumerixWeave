@@ -1,0 +1,30 @@
+{
+  "id": "L087",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks behavior option validation",
+    "file": "libs/ticonstit/src/ticonstit/bricks/j2_behaviour.py",
+    "symbol": "J2RadialReturnBehaviour._validate_options / AssociativeAnisotropicPlasticityBlock.__init__",
+    "line_hint": "finite positive solver tolerance guards"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C Phase 2 diff review probes accepted tol=NaN and tol=True"
+  },
+  "symptom": "Behavior construction accepted NaN stopping tolerances, and boolean tolerance values were silently converted to 1.0.",
+  "root_cause": "The validators only compared float-converted tolerances with zero; NaN makes that comparison false and bool is a numeric subtype in Python.",
+  "fix": "Reject boolean tolerances explicitly and require every converted solver tolerance to be finite and strictly positive in both J2 and generic anisotropic behaviors.",
+  "prevention": "Focused behavior tests parameterize booleans, NaN, infinities, zero, and negative values and require constructor-time ValueError failures.",
+  "references": {
+    "commit": "pending",
+    "issue": "#736",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

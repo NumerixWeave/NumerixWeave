@@ -1,0 +1,32 @@
+{
+  "id": "L025",
+  "date_found": "2026-05-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Sim_managers.strategies.explicit_fd",
+    "file": "apps/tipf/src/tipf/Sim_managers/strategies/explicit_fd.py",
+    "symbol": "ExplicitFDStrategy.step",
+    "line_hint": "legacy Execute kernel order and sync cadence"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tipf/tests/plan_tests/test_P4-5.py trajectory parity"
+  },
+  "symptom": "Refactoring the legacy explicit-FD loop could change trajectories at tight tolerance if kernel order or ti.sync cadence shifted.",
+  "root_cause": "The old MultiphaseKKS.Execute loop had load-bearing floating-point and synchronization ordering that the strategy extraction could accidentally reorder.",
+  "fix": "Keep the four kernel calls and sync cadence byte-identical in ExplicitFDStrategy.step; optional Dirichlet hooks are no-ops unless configured.",
+  "prevention": "apps/tipf/tests/plan_tests/test_P4-5.py compares trajectories at rtol=1e-12.",
+  "references": {
+    "commit": "46f76bad",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L026"
+  ]
+}

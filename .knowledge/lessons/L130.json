@@ -1,0 +1,36 @@
+{
+  "id": "L130",
+  "date_found": "2026-08-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "timath",
+    "module": "timath.eig3_opt / timath.eig3_UR_J",
+    "file": "libs/timath/src/timath/eig3_opt.py and libs/timath/src/timath/eig3_UR_J.py",
+    "symbol": "sym_eig3 (v0/v1/v2 branch scoping); _swap_cols_if / sym_eig3_jacobi (sorting network)",
+    "line_hint": "any name first assigned inside a runtime if; any @ti.func that mutates a vector/matrix parameter"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Writing libs/timath/tests/test_eig3_candidates.py to decide issue #782 between two candidate symmetric-3x3 eigensolvers. Neither bug is visible by reading the source; both surfaced on the first run."
+  },
+  "symptom": "Two candidates, two different silent failures. (a) eig3_opt raised TaichiNameError 'Name \"v0\" is not defined' at kernel-compile time, pointing at a line where v0 plainly exists a few lines above -- so the module could not run at all, and the harness first reported it as 'fails every accuracy metric'. (b) eig3_UR_J ran and produced a numerically correct eigendecomposition that passed every invariant metric, but returned eigenvalues DESCENDING on every state including a plainly-ordered diagonal operand, despite carrying an explicit sorting network and a docstring promising ascending order.",
+  "root_cause": "Two distinct Taichi semantics, both of which make correct-looking Python wrong inside a kernel. (a) A name first ASSIGNED inside a runtime `if`/`else` is scoped to that branch and does not escape it; eig3_opt assigned v0/v1/v2 in both arms of `if extreme_is_max:` and read them after, which is legal Python and a compile error in Taichi. (b) A @ti.func receives vectors and matrices BY VALUE: eig3_UR_J's _swap_cols_if(vals, V, i, j) mutated local copies, so all three swaps of the sorting network were dead code and the caller kept whatever order the Jacobi sweeps left -- input order for a diagonal operand, i.e. descending for diag(1.4, 1.0, 0.7).",
+  "fix": "(a) Declare v0/v1/v2 before the branch so the names exist in the enclosing scope. (b) Make _swap_cols_if RETURN the reordered (vals, V) and reassign at each call site, rather than relying on in-place mutation. Both fixes are mechanical and neither touches the numerics. After them both candidates are clean at a 1e-12 bar across 16 states x 3 frames, worst 1.88e-15 (eig3_opt) and 2.78e-15 (eig3_UR_J).",
+  "prevention": "Never accept a Taichi kernel as correct on the strength of reading it. Specifically: (1) a name assigned only inside a runtime branch must be declared before that branch; (2) a @ti.func cannot mutate a vector/matrix parameter for the caller -- it must return the new value, or take the parameter as ti.template(); (3) test the CONTRACT, not only the mathematics. eig3_UR_J passed orthonormality, diagonalization, reconstruction, eigenvalue error and the square-root round trip while violating its documented ordering, so a suite that checked only 'is this a valid eigendecomposition' would have shipped a solver that silently breaks every consumer indexing eigenvalues by position. An explicit ascending-order assertion is what caught it.",
+  "references": {
+    "commit": "pending",
+    "issue": "782",
+    "pr": "783",
+    "plan": ""
+  },
+  "related": [
+    "L012",
+    "L018",
+    "L109",
+    "L127"
+  ],
+  "notes": "Found while selecting a replacement for the L012/L018/L109/L127 family of degenerate-spectrum defects, so these are bugs in the FIX, not in the thing being fixed. The same run also established that the two production incumbents (ticonstit.utils.tensor_spectral.sym_eig3 and tisolvers.utils.eig3.sym_eig3) fail identically to seven digits at the same state -- they are one duplicated algorithm, so #782 is a single defect at two sites and INV-DG-1 (pure-leaf libs cannot import timath) means the fix must be ported into both rather than shared."
+}

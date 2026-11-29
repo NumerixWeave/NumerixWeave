@@ -1,0 +1,30 @@
+{
+  "id": "L046",
+  "date_found": "2026-07-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.generated.test_swift_voce_equivalence",
+    "file": "libs/ticonstit/tests/generated/test_swift_voce_equivalence.py",
+    "symbol": "_mechdsl_cli_available",
+    "line_hint": "non-sync MechDSL CLI preflight"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #678 MechDSL sibling-checkout failure"
+  },
+  "symptom": "The optional SwiftVoce equivalence tests errored when the MechDSL checkout existed but its mechdsl-lawgen entry point was not installed.",
+  "root_cause": "The module checked only the checkout, YAML file, and uv launcher; it never verified the entry point in MechDSL's environment before running fixtures.",
+  "fix": "Probe mechdsl-lawgen with uv run --no-sync during collection and skip the optional module with remediation when it is unavailable.",
+  "prevention": "The generated-test module now distinguishes an unavailable optional generator from a real equivalence failure without modifying the sibling checkout.",
+  "references": {
+    "commit": "9c706dca",
+    "issue": "#678",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L402",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "524023f15",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "date_found": "2026-10-06",
+  "date_fixed": "2026-10-06",
+  "location": {
+    "area": "tools",
+    "package": "tools.eigen",
+    "module": "cfp1_certificate",
+    "file": "tools/eigen/cfp1_certificate.py",
+    "symbol": "HostCertifier (SuperLU shift factorizations)",
+    "line_hint": "attempted reuse of the SuperLU column ordering across the two shifted factorizations of a field"
+  },
+  "found_by": {
+    "type": "profile",
+    "trigger": "Profiling the host acceptance certificate (two scipy.sparse.linalg.splu factorizations of K - sigma K0 at 0.42-0.53 s each) to reuse one elimination ordering for both shifts: pre-permuting the operator with lu.perm_c and factoring with permc_spec='NATURAL'."
+  },
+  "symptom": "The re-factorization of a 43,662-DOF symmetric-mode operator ran for more than 20 minutes at 95 % CPU with no output (the expected time is half a second); a block-buffered profiler log made the stall invisible until the run was killed.",
+  "root_cause": "SuperLU's perm_c is the column permutation applied to A (column i of A P_c is column perm_c[i] of A), so the elimination order to reuse is argsort(perm_c); pre-permuting with perm_c itself applies the inverse ordering, which has catastrophic fill. Separately, the reuse was not worth it: with the right order the factor structure and all counts reproduce but only 30-45 ms of a 420-480 ms factor is saved and the pivots agree to ~1e-11 relative, not bitwise.",
+  "fix": "Ordering reuse dropped (recipe kept in the docs with the correct argsort(perm_c) and the fill check); the certificate cost was cut instead by the implied eta label (one factor fewer on every passing field), the recovery solve inside the certificate, and the certificate of field i running on a spawn process pool while the device solves field i+1 (`--certify-workers`, one worker is the node default). Long numerical profilers now log line-buffered (python -u / flush).",
+  "prevention": "When reusing a SuperLU ordering, use argsort(perm_c) and guard the attempt with a factor-nnz check against the reference before timing anything; any multi-minute host step without output is a bug, so profilers and long scripts must flush per line and carry a wall-time guard. Docs: eigen-benchmark-qualification.md 'Host certificate cost'.",
+  "related": [
+    "L397"
+  ]
+}

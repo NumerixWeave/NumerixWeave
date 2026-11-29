@@ -1,0 +1,19 @@
+pairs:
+- minus_phase: 1
+  path: combo_0_to_1.h5
+  plus_phase: 0
+- minus_phase: 2
+  path: combo_0_to_2.h5
+  plus_phase: 0
+- minus_phase: 3
+  path: combo_0_to_3.h5
+  plus_phase: 0
+- minus_phase: 2
+  path: combo_1_to_2.h5
+  plus_phase: 1
+- minus_phase: 3
+  path: combo_1_to_3.h5
+  plus_phase: 1
+- minus_phase: 3
+  path: combo_2_to_3.h5
+  plus_phase: 2

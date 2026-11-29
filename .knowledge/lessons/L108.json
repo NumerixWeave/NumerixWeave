@@ -1,0 +1,30 @@
+{
+  "id": "L108",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.__init__",
+    "line_hint": "derivative_mode loud-fail guard"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Selected anisotropic-plasticity review finding"
+  },
+  "symptom": "Any derivative_mode spelling was accepted and stored even though all values ran the same derivative implementation.",
+  "root_cause": "The constructor exposed derivative_mode without validating it or dispatching different derivative algorithms.",
+  "fix": "Accept only the single implemented analytic_grad_numeric_hess mode and reject all other values at host construction.",
+  "prevention": "test_unsupported_derivative_modes_fail_loudly covers alternate strings, the empty string, and None.",
+  "references": {
+    "commit": "040fea9d",
+    "issue": "#733",
+    "pr": "#744",
+    "plan": ""
+  },
+  "related": []
+}

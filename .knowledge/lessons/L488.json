@@ -1,0 +1,30 @@
+{
+  "id": "L488",
+  "date_found": "2026-10-20",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-10-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.reduced_schur",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/reduced_schur.py",
+    "symbol": "_scratch (used by _norm_inf, _dot, _norm2)",
+    "line_hint": "_NORM_SCRATCH / _NORM_SCRATCH_PROG module cache"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "libs/tisolvers/tests/unit/nonlinear/test_monolithic_block.py::test_the_trust_radius_is_shared_and_set_by_the_largest_field raised TaichiIndexError in _norm_inf_kernel once during the stable-prep gate run; green on rerun."
+  },
+  "symptom": "Intermittent TaichiIndexError inside the 0-d reduction kernel (_norm_inf_kernel) on a process whose suite does ti.reset()/ti.init() per test; the failure depended on allocation order, not on the solver state.",
+  "root_cause": "The scratch field was cached under id(impl.get_runtime().prog). ti.reset() finalizes the Program and the next ti.init() can allocate the new Program at the recycled address, so the stale-key sweep (keys whose id differs from the live one) never fired and a field belonging to the finalized program was reused.",
+  "fix": "One _scratch(name) helper keys the cache on the Program object itself (prog is not cached_prog), clears every cached field when the program changes, and re-keys after ti.field auto-initialises a runtime.",
+  "prevention": "test_reduced_schur.py::test_reduction_scratch_is_rebuilt_after_taichi_reset does init / reduce / reset / init / reduce and asserts no cached field survives the reset. Never key a Taichi-field cache on id(prog) or id(runtime); hold the object (identity survives, ids are recycled) or clear the cache on reset.",
+  "references": {
+    "commit": "517ad3a2e",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

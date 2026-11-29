@@ -1,0 +1,33 @@
+{
+  "id": "L240",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_strain and tifft.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py and apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "MacroStrainStrategy.execute (KKT gate); PFFSubSolver.solve / _solve_newton_stagger / _line_search",
+    "line_hint": "the kkt_criterion gate of the stagger loop; the newton inner loop and its stagger_limit; the Armijo acceptance test"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Owner review of pass13-cluster-kit @ cdb94758 (2026-09-07) with NumPy-double reproductions of the extracted methods: (1) the KKT gate combined the pass's mechanical convergence flag with a damage certificate evaluated AFTER the History/contact update that can invalidate that equilibrium; (2) with kkt_tol on, the increment exits still reported converged=True with kkt_converged=False; (3) PFFSubSolver ran max_stagger x newton_inner_maxiter bounded solves per channel per pass (600 for the campaign config); (4) Armijo accepted a trial with a positive directional derivative (E = d - (1-5e-5) d^2, base 0, trial 1, energy up by 5e-5)."
+  },
+  "symptom": "A load step could pass the KKT stagger gate without equilibrium under the contact/coefficients about to be committed; channel sub-solves could stop early on small increments and report success; the campaign arms k1/k75 spent up to 600 bounded solves per channel per mechanical pass (151-535 s per step) because the inner budget was multiplied by the outer cap; an energy-increasing step could be accepted by the line search.",
+  "root_cause": "Four gaps between the ADR and the code: the gate had no coupled-state consistency clause (the History update after mechanics changes the mechanics' inputs); the legacy increment stopping rules were left active alongside the certificate; the sub-solver kept its legacy inner 'stagger' loop (stagger_limit = max_stagger) around the new bounded loop; the Armijo test was applied without requiring a descent direction, and its threshold admits an increase when <R, s> > 0.",
+  "fix": "Coupled-state consistency counter on the bridge (shadow contact_state/a1/gc_scale per cohesive record, exact compare on device) wired as strategy hooks and required by the gate; with kkt_tol the sub-solver converges only on the certificate and reports kkt_stalled / kkt_budget / kkt_unverified otherwise; one bounded loop of newton_inner_maxiter builds per call; the line search reverts non-descent / non-finite trials outright and records a reason.",
+  "prevention": "test_macro_strain_kkt_criterion.py::TestCoupledStateConsistency; test_coupled_state_consistency.py (fiber deck: counter zero after mark, nonzero after an initiating load, zero for the same update at the same state, honest after rollback); test_phase_field_kkt_line_search.py (kkt_stalled, kkt_budget, budget not multiplied by max_stagger, kkt_unverified, reviewer's positive-slope counterexample refused); test_phase_field_solver_paths.py (one bounded loop per call); POC e2e asserts coupled_state_consistent on converged steps.",
+  "references": {
+    "commit": "2c1d41ab",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L239",
+    "L238"
+  ]
+}

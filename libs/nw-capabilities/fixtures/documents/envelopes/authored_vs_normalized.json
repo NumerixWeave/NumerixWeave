@@ -1,0 +1,32 @@
+{
+  "name": "authored-versus-normalized",
+  "note": "One document in both forms. The authored form is what the user typed and the only thing a client may edit; the normalized form is a provider output and is attributed to the provider revision that produced it.",
+  "envelope": {
+    "app_id": "mockapp",
+    "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+    "schema_version": { "major": 1, "minor": 2, "patch": 0 },
+    "authored": {
+      "mesh": { "path": "beam.msh" },
+      "solver": { "max_iterations": 100 }
+    },
+    "normalized": {
+      "mesh": { "path": "beam.msh", "element_type": "hex8", "units": "mm" },
+      "solver": { "max_iterations": 100, "rtol": 1e-10, "linear_solver": "cg" },
+      "output": { "directory": "results/mockapp" }
+    },
+    "provider_revision": "mockapp-provider 0.1.0+abc1234",
+    "source": {
+      "format": "yaml",
+      "path": "cases/beam.yaml",
+      "byte_length": 96
+    }
+  },
+  "authored_only_pointers": ["/mesh/path", "/solver/max_iterations"],
+  "normalized_only_pointers": [
+    "/mesh/element_type",
+    "/mesh/units",
+    "/solver/rtol",
+    "/solver/linear_solver",
+    "/output/directory"
+  ]
+}

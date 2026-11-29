@@ -1,0 +1,30 @@
+{
+  "id": "L218",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "nw-capabilities",
+    "module": "tests.conformance.test_three_app_x4_1",
+    "file": "libs/nw-capabilities/tests/conformance/test_three_app_x4_1.py",
+    "symbol": "test_generic_capability_source_has_no_app_dispatch_or_fixed_domain_path",
+    "line_hint": "standalone loading of the repository boundary checker"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "RW4-B ran the X4-1 conformance module without co-collecting tools/tests"
+  },
+  "symptom": "The X4-1 conformance module failed during its boundary assertion with ModuleNotFoundError for check_studio_separation when run by itself, even though it passed after another test mutated sys.path during collection.",
+  "root_cause": "The test imported a repository tool as a top-level module without declaring or establishing its location, coupling correctness to collection order and another test module's import-time sys.path mutation.",
+  "fix": "Load tools/check_studio_separation.py from its repository-root-relative file path with importlib, without changing process-global sys.path.",
+  "prevention": "CI runs libs/nw-capabilities/tests and tests/capability_platform together with explicit httpx/jsonschema overlays, while the exact X4-1 module remains runnable in a fresh standalone pytest invocation.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

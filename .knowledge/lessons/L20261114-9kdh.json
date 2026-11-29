@@ -1,0 +1,30 @@
+{
+  "id": "L20261114-9kdh",
+  "date_found": "2026-11-13",
+  "date_fixed": "2026-11-14",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.staggered / sub_solvers.mechanical",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/staggered.py and apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/mechanical.py",
+    "symbol": "MechanicalSubSolver explicit central-difference step used by the thermal stagger",
+    "line_hint": "Stagger drove prescribed motion, CFL dt and the step through hooks only test doubles implement"
+  },
+  "found_by": {
+    "type": "independent review and reproducers",
+    "trigger": "Review found the stagger never applied prescribed motion; reproducers then showed a 200 m/s compression run going nonfinite without an error and a numeric dt above the CFL limit ending at 14 % of the requested time."
+  },
+  "symptom": "Staggered explicit mechanics never applied a prescribed displacement (the body stayed at rest), applied a prescribed velocity only through the start state, ignored follower pressure loads and set an automatic dt of 1e-6 * cfl_factor s. The stagger fixed dt once: under 200 m/s compression the plain explicit strategy cut dt from 1.37e-7 to 2.2e-8 s while the stagger ran to a nonfinite state and completed without error. A numeric dt above the CFL limit ended the run at 14 % of the requested time, silently. Bitwise tests that drove six hand-made steps with the coupling inert passed throughout.",
+  "root_cause": "The stagger carried a second, partial re-implementation of the explicit step beside the real strategy. It called hooks (apply_bcs, apply_velocity_bcs, update_stress_and_forces, compute_dt_cfl) that no production operator implements, only test doubles, and kept its own dt. The tests drove the stagger with those doubles and never through the real run loop, so the missing pieces were invisible.",
+  "fix": "MechanicalSubSolver holds the plain explicit strategy (the GTN subclass for GTN damage) and runs its own step and dt control with the stagger's clock; the strategy's archive is deferred to the stagger. The stagger takes each step's dt and end time from it, an ungrouped staggered step that leaves a nonfinite nodal state raises, and the run's step budget is solver.time.n_steps or the end time, not total / dt. With inert coupling a run through execute() is bitwise the plain explicit run.",
+  "prevention": "One owner for a step and its dt control; a coupling strategy delegates to it instead of copying it. An equality test against the plain route goes through the real run loop (execute()), and a test double never defines a hook the production object lacks.",
+  "references": {
+    "commit": "22f0ec630, bd45deed6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

@@ -1,0 +1,51 @@
+name: Feature request
+description: Suggest a new capability or an improvement.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the documentation and `ISSUES.md` first, and use Discussions if you are unsure whether
+        the package already does what you need.
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - ticonstit
+        - tisolvers
+        - tiprpo
+        - tifem
+        - tifft
+        - tipf
+        - nw-capabilities
+        - documentation or examples
+        - not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: Describe the problem or the workflow, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: How it could work, for example a config key, an API call or a reference (paper, equation, other code).
+    validations:
+      required: false
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+    validations:
+      required: false
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to work on this and open a pull request against `dev`.

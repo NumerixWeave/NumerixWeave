@@ -1,0 +1,35 @@
+{
+  "id": "L242",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.lbfgs_box and tisolvers.nonlinear.lbfgs_adapt",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/lbfgs_box.py and libs/tisolvers/src/tisolvers/nonlinear/lbfgs_adapt.py",
+    "symbol": "LBFGSBoxAdapter._mark_active / _project_trial / _natural_map (eps, alpha, inv_a0 arguments); lbfgs_adapt.float_type (_axpy_history, _compose_trial)",
+    "line_hint": "the scalar kernel arguments; the module constant float_type near the top of lbfgs_adapt.py"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Second review round of PR #868 at 2731c2b1: the reviewer ran a complete LBFGSBoxAdapter solve under ti.init(arch=ti.metal, default_fp=ti.f32) and reproduced 'Type f64 not supported' during the initial certificate evaluation, after the first round had already moved the scalar bank to the backend reduction dtype."
+  },
+  "symptom": "Every Metal (and Vulkan) solve of the box-constrained L-BFGS adapter aborted at kernel compile time with 'Type f64 not supported': first in _natural_map (inv_a0: ti.f64) during the initial certificate, and — once that was patched — in the base class's _axpy_history / _compose_trial (float_type = ti.f64) as soon as the curvature history was populated. Moving the FIELDS to the reduction dtype had fixed nothing for the kernel ARGUMENTS.",
+  "root_cause": "A kernel argument annotated with an explicit primitive (ti.f64) is compiled with that type regardless of the backend, and Metal / Vulkan have no f64 at all. The adapter mixed two conventions: backend-aware fields (resolve_reduce_dtype) and hard-typed scalar arguments. The base LBFGSAdapter had carried the same float_type = ti.f64 since it was written, undetected because nothing had run L-BFGS on Metal; NonlinearBase._axpy already used the correct idiom (a: float).",
+  "fix": "Annotate every kernel scalar argument on the path as `float` (lbfgs_box.py: eps, alpha, inv_a0; lbfgs_adapt.py: float_type = float), which Taichi resolves to default_fp at compile time — f64 on the CPU / CUDA decks (all production inits pass default_fp=ti.f64), f32 on Metal / Vulkan. The Armijo round-off stall floor uses the eps of the backend's energy dtype. libs/tisolvers/tests/unit/nonlinear/test_lbfgs_box_metal.py runs a COMPLETE Metal f32 solve with populated history (skipped where Metal is absent) and checks that a tolerance below the f32 energy round-off ends in an honest non-success, never a false 'converged'.",
+  "prevention": "In tisolvers kernels, type scalar arguments as `float` / `int` (= default_fp / default_ip), never ti.f64 / ti.i64, unless the kernel is genuinely f64-only and says so; fields go through resolve_reduce_dtype or self.dtype. 'Backend-aware' has to cover both fields AND kernel arguments — grep `: ti.f64,` in kernel signatures before claiming Metal support. Any solver claimed to run on Metal / Vulkan needs a complete-solve test under ti.init(arch=ti.metal, default_fp=ti.f32) that exercises every kernel, including the history path (the base class's kernels only compile once history exists). The same latent float_type = ti.f64 remains in fr_ncg.py (not on the damage path; fix when that solver is claimed for Metal).",
+  "related": [
+    "L239",
+    "L240",
+    "L241",
+    "L125"
+  ],
+  "references": {
+    "commit": "2731c2b1 (finding; fixed by the PR #868 round-2 commit on lbfgs-b-channel)",
+    "issue": "",
+    "pr": "#868",
+    "plan": ""
+  }
+}

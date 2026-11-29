@@ -1,0 +1,30 @@
+{
+  "id": "L047",
+  "date_found": "2026-07-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.conftest",
+    "file": "apps/tifem/tests/conftest.py",
+    "symbol": "pytest_ignore_collect",
+    "line_hint": "optional FastAPI GUI dependency"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #678 tifem collection abort"
+  },
+  "symptom": "Missing FastAPI aborted collection of the entire tifem member suite instead of skipping optional GUI tests.",
+  "root_cause": "GUI test modules imported FastAPI at module scope although the default workspace environment intentionally omits tifem[gui].",
+  "fix": "Add a root collection hook that ignores the GUI subtree before its FastAPI imports when the optional extra is absent.",
+  "prevention": "Default member-suite runs exclude GUI tests cleanly, while environments with tifem[gui] continue collecting them.",
+  "references": {
+    "commit": "9c706dca",
+    "issue": "#678",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

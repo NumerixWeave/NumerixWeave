@@ -1,0 +1,33 @@
+{
+  "id": "L302",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers and tifft",
+    "module": "tisolvers.linear.base and tifft.SimManager.SimManager",
+    "file": "libs/tisolvers/src/tisolvers/linear/base.py and apps/tifft/src/tifft/SimManager/SimManager.py",
+    "symbol": "LinearSolverBase.stopping and SimManager._solve_linear_equilibrium",
+    "line_hint": "relative residual threshold and fresh mechanical certificate scale"
+  },
+  "found_by": {
+    "type": "forensic audit and local CPU reproduction",
+    "trigger": "The POC reproducer repro_cg_unit_floor.py showed that a 4.6e-4 right-hand side stopped at 1.92e-3 relative error and a 1e-6 right-hand side stopped at iteration zero."
+  },
+  "symptom": "Late stagger mechanics and the refreshed coupled-state certificate used an absolute 1e-6 stress-grid-L2 threshold once the initial residual fell below one. The criterion changed with the chosen stress units and demanded an unrelated relative accuracy against the physical stress field.",
+  "root_cause": "LinearSolverBase.stopping and both tifft mechanical routes formed rtol*max(r0, b, 1.0). The dimensionless literal 1.0 was mixed with dimensional residual norms. SimManager retained only that threshold, so the fresh certificate could not report which physical scale had defined it.",
+  "fix": "Tisolvers now uses max(r0, ||b||) with explicit atol as the only absolute tolerance. Tifft forms its physical projected-equilibrium gate from the current stress-field grid-L2 norm, falling back to the initial projected residual, and propagates the reference scale and source through solve diagnostics, fresh certificates, and rollback metadata.",
+  "prevention": "Unit tests pin the no-unit-floor threshold and explicit-atol behavior. Tifft integration tests require the mechanical solve and observational certificate to expose the stored stress-L2 scale and source while preserving the exact threshold across refresh evaluation.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L243"
+  ],
+  "notes": "The physical certificate scale is diagnostic and controls acceptance; relative_true_residual remains normalized by the solve-entry projected residual for backward-compatible convergence-rate reporting."
+}

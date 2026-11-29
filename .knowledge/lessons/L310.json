@@ -1,0 +1,35 @@
+{
+  "id": "L310",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py and libs/ticonstit/src/ticonstit/CompositeCohesiveDerivative.py",
+    "symbol": "phase_tangent_coeffs_local_reduced",
+    "line_hint": "cohesive History refresh and the local phase mass in primary and compact fiber channels"
+  },
+  "found_by": {
+    "type": "four-agent forensic audit with a live 4-cubed CPU reproducer",
+    "trigger": "The homogeneous-yarn acceptance case needed 389 outer stagger passes at load step 7 while the freshly converged phase certificate was regenerated as soon as the condensed cohesive opening was refreshed."
+  },
+  "symptom": "The bounded phase solver converged a frozen-History subproblem, but the next mechanical/History refresh recreated almost the same phase residual. The outer map therefore behaved as a lagged Picard iteration and contracted at about 0.997 in the certificate-limited tail.",
+  "root_cause": "For a cohesive boxel, condensed opening and drive H depend on the same local damage phi through the degraded cohesive stiffness. The phase residual contains omega'(phi) H(phi), so its reduced local derivative is alpha'' Gc/(c_alpha ell) + omega'' H + omega' dH/dphi. Only the first two terms were present in the primary and compact-fiber channel masses. Exact one-plane derivatives existed, but the two-plane fiber complement and the wiring from History refresh to every phase operator path were missing.",
+  "fix": "ticonstit now supplies and finite-difference verifies the missing two-plane fiber derivative and exposes reduced phase-tangent helpers. The pair, yarn-transverse, and fiber History updates store dH/dphi together with its damage anchor; an accepted-history max branch stores zero. tifft carries the reduced curvature through the existing FISTA and PDAS mass, majorizer, diagonal preconditioner, viscosity composition, and compact-fiber paths. L-BFGS-B uses the matching local quadratic model about the stored anchor, leaving the residual unchanged at the build state. solver.damage.cohesive_phase_mass selects reduced or the former frozen behavior and defaults to reduced. ReducedCohesiveCorrection is refused with reduced to prevent double counting.",
+  "prevention": "Pin exact constitutive derivatives against five-point finite differences to relative error at most 1e-8 across random SPD states, tension/compression contact branches, and phi near one. Pin a scalar series-boxel Newton model, require the analytic majorizer to satisfy ||A||_2/L <= 1 by power iteration, and run the live 4-cubed frozen/reduced comparison before changing the default.",
+  "references": {
+    "commit": "48981911",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L309",
+    "L300",
+    "L267"
+  ],
+  "notes": "At the required tangent_floor_over_a0=1, reduced mass lowered step 7 from 389 to 353 stagger passes (9.25 percent) and left steps 8 and 9 at 86 and 56. Tail ratios were unchanged to displayed precision: 0.9971, 0.9978, and 0.9975, because the explicit floor clamps the nearly cancelled local curvature. The scalar unfloored model reaches its root in at most five Newton updates. This closes the missing derivative seam but does not claim that the certificate-limited tail or every POC convergence failure is eliminated."
+}

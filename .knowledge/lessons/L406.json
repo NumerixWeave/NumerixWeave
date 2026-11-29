@@ -1,0 +1,32 @@
+{
+  "id": "L406",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "67fd14370",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "date_found": "2026-10-06",
+  "date_fixed": "2026-10-06",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "eigen.lobpcg / eigen.orthogonalization",
+    "file": "libs/tisolvers/src/tisolvers/eigen/lobpcg.py",
+    "symbol": "kernel flags passed as scalar arguments (final/full/role/chain/basis)",
+    "line_hint": "scalar kernel arguments on the Taichi 1.7.4 CUDA launcher"
+  },
+  "found_by": {
+    "type": "profile",
+    "trigger": "The 170507 Nsight import showed 17,760 host-to-device copies of 0.253 MB in the warm solve with zero device-to-host copies: every kernel launch with a scalar argument uploads it."
+  },
+  "symptom": "Each launch carrying a scalar argument costs a cuMemcpyHtoDAsync (about 5.7 us) plus two allocations on the Taichi 1.7.4 CUDA launcher: 17 such launches per LOBPCG iteration, 1,786 uploads per 100 iterations, and a residency report that is not zero-copy although no data moves device-to-host.",
+  "root_cause": "Taichi 1.7.4 passes scalar kernel arguments through a device argument buffer uploaded per launch; compile-time `ti.template()` flags are specialised into the kernel and need no upload.",
+  "fix": "All per-iteration boolean/role flags became `ti.template()` parameters (one compiled variant per value); the 170918 capture shows 10 argument uploads per 100 iterations instead of 1,786.",
+  "prevention": "In hot-loop kernels pass flags and small constants as `ti.template()` and keep runtime scalars for values that really vary per launch; read cuda_gpu_mem_size_sum / the HtoD count in every residency capture, not only the DtoH count.",
+  "related": [
+    "L401"
+  ]
+}

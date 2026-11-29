@@ -1,0 +1,30 @@
+{
+  "id": "L450",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/lobpcg.py",
+    "symbol": "LOBPCGSolver._update",
+    "line_hint": "cached direction image from AW/AP coefficients"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "New opt-in image-reuse clustered-spectrum CPU tests failed projected symmetry near convergence"
+  },
+  "symptom": "Cached operator-image reuse could terminate with projected symmetry rejection near convergence even when the uncached solve converged.",
+  "root_cause": "Computing AP as AX_new minus AX_old*C_x subtracts nearly equal operator images. Cancellation destroys the small direction image and magnifies asymmetry in the projected pencil.",
+  "fix": "Compute AP directly from the AW and prior AP coefficient blocks using compensated accumulation; periodically recompute operator images and always compute fresh final AX.",
+  "prevention": "libs/tisolvers/tests/integration/eigen/test_operator_image_reuse.py covers explicit image identity, clustered spectra, dependent directions, refreshes, final fresh residuals, and fast_math execution."
+}

@@ -1,0 +1,36 @@
+axis_order: xyz
+block_shape_xyz:
+- 4
+- 2
+- 2
+block_voxels: 16
+coarse_shape_xyz:
+- 3
+- 2
+- 2
+description: Planar 0|1 interface with normal along +x. Interface cuts mid-block at coarse
+  cx=1; cx=0 pure 0, cx=2 pure 1.
+domain_lengths_xyz:
+- 1.0
+- 1.0
+- 1.0
+exact_normal_plus_to_minus:
+- 1.0
+- 0.0
+- 0.0
+fine_shape_xyz:
+- 12
+- 4
+- 4
+hdf5_spatial_order: zyx
+labels_dataset: phases
+name: planar_x
+normal_component_order: xyz
+pairs_omitted_reason: Only phases 0 and 1 occur; pairs involving 2 or 3 are omitted under
+  plan §6.1 (pair never occurs in any coarse boxel).
+pairs_present:
+- - 0
+  - 1
+phase_ids:
+- 0
+- 1

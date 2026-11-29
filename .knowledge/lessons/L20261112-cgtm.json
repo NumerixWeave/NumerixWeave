@@ -1,0 +1,34 @@
+{
+  "id": "L20261112-cgtm",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "CheckpointManager.load",
+    "line_hint": "Pre-upload validation of partial explicit spall restart state"
+  },
+  "found_by": {
+    "type": "Checkpoint source review and cold loader reproducer",
+    "trigger": "A version-two partial explicit spall checkpoint retained valid metadata and field shapes while a required active or mechanical state value was replaced."
+  },
+  "symptom": "The loader uploaded fifteen malformed states, including nonfinite active phase, residual, lagged reaction maximum and displacement, out-of-range phase, and negative reaction maximum. The cold reproducer counted uploads and did not advance a FEM trajectory.",
+  "root_cause": "The loader validated field schema, positive active capacity and exact zero inactive support, but skipped numeric validation of the other values. A NaN lagged reaction maximum reaches the step bound, where comparisons can leave the base step in effect. The cache represents a nonnegative maximum and the archived phase represents a fraction.",
+  "fix": "For partial explicit spall only, require every required array to be finite, phase to lie in [0, 1], and the raw reaction maximum to be nonnegative. Run all validation before upload, with the existing support and capacity checks retained.",
+  "prevention": "Exercise real checkpoint save and load with valid metadata, preserved shapes and malformed values. Require rejection before any upload, byte-identical live state and unchanged phase alias. Keep a valid restore control and the normal-manager reordered continuation regression.",
+  "references": {
+    "commit": "Pre-fix source content 01c9ebb76aa21f5b5c305d5110c654640ebab4c26697bb5b27ba0381979d2912, checkpoint.py SHA-256 db8d935ab654d370ad52e61dc423698bcdc780e69df7ce24639479fe893e64c5. Guarded checkpoint.py SHA-256 7023eb08ae89a90526700db7b17768c8ee8cb57f6ebfd80808b76c8b72948e39.",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-hjqx",
+    "L20261112-6nbc"
+  ],
+  "notes": "Cold red and green probes use NumPy-backed fields and the real CheckpointManager. The guard adds no device observation and preserves the archived cache units."
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L254",
+  "date_found": "2026-09-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.wiring.history_preconditioner",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/history_preconditioner.py",
+    "symbol": "HistorySpectralPreconditioner._divide",
+    "line_hint": "homogeneous phase inverse denominator"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "History PCG required more iterations than CG in the AT2 three-arm crop experiment."
+  },
+  "symptom": "The claimed homogeneous phase inverse does not invert the actual damage operator when mechanics uses rotated frequencies and phase field uses standard frequencies. The independent real-operator regression fails with the original symbol.",
+  "root_cause": "The denominator read Xis_imag[...,3], populated from mechanical_frequency, instead of the independently selected phase_frequency. The original manufactured test supplied matching artificial frequencies and missed the wiring error.",
+  "fix": "Build the inverse denominator from the norm squared of both components returned by GOps.phase_frequency, matching the actual phase gradient and adjoint divergence. No new host transfers or runtime conditionals are introduced.",
+  "prevention": "test_homogeneous_inverse_matches_real_phase_operator verifies both inverse compositions with rotated mechanics, standard phase field, constant/random inputs and cubic/anisotropic spacing; unit inverse tests cover f32 and f64.",
+  "references": {
+    "commit": "pending (base 5d080928a1558b066fce04d19488755298d3904e)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

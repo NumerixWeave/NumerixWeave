@@ -1,0 +1,30 @@
+{
+  "id": "L374",
+  "date_found": "2026-09-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "constitutive parameter admission",
+    "package": "ticonstit",
+    "module": "criteria.yld2004 and criteria.yld2011",
+    "file": "libs/ticonstit/src/ticonstit/criteria/yld2004.py and libs/ticonstit/src/ticonstit/criteria/yld2011.py",
+    "symbol": "Yld2004Criterion.__init__ and Yld2011Criterion.__init__",
+    "line_hint": "dtype-narrowed exponent admission"
+  },
+  "found_by": {
+    "type": "issue reconciliation",
+    "trigger": "Rechecked issue #764: np.float32(1.00000001) equals 1 although the host input is greater than 1."
+  },
+  "symptom": "An exponent admitted on the host can become exactly one in f32, violating the constitutive exponent domain used on the device.",
+  "root_cause": "Canonical constructors checked the strict lower bound before narrowing but checked only finiteness afterward.",
+  "fix": "Require the dtype-narrowed exponent to remain finite and strictly greater than one before creating constitutive fields.",
+  "prevention": "Test rejection of f32 rounding to one, acceptance of the next representable f32 value above one, and acceptance of the original near-one value in f64; retain existing nonfinite guards.",
+  "references": {
+    "commit": "",
+    "issue": "#764",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

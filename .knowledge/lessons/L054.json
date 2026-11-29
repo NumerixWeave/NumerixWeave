@@ -1,0 +1,30 @@
+{
+  "id": "L054",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.workflow",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/workflow.py",
+    "symbol": "run_seed_workflow",
+    "line_hint": "relaxation Plotly diagnostic after successful solve"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #691 review MAJOR-1"
+  },
+  "symptom": "A relax_d=True run without the viz extra completed its FFT work and then raised ImportError while rendering an unconditional diagnostic, losing the result.",
+  "root_cause": "The optional Plotly delegate was invoked unconditionally after relaxation, so the documented optional dependency became mandatory for this workflow path.",
+  "fix": "Added plot_relaxation=False to the public workflow and invoke the Plotly delegate only when callers opt in.",
+  "prevention": "libs/tiprpo/tests/plan_tests/test_P1-5.py asserts a relaxed run completes without a delegate call and calls the delegate exactly once when opted in.",
+  "references": {
+    "commit": "9dcb9b65",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,52 @@
+# Chaboche multi-backstress kinematic hardening — authoritative source.
+#
+# mechdsl-lawgen example law spec — Chaboche (multi-backstress kinematic hardening).
+#
+# PROVENANCE (R4 backfill, hand-authored): net-new Cycle-2 source. No MechDSL
+# upstream YAML exists yet. MechDSL YAML backfill logged as debt on Project #3.
+#
+# NET-NEW KINEMATIC-CARRIER SCHEMA (documented Cycle-2 extension)
+# --------------------------------------------------------------
+# Same `kind: kinematic` schema as armstrong_frederick.yaml (see that file's
+# header for the full field spec). Chaboche = SUPERPOSITION of `n_back`
+# Armstrong-Frederick backstresses:
+#
+#   X(p)  = sum_i (C_i/gamma_i) * (1 - exp(-gamma_i*p))
+#   dX/dp = sum_i C_i * exp(-gamma_i*p)
+# Incremental (per backstress i, valid through reversal):
+#   dX_i  = C_i*dep - gamma_i*X_i*abs(dep)
+#
+# N_back >= 2 is REQUIRED here (non-trivial example, plan P2-1 acceptance). This
+# instance uses TWO backstresses: a fast-saturating term (large gamma) plus a
+# slow near-linear term (small gamma) — the classic Chaboche two-term split that
+# captures both the sharp initial knee and the long-range ratcheting slope.
+#
+# Isotropic part: unlike pure-kinematic AF (constant sigma0), Chaboche adds a
+# VOCE isotropic yield radius R(p) = sigma0 + Q*(1 - exp(-b*p)) so the yield
+# surface can expand/soften independently of the backstresses.
+
+name: Chaboche
+kind: kinematic
+
+# Two AF backstresses: [C1, gamma1] fast, [C2, gamma2] slow. Voce isotropic part:
+# sigma0 initial radius (Pa), Q saturation (Pa), b saturation rate (-).
+parameters: [C1, gamma1, C2, gamma2, sigma0, Q, b]
+
+variables: [p, edot, T]
+
+kinematic:
+  n_back: 2
+  # length == n_back == 2 (asserted >= 2 by the P2-1 test).
+  backstress_parameters: [[C1, gamma1], [C2, gamma2]]
+  # Closed-form superposition (FD-checked in P2-3).
+  X: "(C1/gamma1)*(1 - exp(-gamma1*p)) + (C2/gamma2)*(1 - exp(-gamma2*p))"
+  dX: "C1*exp(-gamma1*p) + C2*exp(-gamma2*p)"
+  # Incremental evolution applied PER backstress i over backstress_parameters;
+  # dep = plastic-strain increment, X_i = current i-th backstress state.
+  dX_increment: "C_i*dep - gamma_i*X_i*abs(dep)"
+
+yield_radius:
+  # Chaboche isotropic part: Voce saturation.
+  form: voce
+  expression: "sigma0 + Q*(1 - exp(-b*p))"
+  parameters: [sigma0, Q, b]

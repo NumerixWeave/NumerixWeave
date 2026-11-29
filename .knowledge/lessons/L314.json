@@ -1,0 +1,33 @@
+{
+  "id": "L314",
+  "date_found": "2026-09-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app/POC driver",
+    "package": "tifft",
+    "module": "tifft.domains.composite_bulk_pf_device and the POC local_czm_laminate driver",
+    "file": "apps/tifft/src/tifft/domains/composite_bulk_pf_device.py",
+    "symbol": "DeviceBulkPFLinearOperator and _ReusableBulkFISTA",
+    "line_hint": "frozen bulk matrix-free action and Lipschitz diagnostics"
+  },
+  "found_by": {
+    "type": "host-device communication and operator audit",
+    "trigger": "The reusable B-T FISTA callback copied x to NumPy and y back to Taichi on every operator application, while its short power estimate was not a certified upper bound."
+  },
+  "symptom": "Every bulk Krylov-like operator application synchronized and transferred a full lattice through the host. The run artifact also could not distinguish failure of the frozen quadratic solve from a solved quadratic whose full nonlinear update missed the natural-map gate.",
+  "root_cause": "The POC adapter wrapped the NumPy-returning CompositeBulkPFOperator oracle instead of calling SimData.PF_Grad_Form_Het on device fields, and it left the Lipschitz constant to a short power estimate.",
+  "fix": "Added a device adapter around the authoritative spectral SimData D*diag(K_b)D chain, with a device kernel for M*x plus the gradient result and mass uploads only at outer refreshes. The adapter reuses SimData.prepare_pf_spectral_bound to reduce the exact live phase-frequency callback and supplies L_safe=max(M)+max(K_b) rho_D from the actual frozen arrays. The runner records L_used, L_safe, frozen-solve success, full-update success, and a failure classification.",
+  "prevention": "Real-SimData CPU tests compare heterogeneous f64/f32 actions with the existing NumPy oracle, check nullspace, symmetry and Rayleigh bounds, pin the exact Standard Fourier-symbol maximum, verify a non-Standard callback uses the live SimData reduction, verify every mass refresh changes and records its exact coefficient bound, and assert no full-field host transfer occurs inside apply.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L312"
+  ],
+  "notes": "The NumPy CompositeBulkPFOperator remains the CPU reference and certificate/energy oracle. No GPU qualification was performed."
+}

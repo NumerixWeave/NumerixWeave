@@ -1,0 +1,33 @@
+{
+  "id": "L128",
+  "date_found": "2026-08-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "ticonstit",
+    "module": "taichi.lang.kernel_impl (upstream) / any NumerixWeave module with @ti.kernel or @ti.func",
+    "file": "libs/ticonstit/src/ticonstit/criteria/yld2004.py and libs/ticonstit/src/ticonstit/bricks/hencky_anisotropic.py",
+    "symbol": "Taichi lazy kernel tracing via inspect.getsource",
+    "line_hint": "any source file whose @ti.kernel/@ti.func is traced after an on-disk edit shifts its lines"
+  },
+  "found_by": {
+    "type": "diagnostic probe",
+    "trigger": "Post-R8-4 compile-cost work: a 20k-element runtime A/B (compile_probe.py --mode runtime) crashed with SyntaxError 'unmatched )' at ast.parse inside taichi kernel_impl._get_tree_and_ctx, and a later 27-test finite-strain certification pytest run reported 23 failures with TaichiNameError 'Name P is not defined' at hencky_anisotropic.py:1323 — in both cases because source files were edited on disk while the long-running Taichi process was still tracing kernels"
+  },
+  "symptom": "A long-running Taichi process that was healthy at launch starts failing mid-run with nonsense parse/name errors pointing at valid source lines: SyntaxError 'unmatched )' from ast.parse during kernel decoration, or TaichiNameError for a name that plainly exists at the cited line. Tests or stages that ran BEFORE a certain wall-clock moment pass; everything traced after it fails. Reproducible confusion: the file on disk is syntactically valid when inspected afterwards.",
+  "root_cause": "Taichi 1.7.4 traces kernels lazily at first call: taichi.lang.kernel_impl._get_tree_and_ctx re-reads the decorated function's source FROM DISK via inspect.getsource, which resolves the loaded code object's line numbers against the CURRENT file contents. Editing any module whose @ti.kernel/@ti.func has not yet been traced (production source like yld2004.py/hencky_anisotropic.py or the harness itself) shifts line numbers, so the process parses an arbitrary misaligned source fragment — the process then runs a mixture of old (already-traced) and garbage (newly-traced) source. Two incidents in one session: the runtime A/B's CFG0 leg crashed when the step-3 backend edit landed in yld2004.py mid-run, and 23 of 27 certification tests failed with NameError when the runtime-constants seam edit landed in hencky_anisotropic.py mid-run (the 4 tests that had already compiled passed — including the yld2004 PK1 FD tangent certification, which is what exposed the failures as artifacts rather than real regressions).",
+  "fix": "Both affected runs were discarded and re-run on a settled tree with an explicit no-edit window; the certification rerun then passed everything except two step-3 test-calibration items unrelated to the mechanism. No code fix exists in-repo; the fix is procedural serialization of edits and long-lived Taichi processes.",
+  "prevention": "Never edit ANY module that a live Taichi process may still trace — production source, criteria, bricks, or the measurement harness itself — until the process exits; treat 'launch long Taichi job' and 'edit source' as mutually exclusive critical sections. When a mid-run failure shows impossible syntax/name errors at valid lines, suspect this race FIRST and check whether tests/stages before some timestamp passed. Background measurement chains should copy their harness (or run from a git worktree/committed tree) if concurrent editing is expected. Results produced by a process that spanned an edit are mixed-source and must be discarded, not reinterpreted.",
+  "references": {
+    "commit": "27484da2 (the certification rerun that separated artifact from signal rides with the step-4a evidence, cert_v2_summary.md)",
+    "issue": "",
+    "pr": "pending (aniso-blocks_phase-8 line)",
+    "plan": ""
+  },
+  "related": [
+    "L123"
+  ],
+  "notes": "Found on branch aniso-blocks_phase-8 during the post-R8-4 compile-cost/tolerance sequence. The generalization is wider than Taichi: any framework that lazily re-reads source by line number (inspect.getsource consumers) has this race, but Taichi's per-kernel lazy tracing makes the window hours long on compile-heavy suites. The two incidents cost a crashed measurement leg and a 96-minute certification rerun. Related to L123 (stale __pycache__ bytecode in mutation testing): different cache, same family of 'the running process does not see the source you think it sees'."
+}

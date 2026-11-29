@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-knfw",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "_populate_per_material_elastic_fields",
+    "line_hint": "Initialize GP material rows after populating original-order element ownership"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A normal-manager fully active thermal-only three-element bar used sparse interleaved material IDs with different conductivity and heat capacity; an independent 1D backward-Euler trajectory disagreed."
+  },
+  "symptom": "Correct thermal property tables coexist with an all-zero GP material field. Every domain uses the first card. The observed trajectory matches the independent first-card-only counterfactual to 1.14e-13.",
+  "root_cause": "The manager initialized per-element mat_id_ti but never broadcast its validated original-order indices into the separate GP material field read by thermal kernels. The GP field also used signed-byte storage for arbitrary material-list indices.",
+  "fix": "Initialize the existing GP row field once on-device from mat_id_ti when allocated. Store parameter-row indices as i32, preserving rows above127 without adding hot-path communication.",
+  "prevention": "Compare the actual normal-manager dissimilar-material transient and total heat with independent assembled matrices, verify reordered cards/permutation, and exercise GP row indices129 and256.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

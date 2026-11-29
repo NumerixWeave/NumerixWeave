@@ -1,0 +1,30 @@
+{
+  "id": "L104",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.HillPlasticity",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/HillPlasticity.py",
+    "symbol": "module documentation",
+    "line_hint": "compatibility module docstring terminator"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-6 existing Hill criterion regression collection"
+  },
+  "symptom": "The existing Hill criterion suite and Ruff parser failed at collection even though the compatibility and oracle kernels had already passed.",
+  "root_cause": "Replacing the obsolete standalone-return-map module narrative left one old triple-quote delimiter immediately after the new closed docstring, turning the remaining module into an unterminated string.",
+  "fix": "Remove the orphan delimiter and parse the production module before rerunning the affected criterion suite.",
+  "prevention": "Run Ruff parsing and an independent fresh-process import after any whole-module docstring replacement, even when previously loaded kernels remain green in another process.",
+  "references": {
+    "commit": "cf6490d8",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

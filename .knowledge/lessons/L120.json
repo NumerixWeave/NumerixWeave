@@ -1,0 +1,33 @@
+{
+  "id": "L120",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.get_dR / get_dH",
+    "line_hint": "zero-response log-domain derivative fallback"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 comprehensive Gate B review"
+  },
+  "symptom": "Response-scaled f32 derivatives still returned zero when R or H underflowed even though the corresponding source derivative remained representable and nonzero.",
+  "root_cause": "The response-scaled formula multiplied the logarithmic slope by an already underflowed zero response, losing information needed to recover a representable derivative.",
+  "fix": "Keep the response-scaled fast path for nonzero responses and evaluate the derivative in log domain only when the response is zero and all derivative factors are valid and positive.",
+  "prevention": "tests/plan_tests/test_P5-4.py pins underflowed-R and underflowed-H cards with representable derivatives, structural zero cases, static-yield propagation, and genuinely underflowing final derivatives that must remain zero.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L119",
+    "L121"
+  ]
+}

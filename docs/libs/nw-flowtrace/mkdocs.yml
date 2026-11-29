@@ -1,0 +1,15 @@
+site_name: nw-flowtrace Documentation
+site_description: Evidence-aware execution-flow tracing for NumerixWeave
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+
+nav:
+  - Overview: index.md
+  - Python API: api.md
+  - Command Line: cli.md
+  - tifem Integration: integration.md

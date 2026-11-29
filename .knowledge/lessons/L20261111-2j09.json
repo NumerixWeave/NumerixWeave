@@ -1,0 +1,34 @@
+{
+  "id": "L20261111-2j09",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Plastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Plastic.py",
+    "symbol": "MechanicalIntegrator.configure_execution_chunks",
+    "line_hint": "Host range subdivision over domain-owner spans"
+  },
+  "found_by": {
+    "type": "review and runtime test",
+    "trigger": "The owner-boundary audit disabled permutation on a full HEX8 mesh with material IDs 7, 101 and 7 in original traversal order."
+  },
+  "symptom": "A range could include elements from both owner domains of material 7. The old schedule crossed those domains at default count 1 and again with count 3.",
+  "root_cause": "Constitutive objects are shared by material row, so their element maps can combine more than one validated domain binding. The range scheduler split the whole material map and never used the owner boundaries.",
+  "fix": "Precompute owner runs from validated original-order bindings and split each run independently. Reuse the owner runs at count 1. Continue sharing the group object, Taichi kernels and scratch.",
+  "prevention": "A material group's kernels must index elements through the group element map and use atomic adds for nodal writes shared between elements, so launch ranges need not follow owner domains. bind_group_execution checks that each original element belongs to exactly one group.",
+  "references": {
+    "commit": "base 2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks",
+    "L20261111-6t3d"
+  ],
+  "notes": "Fix superseded on 2026-11-12 by commit ace0615b4: each integrator launches its kernel once per material group over the group's element map. A review of all 29 ranged kernels found that they index elements through the group element map, every write shared between elements is atomic, and none depends on a contiguous span or on one owner domain per launch, so a range spanning two owner domains of one material has no numerical consequence. bind_group_execution (apps/tifem/src/tifem/Sim_managers/factories/domain_binding.py) still enforces that each original element belongs to exactly one group. group_owner_spans, _owner_spans, _execution_ranges, _owned_ranges, configure_execution_chunks and the optimization.execution_chunks option no longer exist."
+}

@@ -1,0 +1,36 @@
+{
+  "id": "L20261105-zh4p",
+  "date_found": "2026-11-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.base / tisolvers.linear.multigrid_vcycle / tisolvers.linear.spgemm / tisolvers.linear.smoothed_aggregation / tisolvers.linear.bsr / tisolvers.linear.chebyshev_jacobi / tisolvers.utils.snode_trees",
+    "file": "libs/tisolvers/src/tisolvers/linear/base.py and libs/tisolvers/src/tisolvers/linear/multigrid_vcycle.py and libs/tisolvers/src/tisolvers/linear/spgemm.py and libs/tisolvers/src/tisolvers/linear/smoothed_aggregation.py and libs/tisolvers/src/tisolvers/linear/bsr.py and libs/tisolvers/src/tisolvers/linear/chebyshev_jacobi.py and libs/tisolvers/src/tisolvers/utils/snode_trees.py",
+    "symbol": "SmoothedAggregationAMGPreconditioner.assemble / _ensure_vcycle (consumed through tifem hp_multigrid, refresh: on_change); spgemm_csr transient trees",
+    "line_hint": "per-Newton numeric refresh: refresh backend -> new AMGLevel list -> new MultigridVCyclePreconditioner/BSR3Operator/ChebyshevJacobi per refresh; spgemm_csr FieldsBuilder trees destroyed per call"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "fem/02 (plate with hole, 123k HEX8, 750k DOFs) with preconditioner hp_multigrid, refresh on_change, CG: RSS reached 46 GB and the process segfaulted (exit 139) after ~20 min in step 2, although step 1 converged in 5 Newton iterations with 4-36 CG iterations each."
+  },
+  "symptom": "RSS grew by about one hierarchy per Newton iteration (152k-DOF HEX8 probe: +1.9 GB and +32 SNode trees per refresh, 11.4 -> 21.8 GB over 6 refreshes; refresh: frozen stayed flat), then SIGSEGV.",
+  "root_cause": "Three Taichi mechanisms. (1) Every on_change refresh built new AMGLevel objects and a new V-cycle (BSR fine operator, Chebyshev smoothers, transfers, dense coarse inverse, work vectors), all as plain ti.field(shape=...) in root trees that are never freed; the coarse dense inverse alone is 1.3 GB at 152k DOFs. Each refresh added ~32 SNode trees and the LLVM runtime segfaults on its 513th tree (exit 139, reproduced standalone), which is the fem/02 crash. (2) spgemm_csr allocated its transients in FieldsBuilder trees and destroyed them per call; SNodeTree.destroy() clears every compiled kernel of the program, Taichi recompiles everything (the app's kernels too) on the next launch and keeps the old code: +225 MB per destroy with 20 kernels in a standalone probe. (3) Keeping Taichi's SNodeTree object alive keeps the Program alive; when such an object graph is collected after ti.reset() the old Program is destroyed under the new one and corrupts it (SIGSEGV on the next field access) - the probable culprit behind L507.",
+  "fix": "Same-pattern refresh is in place: refreshed levels' numbers are copied into the existing AMGLevel (lazy, owned device CSR), and MultigridVCyclePreconditioner.refresh_numeric() re-reads diagonals, BSR block data, smoother scaling and Gershgorin bound and re-factors the coarsest inverse into the existing fields (smoother refresh hooks set by the factories) - no allocation, no recompilation. A changed pattern (or a V-cycle without hooks) releases the old hierarchy first: all hierarchy storage lives in tisolvers.utils.snode_trees.OwnedFields trees that store only the C++ tree handle and the runtime (never SNodeTree/FieldsBuilder), destroyed on release. SpGEMM and the setup helpers (_strength_pattern, _block_frobenius_csr, smooth_prolongator filter) use ndarrays with the L399 gc.collect after compiling launches. fem/02 on_change, 3 steps: 16 refreshes, SNode trees flat at 46, peak RSS 33.6 GB with no upward trend, 5 Newton per step.",
+  "prevention": "libs/tisolvers/tests/unit/linear/test_smoothed_aggregation_amg.py: 10 same-pattern refreshes of a HEX8 elasticity tangent keep the V-cycle, field objects, SNode-tree count and compiled-kernel count unchanged with bounded peak RSS and match a freshly built cycle; alternating patterns keep the tree count flat and release the old storage; release() frees everything. test_galerkin_rap_spgemm.py: repeated RAP adds no tree and no compile. Review check: per-Newton hooks must not allocate Taichi fields; transient device buffers are ndarrays; owned trees are destroyed only when replaced (destroy clears every compiled kernel) and Taichi's SNodeTree object is never retained.",
+  "references": {
+    "commit": "bc9398938",
+    "issue": "#899",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L390",
+    "L041",
+    "L399",
+    "L507"
+  ],
+  "notes": "Remaining cost, not memory: an on_change refresh on fem/02 takes 80-100 s (host RAP on dense coarse levels, 14,859-DOF dense coarse inverse) because the coarse levels aggregate scalar DOFs with a 6-mode near-null space and barely coarsen (743562 -> 62016 -> 35701 -> 25578 -> 20206 -> 17069 -> 14859, operator complexity ~4.8). The first refresh can rebuild once (the first tangent's fine pattern differs, and uniform-tangent coarse levels have exact zeros that later tangents fill)."
+}

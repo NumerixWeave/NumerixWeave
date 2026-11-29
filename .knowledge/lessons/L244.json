@@ -1,0 +1,34 @@
+{
+  "id": "L244",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.lbfgs_box",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/lbfgs_box.py",
+    "symbol": "LBFGSBoxAdapter._box_step",
+    "line_hint": "projected Armijo backtracking budget"
+  },
+  "found_by": {
+    "type": "CPU experiment and independent solver comparison",
+    "trigger": "P0 four-voxel strain-driven run rejected step 1; freeze the failed primary channel, check energy derivatives and compare SciPy."
+  },
+  "symptom": "The phase channel repeatedly returned line_search_failed and adaptive subdivision reached its floor even with fixed coefficients. The reported natural map remained far above 1e-4.",
+  "root_cause": "Twenty halvings cannot represent sufficiently small first or active-set steepest-descent steps for stiff cohesive objectives. The first attempted step uses H0=I; the required alpha scales inversely with local curvature, not the unit damage box width.",
+  "fix": "Increase the bounded adapter default line-search budget to 60; retain strict energy/KKT checks and honest failure, expose last failed trial energy, displacement slope, alpha and evaluation count. On the frozen P0 failure this reaches 9.44e-5 and energy 0.02099102397, agreeing with the independently evaluated SciPy energy 0.02099102383.",
+  "prevention": "A convex box-constrained quadratic with curvature 1e10 reproduces the 20-trial failure and certifies under 60 trials; keep the frozen P0 directional-derivative and independent-solver evidence. Do not classify an exhausted search as physical instability or relax the KKT tolerance.",
+  "references": {
+    "commit": "528b4941 (base); poc_lit implementation",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L241",
+    "L242",
+    "L243"
+  ]
+}

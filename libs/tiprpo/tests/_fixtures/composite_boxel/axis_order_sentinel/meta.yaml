@@ -1,0 +1,37 @@
+axis_order: xyz
+block_shape_xyz:
+- 1
+- 1
+- 1
+block_voxels: 1
+coarse_shape_xyz:
+- 4
+- 3
+- 2
+coarse_shape_zyx:
+- 2
+- 3
+- 4
+description: Tiny non-cubic axis-order sentinel. Stored HDF5 vol_frac is zyx with vol_frac[z,y,x]
+  = 100*z + 10*y + x. Expected xyz is exactly transpose(2,1,0). Values are digit codes, not
+  physical volume fractions.
+digit_code: vol_frac[z,y,x] = 100*z + 10*y + x
+domain_lengths_xyz:
+- 1.0
+- 1.0
+- 1.0
+fine_shape_xyz:
+- 4
+- 3
+- 2
+hdf5_spatial_order: zyx
+labels_dataset: phases
+name: axis_order_sentinel
+normal_component_order: xyz
+pairs_omitted_reason: Sentinel is not a multi-pair geometry; only one dummy pair file is provided
+  for axis-order checks.
+pairs_present:
+- - 0
+  - 1
+phase_ids:
+- 0

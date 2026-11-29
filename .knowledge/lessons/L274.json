@@ -1,0 +1,30 @@
+{
+  "id": "L274",
+  "date_found": "2026-09-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.anderson",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/anderson.py",
+    "symbol": "AndersonMixer.propose",
+    "line_hint": "unregularized Gram zero and rank policy"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Frozen failed-tail replay 492373 logged alternating empty_window and zero_window proposals with a nonzero depth-one Gram eigenvalue 1.263509005e-20."
+  },
+  "symptom": "Late-stage Anderson acceleration never produced a candidate because every small nonzero secant window was classified as zero and then cleared.",
+  "root_cause": "The zero-window guard compared the largest unregularized Gram eigenvalue to rank_tol as an absolute squared-residual cutoff before applying the separate relative rank test, so changing residual units or magnitude changed usability.",
+  "fix": "Detect zero windows relative to retained residual energy and field epsilon, accumulate those energies inside the existing Gram/RHS kernels and packed host transfer, normalize the Gram for the relative eigenvalue rank decision, and preserve the original unscaled system and absolute regularizer semantics.",
+  "prevention": "test_anderson.py verifies f64/f32 covariance for nonzero depth-one and near-collinear windows, exact/roundoff duplicate rejection, nonfinite fallback, bounds, and regularizer behavior.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

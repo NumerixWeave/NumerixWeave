@@ -1,0 +1,33 @@
+{
+  "id": "L083",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Sim_managers.factories.strategy_factory",
+    "file": "apps/tipf/src/tipf/Sim_managers/factories/strategy_factory.py",
+    "symbol": "StrategyFactory._build_imex_fd / ImexFDStrategy capability gate",
+    "line_hint": "raises NotImplementedError for a model without imex_split() (multiphase_kks vector phi)"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "P6-4 broadened KKSModel to be fully 3D-constructible; P7-3 documentation review confirmed the IMEX capability boundary was not implicitly widened alongside it"
+  },
+  "symptom": "After P6-4 removed KKSModel's prior stencil/dimension construction restrictions, a config selecting solver.kind: imex_fd with physics.model: multiphase_kks could be mistaken for now-supported, since the model itself no longer rejects 3D (or 2D) construction on its own.",
+  "root_cause": "KKSModel's broadened constructibility (P6-4) is orthogonal to ImexFDStrategy's scalar-only capability: a vector phi with a monolithic multiphase reaction/diffusion split was never implemented for the stiff IMEX Helmholtz solve, and making the model constructible in more dimensions does not change that -- 'constructible' and 'IMEX-eligible' are two separate capability axes that must not be conflated.",
+  "fix": "StrategyFactory's model-driven imex_fd wiring gates strictly on model.imex_split() capability detection (getattr(model, 'imex_split', None) is callable), never on model dimensionality or constructibility, and raises an actionable NotImplementedError naming the vector dimension (vec_dim) when a model (multiphase_kks) does not expose imex_split(); explicit_fd and implicit_fd (phase-implicit / concentration-explicit) are documented as the supported KKS paths for both 2D and 3D.",
+  "prevention": "apps/tipf/tests/plan_tests/tipf_boundary_conditions/test_P6_4.py and the strategy-factory tests assert imex_fd construction against a 3D multiphase_kks model still raises NotImplementedError with the capability message; docs/apps/tipf/workflows/boundary-conditions.md and docs/apps/tipf/workflows/strategies-integrators.md document the supported strategy matrix, explicitly marking vector KKS IMEX as NOT SUPPORTED.",
+  "references": {
+    "commit": "b731b4bb (P5-3 imex_split capability gate); b1bbc62c (P6-4 3D KKS broadening)",
+    "issue": "#715",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L080",
+    "L081"
+  ]
+}

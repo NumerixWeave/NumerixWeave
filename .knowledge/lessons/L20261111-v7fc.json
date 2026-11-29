@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-v7fc",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "_helpers.thermal_steps",
+    "file": "apps/tifem/tests/_helpers/thermal_steps.py",
+    "symbol": "record_thermal_inputs",
+    "line_hint": "Retained normalized configuration bytes and card hashes"
+  },
+  "found_by": {
+    "type": "receipt validation",
+    "trigger": "The strict thermal evidence verifier checked nine passing full- and partial-support tests from immutable source c2df665b against their retained configuration and mesh artifacts."
+  },
+  "symptom": "Every fixture carried the correct source digest, but strict ingestion rejected the config and material-card hashes. The executed thermal trajectories and trial checks still passed.",
+  "root_cause": "The fixture hashed canonical JSON for the normalized configuration but saved a different pretty-printed byte sequence. It separately hashed raw YAML material cards before normalization resolved defaults and mirrored properties. The verifier identifies the retained normalized file bytes and the normalized cards.",
+  "fix": "Save the normalized config bytes and hash that exact byte sequence. Hash the normalized material array, the retained mesh bytes, and stable external owners, and record the actual source manifest digest. Preserve the old executed XML and rerun the fixture to produce new evidence.",
+  "prevention": "Use record_thermal_inputs for thermal fixtures and test its exact-byte and normalized-card hashes independently of Taichi. Ingest only a new executed receipt whose JUnit properties identify the saved artifacts.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

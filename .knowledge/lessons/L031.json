@@ -1,0 +1,32 @@
+{
+  "id": "L031",
+  "date_found": "2026-05-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/base.py",
+    "symbol": "SolveStrategyBase._configure_step_diagnostics",
+    "line_hint": "persistent step diagnostics CSV handle"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #112 explicit-dynamics diagnostics review"
+  },
+  "symptom": "Explicit-dynamics runs with diagnostics enabled paid repeated open/close overhead on every time step.",
+  "root_cause": "The diagnostics writer opened the CSV path per step instead of owning a handle for the strategy execution lifetime.",
+  "fix": "Open the diagnostics CSV once during configuration and close it in the strategy finally block.",
+  "prevention": "Diagnostics tests and review checks keep the persistent-handle path wired.",
+  "references": {
+    "commit": "d542c9aa",
+    "issue": "",
+    "pr": "#112",
+    "plan": ""
+  },
+  "related": [
+    "L029"
+  ]
+}

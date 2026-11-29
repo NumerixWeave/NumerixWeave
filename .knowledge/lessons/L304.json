@@ -1,0 +1,33 @@
+{
+  "id": "L304",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib and app",
+    "package": "tisolvers and tifft",
+    "module": "tisolvers.damage.fista and tifft phase_field",
+    "file": "libs/tisolvers/src/tisolvers/damage/fista.py and apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "FISTASolver.solve and PFFSubSolver._solve_kwargs_for_call",
+    "line_hint": "certificate precedence and per-call FISTA kwargs"
+  },
+  "found_by": {
+    "type": "four-agent forensic audit and bounded-QP reproduction",
+    "trigger": "A non-diagonally-preconditioned FISTA route declared convergence at natural-map infinity residual 0.10 through dtol, while the authoritative certificate was forwarded only on the diagonal-majorizer route."
+  },
+  "symptom": "FISTA could report a box-constrained phase subproblem converged because its RMS state metric or iterate delta was small even while one or more voxels violated the natural-map KKT gate by orders of magnitude.",
+  "root_cause": "PFFSubSolver coupled certificate forwarding to diagonal_preconditioner. FISTASolver treated atol_state and dtol as successful exits whenever no certificate was supplied. When a certificate and a0-unit atol_state coexisted, the app multiplied atol_state by a0 even though FISTA had already divided the natural map by a0.",
+  "fix": "Every certificate-enabled FISTA route now receives certificate_scale and the strict inner certificate_tol independent of its update preconditioner. The natural-map infinity norm is the only successful exit when armed; atol_state and dtol return explicit unconverged work-limit reasons. A0-unit atol_state remains dimensionless on that path.",
+  "prevention": "Tisolvers tests require loose state and delta thresholds to return atol_state_uncertified or dtol_uncertified under a failing certificate. Tifft tests cover both preconditioner routes, defensive normalization of legacy solver results, and the absence of a second a0 factor.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L253"
+  ],
+  "notes": "Certificate-less library FISTA calls retain their legacy pg_norm, atol_state, and dtol convergence behavior for compatibility; the production tifft phase route arms the certificate whenever kkt_tol is configured."
+}

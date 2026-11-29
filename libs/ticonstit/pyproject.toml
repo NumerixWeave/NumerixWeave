@@ -1,0 +1,105 @@
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[project]
+name = "nw-ticonstit"
+version = "0.18.0"
+description = "Constitutive models and stress integrators for Taichi-based solvers"
+readme = "README.md"
+requires-python = ">=3.11, <3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Shmuel Osovski" },
+]
+maintainers = [
+    { name = "Shmuel Osovski", email = "shmuliko@technion.ac.il" },
+]
+keywords = [
+    "constitutive-laws",
+    "plasticity",
+    "taichi-lang",
+    "solid-mechanics",
+    "phase-field-fracture",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+dependencies = [
+    "taichi>=1.7.4,<1.8",
+    "numpy",
+    "scipy",
+    "sympy",
+    "pandas",
+    "pyyaml",
+]
+
+[project.urls]
+Homepage = "https://github.com/NumerixWeave/NumerixWeave"
+Repository = "https://github.com/NumerixWeave/NumerixWeave"
+Issues = "https://github.com/NumerixWeave/NumerixWeave/issues"
+Documentation = "https://numerixweave.github.io/NumerixWeave/"
+Changelog = "https://github.com/NumerixWeave/NumerixWeave/blob/main/CHANGELOG.md"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "ticonstit"
+
+[tool.ruff]
+# `extend` is what makes these per-package settings *overrides* rather than a
+# replacement: ruff resolves the nearest config per file and does not merge
+# parent configs on its own, so without it this member would be linted with
+# ruff's built-in defaults (a much smaller ruleset) instead of the workspace
+# ruleset in the root pyproject.
+extend = "../../pyproject.toml"
+
+# Workspace-root `[tool.ruff]` is not inherited by member configs (ruff resolves
+# the nearest pyproject.toml per file). The Sympy codegen output under
+# `src/ticonstit/Microstructure/thermodynamics/generated/` is owned by
+# `tools/regenerate_thermodynamics.py` and gated by
+# `tools/check_thermodynamics_generated.py`. Re-formatting these files diverges
+# from the regenerator's canonical compact rendering and breaks the drift gate
+# (Phase 7 P7-2 regression, 2026-05-18). Exclude from both format and lint here.
+extend-exclude = ["src/ticonstit/Microstructure/thermodynamics/generated"]
+# force-exclude ensures these paths stay excluded even when invoked directly
+# (e.g. `uvx ruff format <generated-path>`).
+force-exclude = true
+
+# SIM102/SIM108 are ignored for the same reason across every Taichi member:
+# `ti.static(...)` marks a *compile-time* branch, so collapsing
+# `if ti.static(a): if b: ...` into `if ti.static(a) and b: ...` makes the whole
+# test a runtime one and Taichi then compiles the body unconditionally. That
+# turned a guarded criterion call into an AttributeError for criteria that never
+# reach it (see lesson L211).
+# A member's per-file-ignores REPLACE (not merge with) the ones pulled in via
+# `extend`, so the workspace-wide entries are repeated here deliberately.
+# E402 in tests: suites that reach a module by path (importlib
+# `spec_from_file_location`, sys.path bootstrap, `ti.init` first) must import
+# after that setup. F401 in `__init__.py`: that file is the re-export surface.
+# B023 in tests: the Taichi idiom here is to define a `@ti.kernel` inside a
+# parametrisation loop and call it on the very next line, so the closure never
+# outlives the iteration that built it. Every current site is that shape.
+[tool.ruff.lint.per-file-ignores]
+"src/**/__init__.py" = ["F401"]
+# `I` (grouped multi-index) and `i, j, k, l`/`O` (Voigt/R4 tensor indices) are
+# idiomatic across ticonstit's @ti.func/@ti.kernel constitutive code — E741
+# ("ambiguous variable name") is ignored member-wide for src + tests via globs
+# (the `extend` above is what pulls the root ruleset in). This replaces the
+# per-file
+# E741 churn ("add the new constitutive/test file to the list"). ruff UNIONs all
+# matching patterns' ignores per file, so the file-specific entries below
+# compose with the E741 globs.
+"src/**/*.py"   = ["E741", "SIM102", "SIM108"]
+"tests/**/*.py" = ["B023", "E402", "E741", "SIM102", "SIM108"]
+# generated/ — belt-and-suspenders alongside the [tool.ruff] extend-exclude
+# above (covers ruff invoked from the repo root with an explicit generated/ path
+# when the nearest pyproject is libs/ticonstit/pyproject.toml).
+"src/ticonstit/Microstructure/thermodynamics/generated/**/*.py" = ["F401"]

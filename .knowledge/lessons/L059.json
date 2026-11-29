@@ -1,0 +1,32 @@
+{
+  "id": "L059",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "workspace dependency routing",
+    "module": "uv workspace and CI setup",
+    "file": "pyproject.toml",
+    "symbol": "nw-flowtrace workspace source",
+    "line_hint": "frozen first-party nw-flowtrace member"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #691 runs 29166775824 and 29167000390"
+  },
+  "symptom": "CI could not install the private editable nw-flowtrace sibling: first the path was absent, then the direct clone lacked cross-repository credentials.",
+  "root_cause": "A public-beta workspace depended on a separate private checkout outside the repository, so its source map could not be reproduced by normal GitHub Actions checkout.",
+  "fix": "Imported the tracked nw_flowtrace package from frozen commit 1e64d642 as the first-party libs/nw-flowtrace workspace member and removed CI sibling clones.",
+  "prevention": "The workspace source map resolves nw-flowtrace as a member, its smoke tests run in the member suite, and FROZEN_UPSTREAM.md records the immutable import boundary.",
+  "references": {
+    "commit": "06e1c75f",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": [
+    "L058"
+  ]
+}

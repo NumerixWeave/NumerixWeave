@@ -1,0 +1,40 @@
+cff-version: 1.2.0
+message: "If you use NumerixWeave in your work, please cite it using the metadata in this file."
+title: "NumerixWeave"
+abstract: >-
+  NumerixWeave is a Taichi-based family of tools for GPU-accelerated
+  computational mechanics. It combines constitutive models, reusable solver
+  libraries, pre- and post-processing, finite-element and FFT-Galerkin
+  frameworks, and a phase-field simulator.
+type: software
+authors:
+  - alias: "SOSOVSKI"
+    given-names: "Shmuel"
+    family-names: "Osovski"
+    email: "shmuliko@technion.ac.il"
+  - alias: "SteliosTsop"
+    given-names: "Stylianos"
+    family-names: "Tsopanidis"
+  - alias: "IlyaSlobodkin"
+    given-names: "Ilya"
+    family-names: "Slobodkin"
+  - given-names: "Lev"
+    family-names: "Misiuk"
+repository-code: "https://github.com/NumerixWeave/NumerixWeave"
+url: "https://numerixweave.github.io/NumerixWeave/"
+license: MIT
+keywords:
+  - computational mechanics
+  - taichi
+  - finite element method
+  - FFT-Galerkin
+  - homogenization
+  - phase-field
+  - constitutive models
+  - solvers
+# The release step fills these two fields. The repository-level release tag has
+# the form public-beta-2026.MM (for example public-beta-2026.11).
+# version:
+# date-released:
+# After the first release, add the Zenodo DOI here:
+# doi: 10.5281/zenodo.XXXXXXX

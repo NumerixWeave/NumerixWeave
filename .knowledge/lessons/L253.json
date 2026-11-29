@@ -1,0 +1,32 @@
+{
+  "id": "L253",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "damage.fista",
+    "file": "libs/tisolvers/src/tisolvers/damage/fista.py",
+    "symbol": "FISTASolver.solve",
+    "line_hint": "optional diagonal majorizer and metric restart"
+  },
+  "found_by": {
+    "type": "user report",
+    "trigger": "Athena crop remained on increment zero; frozen primary QP comparison isolated scaling."
+  },
+  "symptom": "Preconditioned inner solves report RMS-based convergence while their maximum physical KKT residual remains above the outer certificate; relinearization restarts before fully resolving the frozen problem.",
+  "root_cause": "The legacy state-aware stopping rule takes the minimum of an infinity norm and an RMS norm. That alternative is weaker than the application maximum natural-map certificate, especially when many small residuals dilute a localized large residual.",
+  "fix": "Add an optional authoritative maximum natural-map certificate with physical residual scale to FISTA. In this mode legacy L2/RMS/delta relief cannot certify a result, and nonfinite raw gradients reject certification. Preconditioned tifft calls forward the existing outer a0 and KKT tolerance; no target or physics is changed. This fixes the stopping mismatch, not a claim of coupled convergence.",
+  "prevention": "test_authoritative_certificate_cannot_be_bypassed_by_loose_legacy_stops and test_certificate_rejects_nonfinite_physical_gradient; retain the independent application natural-map and nonlinear Armijo checks.",
+  "references": {
+    "commit": "pending (base a674d4f3)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L252"
+  ]
+}

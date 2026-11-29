@@ -1,0 +1,32 @@
+{
+  "id": "L20261114-cm2r",
+  "date_found": "2026-11-13",
+  "date_fixed": "2026-11-13",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators._pf_base",
+    "file": "apps/tifem/src/tifem/FE_integrators/_pf_base.py",
+    "symbol": "PFIntegratorBase.update_history",
+    "line_hint": "History = max(History, drive) updated in place on every pass"
+  },
+  "found_by": {
+    "type": "code review of the thermo-mechanical stagger",
+    "trigger": "Comparison of the stagger's converged drive with the history it committed; a stretched SVK HEX8 bar on the thermal stagger showed the first linearised pass overshooting the converged spall drive by 0.27 %."
+  },
+  "symptom": "The irreversible phase-field history kept the largest drive of any stagger iterate: grouped and partial spall oracles that committed per step differed from the old max-over-iterates result by up to 2.9e-5 and 9.0e-6 in history, independent of the stagger tolerance. The quasi-static thermal stagger also evaluated the drive from the strain of the displacement before that pass's linear solve.",
+  "root_cause": "Every phase-field pass did History = max(History, drive) in place, so the drive of an unconverged stagger iterate or of a rejected step stayed in the irreversible maximum.",
+  "fix": "A committed copy History0 (History0_shear) is archived on step acceptance and restored on cut-back; every pass sets History = max(History0, drive(current iterate)). The staggered quasi-static linear solve evaluates the residual once more at the solved displacement before the PF update. History0 is allocated on the compact phase support, checkpointed, seeded from initial_damage and zeroed by erosion.",
+  "prevention": "Irreversible state (history maxima, plastic strain, damage) is updated from committed state only, never from its own previous iterate. A test compares the committed history of an iterating route against max(H0, drive of the converged state) with a first pass that overshoots.",
+  "references": {
+    "commit": "cb9c0aab0",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261106-s84w"
+  ],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

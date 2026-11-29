@@ -1,0 +1,100 @@
+# ============================================================================
+# Demo 05: Quench of a Hot Block — Thermo-Mechanical Residual Stresses
+# ============================================================================
+# A 1/8-symmetry steel block initially at 800 °C is quenched by rapid
+# surface cooling.  Thermal gradients drive differential contraction,
+# producing residual stresses (surface compression, core tension).
+#
+# Multi-physics: staggered thermo-mechanical coupling.
+# Material: Johnson-Cook (temperature-dependent yield) + Fourier conduction.
+# Element:  HEX8, Total Lagrangian, implicit dynamics (Newmark).
+# ============================================================================
+
+name: quench_block
+
+mesh:
+  file: meshes/block_eighth.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: implicit_dynamic
+  thermal:
+    enabled: true
+    coupling: staggered
+    initial_temperature: 1073.15             # 800 °C in Kelvin
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 210.0e9
+      nu: 0.3
+      rho: 7800.0
+    Plastic:
+      A: 350.0e6                             # Initial yield [Pa]
+      B: 275.0e6                             # Hardening modulus [Pa]
+      n: 0.36                                # Hardening exponent
+      C: 0.022                               # Strain rate sensitivity
+      m: 1.0                                 # Thermal softening exponent
+      edot0: 1.0                             # Reference strain rate [1/s]
+      T_ref: 293.0                           # Reference temperature [K]
+      T_melt: 1793.0                         # Melting temperature [K]
+    Thermal:
+      thermal_expansion: 12.0e-6             # CTE [1/K]
+      specific_heat: 460.0                   # Cp [J/(kg·K)]
+      QT_factor: 0.9                         # Taylor-Quinney coefficient
+      conductivity: 45.0                     # k [W/(m·K)]
+
+boundary_conditions:
+  dirichlet:
+    # Three symmetry planes
+    - field: displacement
+      region: sym_x
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: sym_y
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: sym_z
+      components: [z]
+      value: 0.0
+    # Surface temperature ramp (quench)
+    - field: temperature
+      region: surface_nodes
+      value:
+        type: ramp
+        start: 1073.15                       # 800 °C
+        end: 293.15                          # 20 °C
+        t_start: 0.0
+        t_end: 10.0                          # 10 s cooldown
+
+solver:
+  time:
+    total: 10.0
+    dt: 0.01
+    integrator:
+      type: newmark_average_accel
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-8
+  thermal:
+    type: implicit
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-8
+  n_T_skip: 1
+
+output:
+  directory: results/quench
+  frequency: 10
+  fields: [displacement, stress, temperature, peeq]

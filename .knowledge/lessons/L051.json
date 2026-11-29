@@ -1,0 +1,30 @@
+{
+  "id": "L051",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.relaxation",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/relaxation.py",
+    "symbol": "ExplicitSpectralRelaxation.solve / RelaxationResult",
+    "line_hint": "outer-pass residual-history contract"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C Gate A review for plan task P1-2"
+  },
+  "symptom": "RelaxationResult.residual_history exposed one value per inner FFT step although the extracted engine contract reports outer relaxation progress.",
+  "root_cause": "The nested legacy loops were extracted without preserving which loop level owns the public convergence history.",
+  "fix": "Append only the final inner residual from each outer pass while retaining the total inner iteration count separately.",
+  "prevention": "tests/plan_tests/test_P1-2.py asserts two outer passes produce exactly two residual-history values and verifies the public driver refreshes history for each pass.",
+  "references": {
+    "commit": "0e498e3a",
+    "issue": "#682",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

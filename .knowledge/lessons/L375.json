@@ -1,0 +1,30 @@
+{
+  "id": "L375",
+  "date_found": "2026-09-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "source oracle regression",
+    "package": "tests",
+    "module": "plan_tests.test_P1-3",
+    "file": "tests/plan_tests/test_P1-3.py",
+    "symbol": "TestTaskP1_3.test_numpy_source_oracles_and_compact_goldens",
+    "line_hint": "oracle directory and generation_date validation"
+  },
+  "found_by": {
+    "type": "issue reconciliation",
+    "trigger": "Rechecked issue #761 against main 1b7aab84d3560ae33ea360fd871fbc5d5f02ecc6."
+  },
+  "symptom": "The oracle regression used a removed helper directory and assumed every independently generated golden had the same generation date.",
+  "root_cause": "The helper migration was not reflected in ORACLE_DIR; a literal 2026-07-16 assertion duplicated the payload metadata check and rejected the newer Yld goldens.",
+  "fix": "Resolve helpers under libs/ticonstit/tests/_helpers/oracles and compare generation_date through the existing per-oracle payload metadata loop, without regenerating golden files.",
+  "prevention": "Run the focused P1-3 source oracle suite and retain independent metadata and numerical payload checks for each golden family.",
+  "references": {
+    "commit": "",
+    "issue": "#761",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L020",
+  "date_found": "2026-05-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "DamagePhysicsConfig",
+    "line_hint": "unsupported damage model/coupling validator"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "tifft UX review, finding #4"
+  },
+  "symptom": "Configs declaring model='GTN' or coupling='monolithic' could load even though runtime only implemented staggered phase-field damage.",
+  "root_cause": "Schema accepted future enum values without a runtime implementation gate, so config-load success was mistaken for feature support.",
+  "fix": "Fail closed at validation time for unsupported damage models and coupling modes, with stubs documented separately.",
+  "prevention": "apps/tifft tests around DamagePhysicsConfig and no-legacy-placeholder checks keep unsupported combinations loud.",
+  "references": {
+    "commit": "b86a8804",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L024"
+  ]
+}

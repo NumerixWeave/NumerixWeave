@@ -1,0 +1,30 @@
+{
+  "id": "L015",
+  "date_found": "2026-05-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "tools",
+    "module": "tools.repo_paths",
+    "file": "tools/repo_paths.py",
+    "symbol": "repo_root",
+    "line_hint": "sentinel-driven repo root discovery"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #269"
+  },
+  "symptom": "Tests and example shims broke when files moved because fixed parents[N] repo-root discovery no longer pointed at the workspace root.",
+  "root_cause": "Path-depth assumptions encoded layout details that were not stable under repo reshuffles.",
+  "fix": "Walk upward to the first pyproject.toml containing [tool.uv.workspace].",
+  "prevention": "tools/tests use repo_root and the dependency-graph tests keep workspace-root discovery exercised.",
+  "references": {
+    "commit": "ad0e9ae8",
+    "issue": "#269",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

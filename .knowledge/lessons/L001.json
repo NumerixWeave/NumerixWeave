@@ -1,0 +1,32 @@
+{
+  "id": "L001",
+  "date_found": "2026-07-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Elements.CohesiveInterface",
+    "file": "apps/tifem/src/tifem/Elements/CohesiveInterface.py",
+    "symbol": "CohesiveInterface._force_pass1 / Calc_Inner_Force_Cohesive",
+    "line_hint": "transactional cohesive history"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/test_cohesive_history_idempotent.py and issue #445"
+  },
+  "symptom": "Repeated residual/JVP evaluations advanced cohesive damage even when the nonlinear trial was rejected.",
+  "root_cause": "The force path wrote irreversible max_delta/damage directly into committed history while solvers restored only the displacement vector between trial evaluations.",
+  "fix": "Split committed and trial cohesive history; residual assembly reads committed state and stages trial state, then accepted steps promote through commit_history or commit=True direct assembly.",
+  "prevention": "apps/tifem/tests/test_cohesive_history_idempotent.py and apps/tifem/tests/e2e/test_cohesive_dcb_mmb.py assert residual idempotency and accepted-step promotion.",
+  "references": {
+    "commit": "24c98a86",
+    "issue": "#445",
+    "pr": "#647",
+    "plan": ""
+  },
+  "related": [
+    "L002"
+  ]
+}

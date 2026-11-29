@@ -1,0 +1,30 @@
+{
+  "id": "L263",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending (poc_lit working tree)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.SimManager.SimData",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "SimData.Mult_Q",
+    "line_hint": "sparse primary ablation audit"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Array 492100 composite-damage ablation and frozen audit 492109; direct sparse-domain regression."
+  },
+  "symptom": "Primary FISTA in the sparse ablation hits 1500 iterations with KKT=1 and rejects its line search; inactive gradient coefficient is exactly one in a reproducing test.",
+  "root_cause": "Mult_Q multiplied only PFF domains and left Fourier gradients unchanged outside their support, implicitly setting Q=1 where the energy integrates no fracture gradient contribution and the Lipschitz bound assumes none.",
+  "fix": "Apply the existing domain gradient scaling kernel with Q=0 to non-PFF domains; dense all-PFF behavior is unchanged.",
+  "prevention": "The POC test test_sparse_pf_gradient.py checks zero inactive coefficient and the live D*QD action against an independent host Fourier reconstruction."
+}

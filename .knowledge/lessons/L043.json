@@ -1,0 +1,30 @@
+{
+  "id": "L043",
+  "date_found": "2026-06-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear._csr",
+    "file": "libs/tisolvers/src/tisolvers/linear/_csr.py",
+    "symbol": "NpCSR.__matmul__ / NpCSR.__mul__",
+    "line_hint": "dense right-operand compatibility"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #598 AMG hierarchy regression tests"
+  },
+  "symptom": "AMG tests failed when a scipy-free NpCSR multiplied dense vectors or mode matrices, and SciPy sparse norms rejected NpCSR containers.",
+  "root_cause": "The de-scipy shim coerced every right operand into a two-dimensional CSR and rejected non-scalar multiplication, even where scipy csr_matrix returns dense NumPy results.",
+  "fix": "Return dense NumPy arrays for dense vector or matrix right operands, retain csr_matrix-style non-scalar multiplication compatibility, and use CSR-data Frobenius norms in scipy-free hierarchy tests.",
+  "prevention": "The vector-AMG and smoothed-aggregation Galerkin tests exercise dense products and NpCSR norms without passing the shim to scipy.sparse.linalg.norm.",
+  "references": {
+    "commit": "fcb37a89",
+    "issue": "#598",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

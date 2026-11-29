@@ -1,0 +1,674 @@
+{
+  "schema_version": 1,
+  "meshes": [
+    {
+      "name": "fem00_block",
+      "path": "examples/fem/demos/00_elastic_smoke/meshes/block.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "block",
+        "element_size_mm": 2.0833333333333335
+      },
+      "sha256": "5b0772b5676b16ca434f4b29bb3ac84878be5bdba794ceaab8ff7e1502029d28",
+      "used_by": [
+        "fem/00 config.yaml",
+        "tifem capability tests"
+      ],
+      "description": "25 mm cube, 12 x 12 x 12 HEX8 with the face sets of demos 00/10/11."
+    },
+    {
+      "name": "fem10_block",
+      "path": "examples/fem/demos/10_qs_tl_powerlaw_plastic/meshes/block.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "block",
+        "element_size_mm": 2.0833333333333335
+      },
+      "sha256": "5b0772b5676b16ca434f4b29bb3ac84878be5bdba794ceaab8ff7e1502029d28",
+      "used_by": [
+        "fem/10 config.yaml",
+        "tifem regression test_block_jacobi_demo10",
+        "examples/fem/tests"
+      ],
+      "description": "25 mm cube, 12 x 12 x 12 HEX8 with the face sets of demos 00/10/11."
+    },
+    {
+      "name": "fem11_block",
+      "path": "examples/fem/demos/11_impdyn_tl_evp_thermorad/meshes/block.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "block",
+        "element_size_mm": 2.0833333333333335
+      },
+      "sha256": "5b0772b5676b16ca434f4b29bb3ac84878be5bdba794ceaab8ff7e1502029d28",
+      "used_by": [
+        "fem/11 config*.yaml",
+        "tifem regression test_demo11_implicit_start",
+        "ticonstit test_evp_onset_continuity"
+      ],
+      "description": "25 mm cube, 12 x 12 x 12 HEX8 with the face sets of demos 00/10/11."
+    },
+    {
+      "name": "fem01_taylor_cylinder",
+      "path": "examples/fem/demos/01_taylor_impact/meshes/taylor_cylinder.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "taylor_cylinder",
+        "element_size_mm": 0.425,
+        "counts": {
+          "n_radial": 10,
+          "n_axial": 60
+        }
+      },
+      "sha256": "7a95d8619b075da8edd75725f5a91b0f8a88f7becb5df5ef7e7a6f119f2d1b92",
+      "used_by": [
+        "fem/01 config.yaml"
+      ],
+      "description": "Taylor cylinder R = 3 mm, L = 25 mm, octagon O-grid, 57,348 HEX8."
+    },
+    {
+      "name": "fem02_plate_hole_quarter",
+      "path": "examples/fem/demos/02_plate_with_hole/meshes/plate_hole_quarter.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "plate_hole_quarter",
+        "element_size_mm": 2.0,
+        "gmsh_options": {
+          "Mesh.MeshSizeMax": 0.2,
+          "Mesh.Smoothing": 0,
+          "Mesh.RecombineOptimizeTopology": 0
+        }
+      },
+      "sha256": "662ee936aaa4b4e012e7b67cb93b2ee4b6d68056196b0d579577ae1ccfdb748c",
+      "used_by": [
+        "fem/02 config.yaml",
+        "tifem test_demo02_plate_hole_newton"
+      ],
+      "description": "Quarter plate 50 x 100 x 2.5 mm with an R = 10 mm hole, uniform 0.2 mm, 123,186 HEX8 in one layer."
+    },
+    {
+      "name": "fem03_notched_bar",
+      "path": "examples/fem/demos/03_notched_bar_pff/meshes/notched_bar.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "notched_bar",
+        "element_size_mm": 0.02,
+        "counts": {
+          "n_xy": 51,
+          "n_z": 2
+        }
+      },
+      "sha256": "3826e4a8751bc181a733dce775a85d583b1ed4884d3ad2c08ac18550253b9958",
+      "used_by": [
+        "fem/03 config.yaml"
+      ],
+      "description": "1 x 1 x 0.1 mm plate, 50 x 50 x 1 HEX8 (crack seeded by the config)."
+    },
+    {
+      "name": "fem13_notched_bar",
+      "path": "examples/fem/demos/13_qs_tl_powerlaw_volumetric_pff/meshes/notched_bar.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "notched_bar",
+        "element_size_mm": 0.02,
+        "counts": {
+          "n_xy": 51,
+          "n_z": 2
+        }
+      },
+      "sha256": "3826e4a8751bc181a733dce775a85d583b1ed4884d3ad2c08ac18550253b9958",
+      "used_by": [
+        "fem/13 and fem/16 config.yaml",
+        "tifem test_pf_tangent_degradation",
+        "examples/fem/tests"
+      ],
+      "description": "1 x 1 x 0.1 mm plate, 50 x 50 x 1 HEX8 (crack seeded by the config)."
+    },
+    {
+      "name": "fem04_round_bar_quarter",
+      "path": "examples/fem/demos/04_gtn_round_bar/meshes/round_bar_quarter.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "round_bar_quarter",
+        "element_size_mm": 0.34,
+        "counts": {
+          "n_layers": 60
+        },
+        "gmsh_options": {
+          "Mesh.MeshSizeMax": 0.2,
+          "Mesh.Smoothing": 0,
+          "Mesh.RecombineOptimizeTopology": 0
+        }
+      },
+      "sha256": "7d9fff123b82e846ceb5da6788172d835d0528a3ae274a03f93a3de3aef7ec9b",
+      "used_by": [
+        "fem/04 config.yaml",
+        "fem/04b config.yaml (meshes symlink)",
+        "tifem GTN demo tests"
+      ],
+      "description": "Quarter notched round bar R = 5 mm, L = 20 mm, notch root r = 2.5 mm at z = 10 mm, 41,700 HEX8 in 60 layers."
+    },
+    {
+      "name": "fem05_block_eighth",
+      "path": "examples/fem/demos/05_quench_block/meshes/block_eighth.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "block_eighth",
+        "element_size_mm": 1.5625
+      },
+      "sha256": "71883fac27fc9ba0574e038fa626e0801c9d9050dd998fab16a439cf3029bf3a",
+      "used_by": [
+        "fem/05 config.yaml",
+        "tifem thermal integration tests",
+        "examples/fem/tests"
+      ],
+      "description": "25 mm octant, 16 x 16 x 16 HEX8."
+    },
+    {
+      "name": "fem12_impact_bar",
+      "path": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/meshes/impact_bar.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "impact_bar",
+        "element_size_mm": 0.5,
+        "counts": {
+          "n_xy": 11,
+          "n_z": 51
+        }
+      },
+      "sha256": "a45e3fab8e99546bcada9220451a915b3cccc1300d729cba9bc0539d0b00308a",
+      "used_by": [
+        "fem/12 config.yaml, sweep and elastic_front_probe configs",
+        "tifem regression test_demo12_*",
+        "examples/fem/tests"
+      ],
+      "description": "5 x 5 x 50 mm bar, 10 x 10 x 50 HEX8."
+    },
+    {
+      "name": "fem14_impact_bar",
+      "path": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/meshes/impact_bar.inp",
+      "generate": false,
+      "size_class": "small",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "fem_geometry",
+        "geometry": "impact_bar",
+        "element_size_mm": 0.5,
+        "counts": {
+          "n_xy": 11,
+          "n_z": 51
+        }
+      },
+      "sha256": "a45e3fab8e99546bcada9220451a915b3cccc1300d729cba9bc0539d0b00308a",
+      "used_by": [
+        "no config (fem/14 and fem/17 read impact_bar_n10.inp)"
+      ],
+      "description": "5 x 5 x 50 mm bar, 10 x 10 x 50 HEX8."
+    },
+    {
+      "name": "fem05_refined_block_eighth",
+      "path": "examples/fem/demos/05_quench_block/meshes/refined_block_eighth.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "refine",
+        "source": "fem05_block_eighth"
+      },
+      "sha256": "193aadc40cf7b7a2036d3d3c712c94cb7af0137d70b82291f060726237bddfd7",
+      "used_by": [
+        "fem/05 refined_config.yaml"
+      ],
+      "description": "1->8 uniform refinement of the demo's base mesh."
+    },
+    {
+      "name": "fem10_refined_block",
+      "path": "examples/fem/demos/10_qs_tl_powerlaw_plastic/meshes/refined_block.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "refine",
+        "source": "fem10_block"
+      },
+      "sha256": "79c3d554b1e5519a57a89e2292e80ec078391eef0b68459eeb933b88d2424b60",
+      "used_by": [
+        "fem/10 refined_config.yaml"
+      ],
+      "description": "1->8 uniform refinement of the demo's base mesh."
+    },
+    {
+      "name": "fem11_refined_block",
+      "path": "examples/fem/demos/11_impdyn_tl_evp_thermorad/meshes/refined_block.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "refine",
+        "source": "fem11_block"
+      },
+      "sha256": "79c3d554b1e5519a57a89e2292e80ec078391eef0b68459eeb933b88d2424b60",
+      "used_by": [
+        "fem/11 refined_config.yaml"
+      ],
+      "description": "1->8 uniform refinement of the demo's base mesh."
+    },
+    {
+      "name": "fem12_refined_impact_bar",
+      "path": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/meshes/refined_impact_bar.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "refine",
+        "source": "fem12_impact_bar"
+      },
+      "sha256": "aa7162d9b5b363949ecf65fc02006d2a599c44c25fbe927d07525a53227ca768",
+      "used_by": [
+        "fem/12 refined_config.yaml"
+      ],
+      "description": "1->8 uniform refinement of the demo's base mesh."
+    },
+    {
+      "name": "fem13_refined_notched_bar",
+      "path": "examples/fem/demos/13_qs_tl_powerlaw_volumetric_pff/meshes/refined_notched_bar.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "refine",
+        "source": "fem13_notched_bar"
+      },
+      "sha256": "d53aff72ecaf8f1851a02ecce0aed00f67afd2b20cadfea737087748802e80ec",
+      "used_by": [
+        "fem/13 and fem/16 refined_config.yaml"
+      ],
+      "description": "1->8 uniform refinement of the demo's base mesh."
+    },
+    {
+      "name": "fem14_refined_impact_bar",
+      "path": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/meshes/refined_impact_bar.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "refine",
+        "source": "fem14_impact_bar"
+      },
+      "sha256": "aa7162d9b5b363949ecf65fc02006d2a599c44c25fbe927d07525a53227ca768",
+      "used_by": [
+        "no config"
+      ],
+      "description": "1->8 uniform refinement of the demo's base mesh."
+    },
+    {
+      "name": "fem15_cube_n32",
+      "path": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension/meshes/cube_n32.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "script",
+        "script": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension/gen_mesh.py",
+        "args": [
+          "--n",
+          "32",
+          "--out",
+          "{out}"
+        ]
+      },
+      "sha256": "2ba1b9c5d040831167fea70e93a7d39d5ee15d38dcdd8f2fd92aec66901e493d",
+      "used_by": [
+        "fem/15 and fem/18 config.yaml",
+        "tifem regression test_demo15_18_ring_seed"
+      ],
+      "description": "25 mm cube, 32^3 HEX8."
+    },
+    {
+      "name": "fem21_ss304l_ci_coarse",
+      "path": "examples/fem/demos/21_expanding_shell_coupled/meshes/ss304l_ci_coarse.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "script",
+        "script": "examples/fem/demos/21_expanding_shell_coupled/gen_mesh.py",
+        "args": [
+          "--nz",
+          "4",
+          "--ncx",
+          "2",
+          "--ncy",
+          "2",
+          "--out",
+          "{out}"
+        ]
+      },
+      "sha256": "291744d6ef38fc2d038f5f7cd22c3aeb435d09176d13d2153dee281f6fbb529d",
+      "used_by": [
+        "fem/21 config.yaml",
+        "tifem regression test_demo21_coupled_explicit"
+      ],
+      "description": "0.1 x 0.1 x 5 mm column, 2 x 2 x 4 HEX8 (smoke only)."
+    },
+    {
+      "name": "rmt_bar_12x4x0p05",
+      "path": "examples/fem/demos/demo_RMT/meshes/bar_12x4x0p05.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "script",
+        "script": "examples/fem/demos/demo_RMT/_gen_mesh.py",
+        "args": [
+          "--out",
+          "{out}"
+        ]
+      },
+      "sha256": "105591b2de838842a0c27e73fde69e11dda243eb4efbe157f0e35d31f071b4ed",
+      "used_by": [
+        "demo_RMT config_*.yaml",
+        "tools/demo_vv.py RMT lanes"
+      ],
+      "description": "12 x 4 x 0.05 mm bar, 240 x 80 x 1 HEX8, 2 % width seed at midspan."
+    },
+    {
+      "name": "fem12_impact_bar_n52",
+      "path": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/meshes/impact_bar_n52.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/_asb_only_refined_v250.yaml"
+      },
+      "used_by": [
+        "fem/12 _asb_only_refined_v250.yaml, _spall_only_refined_v250.yaml"
+      ],
+      "description": "5 x 5 x 50 mm bar, 52 x 52 x 520 HEX8."
+    },
+    {
+      "name": "fem14_impact_bar_n10",
+      "path": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/meshes/impact_bar_n10.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/config.yaml"
+      },
+      "used_by": [
+        "fem/14 and fem/17 config.yaml",
+        "tifem test_tl_route, test_history_route_*"
+      ],
+      "description": "5 x 5 x 50 mm bar, 10 x 10 x 100 HEX8."
+    },
+    {
+      "name": "fem14_impact_bar_n52",
+      "path": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/meshes/impact_bar_n52.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": true,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/refined_config.yaml"
+      },
+      "used_by": [
+        "fem/14 and fem/17 refined_config.yaml"
+      ],
+      "description": "5 x 5 x 50 mm bar, 52 x 52 x 520 HEX8."
+    },
+    {
+      "name": "fem15_cube_n64",
+      "path": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension/meshes/cube_n64.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension/refined_config.yaml"
+      },
+      "used_by": [
+        "fem/15 and fem/18 refined_config.yaml"
+      ],
+      "description": "25 mm cube, 64^3 HEX8."
+    },
+    {
+      "name": "fem19_taylor_tube_bore25",
+      "path": "examples/fem/demos/19_tube_with_crack/meshes/taylor_tube_bore25.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/19_tube_with_crack/run.py",
+        "function": "ensure_tube_mesh",
+        "config": "examples/fem/demos/19_tube_with_crack/sim_taylor_base_bore25.yaml"
+      },
+      "used_by": [
+        "fem/19 sim_taylor*bore25*.yaml"
+      ],
+      "description": "Taylor tube OD 6 mm, bore 2.5 mm, L = 8 mm, h = 100 um."
+    },
+    {
+      "name": "fem19_taylor_tube_bore30",
+      "path": "examples/fem/demos/19_tube_with_crack/meshes/taylor_tube_bore30.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/19_tube_with_crack/run.py",
+        "function": "ensure_tube_mesh",
+        "config": "examples/fem/demos/19_tube_with_crack/sim_taylor_base_bore30.yaml"
+      },
+      "used_by": [
+        "fem/19 sim_taylor*bore30*.yaml"
+      ],
+      "description": "Taylor tube OD 6 mm, bore 3.0 mm, L = 8 mm, h = 100 um."
+    },
+    {
+      "name": "fem19_taylor_tube_bore42",
+      "path": "examples/fem/demos/19_tube_with_crack/meshes/taylor_tube_bore42.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/19_tube_with_crack/run.py",
+        "function": "ensure_tube_mesh",
+        "config": "examples/fem/demos/19_tube_with_crack/sim_taylor_base_bore42.yaml"
+      },
+      "used_by": [
+        "fem/19 sim_taylor*bore42*.yaml"
+      ],
+      "description": "Taylor tube OD 6 mm, bore 4.2 mm, L = 8 mm, h = 100 um."
+    },
+    {
+      "name": "fem20_ofhc_plate_10mm",
+      "path": "examples/fem/demos/20_spall_plate_impact_explicit/meshes/ofhc_plate_10mm.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/20_spall_plate_impact_explicit/run.py",
+        "function": "ensure_plate_mesh",
+        "config": "examples/fem/demos/20_spall_plate_impact_explicit/config.yaml"
+      },
+      "used_by": [
+        "fem/20 config.yaml",
+        "tifem regression test_demo20_spall_explicit"
+      ],
+      "description": "10 mm OFHC plate column, 2 x 2 x 50 HEX8."
+    },
+    {
+      "name": "fem20_ofhc_A3_hz2um",
+      "path": "examples/fem/demos/20_spall_plate_impact_explicit/reproduction/meshes/ofhc_A3_hz2um.inp",
+      "generate": false,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "script",
+        "script": "examples/fem/demos/20_spall_plate_impact_explicit/reproduction/gen_mesh.py",
+        "args": [
+          "--lz",
+          "0.82e-3",
+          "--hz",
+          "2e-6",
+          "--out",
+          "{out}"
+        ]
+      },
+      "used_by": [
+        "fem/20 reproduction/config.yaml"
+      ],
+      "description": "Bonora 2017 A3 OFHC target column, h_z = 2 um."
+    },
+    {
+      "name": "fem25_a3_h2um",
+      "path": "examples/fem/demos/25_zhang2023_plate_impact_spall/meshes/a3_h2um.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/25_zhang2023_plate_impact_spall/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/25_zhang2023_plate_impact_spall/config.yaml"
+      },
+      "used_by": [
+        "fem/25 config.yaml, config_ss304l.yaml"
+      ],
+      "description": "Zhang 2023 A3 plate column, h = 2 um."
+    },
+    {
+      "name": "fem26_shell_2d_h25um",
+      "path": "examples/fem/demos/26_zhang2023_expanding_shell/meshes/shell_2d_h25um.inp",
+      "generate": true,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/26_zhang2023_expanding_shell/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/26_zhang2023_expanding_shell/config.yaml"
+      },
+      "used_by": [
+        "fem/26 config.yaml"
+      ],
+      "description": "Zhang 2023 expanding shell."
+    },
+    {
+      "name": "fem26_shell_2d_h5um",
+      "path": "examples/fem/demos/26_zhang2023_expanding_shell/meshes/shell_2d_h5um.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/26_zhang2023_expanding_shell/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/26_zhang2023_expanding_shell/config_2d.yaml"
+      },
+      "used_by": [
+        "fem/26 config_2d.yaml"
+      ],
+      "description": "Zhang 2023 expanding shell."
+    },
+    {
+      "name": "fem26_shell_3d_h10um",
+      "path": "examples/fem/demos/26_zhang2023_expanding_shell/meshes/shell_3d_h10um.inp",
+      "generate": false,
+      "size_class": "large",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/26_zhang2023_expanding_shell/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/26_zhang2023_expanding_shell/config_3d.yaml"
+      },
+      "used_by": [
+        "fem/26 config_3d.yaml"
+      ],
+      "description": "Zhang 2023 expanding shell."
+    },
+    {
+      "name": "fem12_impact_bar_hex20",
+      "path": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact/meshes/impact_bar_hex20.inp",
+      "generate": false,
+      "size_class": "medium",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "script",
+        "script": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact/make_hex20_mesh.py",
+        "args": [
+          "{out}"
+        ],
+        "requires": [
+          "fem12_impact_bar"
+        ]
+      },
+      "used_by": [
+        "fem/12 variants/hex20_contact/config.yaml"
+      ],
+      "description": "fem/12 impact bar converted to HEX20."
+    },
+    {
+      "name": "fem28_composite_boxel_bar",
+      "path": "examples/fem/demos/28_composite_boxel_chen_interface/meshes/specimen.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/28_composite_boxel_chen_interface/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/28_composite_boxel_chen_interface/config.yaml"
+      },
+      "used_by": [
+        "fem/28 config.yaml",
+        "tifem regression test_demo28_composite_boxel_chen"
+      ],
+      "description": "8 x 2 x 2 mm two-phase voxel HEX8 bar cut by an oblique plane, with its composite-boxel geometry.npz (tiprpo, needs torch)."
+    }
+  ]
+}

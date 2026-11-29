@@ -1,0 +1,89 @@
+# =============================================================================
+# Demo 00 — Smallest tifem demo exercising native ``type: Elastic`` materials.
+# =============================================================================
+# Linear elastic block under quasi-static uniaxial stretch. Demonstrates the
+# native ``MODEL_TABLE['Elastic'] = PureElastic`` route. The YAML carries no
+# ``Plastic`` sub-block and no ``DeprecationWarning`` is emitted.
+#
+# Mesh and BC layout reuse the ``10_qs_tl_powerlaw_plastic`` demo's block
+# (25 mm cube, hex8) so the smoke run completes in seconds.
+# =============================================================================
+
+name: sim00_elastic_smoke
+
+mesh:
+  file: meshes/block.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3                # mm -> m
+  integration: full                   # 8 GP (2x2x2 Gauss). Reduced 1-GP HEX8
+                                       # has no hourglass control -> a rank-
+                                       # deficient (singular) global tangent
+                                       # (mesh-scaling hourglass modes). Diagonal
+                                       # CG tolerates it, but an AMG dense
+                                       # coarsest solve cannot -> divergence.
+                                       # Full integration makes the operator
+                                       # clean SPD (zero near-null modes,
+                                       # cond ~77-146) and also cures the demo's
+                                       # latent singular-tangent fragility.
+                                       # Hourglass control for reduced 1-GP HEX8
+                                       # is the proper long-term fix: issue #533.
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    regions: [0]
+    type: Elastic                     # native ticonstit MODEL_TABLE entry
+    Elastic:
+      E: 200.0e9                      # Young's modulus [Pa]  (mild steel)
+      nu: 0.29                        # Poisson's ratio
+      rho: 7850.0                     # density [kg/m^3]
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: bottom                  # z=0 restraint
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: top                     # prescribed uniaxial stretch
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: 5.0e-5                   # 0.2 % nominal strain of the 0.025 m cube (metres)
+        t_start: 0.0
+        t_end: 5.0
+
+solver:
+  time:
+    total: 5.0
+    n_steps: 5                        # smoke run: 5 quasi-static steps
+    dt: 1.0
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-6
+    atol: 1.0e-9
+    maxiter: 200
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-4
+    nk_krylov_maxiter: 200
+
+output:
+  directory: results/sim00_elastic_smoke
+  frequency: 1                        # write every step (5 frames total)
+  format: vtu
+  fields: [displacement, stress, strain]
+
+optimization:
+  ti_type: f64

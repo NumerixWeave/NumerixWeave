@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-36my",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_GTN.py",
+    "symbol": "_update_gtn_element",
+    "line_hint": "Use the terminal substepped return status for the grouped explicit trial."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A normal single-owner explicit Aravas manager advanced an imposed axial step while a test wrapper forced the actual local solve to exhaust at all 24 integration points."
+  },
+  "symptom": "The manager accepted the nodal step while the local library had restored porosity and plastic strain at every integration point.",
+  "root_cause": "The legacy explicit GTN update discards the terminal converged field. The library scalar flag also marks physical freeze and individual coarse failures that can recover through local substepping.",
+  "fix": "For the grouped explicit classical GTN route, reduce terminal local failures into the shared attempt status before accepting. Restore all owned material and force-ramp fields on rejection. Leave the existing single-owner behavior scoped separately.",
+  "prevention": "Test an exhausted nonfirst material, exact rejection and cutback, and successful local substep recovery while the library flag remains set.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261103-gtnf",
+    "L20261111-b6tj"
+  ]
+}

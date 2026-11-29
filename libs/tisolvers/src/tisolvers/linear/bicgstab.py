@@ -1,0 +1,440 @@
+import math
+
+import taichi as ti
+
+from ..utils.snode_trees import finalize_tree
+from .base import (
+    IdentityPreconditioner,
+    LayoutSpec,
+    LinearSolverBase,
+    PreconditionerBase,
+)
+
+
+@ti.data_oriented
+class BiCGSTABSolver(LinearSolverBase):
+    """BiCGSTAB with optional preconditioning via ``apply_precond`` (y = M^-1 p, z = M^-1 s).
+
+    ``solve`` returns ``(info, iters, final_rnorm)``: info 0 converged, 1 maxiter,
+    2 breakdown (rho, omega or a denominator degenerate), -1 operator not set.
+    """
+
+    def __init__(
+        self,
+        layout: LayoutSpec,
+        dtype=ti.f64,
+        reduction_mode="kahan",
+        residual_replace_period: int = 50,
+        name="BiCGSTAB",
+    ):
+        self.residual_replace_period = residual_replace_period
+        # ``_fused`` (test seam only): co-issue the dots with the update passes; False
+        # uses the split kernels for the fused-vs-unfused regression test.
+        self._fused = True
+        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+
+    def allocate_workspace(self):
+        self.r = self.build_field("r")
+        self.r_hat = self.build_field("r_hat")
+        self.p = self.build_field("p")
+        self.v = self.build_field("v")
+        self.s = self.build_field("s")
+        self.t = self.build_field("t")
+        self.y = self.build_field("y")  # M^-1 p
+        self.z = self.build_field("z")  # M^-1 s
+
+        # Denominator (t . t) of omega; dot_acc holds the numerator (t . s).
+        self.tt_acc = ti.field(dtype=self._reduce_dtype, name=f"{self.name}_tt_acc")
+        self._ensure_open_builder()
+        self.builder.place(self.tt_acc)
+
+        self.place_fields(self.r, self.r_hat, self.p, self.v, self.s, self.t, self.y, self.z)
+        self.fields = finalize_tree(self.builder)
+
+    # Scalar params are runtime ``float``, not ``ti.template()``: a template scalar
+    # recompiles the kernel for every value.
+
+    @ti.kernel
+    def _p_update(
+        self,
+        p: ti.template(),
+        r: ti.template(),
+        v: ti.template(),
+        beta: float,
+        omega: float,
+    ):
+        for I in ti.grouped(p):
+            p[I] = r[I] + beta * (p[I] - omega * v[I])
+
+    @ti.kernel
+    def _s_from_r_v(self, s: ti.template(), r: ti.template(), v: ti.template(), alpha: float):
+        for I in ti.grouped(s):
+            s[I] = r[I] - alpha * v[I]
+
+    @ti.kernel
+    def _x_axpy2(
+        self,
+        x: ti.template(),
+        a: float,
+        y: ti.template(),
+        b: float,
+        z: ti.template(),
+    ):
+        for I in ti.grouped(x):
+            x[I] += a * y[I] + b * z[I]
+
+    @ti.kernel
+    def _r_from_s_t(self, r: ti.template(), s: ti.template(), t: ti.template(), omega: float):
+        for I in ti.grouped(r):
+            r[I] = s[I] - omega * t[I]
+
+    @ti.kernel
+    def _update_p_and_dot_atomic(
+        self,
+        p: ti.template(),
+        r: ti.template(),
+        beta: float,
+        omega: float,
+        v: ti.template(),
+        r_hat: ti.template(),
+        out: ti.template(),
+    ):
+        # ``p <- r + beta*(p - omega*v)`` fused with ``(r . r_hat)``; the dot reads r, not p.
+        out[None] = 0.0
+        for I in ti.grouped(p):
+            p[I] = r[I] + beta * (p[I] - omega * v[I])
+            s = 0.0
+            if ti.static(self._kind == "scalar"):
+                s = r[I] * r_hat[I]
+            elif ti.static(self._kind == "vector"):
+                for k in ti.static(range(self._vdim)):
+                    s += r[I][k] * r_hat[I][k]
+            else:  # matrix, Frobenius inner product
+                for r_idx in ti.static(range(self._mdim)):
+                    for q_idx in ti.static(range(self._mdim)):
+                        s += r[I][r_idx, q_idx] * r_hat[I][r_idx, q_idx]
+            ti.atomic_add(out[None], s)
+
+    @ti.kernel
+    def _update_p_and_dot_partials(
+        self,
+        p: ti.template(),
+        r: ti.template(),
+        beta: float,
+        omega: float,
+        v: ti.template(),
+        r_hat: ti.template(),
+    ):
+        # Two-phase form: ``(r . r_hat)`` goes to partials lane 0.
+        for c in range(ti.static(self._num_partials)):
+            self.acc_partials[0, c * ti.static(self._partial_stride)] = 0.0
+
+        for I in ti.grouped(p):
+            p[I] = r[I] + beta * (p[I] - omega * v[I])
+            s = 0.0
+            if ti.static(self._kind == "scalar"):
+                s = r[I] * r_hat[I]
+            elif ti.static(self._kind == "vector"):
+                for k in ti.static(range(self._vdim)):
+                    s += r[I][k] * r_hat[I][k]
+            else:  # matrix, Frobenius inner product
+                for r_idx in ti.static(range(self._mdim)):
+                    for q_idx in ti.static(range(self._mdim)):
+                        s += r[I][r_idx, q_idx] * r_hat[I][r_idx, q_idx]
+            ti.atomic_add(self.acc_partials[0, self._partial_slot(self._lin_index(I))], s)
+
+    def _update_p_and_dot(self, p, r, beta: float, omega: float, v, r_hat, out):
+        """``p <- r + beta*(p - omega*v)`` and ``out[None] = (r · r_hat)``."""
+        if self.reduction_mode == "pairwise":
+            self._update_p_and_dot_atomic(p, r, beta, omega, v, r_hat, out)
+        else:
+            self._update_p_and_dot_partials(p, r, beta, omega, v, r_hat)
+            self._reduce_lane(out, self.dot_comp, 0)
+
+    @ti.kernel
+    def _r_from_s_t_and_dot_atomic(
+        self,
+        r: ti.template(),
+        s: ti.template(),
+        t: ti.template(),
+        omega: float,
+        r_hat: ti.template(),
+        out_rho: ti.template(),
+        out_r2: ti.template(),
+    ):
+        # ``r <- s - omega*t`` fused with ``(r . r_hat)`` (next rho) and ``(r . r)``
+        # (stopping), both read from the just-written r.
+        out_rho[None] = 0.0
+        out_r2[None] = 0.0
+        for I in ti.grouped(r):
+            r[I] = s[I] - omega * t[I]
+            inner_rho = 0.0
+            inner_r2 = 0.0
+            if ti.static(self._kind == "scalar"):
+                inner_rho = r[I] * r_hat[I]
+                inner_r2 = r[I] * r[I]
+            elif ti.static(self._kind == "vector"):
+                for k in ti.static(range(self._vdim)):
+                    inner_rho += r[I][k] * r_hat[I][k]
+                    inner_r2 += r[I][k] * r[I][k]
+            else:  # matrix, Frobenius inner product
+                for r_idx in ti.static(range(self._mdim)):
+                    for q_idx in ti.static(range(self._mdim)):
+                        inner_rho += r[I][r_idx, q_idx] * r_hat[I][r_idx, q_idx]
+                        inner_r2 += r[I][r_idx, q_idx] * r[I][r_idx, q_idx]
+            ti.atomic_add(out_rho[None], inner_rho)
+            ti.atomic_add(out_r2[None], inner_r2)
+
+    @ti.kernel
+    def _r_from_s_t_and_dot_partials(
+        self,
+        r: ti.template(),
+        s: ti.template(),
+        t: ti.template(),
+        omega: float,
+        r_hat: ti.template(),
+    ):
+        # Two-phase form: lane 0 = (r . r_hat), lane 1 = (r . r).
+        for c in range(ti.static(self._num_partials)):
+            self.acc_partials[0, c * ti.static(self._partial_stride)] = 0.0
+            self.acc_partials[1, c * ti.static(self._partial_stride)] = 0.0
+
+        for I in ti.grouped(r):
+            r[I] = s[I] - omega * t[I]
+            inner_rho = 0.0
+            inner_r2 = 0.0
+            if ti.static(self._kind == "scalar"):
+                inner_rho = r[I] * r_hat[I]
+                inner_r2 = r[I] * r[I]
+            elif ti.static(self._kind == "vector"):
+                for k in ti.static(range(self._vdim)):
+                    inner_rho += r[I][k] * r_hat[I][k]
+                    inner_r2 += r[I][k] * r[I][k]
+            else:  # matrix, Frobenius inner product
+                for r_idx in ti.static(range(self._mdim)):
+                    for q_idx in ti.static(range(self._mdim)):
+                        inner_rho += r[I][r_idx, q_idx] * r_hat[I][r_idx, q_idx]
+                        inner_r2 += r[I][r_idx, q_idx] * r[I][r_idx, q_idx]
+            col = self._partial_slot(self._lin_index(I))
+            ti.atomic_add(self.acc_partials[0, col], inner_rho)
+            ti.atomic_add(self.acc_partials[1, col], inner_r2)
+
+    def _r_from_s_t_and_dot(self, r, s, t, omega: float, r_hat, out_rho, out_r2):
+        """``r <- s - omega*t`` with ``(r · r_hat) -> out_rho`` and ``(r · r) -> out_r2``."""
+        if self.reduction_mode == "pairwise":
+            self._r_from_s_t_and_dot_atomic(r, s, t, omega, r_hat, out_rho, out_r2)
+        else:
+            self._r_from_s_t_and_dot_partials(r, s, t, omega, r_hat)
+            self._reduce_lane(out_rho, self.dot_comp, 0)
+            self._reduce_lane(out_r2, self.dot_comp, 1)
+
+    @ti.kernel
+    def _compute_omega_atomic(
+        self,
+        t: ti.template(),
+        s: ti.template(),
+        num_out: ti.template(),
+        den_out: ti.template(),
+    ):
+        # ``(t . s)`` and ``(t . t)`` in one pass; omega = num / den.
+        num_out[None] = 0.0
+        den_out[None] = 0.0
+        for I in ti.grouped(t):
+            ts = 0.0
+            tt = 0.0
+            if ti.static(self._kind == "scalar"):
+                ts = t[I] * s[I]
+                tt = t[I] * t[I]
+            elif ti.static(self._kind == "vector"):
+                for k in ti.static(range(self._vdim)):
+                    ts += t[I][k] * s[I][k]
+                    tt += t[I][k] * t[I][k]
+            else:  # matrix, Frobenius inner product
+                for r_idx in ti.static(range(self._mdim)):
+                    for q_idx in ti.static(range(self._mdim)):
+                        ts += t[I][r_idx, q_idx] * s[I][r_idx, q_idx]
+                        tt += t[I][r_idx, q_idx] * t[I][r_idx, q_idx]
+            ti.atomic_add(num_out[None], ts)
+            ti.atomic_add(den_out[None], tt)
+
+    @ti.kernel
+    def _compute_omega_partials(self, t: ti.template(), s: ti.template()):
+        # Two-phase form: lane 0 = (t·s), lane 1 = (t·t).
+        for c in range(ti.static(self._num_partials)):
+            self.acc_partials[0, c * ti.static(self._partial_stride)] = 0.0
+            self.acc_partials[1, c * ti.static(self._partial_stride)] = 0.0
+
+        for I in ti.grouped(t):
+            ts = 0.0
+            tt = 0.0
+            if ti.static(self._kind == "scalar"):
+                ts = t[I] * s[I]
+                tt = t[I] * t[I]
+            elif ti.static(self._kind == "vector"):
+                for k in ti.static(range(self._vdim)):
+                    ts += t[I][k] * s[I][k]
+                    tt += t[I][k] * t[I][k]
+            else:  # matrix, Frobenius inner product
+                for r_idx in ti.static(range(self._mdim)):
+                    for q_idx in ti.static(range(self._mdim)):
+                        ts += t[I][r_idx, q_idx] * s[I][r_idx, q_idx]
+                        tt += t[I][r_idx, q_idx] * t[I][r_idx, q_idx]
+            col = self._partial_slot(self._lin_index(I))
+            ti.atomic_add(self.acc_partials[0, col], ts)
+            ti.atomic_add(self.acc_partials[1, col], tt)
+
+    def _compute_omega(self, t, s, num_out, den_out):
+        """``num_out = (t · s)``, ``den_out = (t · t)`` in one pass over ``t``."""
+        if self.reduction_mode == "pairwise":
+            self._compute_omega_atomic(t, s, num_out, den_out)
+        else:
+            self._compute_omega_partials(t, s)
+            self._reduce_lane(num_out, self.dot_comp, 0)
+            self._reduce_lane(den_out, self.dot_comp, 1)
+
+    def solve(
+        self,
+        b,
+        x,
+        rtol: float = 1e-8,
+        atol: float = 1e-12,
+        maxiter: int = 500,
+        precond: PreconditionerBase | None = None,
+    ):
+        if self._A_apply is None:
+            return -1, 0, float("nan")
+        self.finalize()
+        if precond is None:
+            precond = IdentityPreconditioner()
+        self.set_preconditioner(precond)
+
+        self.recompute_residual(self.r, b, x)
+        # r_hat: fixed shadow residual
+        self.copy(self.r_hat, self.r)
+
+        r2 = self.dot(self.r, self.r)
+        r0 = r2**0.5
+        bnorm = self.dot(b, b) ** 0.5
+
+        if LinearSolverBase.stopping(r0, r0, bnorm, rtol, atol):
+            return 0, 0, r0
+
+        self.zero_fields(self.p, self.v)
+
+        rho = 1.0
+        alpha = 1.0
+        omega = 1.0
+
+        info = 1
+        it = 0
+
+        # Fused path: rho_new for iteration 0; later iterations get it from the fused r update.
+        rho_new = self.dot(self.r_hat, self.r)
+
+        while it < maxiter:
+            if not self._fused:
+                rho_new = self.dot(self.r_hat, self.r)
+
+            if any(not math.isfinite(q) or q == 0.0 for q in (rho_new, rho, omega)):
+                info = 2
+                break
+
+            # see lesson L261
+            beta = (rho_new / rho) * (alpha / omega)
+            if not math.isfinite(beta):
+                info = 2
+                break
+
+            if self._fused:
+                # dot_acc now holds (r . r_hat) == rho_new; the next rho comes from
+                # _r_from_s_t_and_dot below.
+                self._update_p_and_dot(
+                    self.p, self.r, beta, omega, self.v, self.r_hat, self.dot_acc
+                )
+            else:
+                self._p_update(self.p, self.r, self.v, beta, omega)
+
+            self.apply_precond(self.y, self.p)
+
+            self.apply_A(self.v, self.y)
+
+            rhat_v = self.dot(self.r_hat, self.v)
+            if not math.isfinite(rhat_v) or rhat_v == 0.0:
+                info = 2
+                break
+            alpha = rho_new / rhat_v
+            if not math.isfinite(alpha):
+                info = 2
+                break
+
+            self._s_from_r_v(self.s, self.r, self.v, alpha)
+
+            s2 = self.dot(self.s, self.s)
+            s_norm = s2**0.5
+            it += 1  # counts the half-iteration
+
+            if LinearSolverBase.stopping(s_norm, r0, bnorm, rtol, atol):
+                self._x_axpy2(x, alpha, self.y, 0.0, self.y)
+                self.copy(self.r, self.s)
+                info = 0
+                r2 = s2
+                break
+
+            self.apply_precond(self.z, self.s)
+            self.apply_A(self.t, self.z)
+
+            if self._fused:
+                self._compute_omega(self.t, self.s, self.dot_acc, self.tt_acc)
+                ts = float(self.dot_acc[None])
+                tt = float(self.tt_acc[None])
+            else:
+                tt = self.dot(self.t, self.t)
+                ts = self.dot(self.t, self.s)
+            if not math.isfinite(tt) or not math.isfinite(ts) or tt <= 0.0:
+                info = 2
+                break
+            omega = ts / tt
+            if not math.isfinite(omega) or omega == 0.0:
+                info = 2
+                break
+
+            self._x_axpy2(x, alpha, self.y, omega, self.z)
+
+            if self._fused:
+                self._r_from_s_t_and_dot(
+                    self.r,
+                    self.s,
+                    self.t,
+                    omega,
+                    self.r_hat,
+                    self.dot_acc,
+                    self.tt_acc,
+                )
+                rho_new_next = float(self.dot_acc[None])
+                r2 = float(self.tt_acc[None])
+            else:
+                self._r_from_s_t(self.r, self.s, self.t, omega)
+                r2 = self.dot(self.r, self.r)
+
+            r_norm = r2**0.5
+
+            if LinearSolverBase.stopping(r_norm, r0, bnorm, rtol, atol):
+                info = 0
+                break
+
+            rho = rho_new
+            if self._fused:
+                rho_new = rho_new_next
+
+            # Residual replacement controls drift.
+            if self.residual_replace_period > 0 and (it % self.residual_replace_period == 0):
+                self.recompute_residual(self.r, b, x)
+                r2 = self.dot(self.r, self.r)
+                if self._fused:
+                    # The replaced r changes rho_new.
+                    rho_new = self.dot(self.r_hat, self.r)
+                # r_hat stays the initial shadow residual.
+                if not (abs(omega) > 0.0):
+                    omega = 1.0
+
+        return info, it, (r2**0.5)

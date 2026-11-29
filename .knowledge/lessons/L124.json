@@ -1,0 +1,37 @@
+{
+  "id": "L124",
+  "date_found": "2026-07-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.hencky_anisotropic",
+    "file": "libs/ticonstit/src/ticonstit/bricks/hencky_anisotropic.py",
+    "symbol": "HenckyAnisotropicBlock._admissible_kinematics / _finite_scalar / _finite_matrix / _finite_r4",
+    "line_hint": "kinematic admissibility band, screened before F.inverse() and spd_log"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam aniso-blocks P8-3 Gate B attempt 1: a runtime probe of the new admissibility guard reported admissible == 1 for a deformation gradient containing NaN"
+  },
+  "symptom": "The kinematic-admissibility screen that is supposed to reject a non-finite or singular deformation gradient before any F.inverse() or spd_log call returned admissible == 1 for an F containing NaN, so the guard was a no-op: a degenerate step would reach the local Newton, 'converge', and emit inf/nan stress and tangent beside converged == 1.",
+  "root_cause": "The guard used the idiomatic Python/IEEE NaN self-inequality test, value != value. On Taichi 1.7.4 / arm64 the compiler constant-folds that comparison to false in device code, so the branch is never taken and the NaN test is compiled away entirely. The idiom is only valid in host Python; nothing in a static read of the source distinguishes a live NaN check from a dead one.",
+  "fix": "Every NaN/Inf test in device scope was rewritten as a POSITIVE bounded-range predicate, ti.abs(v) <= bound, which is false for both NaN (any comparison with NaN is false) and Inf (exceeds any finite bound) and survives the compiler - the same shape the already-shipping anisotropic_plasticity._finite_candidate relies on. The shipped _admissible_kinematics screens every entry of F, F_t, be_t and ep_t for |.| <= 1e15 and requires det F and det F_t inside [1e-8, 1e8]; the R4 tangent screen _finite_r4 uses the same predicate at 1e300.",
+  "prevention": "libs/ticonstit/tests/plan_tests/aniso_plasticity_block/test_P8-3.py::test_degenerate_deformation_gradient_is_rejected_finitely drives NaN, Inf, det F = 0, near-singular, inverted (det F < 0) and out-of-band cases through the real device path and requires finite output with converged False. Crucially it places the bad value in the history/previous-state slots (F_t, be_t, ep_t) as well as in F, which is what makes the test discriminating; the docstrings of _finite_scalar and _finite_r4 carry the standing rule, and the mutation battery for this guard (restoring value != value) is now caught.",
+  "references": {
+    "commit": "2cf9d0ed",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L094",
+    "L092",
+    "L095",
+    "L123",
+    "L125"
+  ],
+  "notes": "The defective form never shipped - it was caught inside P8-3 before merge - so no source docstring carries a #L124 pointer; the shipped helper docstrings state the rule directly and cite L094/L095. Discovered on branch aniso-blocks_phase-8; write-up in the P8-3 task handoff. Two generalizable rules. (1) In any Taichi @ti.func/@ti.kernel, never probe for NaN with v != v (nor math.isnan, nor an inverted v == v); use a positive bounded-range predicate such as ti.abs(v) <= bound, which rejects NaN and Inf together and cannot be folded away. (2) When writing degenerate-input tests for such a guard, place the bad value in EVERY input slot in turn, including history/state slots - the mutation battery here initially had a surviving mutant because every degenerate case put the NaN in F, where it also poisons det F and is caught by the determinant band; a NaN arriving in be_t/ep_t has no such backstop, and that is the path a real simulation hits first. This shares a spine with L123: your evidence that a check works may itself be invalid."
+}

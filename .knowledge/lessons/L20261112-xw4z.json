@@ -1,0 +1,30 @@
+{
+  "id": "L20261112-xw4z",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.manager.test_domain_layout_configuration",
+    "file": "apps/tifem/tests/integration/manager/test_domain_layout_configuration.py",
+    "symbol": "_config",
+    "line_hint": "Explicit physics and solver options in an ownership-only manager fixture"
+  },
+  "found_by": {
+    "type": "CPU member-suite regression",
+    "trigger": "Construct the interleaved sparse-ID manager fixture after grouped elastic dispatch became fail-closed."
+  },
+  "symptom": "All four permutation/Morton ownership cases stopped at operator creation: distinct elastic cards inherited total-Lagrangian/f32 defaults outside the bounded grouped elastic route. Ownership assertions never ran.",
+  "root_cause": "The fixture tested domain wiring but left formulation, precision and solver selection to defaults; later correct route guards exposed that it implicitly depended on an unsupported physics composition.",
+  "fix": "Pin the fixture to small-strain f64 quasi-static mechanics with Newton-Krylov, CG, diagonal preconditioning and tangent load prediction. Preserve distinct moduli, all four permutation/Morton combinations, and explicit compact-allocation refusal. Do not weaken the production guard.",
+  "prevention": "Ownership/setup tests should pin a supported execution envelope and retain their ownership and refusal assertions. Run the complete manager fixture module after dispatch guard changes.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus test-only overlay33cc7a625e0db3aeb073f742ad9480e11bb9e0f847d0f77e5cc7e955ccd85abf",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

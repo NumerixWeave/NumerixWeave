@@ -1,0 +1,33 @@
+{
+  "id": "L241",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.sub_solvers.phase_field and ticonstit.PFF.UniPF_Frac",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py and libs/ticonstit/src/ticonstit/PFF/UniPF_Frac.py",
+    "symbol": "PFFSubSolver._relinearise_once (dtol stop normalisation); UniPF_Frac.phase_tangent_coeffs_local / K_MASS_FLOOR",
+    "line_hint": "the bounded-solve normalisation inside the re-linearisation loop; the positive floor of the Picard tangent mass"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Campaign arm k1 (dgx job 491481, study section 13.2): the outer certificate sat at 0.999-1.000 on every burst step; per channel, fiber m2 ended its inner loops at a natural-map residual of 0.84-0.99 a0 with stop reasons dtol (77) and maxiter (73), while the primary channel drove its residual to ~3e-4 and fiber m1 certified outright on 77 staggers."
+  },
+  "symptom": "A channel whose bounded QP was nowhere near solved reported FISTA 'dtol' stops as converged inner solves; the certified inner loop could not certify because the QP itself is unsolvable at the 1e-10 tangent floor (raw curvature down to -3600 a0 on the softening range), so every burst step exhausted the outer cap.",
+  "root_cause": "Two layers: (a) the FISTA step-size stop (max|delta phi| < dtol) fires when the 1/L step moves the floored dofs by nothing, which is exactly the ill-conditioned case, and it was normalised as converged=True regardless of the residual; (b) the Picard mass floor of 1e-10 turns negative-curvature dofs into free sliders inside an operator of norm O(1e4 a0) — a bounded QP with condition number ~1e14 that no first-order solver resolves within any budget.",
+  "fix": "(a) Under kkt_tol a dtol stop is normalised to converged=False / stop_reason dtol_uncertified and the inner loop reports kkt_stalled; (b) UniPF_Frac.k_mass_floor (default K_MASS_FLOOR, byte-identical) with set_tangent_mass_floor, threaded through the tifft RHS kernels and set per channel as f*a0_c by SimDataBridge.configure_tangent_floor from DamageSolverConfig.tangent_floor_over_a0 (POC --phi-tangent-floor) — a modified-Newton curvature floor of O(a0) that damps only the negative-curvature dofs and keeps the fixed points.",
+  "prevention": "test_phase_field_kkt_line_search.py::test_a_dtol_stop_is_subordinate_to_the_certificate; test_fiber_channel_kkt.py::TestTangentFloor (floor lands in the frozen mass of the negative-curvature dofs only; same fixed point); schema/CLI/e2e tests; the campaign prediction in ADR damage_kkt_globalisation section 1.6 (m2 stop reasons must leave dtol/maxiter).",
+  "references": {
+    "commit": "e03c1cfe",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L239",
+    "L240"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L093",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit tests anisotropic plasticity fixture",
+    "file": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity.py",
+    "symbol": "_HillCriterion.value_grad / value_grad_hess",
+    "line_hint": "finite derivative stubs for the high-yield elastic fixture"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-3 precursor regression test_elastic_update_result_order_and_tangent_match_independent_oracle"
+  },
+  "symptom": "The updated coupled-return kernel failed to compile in an elastic-only test because the old fake criterion contained raise NotImplementedError in its derivative methods.",
+  "root_cause": "Taichi traces and validates the plastic branch during kernel compilation even when the runtime trial state is kept elastic, and Python raise nodes are unsupported inside @ti.func.",
+  "fix": "Keep the fixture below yield and provide finite zero derivative stubs for its unreachable plastic seam instead of embedding Python raises in Taichi functions.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity.py compiles both update and update_with_tangent through the high-yield elastic fixture after the coupled solver landed.",
+  "references": {
+    "commit": "1ac4dff1",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L091"
+  ]
+}

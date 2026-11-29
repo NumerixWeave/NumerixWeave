@@ -1,0 +1,70 @@
+# =============================================================================
+# Demo 12 variant — Elastic front probe (full-integration HEX8)
+# =============================================================================
+# Same as config.yaml, but switches the diagnostic mesh formulation from the
+# default reduced-integration HEX8 path to the full-integration alias so we can
+# test whether the observed velocity blow-up is tied to reduced integration.
+# =============================================================================
+
+name: sim03_elastic_front_probe_hex8_full
+
+mesh:
+  file: ../../meshes/impact_bar.inp
+  element_type: hex8_full
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+
+materials:
+  - id: 0
+    regions: [0]
+    type: Elastic
+    Elastic:
+      E: 210.0e9
+      nu: 0.30
+      rho: 7850.0
+
+boundary_conditions:
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: &impact_speed -200.0
+  dirichlet:
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: cosine_ramp
+        start: *impact_speed
+        end: 0.0
+        t_start: 0.0
+        t_end: 2.0e-7
+
+solver:
+  time:
+    total: 1.2e-6
+    dt: auto
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+
+output:
+  directory: ../../results/elastic_front_probe_hex8_full
+  mode: time_interval
+  time_interval: 1.0e-7
+  frequency: 1
+  format: vtu
+  fields: [displacement, velocity, stress, strain]
+
+debug:
+  step_diagnostics_csv: ../../results/elastic_front_probe_hex8_full/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

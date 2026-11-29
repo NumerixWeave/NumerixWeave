@@ -1,0 +1,32 @@
+{
+  "id": "L096",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_coupled_return / _SeparableStaticYieldAdapter",
+    "line_hint": "rate-free elastic trial threshold and explicit legacy adapter"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C P3-3 Gate B attempt 1"
+  },
+  "symptom": "A real rate-sensitive PowerLawModel trial with q_trial=72 below its static yield 100 entered plastic correction and returned stress with 0.29476658 maximum error from the elastic trial.",
+  "root_cause": "The elastic gate evaluated the full rate factor through eval_components at zero plastic rate, even though the plan defines yield onset against a separate rate-free static threshold.",
+  "fix": "Call hardening.static_yield for the trial gate and initial static slope; select a documented host-side adapter only for carriers exposing the complete separable get_R/get_dR/get_Q surface, and fail construction otherwise.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity_newton.py drives a real PowerLawModel below static yield and requires the exact elastic stress, elastic tangent, zero plastic outputs, and no Newton iterations; it also tests fail-loud missing contracts.",
+  "references": {
+    "commit": "f579a678",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L092"
+  ]
+}

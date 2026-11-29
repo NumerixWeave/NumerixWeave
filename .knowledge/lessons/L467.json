@@ -1,0 +1,32 @@
+{
+  "id": "L467",
+  "date_found": "2026-10-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "run_native_shifted_athena",
+    "file": "tools/eigen/run_native_shifted_athena.sh",
+    "symbol": "r3_steps",
+    "line_hint": "backend receipt string enum representation"
+  },
+  "found_by": {
+    "type": "live Athena CUDA startup receipt",
+    "trigger": "Job173490 dense report records actual_arch Arch.cuda and requested arch cuda, before the new receipt gate executes."
+  },
+  "symptom": "The new CUDA receipt gate would reject a correctly selected CUDA backend after the dense control, stopping the remaining arms.",
+  "root_cause": "The gate assumed str(Taichi architecture enum) equals cuda; actual qualifier serialization is Arch.cuda. Synthetic smoke tests used the assumed spelling instead of the observed serialized schema.",
+  "fix": "Recognize both explicit cuda and exact Arch.cuda strings while still requiring completed summary.arch cuda; all CPU and unknown/missing values remain rejected.",
+  "prevention": "Replay the observed runtime architecture serialization in receipt tests, test Arch.cpu rejection and completed-summary requirement, and preserve raw receipts without rewriting them to satisfy a gate.",
+  "references": {
+    "commit": "224e3341dce6bc254ac42a340548a681c9216aeb",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L466"
+  ]
+}

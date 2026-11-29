@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-mrea",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EOS.EOS_functions",
+    "file": "libs/ticonstit/src/ticonstit/EOS/EOS_functions.py",
+    "symbol": "EOS_functions.Gruneisen_eos",
+    "line_hint": "The conditional compression factor starts in the explicitly selected EOS float type."
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Review of the inactive compression-branch fix noticed that the initial value of a Taichi branch temporary followed the runtime float default."
+  },
+  "symptom": "An f64 EOS called from a runtime with f32 defaults rounded its cold compression factor to f32. The independent binary-exact test saw a 58.0267 Pa pressure error (2.34284e-8 relative) and a narrowing warning.",
+  "root_cause": "The scalar beta was initialized with an untyped real literal. That inferred f32 storage before assignment of the f64 compression quotient.",
+  "fix": "Initialize beta with ti.cast(1.0, self.float_ti), preserving the explicitly selected EOS dtype across the tension and compression branches.",
+  "prevention": "Exercise f64 EOS pressure under an f32 Taichi default using binary-exact coefficients and reference scale with a nonbinary cold compression factor. Compare pressure against the closed form at the existing f64 tolerance.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-1d13"
+  ],
+  "notes": "The regression is test_f64_pressure_with_f32_runtime_default in libs/ticonstit/tests/unit/eos/test_gruneisen_eos.py."
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-2s1r",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.bc_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/bc_factory.py",
+    "symbol": "DirichletBCUpdater.__call__",
+    "line_hint": "Apply the prescribed vector component value with a typed by-value argument."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Traced Taichi kernel compilation during matched loaded active-ramp production steps for both CG and diagonal PCG phase solves."
+  },
+  "symptom": "Each new prescribed displacement amplitude compiled another taichi._kernels.fill_field instance. Trace stack showed this updater for 0.021, 0.028000000000000004 and 0.035; SNode count stayed fixed. The varying-amplitude unit counterexample added 11 compiled functions with either f32 or f64 displacement.",
+  "root_cause": "The updater called ScalarField.fill with the evaluated Python value. Taichi 1.7.4 declares fill_field's value as a template, making each distinct amplitude part of the specialization key.",
+  "fix": "Pass the uniform value to the vector Dirichlet scatter as a typed f64 scalar and retain it in the same rollback field in the scatter. Preserve the vector mask and the existing empty selection, release and contact paths.",
+  "prevention": "The updater tests vary 11 amplitudes for f32 and f64 displacement and check exact selected slots, scratch values, stable SNode/kernel counts and no host observations. Full-step paired ramp traces confirm no new specializations and bitwise identical accepted fields, with unchanged host observation counts.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L032"
+  ]
+}

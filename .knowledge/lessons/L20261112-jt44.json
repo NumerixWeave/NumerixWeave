@@ -1,0 +1,30 @@
+{
+  "id": "L20261112-jt44",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.thermal.test_partial_thermal_support",
+    "file": "apps/tifem/tests/integration/thermal/test_partial_thermal_support.py",
+    "symbol": "test_partial_fourier_refuses_unproven_routes",
+    "line_hint": "Expected refusal for prescribed temperature outside active support"
+  },
+  "found_by": {
+    "type": "CPU member-suite continuation",
+    "trigger": "The partial thermal module reached its loaded refusal variant after the supported prescribed-temperature route had been enabled."
+  },
+  "symptom": "The fixture expected an early NotImplementedError but normal manager construction correctly raised BCContextFactory RuntimeError naming an inactive thermal node.",
+  "root_cause": "The refusal table still treated every prescribed-temperature configuration as an unsupported partial thermal route. The current route supports active thermal nodes and validates resolved boundary support later; this all-node condition includes inactive-only nodes.",
+  "fix": "Keep the invalid configuration and require its specific inactive-node RuntimeError. Retain the early NotImplementedError expectation for unsupported MCV, zero-active, coupled, adaptive and cutback variants.",
+  "prevention": "Run every existing refusal variant after changing authoring support. Match the actual invalid condition and error stage rather than retaining a broad prohibition for a newly supported feature.",
+  "references": {
+    "commit": "e118b0a31; failure on sealed source 4135825c9421364c2541f4fb3cc9ea06e1a35179cf084696c219878e332c11ef",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

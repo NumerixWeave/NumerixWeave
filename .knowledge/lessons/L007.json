@@ -1,0 +1,32 @@
+{
+  "id": "L007",
+  "date_found": "2026-06-28",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_GTN.py",
+    "symbol": "MechanicalIntegrator._tl_store_cmat_kernel",
+    "line_hint": "GTN tangent history source"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "fix_5545 / tangent consistency review"
+  },
+  "symptom": "The implicit GTN tangent could be assembled about a different history state than the residual, hurting Newton convergence.",
+  "root_cause": "The tangent dump read live scalar history fields after Calc_Inner_Force had overwritten them on a previous trial iterate.",
+  "fix": "Mirror Calc_Inner_Force's committed-history branch in tangent assembly so residual and tangent linearize the same step state.",
+  "prevention": "GTN implicit convergence checks and review of the paired history-source branches.",
+  "references": {
+    "commit": "29292719",
+    "issue": "#554",
+    "pr": "#601",
+    "plan": ""
+  },
+  "related": [
+    "L006"
+  ]
+}

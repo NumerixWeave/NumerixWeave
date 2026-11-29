@@ -1,0 +1,5583 @@
+{
+  "components": {
+    "schemas": {
+      "ActionRef": {
+        "additionalProperties": true,
+        "description": "A named action a page offers. Points at an operation; carries no code.",
+        "properties": {
+          "action_id": {
+            "title": "Action Id",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "title": "Confirm",
+            "type": "boolean"
+          },
+          "operation_id": {
+            "default": "",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "requires_capability": {
+            "default": "",
+            "title": "Requires Capability",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_id",
+          "title"
+        ],
+        "title": "ActionRef",
+        "type": "object"
+      },
+      "AddOperation": {
+        "additionalProperties": true,
+        "description": "Insert into an array (index or ``-``) or set an object member.",
+        "properties": {
+          "op": {
+            "const": "add",
+            "default": "add",
+            "title": "Op",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "path",
+          "value"
+        ],
+        "title": "AddOperation",
+        "type": "object"
+      },
+      "AppInventory": {
+        "additionalProperties": true,
+        "description": "Everything discovered in one workspace environment.",
+        "properties": {
+          "apps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InstalledApp"
+            },
+            "title": "Apps",
+            "type": "array"
+          }
+        },
+        "title": "AppInventory",
+        "type": "object"
+      },
+      "AppManifest": {
+        "additionalProperties": true,
+        "description": "Everything a client needs to interpret an application generically.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "authoring_profile_id": {
+            "default": "",
+            "title": "Authoring Profile Id",
+            "type": "string"
+          },
+          "capabilities": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CapabilitySpec"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "document_formats": {
+            "items": {
+              "$ref": "#/components/schemas/SourceFormat"
+            },
+            "title": "Document Formats",
+            "type": "array"
+          },
+          "document_schemas": {
+            "items": {
+              "$ref": "#/components/schemas/SchemaRef"
+            },
+            "title": "Document Schemas",
+            "type": "array"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderDescriptor"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "versions": {
+            "$ref": "#/components/schemas/DomainVersions"
+          }
+        },
+        "required": [
+          "app_id",
+          "title",
+          "versions",
+          "provider",
+          "document_formats",
+          "document_schemas"
+        ],
+        "title": "AppManifest",
+        "type": "object"
+      },
+      "AppStatus": {
+        "description": "What a client may do with this app right now. Closed vocabulary.",
+        "enum": [
+          "ready",
+          "authoring_only",
+          "degraded",
+          "unavailable"
+        ],
+        "title": "AppStatus",
+        "type": "string"
+      },
+      "ArtifactDeclaration": {
+        "additionalProperties": true,
+        "description": "A file the run is expected to produce, declared up front so it gets collected.",
+        "properties": {
+          "media_type": {
+            "default": "",
+            "title": "Media Type",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "optional": {
+            "default": true,
+            "title": "Optional",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "title": "ArtifactDeclaration",
+        "type": "object"
+      },
+      "AuthoringBlock": {
+        "additionalProperties": true,
+        "description": "A bounded group of fields \u2014 the \"field group\" of D-008.",
+        "properties": {
+          "completion": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CompletionHint"
+            },
+            "title": "Completion",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/ExposureLevel",
+            "default": "common"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/AuthoringField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "visible_when": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "all_of": "#/components/schemas/ConditionGroup",
+                    "any_of": "#/components/schemas/ConditionGroup",
+                    "equals": "#/components/schemas/Comparison",
+                    "exists": "#/components/schemas/Comparison",
+                    "in": "#/components/schemas/Comparison",
+                    "not": "#/components/schemas/ConditionNot",
+                    "not_equals": "#/components/schemas/Comparison",
+                    "not_exists": "#/components/schemas/Comparison",
+                    "not_in": "#/components/schemas/Comparison"
+                  },
+                  "propertyName": "op"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Comparison"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionGroup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionNot"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Visible When"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "fields"
+        ],
+        "title": "AuthoringBlock",
+        "type": "object"
+      },
+      "AuthoringField": {
+        "additionalProperties": true,
+        "description": "One editable location in the authored document.",
+        "properties": {
+          "catalog_id": {
+            "default": "",
+            "title": "Catalog Id",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled_when": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "all_of": "#/components/schemas/ConditionGroup",
+                    "any_of": "#/components/schemas/ConditionGroup",
+                    "equals": "#/components/schemas/Comparison",
+                    "exists": "#/components/schemas/Comparison",
+                    "in": "#/components/schemas/Comparison",
+                    "not": "#/components/schemas/ConditionNot",
+                    "not_equals": "#/components/schemas/Comparison",
+                    "not_exists": "#/components/schemas/Comparison",
+                    "not_in": "#/components/schemas/Comparison"
+                  },
+                  "propertyName": "op"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Comparison"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionGroup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionNot"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Enabled When"
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/ExposureLevel",
+            "default": "common"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "pointer": {
+            "title": "Pointer",
+            "type": "string"
+          },
+          "visible_when": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "all_of": "#/components/schemas/ConditionGroup",
+                    "any_of": "#/components/schemas/ConditionGroup",
+                    "equals": "#/components/schemas/Comparison",
+                    "exists": "#/components/schemas/Comparison",
+                    "in": "#/components/schemas/Comparison",
+                    "not": "#/components/schemas/ConditionNot",
+                    "not_equals": "#/components/schemas/Comparison",
+                    "not_exists": "#/components/schemas/Comparison",
+                    "not_in": "#/components/schemas/Comparison"
+                  },
+                  "propertyName": "op"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Comparison"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionGroup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionNot"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Visible When"
+          },
+          "widget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WidgetRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "pointer",
+          "label"
+        ],
+        "title": "AuthoringField",
+        "type": "object"
+      },
+      "AuthoringPage": {
+        "additionalProperties": true,
+        "description": "A page of blocks, plus the actions offered from it.",
+        "properties": {
+          "actions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ActionRef"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/AuthoringBlock"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "visible_when": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "all_of": "#/components/schemas/ConditionGroup",
+                    "any_of": "#/components/schemas/ConditionGroup",
+                    "equals": "#/components/schemas/Comparison",
+                    "exists": "#/components/schemas/Comparison",
+                    "in": "#/components/schemas/Comparison",
+                    "not": "#/components/schemas/ConditionNot",
+                    "not_equals": "#/components/schemas/Comparison",
+                    "not_exists": "#/components/schemas/Comparison",
+                    "not_in": "#/components/schemas/Comparison"
+                  },
+                  "propertyName": "op"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Comparison"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionGroup"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ConditionNot"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Visible When"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "blocks"
+        ],
+        "title": "AuthoringPage",
+        "type": "object"
+      },
+      "AuthoringProfile": {
+        "additionalProperties": true,
+        "description": "The versioned authoring data for one application.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "document_schema": {
+            "$ref": "#/components/schemas/SchemaRef"
+          },
+          "profile_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/AuthoringView"
+            },
+            "title": "Views",
+            "type": "array"
+          },
+          "widget_vocabulary_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "app_id",
+          "profile_version",
+          "document_schema",
+          "views",
+          "widget_vocabulary_version"
+        ],
+        "title": "AuthoringProfile",
+        "type": "object"
+      },
+      "AuthoringView": {
+        "additionalProperties": true,
+        "description": "One coherent authoring flow (for example \"set up a case\").",
+        "properties": {
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/AuthoringPage"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "pages"
+        ],
+        "title": "AuthoringView",
+        "type": "object"
+      },
+      "CapabilitySpec": {
+        "additionalProperties": true,
+        "description": "One capability an application declares, with its own contract version.",
+        "properties": {
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "contract_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "input_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "maturity": {
+            "$ref": "#/components/schemas/SupportMaturity",
+            "default": "stable"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "default": "",
+            "title": "Unavailable Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "contract_version"
+        ],
+        "title": "CapabilitySpec",
+        "type": "object"
+      },
+      "Catalog": {
+        "additionalProperties": true,
+        "description": "A revisioned list of choices, resolved at runtime rather than hard-coded.",
+        "properties": {
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "entries": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntry"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "parameter_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "revision"
+        ],
+        "title": "Catalog",
+        "type": "object"
+      },
+      "CatalogEntry": {
+        "additionalProperties": true,
+        "description": "One choice. ``value`` is the JSON that lands in the document.",
+        "properties": {
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "default": "",
+            "title": "Unavailable Reason",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "CatalogEntry",
+        "type": "object"
+      },
+      "Comparison": {
+        "additionalProperties": true,
+        "description": "One pointer against one JSON scalar (or a list of them, for ``in``).",
+        "properties": {
+          "op": {
+            "enum": [
+              "equals",
+              "not_equals",
+              "in",
+              "not_in",
+              "exists",
+              "not_exists"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "pointer": {
+            "title": "Pointer",
+            "type": "string"
+          },
+          "value": {
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "required": [
+          "op",
+          "pointer"
+        ],
+        "title": "Comparison",
+        "type": "object"
+      },
+      "CompatibilityPredicate": {
+        "additionalProperties": true,
+        "description": "Which installations a template or workflow applies to.",
+        "properties": {
+          "app_id": {
+            "default": "",
+            "title": "App Id",
+            "type": "string"
+          },
+          "required_capabilities": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Capabilities",
+            "type": "array"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompatibilityRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "CompatibilityPredicate",
+        "type": "object"
+      },
+      "CompatibilityRange": {
+        "additionalProperties": true,
+        "description": "Inclusive-min range for one domain.\n\nA provided version is compatible when it shares ``min_inclusive.major``,\nis at least ``min_inclusive``, and (if set) is strictly below\n``max_exclusive``. A missing ``max_exclusive`` is open-ended inside that\nmajor. Different majors are never in range.",
+        "properties": {
+          "domain": {
+            "$ref": "#/components/schemas/VersionDomain"
+          },
+          "max_exclusive": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SemanticVersion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "min_inclusive": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "domain",
+          "min_inclusive"
+        ],
+        "title": "CompatibilityRange",
+        "type": "object"
+      },
+      "CompletionHint": {
+        "additionalProperties": true,
+        "description": "What still has to be filled in before a block or page is done.",
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "pointer": {
+            "title": "Pointer",
+            "type": "string"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pointer",
+          "message"
+        ],
+        "title": "CompletionHint",
+        "type": "object"
+      },
+      "ConditionGroup": {
+        "additionalProperties": true,
+        "description": "``all_of`` / ``any_of`` over a bounded number of conditions.",
+        "properties": {
+          "conditions": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "all_of": "#/components/schemas/ConditionGroup",
+                  "any_of": "#/components/schemas/ConditionGroup",
+                  "equals": "#/components/schemas/Comparison",
+                  "exists": "#/components/schemas/Comparison",
+                  "in": "#/components/schemas/Comparison",
+                  "not": "#/components/schemas/ConditionNot",
+                  "not_equals": "#/components/schemas/Comparison",
+                  "not_exists": "#/components/schemas/Comparison",
+                  "not_in": "#/components/schemas/Comparison"
+                },
+                "propertyName": "op"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/Comparison"
+                },
+                {
+                  "$ref": "#/components/schemas/ConditionGroup"
+                },
+                {
+                  "$ref": "#/components/schemas/ConditionNot"
+                }
+              ]
+            },
+            "title": "Conditions",
+            "type": "array"
+          },
+          "op": {
+            "enum": [
+              "all_of",
+              "any_of"
+            ],
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "conditions"
+        ],
+        "title": "ConditionGroup",
+        "type": "object"
+      },
+      "ConditionNot": {
+        "additionalProperties": true,
+        "description": "Negation of exactly one condition.",
+        "properties": {
+          "condition": {
+            "discriminator": {
+              "mapping": {
+                "all_of": "#/components/schemas/ConditionGroup",
+                "any_of": "#/components/schemas/ConditionGroup",
+                "equals": "#/components/schemas/Comparison",
+                "exists": "#/components/schemas/Comparison",
+                "in": "#/components/schemas/Comparison",
+                "not": "#/components/schemas/ConditionNot",
+                "not_equals": "#/components/schemas/Comparison",
+                "not_exists": "#/components/schemas/Comparison",
+                "not_in": "#/components/schemas/Comparison"
+              },
+              "propertyName": "op"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Comparison"
+              },
+              {
+                "$ref": "#/components/schemas/ConditionGroup"
+              },
+              {
+                "$ref": "#/components/schemas/ConditionNot"
+              }
+            ],
+            "title": "Condition"
+          },
+          "op": {
+            "const": "not",
+            "title": "Op",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "condition"
+        ],
+        "title": "ConditionNot",
+        "type": "object"
+      },
+      "Diagnostic": {
+        "additionalProperties": true,
+        "description": "One finding about one document.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "fixes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SuggestedFix"
+            },
+            "title": "Fixes",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "normalized_pointer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Normalized Pointer"
+          },
+          "pointer": {
+            "default": "",
+            "title": "Pointer",
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DiagnosticSource"
+          },
+          "span": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceSpan"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message",
+          "source"
+        ],
+        "title": "Diagnostic",
+        "type": "object"
+      },
+      "DiagnosticSource": {
+        "description": "Who produced it. D-007 lives here: schema validity is not runtime support.",
+        "enum": [
+          "schema",
+          "provider",
+          "migration",
+          "service"
+        ],
+        "title": "DiagnosticSource",
+        "type": "string"
+      },
+      "DocumentBody": {
+        "additionalProperties": true,
+        "description": "A whole starting document.",
+        "properties": {
+          "document": {
+            "title": "Document"
+          },
+          "kind": {
+            "const": "document",
+            "default": "document",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document"
+        ],
+        "title": "DocumentBody",
+        "type": "object"
+      },
+      "DocumentEnvelope": {
+        "additionalProperties": true,
+        "description": "One document, in both of its forms, with its identity attached.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "authored": {
+            "title": "Authored"
+          },
+          "normalized": {
+            "default": null,
+            "title": "Normalized"
+          },
+          "provider_revision": {
+            "default": "",
+            "title": "Provider Revision",
+            "type": "string"
+          },
+          "schema_id": {
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "app_id",
+          "schema_id",
+          "schema_version",
+          "authored"
+        ],
+        "title": "DocumentEnvelope",
+        "type": "object"
+      },
+      "DocumentEnvelope-Input": {
+        "additionalProperties": true,
+        "description": "One document, in both of its forms, with its identity attached.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "authored": {
+            "title": "Authored"
+          },
+          "normalized": {
+            "title": "Normalized"
+          },
+          "provider_revision": {
+            "default": "",
+            "title": "Provider Revision",
+            "type": "string"
+          },
+          "schema_id": {
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "app_id",
+          "schema_id",
+          "schema_version",
+          "authored"
+        ],
+        "title": "DocumentEnvelope",
+        "type": "object"
+      },
+      "DocumentEnvelope-Output": {
+        "additionalProperties": true,
+        "description": "One document, in both of its forms, with its identity attached.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "authored": {
+            "title": "Authored"
+          },
+          "normalized": {
+            "title": "Normalized"
+          },
+          "provider_revision": {
+            "default": "",
+            "title": "Provider Revision",
+            "type": "string"
+          },
+          "schema_id": {
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "app_id",
+          "schema_id",
+          "schema_version",
+          "authored"
+        ],
+        "title": "DocumentEnvelope",
+        "type": "object"
+      },
+      "DocumentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/DocumentEnvelope-Input"
+          }
+        },
+        "required": [
+          "document"
+        ],
+        "title": "DocumentRequest",
+        "type": "object"
+      },
+      "DocumentSource": {
+        "additionalProperties": true,
+        "description": "Where the authored bytes came from. ``path`` is empty for an unsaved buffer.",
+        "properties": {
+          "byte_length": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Byte Length"
+          },
+          "format": {
+            "$ref": "#/components/schemas/SourceFormat"
+          },
+          "path": {
+            "default": "",
+            "title": "Path",
+            "type": "string"
+          },
+          "sha256": {
+            "default": "",
+            "title": "Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "title": "DocumentSource",
+        "type": "object"
+      },
+      "DomainVersions": {
+        "additionalProperties": true,
+        "description": "All six domain versions, stored as separate fields on purpose.\n\nBumping one field must not require bumping the others. There is no\ncombined version field.",
+        "properties": {
+          "authoring_profile": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "document_schema": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "run_event": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "widget": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "protocol",
+          "provider",
+          "document_schema",
+          "authoring_profile",
+          "run_event",
+          "widget"
+        ],
+        "title": "DomainVersions",
+        "type": "object"
+      },
+      "EnvEntry": {
+        "additionalProperties": true,
+        "description": "One environment variable, set explicitly rather than inherited by accident.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "EnvEntry",
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "additionalProperties": true,
+        "description": "Stable failure envelope: code, message, pointer, details, producer, hints.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "pointer": {
+            "default": "",
+            "title": "Pointer",
+            "type": "string"
+          },
+          "producer_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "recovery_hints": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RecoveryHint"
+            },
+            "title": "Recovery Hints",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "producer_version"
+        ],
+        "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "EvaluationResult": {
+        "additionalProperties": true,
+        "description": "Structural validity, runtime support, and how to fix what is wrong.",
+        "properties": {
+          "diagnostics": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "document": {
+            "$ref": "#/components/schemas/DocumentEnvelope"
+          },
+          "suggested_fixes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SuggestedFix"
+            },
+            "title": "Suggested Fixes",
+            "type": "array"
+          },
+          "ui_state": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiStateRef"
+            },
+            "title": "Ui State",
+            "type": "array"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "document"
+        ],
+        "title": "EvaluationResult",
+        "type": "object"
+      },
+      "EvidenceKind": {
+        "description": "Where a claim comes from. Closed vocabulary.",
+        "enum": [
+          "demo",
+          "document",
+          "lesson",
+          "test",
+          "benchmark",
+          "publication"
+        ],
+        "title": "EvidenceKind",
+        "type": "string"
+      },
+      "EvidenceRef": {
+        "additionalProperties": true,
+        "description": "A citation for a catalog entry, template, or workflow.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/EvidenceKind"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reference"
+        ],
+        "title": "EvidenceRef",
+        "type": "object"
+      },
+      "ExposureLevel": {
+        "description": "How prominent a field or block is. Semantic emphasis, not styling.",
+        "enum": [
+          "essential",
+          "common",
+          "advanced",
+          "expert"
+        ],
+        "title": "ExposureLevel",
+        "type": "string"
+      },
+      "FallbackPolicy": {
+        "description": "What a client does when it does not know a widget (D-012).",
+        "enum": [
+          "optional",
+          "mandatory"
+        ],
+        "title": "FallbackPolicy",
+        "type": "string"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "description": "Unauthenticated liveness and protocol-major negotiation payload.",
+        "properties": {
+          "protocol_version": {
+            "$ref": "#/components/schemas/SemanticVersion",
+            "default": {
+              "major": 1,
+              "minor": 0,
+              "patch": 0
+            }
+          },
+          "service": {
+            "default": "NumerixWeave capability service",
+            "title": "Service",
+            "type": "string"
+          },
+          "status": {
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "InstalledApp": {
+        "additionalProperties": true,
+        "description": "One row of the inventory, including the rows that are bad news.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "descriptor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderDescriptor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorEnvelope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "health": {
+            "$ref": "#/components/schemas/ProviderHealth",
+            "default": "ok"
+          },
+          "manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppManifest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "status": {
+            "$ref": "#/components/schemas/AppStatus"
+          }
+        },
+        "required": [
+          "app_id",
+          "status"
+        ],
+        "title": "InstalledApp",
+        "type": "object"
+      },
+      "JsonPatch": {
+        "default": [],
+        "description": "A JSON Patch document: a bare JSON array of operations, as in RFC 6902.",
+        "items": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/components/schemas/AddOperation",
+              "remove": "#/components/schemas/RemoveOperation",
+              "replace": "#/components/schemas/ReplaceOperation",
+              "test": "#/components/schemas/TestOperation"
+            },
+            "propertyName": "op"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/AddOperation"
+            },
+            {
+              "$ref": "#/components/schemas/RemoveOperation"
+            },
+            {
+              "$ref": "#/components/schemas/ReplaceOperation"
+            },
+            {
+              "$ref": "#/components/schemas/TestOperation"
+            }
+          ]
+        },
+        "title": "JsonPatch",
+        "type": "array"
+      },
+      "LogStream": {
+        "enum": [
+          "stdout",
+          "stderr"
+        ],
+        "title": "LogStream",
+        "type": "string"
+      },
+      "MigrationOutcome": {
+        "description": "Closed vocabulary.",
+        "enum": [
+          "unchanged",
+          "migrated",
+          "unsupported"
+        ],
+        "title": "MigrationOutcome",
+        "type": "string"
+      },
+      "MigrationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/DocumentEnvelope-Input"
+          },
+          "target_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "document",
+          "target_version"
+        ],
+        "title": "MigrationRequest",
+        "type": "object"
+      },
+      "MigrationResult": {
+        "additionalProperties": true,
+        "description": "The outcome of one migration attempt.",
+        "properties": {
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentEnvelope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorEnvelope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "from_app_id": {
+            "title": "From App Id",
+            "type": "string"
+          },
+          "from_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "identity_change_reason": {
+            "default": "",
+            "title": "Identity Change Reason",
+            "type": "string"
+          },
+          "lossless": {
+            "default": true,
+            "title": "Lossless",
+            "type": "boolean"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/MigrationOutcome"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonPatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "to_app_id": {
+            "title": "To App Id",
+            "type": "string"
+          },
+          "to_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "outcome",
+          "from_app_id",
+          "to_app_id",
+          "from_version",
+          "to_version"
+        ],
+        "title": "MigrationResult",
+        "type": "object"
+      },
+      "OperationInvocationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_side_effects": {
+            "default": false,
+            "title": "Allow Side Effects",
+            "type": "boolean"
+          },
+          "input": {
+            "title": "Input"
+          }
+        },
+        "title": "OperationInvocationBody",
+        "type": "object"
+      },
+      "OperationRequest": {
+        "additionalProperties": true,
+        "description": "What a client sends to invoke an operation.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "input": {
+            "default": null,
+            "title": "Input"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "app_id"
+        ],
+        "title": "OperationRequest",
+        "type": "object"
+      },
+      "OperationResult": {
+        "additionalProperties": true,
+        "description": "What comes back. A failure carries an envelope, not an empty success.",
+        "properties": {
+          "diagnostics": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorEnvelope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "inspection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceInspection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "output": {
+            "default": null,
+            "title": "Output"
+          }
+        },
+        "required": [
+          "operation_id",
+          "ok"
+        ],
+        "title": "OperationResult",
+        "type": "object"
+      },
+      "OperationSafety": {
+        "description": "Whether invoking it can change the user's workspace. Closed vocabulary.",
+        "enum": [
+          "read_only",
+          "mutates_workspace"
+        ],
+        "title": "OperationSafety",
+        "type": "string"
+      },
+      "OperationSpec": {
+        "additionalProperties": true,
+        "description": "One declared operation, with its own input and output schemas.",
+        "properties": {
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "input_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "requires_capability": {
+            "default": "",
+            "title": "Requires Capability",
+            "type": "string"
+          },
+          "safety": {
+            "$ref": "#/components/schemas/OperationSafety",
+            "default": "read_only"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "default": "",
+            "title": "Unavailable Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "OperationSpec",
+        "type": "object"
+      },
+      "ParseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DocumentSource"
+          }
+        },
+        "required": [
+          "content",
+          "source"
+        ],
+        "title": "ParseRequest",
+        "type": "object"
+      },
+      "ParseResult": {
+        "additionalProperties": true,
+        "description": "Bytes \u2192 envelope, or diagnostics explaining why not.",
+        "properties": {
+          "diagnostics": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentEnvelope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ParseResult",
+        "type": "object"
+      },
+      "PatchBody": {
+        "additionalProperties": true,
+        "description": "A typed JSON Patch applied to whatever the user already has.",
+        "properties": {
+          "kind": {
+            "const": "patch",
+            "default": "patch",
+            "title": "Kind",
+            "type": "string"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/JsonPatch"
+          }
+        },
+        "required": [
+          "patch"
+        ],
+        "title": "PatchBody",
+        "type": "object"
+      },
+      "ProviderDescriptor": {
+        "additionalProperties": true,
+        "description": "Which installed distribution provides an app, and under which contract.",
+        "properties": {
+          "distribution": {
+            "title": "Distribution",
+            "type": "string"
+          },
+          "distribution_version": {
+            "title": "Distribution Version",
+            "type": "string"
+          },
+          "entry_point_group": {
+            "default": "numerixweave.capability_providers",
+            "title": "Entry Point Group",
+            "type": "string"
+          },
+          "provider_api_version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          },
+          "provider_id": {
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "revision": {
+            "default": "",
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "distribution",
+          "distribution_version",
+          "provider_api_version"
+        ],
+        "title": "ProviderDescriptor",
+        "type": "object"
+      },
+      "ProviderHealth": {
+        "description": "Closed vocabulary.",
+        "enum": [
+          "ok",
+          "degraded",
+          "failed"
+        ],
+        "title": "ProviderHealth",
+        "type": "string"
+      },
+      "ProviderProvenance": {
+        "additionalProperties": true,
+        "description": "Installed distribution metadata that identifies one provider cache entry.",
+        "properties": {
+          "distribution": {
+            "title": "Distribution",
+            "type": "string"
+          },
+          "distribution_version": {
+            "title": "Distribution Version",
+            "type": "string"
+          },
+          "entry_point_group": {
+            "title": "Entry Point Group",
+            "type": "string"
+          },
+          "entry_point_name": {
+            "title": "Entry Point Name",
+            "type": "string"
+          },
+          "entry_point_value": {
+            "title": "Entry Point Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "distribution",
+          "distribution_version",
+          "entry_point_group",
+          "entry_point_name",
+          "entry_point_value"
+        ],
+        "title": "ProviderProvenance",
+        "type": "object"
+      },
+      "ProviderState": {
+        "description": "Import-light provider discovery state, independent of app readiness.",
+        "enum": [
+          "available",
+          "degraded",
+          "incompatible",
+          "failed"
+        ],
+        "title": "ProviderState",
+        "type": "string"
+      },
+      "RecognitionCandidate": {
+        "additionalProperties": true,
+        "description": "One provider's claim on a set of bytes, with its reasons.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/RecognitionConfidence"
+          },
+          "provider_id": {
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "schema_id": {
+            "default": "",
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SemanticVersion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "app_id",
+          "provider_id",
+          "score",
+          "confidence",
+          "reasons"
+        ],
+        "title": "RecognitionCandidate",
+        "type": "object"
+      },
+      "RecognitionConfidence": {
+        "enum": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "title": "RecognitionConfidence",
+        "type": "string"
+      },
+      "RecognitionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "RecognitionRequest",
+        "type": "object"
+      },
+      "RecognitionResult": {
+        "additionalProperties": true,
+        "description": "Ranked candidates plus an explicit ambiguity rule.",
+        "properties": {
+          "ambiguity_threshold": {
+            "default": 0.15,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Ambiguity Threshold",
+            "type": "number"
+          },
+          "candidates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RecognitionCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          }
+        },
+        "title": "RecognitionResult",
+        "type": "object"
+      },
+      "RecoveryHint": {
+        "additionalProperties": true,
+        "description": "A machine-readable recovery suggestion.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "RecoveryHint",
+        "type": "object"
+      },
+      "ReferenceViolation": {
+        "additionalProperties": true,
+        "description": "An authoring reference that points at something the app never declared.",
+        "properties": {
+          "fatal": {
+            "default": false,
+            "title": "Fatal",
+            "type": "boolean"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "missing_id": {
+            "title": "Missing Id",
+            "type": "string"
+          },
+          "pointer": {
+            "title": "Pointer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pointer",
+          "kind",
+          "missing_id",
+          "message"
+        ],
+        "title": "ReferenceViolation",
+        "type": "object"
+      },
+      "RemoveOperation": {
+        "additionalProperties": true,
+        "description": "Remove an existing member. The target must exist.",
+        "properties": {
+          "op": {
+            "const": "remove",
+            "default": "remove",
+            "title": "Op",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "RemoveOperation",
+        "type": "object"
+      },
+      "RenderProfile": {
+        "description": "How much of the document a canonical render writes back out.",
+        "enum": [
+          "minimal",
+          "canonical",
+          "expanded"
+        ],
+        "title": "RenderProfile",
+        "type": "string"
+      },
+      "RenderResult": {
+        "additionalProperties": true,
+        "description": "Provider-rendered document text.\n\nBoth ``profile`` and ``provider_revision`` are required: a client that\nwrites this text to disk must be able to say which profile and which\nprovider build produced it (D-009 \u2014 clients never emit application YAML\nfrom their own templates).",
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/SourceFormat"
+          },
+          "lossless": {
+            "default": true,
+            "title": "Lossless",
+            "type": "boolean"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/RenderProfile"
+          },
+          "provider_revision": {
+            "title": "Provider Revision",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile",
+          "provider_revision",
+          "format",
+          "text"
+        ],
+        "title": "RenderResult",
+        "type": "object"
+      },
+      "RenderingRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/DocumentEnvelope-Input"
+          },
+          "format": {
+            "$ref": "#/components/schemas/SourceFormat"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/RenderProfile"
+          },
+          "use_normalized": {
+            "default": false,
+            "title": "Use Normalized",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "document",
+          "profile",
+          "format"
+        ],
+        "title": "RenderingRequest",
+        "type": "object"
+      },
+      "ReplaceOperation": {
+        "additionalProperties": true,
+        "description": "Replace an existing member. The target must exist.",
+        "properties": {
+          "op": {
+            "const": "replace",
+            "default": "replace",
+            "title": "Op",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "path",
+          "value"
+        ],
+        "title": "ReplaceOperation",
+        "type": "object"
+      },
+      "ResolveArtifactRequest": {
+        "additionalProperties": false,
+        "description": "One opaque handle previously issued in a run artifact event.",
+        "properties": {
+          "handle": {
+            "title": "Handle",
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle"
+        ],
+        "title": "ResolveArtifactRequest",
+        "type": "object"
+      },
+      "ResolvedArtifactPath": {
+        "additionalProperties": false,
+        "description": "Contained local file projection consumed only by the native opener.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ResolvedArtifactPath",
+        "type": "object"
+      },
+      "ResourceColumn": {
+        "additionalProperties": true,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "unit": {
+            "default": "",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "ResourceColumn",
+        "type": "object"
+      },
+      "ResourceFact": {
+        "additionalProperties": true,
+        "description": "One labelled scalar, with units when it is a physical quantity.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "pointer": {
+            "default": "",
+            "title": "Pointer",
+            "type": "string"
+          },
+          "unit": {
+            "default": "",
+            "title": "Unit",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "ResourceFact",
+        "type": "object"
+      },
+      "ResourceHandle": {
+        "additionalProperties": true,
+        "description": "An opaque reference to something the service can read on the client's behalf.",
+        "properties": {
+          "byte_length": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Byte Length"
+          },
+          "handle": {
+            "title": "Handle",
+            "type": "string"
+          },
+          "kind": {
+            "default": "file",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "media_type": {
+            "default": "",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle"
+        ],
+        "title": "ResourceHandle",
+        "type": "object"
+      },
+      "ResourceInspection": {
+        "additionalProperties": true,
+        "description": "The structured answer to \"what is in this?\".",
+        "properties": {
+          "diagnostics": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "facts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ResourceFact"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourcePreview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "references": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ResourceReference"
+            },
+            "title": "References",
+            "type": "array"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ResourceHandle"
+          },
+          "tables": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ResourceTable"
+            },
+            "title": "Tables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "resource"
+        ],
+        "title": "ResourceInspection",
+        "type": "object"
+      },
+      "ResourceLimits": {
+        "additionalProperties": true,
+        "description": "Bounds the service enforces. Every field optional; none of them a promise.",
+        "properties": {
+          "cpu_count": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cpu Count"
+          },
+          "max_output_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Output Bytes"
+          },
+          "memory_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Memory Bytes"
+          },
+          "wall_time_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Wall Time Seconds"
+          }
+        },
+        "title": "ResourceLimits",
+        "type": "object"
+      },
+      "ResourcePreview": {
+        "additionalProperties": true,
+        "description": "A cheap look at a resource \u2014 always a handle, never inline bytes.",
+        "properties": {
+          "handle": {
+            "$ref": "#/components/schemas/ResourceHandle"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "handle"
+        ],
+        "title": "ResourcePreview",
+        "type": "object"
+      },
+      "ResourceReference": {
+        "additionalProperties": true,
+        "description": "A pointer to somewhere else: another resource, or a place in the document.",
+        "properties": {
+          "handle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceHandle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "pointer": {
+            "default": "",
+            "title": "Pointer",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ResourceReference",
+        "type": "object"
+      },
+      "ResourceTable": {
+        "additionalProperties": true,
+        "description": "A small table. Rows are positional against ``columns``.",
+        "properties": {
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ResourceColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "rows": {
+            "default": [],
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "columns"
+        ],
+        "title": "ResourceTable",
+        "type": "object"
+      },
+      "RunArtifact": {
+        "additionalProperties": true,
+        "description": "Something the run produced, referenced by handle.",
+        "properties": {
+          "declared": {
+            "default": true,
+            "title": "Declared",
+            "type": "boolean"
+          },
+          "handle": {
+            "$ref": "#/components/schemas/ResourceHandle"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "handle"
+        ],
+        "title": "RunArtifact",
+        "type": "object"
+      },
+      "RunEvent": {
+        "additionalProperties": true,
+        "description": "One event in an ordered run stream.",
+        "properties": {
+          "artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunArtifact"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "diagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Diagnostic"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorEnvelope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Exit Code"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "log": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunLog"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunProgress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "sequence": {
+            "minimum": 0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timestamp"
+          },
+          "version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "run_id",
+          "sequence",
+          "kind",
+          "version"
+        ],
+        "title": "RunEvent",
+        "type": "object"
+      },
+      "RunLog": {
+        "additionalProperties": true,
+        "description": "One chunk of output, attributed to a stream.",
+        "properties": {
+          "stream": {
+            "$ref": "#/components/schemas/LogStream"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stream",
+          "text"
+        ],
+        "title": "RunLog",
+        "type": "object"
+      },
+      "RunProgress": {
+        "additionalProperties": true,
+        "description": "Where a run has got to. ``fraction`` is 0..1 when it is knowable at all.",
+        "properties": {
+          "fraction": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fraction"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "stage": {
+            "default": "",
+            "title": "Stage",
+            "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Step"
+          },
+          "total_steps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total Steps"
+          }
+        },
+        "title": "RunProgress",
+        "type": "object"
+      },
+      "RunSpec": {
+        "additionalProperties": true,
+        "description": "Everything needed to start a run, as structured data (D-010).\n\nThere is no shell anywhere in this object: ``argv`` is a list, the\nenvironment is a list of name/value pairs, staging is declarative, and the\nkeys a shell string would arrive under are rejected outright.",
+        "properties": {
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Argv",
+            "type": "array"
+          },
+          "artifacts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactDeclaration"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "cwd": {
+            "default": "",
+            "title": "Cwd",
+            "type": "string"
+          },
+          "env": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EnvEntry"
+            },
+            "title": "Env",
+            "type": "array"
+          },
+          "env_passthrough": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Env Passthrough",
+            "type": "array"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ResourceLimits",
+            "default": {
+              "cpu_count": null,
+              "max_output_bytes": null,
+              "memory_bytes": null,
+              "wall_time_seconds": null
+            }
+          },
+          "staging": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StagingEntry"
+            },
+            "title": "Staging",
+            "type": "array"
+          }
+        },
+        "required": [
+          "argv"
+        ],
+        "title": "RunSpec",
+        "type": "object"
+      },
+      "RunStatus": {
+        "description": "Connection-independent snapshot returned by start, status, and cancel.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "event_count": {
+            "title": "Event Count",
+            "type": "integer"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "pid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pid"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "terminal_kind": {
+            "default": "",
+            "title": "Terminal Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "state",
+          "active",
+          "event_count",
+          "created_at"
+        ],
+        "title": "RunStatus",
+        "type": "object"
+      },
+      "SchemaBundle": {
+        "additionalProperties": true,
+        "description": "One self-contained JSON Schema 2020-12 document plus its revision metadata.",
+        "properties": {
+          "dialect": {
+            "default": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Dialect",
+            "type": "string"
+          },
+          "revision": {
+            "default": "",
+            "title": "Revision",
+            "type": "string"
+          },
+          "root": {
+            "additionalProperties": true,
+            "title": "Root",
+            "type": "object"
+          },
+          "schema_id": {
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "schema_id",
+          "version",
+          "root"
+        ],
+        "title": "SchemaBundle",
+        "type": "object"
+      },
+      "SchemaRef": {
+        "additionalProperties": true,
+        "description": "A pointer to one schema bundle, by id, revision, and document-schema version.",
+        "properties": {
+          "revision": {
+            "default": "",
+            "title": "Revision",
+            "type": "string"
+          },
+          "schema_id": {
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/SemanticVersion"
+          }
+        },
+        "required": [
+          "schema_id",
+          "version"
+        ],
+        "title": "SchemaRef",
+        "type": "object"
+      },
+      "SemanticVersion": {
+        "additionalProperties": true,
+        "description": "A three-part semantic version. Domains never share this object.",
+        "properties": {
+          "major": {
+            "minimum": 0,
+            "title": "Major",
+            "type": "integer"
+          },
+          "minor": {
+            "minimum": 0,
+            "title": "Minor",
+            "type": "integer"
+          },
+          "patch": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Patch",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "major",
+          "minor"
+        ],
+        "title": "SemanticVersion",
+        "type": "object"
+      },
+      "Severity": {
+        "description": "Closed vocabulary: a client must handle every member, so adding one is a major.",
+        "enum": [
+          "error",
+          "warning",
+          "info",
+          "hint"
+        ],
+        "title": "Severity",
+        "type": "string"
+      },
+      "SourceFormat": {
+        "description": "On-disk document formats. Closed vocabulary.",
+        "enum": [
+          "yaml",
+          "json"
+        ],
+        "title": "SourceFormat",
+        "type": "string"
+      },
+      "SourceSpan": {
+        "additionalProperties": true,
+        "description": "1-based line/column span in the *authored* source text.",
+        "properties": {
+          "end_column": {
+            "minimum": 1,
+            "title": "End Column",
+            "type": "integer"
+          },
+          "end_line": {
+            "minimum": 1,
+            "title": "End Line",
+            "type": "integer"
+          },
+          "start_column": {
+            "minimum": 1,
+            "title": "Start Column",
+            "type": "integer"
+          },
+          "start_line": {
+            "minimum": 1,
+            "title": "Start Line",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_line",
+          "start_column",
+          "end_line",
+          "end_column"
+        ],
+        "title": "SourceSpan",
+        "type": "object"
+      },
+      "StagingAction": {
+        "description": "What the service does to prepare the run directory. Closed vocabulary.",
+        "enum": [
+          "copy",
+          "write",
+          "mkdir"
+        ],
+        "title": "StagingAction",
+        "type": "string"
+      },
+      "StagingEntry": {
+        "additionalProperties": true,
+        "description": "One file or directory prepared inside the run directory.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/StagingAction"
+          },
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "source": {
+            "default": "",
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "target"
+        ],
+        "title": "StagingEntry",
+        "type": "object"
+      },
+      "StartRunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "document": {
+            "$ref": "#/components/schemas/DocumentEnvelope-Input"
+          }
+        },
+        "required": [
+          "app_id",
+          "document"
+        ],
+        "title": "StartRunRequest",
+        "type": "object"
+      },
+      "SuggestedFix": {
+        "additionalProperties": true,
+        "description": "A machine-applicable, independently reviewable fix.\n\n``patch`` always targets the **authored** document \u2014 normalization is a\nprovider output, never the client's editable source of truth.",
+        "properties": {
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/JsonPatch"
+          },
+          "safe": {
+            "default": true,
+            "title": "Safe",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "patch"
+        ],
+        "title": "SuggestedFix",
+        "type": "object"
+      },
+      "SupportMaturity": {
+        "description": "How settled a capability's contract is. Closed vocabulary.",
+        "enum": [
+          "experimental",
+          "beta",
+          "stable",
+          "deprecated"
+        ],
+        "title": "SupportMaturity",
+        "type": "string"
+      },
+      "SupportState": {
+        "description": "Runtime support for one option in one document (D-007).\n\nDistinct from :class:`~nw_capabilities.contracts.capabilities.SupportMaturity`,\nwhich describes a capability across all documents.",
+        "enum": [
+          "supported",
+          "experimental",
+          "unavailable",
+          "unsupported"
+        ],
+        "title": "SupportState",
+        "type": "string"
+      },
+      "SystemMetadataResponse": {
+        "description": "Authenticated, client-neutral service metadata.",
+        "properties": {
+          "auth_header": {
+            "title": "Auth Header",
+            "type": "string"
+          },
+          "openapi_path": {
+            "default": "/api/openapi.json",
+            "title": "Openapi Path",
+            "type": "string"
+          },
+          "protocol_version": {
+            "$ref": "#/components/schemas/SemanticVersion",
+            "default": {
+              "major": 1,
+              "minor": 0,
+              "patch": 0
+            }
+          },
+          "service": {
+            "default": "NumerixWeave capability service",
+            "title": "Service",
+            "type": "string"
+          },
+          "service_version": {
+            "title": "Service Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_version",
+          "auth_header"
+        ],
+        "title": "SystemMetadataResponse",
+        "type": "object"
+      },
+      "Template": {
+        "additionalProperties": true,
+        "description": "A named starting point for a document.",
+        "properties": {
+          "applies_to": {
+            "$ref": "#/components/schemas/CompatibilityPredicate"
+          },
+          "body": {
+            "discriminator": {
+              "mapping": {
+                "document": "#/components/schemas/DocumentBody",
+                "patch": "#/components/schemas/PatchBody"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DocumentBody"
+              },
+              {
+                "$ref": "#/components/schemas/PatchBody"
+              }
+            ],
+            "title": "Body"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "diagnostics": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "runnable": {
+            "title": "Runnable",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "validation_status": {
+            "$ref": "#/components/schemas/TemplateValidationStatus"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "applies_to",
+          "body",
+          "validation_status",
+          "runnable",
+          "diagnostics"
+        ],
+        "title": "Template",
+        "type": "object"
+      },
+      "TemplateValidationStatus": {
+        "description": "Provider-owned validation result for a template document.",
+        "enum": [
+          "valid",
+          "broken",
+          "scaffolded"
+        ],
+        "title": "TemplateValidationStatus",
+        "type": "string"
+      },
+      "TestOperation": {
+        "additionalProperties": true,
+        "description": "Assert a value. Guards a suggested fix against a document that moved on.",
+        "properties": {
+          "op": {
+            "const": "test",
+            "default": "test",
+            "title": "Op",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "path",
+          "value"
+        ],
+        "title": "TestOperation",
+        "type": "object"
+      },
+      "UiStateRef": {
+        "additionalProperties": true,
+        "description": "Resolved support state for one location in one document (D-007).\n\nAnything other than ``supported`` needs a user-facing reason \u2014 the same rule\nthe capability contract applies to unavailable capabilities.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "pointer": {
+            "title": "Pointer",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SupportState"
+          },
+          "visible": {
+            "default": true,
+            "title": "Visible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pointer",
+          "state"
+        ],
+        "title": "UiStateRef",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VersionDomain": {
+        "description": "The six independently versioned domains. Never one coupled number.",
+        "enum": [
+          "protocol",
+          "provider",
+          "document-schema",
+          "authoring-profile",
+          "run-event",
+          "widget"
+        ],
+        "title": "VersionDomain",
+        "type": "string"
+      },
+      "WidgetRef": {
+        "additionalProperties": true,
+        "description": "``name@major`` plus its fallback policy. Never a payload.",
+        "properties": {
+          "fallback": {
+            "$ref": "#/components/schemas/FallbackPolicy",
+            "default": "optional"
+          },
+          "major": {
+            "minimum": 0,
+            "title": "Major",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "major"
+        ],
+        "title": "WidgetRef",
+        "type": "object"
+      },
+      "Workflow": {
+        "additionalProperties": true,
+        "description": "An ordered set of steps, optionally seeding a document.",
+        "properties": {
+          "applies_to": {
+            "$ref": "#/components/schemas/CompatibilityPredicate",
+            "default": {
+              "app_id": "",
+              "required_capabilities": [],
+              "schema_version": null
+            }
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "document": "#/components/schemas/DocumentBody",
+                    "patch": "#/components/schemas/PatchBody"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DocumentBody"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PatchBody"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Seed"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "steps"
+        ],
+        "title": "Workflow",
+        "type": "object"
+      },
+      "WorkflowStep": {
+        "additionalProperties": true,
+        "description": "One step of a guided workflow. Points at existing surface; adds no new UI.",
+        "properties": {
+          "action_id": {
+            "default": "",
+            "title": "Action Id",
+            "type": "string"
+          },
+          "completion": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CompletionHint"
+            },
+            "title": "Completion",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "operation_id": {
+            "default": "",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "view_id": {
+            "default": "",
+            "title": "View Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "WorkflowStep",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "AuthToken": {
+        "in": "header",
+        "name": "X-Auth-Token",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Client-neutral local service for NumerixWeave capability providers.",
+    "title": "NumerixWeave capability service",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/apps": {
+      "get": {
+        "operationId": "listCapabilityProviders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInventory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "List installed capability providers without importing implementations",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/catalogs": {
+      "get": {
+        "operationId": "getCapabilityProviderCatalogs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Catalog"
+                  },
+                  "title": "Response Getcapabilityprovidercatalogs",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Get Catalogs",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/documents/evaluate": {
+      "post": {
+        "operationId": "evaluateDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Evaluate Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/documents/migrate": {
+      "post": {
+        "operationId": "migrateDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Migrate Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/documents/normalize": {
+      "post": {
+        "operationId": "normalizeDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentEnvelope-Output"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Normalize Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/documents/parse": {
+      "post": {
+        "operationId": "parseDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParseResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Parse Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/documents/render": {
+      "post": {
+        "operationId": "renderDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenderResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Render Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/manifest": {
+      "get": {
+        "operationId": "getCapabilityProviderManifest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppManifest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Get Manifest",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/operations": {
+      "get": {
+        "operationId": "listOperations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OperationSpec"
+                  },
+                  "title": "Response Listoperations",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "List Operations",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/operations/{operation_id}": {
+      "post": {
+        "operationId": "invokeOperation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationInvocationBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Invoke Operation",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/presentation": {
+      "get": {
+        "operationId": "getCapabilityProviderPresentation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthoringProfile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Get Presentation",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/schemas": {
+      "get": {
+        "operationId": "getCapabilityProviderSchemas",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SchemaBundle"
+                  },
+                  "title": "Response Getcapabilityproviderschemas",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Get Schemas",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/templates": {
+      "get": {
+        "operationId": "getCapabilityProviderTemplates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Template"
+                  },
+                  "title": "Response Getcapabilityprovidertemplates",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Get Templates",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/documents/recognize": {
+      "post": {
+        "operationId": "recognizeDocument",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecognitionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecognitionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Recognize Document",
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/api/healthz": {
+      "get": {
+        "operationId": "getCapabilityServiceHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Capability-service liveness and protocol version"
+      }
+    },
+    "/api/runs": {
+      "post": {
+        "operationId": "startCapabilityRun",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Start Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/artifacts/resolve": {
+      "post": {
+        "description": "Project an opaque completed-run artifact handle to one contained path.",
+        "operationId": "resolveCapabilityRunArtifact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveArtifactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvedArtifactPath"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Resolve Run Artifact",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}": {
+      "delete": {
+        "operationId": "cancelCapabilityRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Cancel Run",
+        "tags": [
+          "runs"
+        ]
+      },
+      "get": {
+        "operationId": "getCapabilityRunStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Run Status",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/events": {
+      "get": {
+        "operationId": "streamCapabilityRunEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": -1,
+              "minimum": -1,
+              "title": "After",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Streamcapabilityrunevents"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Run Events",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/system": {
+      "get": {
+        "operationId": "getCapabilityServiceMetadata",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemMetadataResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Authenticated capability-service metadata"
+      }
+    }
+  }
+}

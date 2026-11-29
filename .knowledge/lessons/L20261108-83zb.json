@@ -1,0 +1,33 @@
+{
+  "id": "L20261108-83zb",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.resolution; tifem.Sim_managers.initial_damage",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/resolution.py and apps/tifem/src/tifem/Sim_managers/initial_damage.py",
+    "symbol": "seed_node_spacing; check_seed_resolution; check_pattern_seeds",
+    "line_hint": "seed_node_spacing (new, exported from tiprpo.pre.damage_seeding) feeds check_pattern_seeds in place of the median nearest-node distance; demos examples/fem/demos/14_expdyn_jc_pff_seeded_penny/config.yaml and examples/fem/demos/17_expdyn_jc_pff_seeded_penny/config.yaml use meshes/impact_bar_n10.inp; examples/fem/demos/01_taylor_impact/run.py SEED_Z = 35 * 25.0e-3 / 59; tests TestSeedNodeSpacing in libs/tiprpo/tests/unit/test_damage_seeding_resolution.py"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Owner decision D37, 2026-11-07: the fem/14 and fem/17 base meshes passed the seed-resolution guard of lesson L20261107-f07t, and the fem/01 seeded Taylor bar peaked at 0.873 d0."
+  },
+  "symptom": "fem/14 and fem/17 base meshes (0.5 x 0.5 x 1.0 mm elements) passed the guard at ell0/h = 1.00 while the crack normal saw 1.0 mm node layers (true ratio 0.5); fem/01's seed plane at z = 15 mm fell between 0.4237 mm axial node layers and peaked at 0.873 d0 despite ell0/h = 3.3 in-plane.",
+  "root_cause": "check_pattern_seeds took h as the median nearest-node distance, which is the smallest spacing: blind to element aspect ratio (the direction the seed profile varies along may be the long edge) and to where the seed plane sits relative to the node layers. Separately, an even FFT grid_size puts the seed centre midway between grid planes and costs ~3 % of the peak.",
+  "fix": "1a0dc9a43: tiprpo seed_node_spacing measures h as the median per-element extent along the seed normal, else the longest corner edge, divided by the element order, over elements whose centroid lies in the seed grid box; tifem check_pattern_seeds uses it. fem/14 and fem/17 moved to meshes/impact_bar_n10.inp (0.5 mm in z). 10b4d47fd: fem/01 SEED_Z placed on the axial node layer 35 * 25 mm / 59 = 14.8305 mm.",
+  "prevention": "Measure mesh resolution along the direction the seed profile varies, not as the nearest-node distance; put seed planes on node layers; prefer an odd FFT grid_size so the centre is a grid plane. Anisotropic-mesh tests TestSeedNodeSpacing in libs/tiprpo/tests/unit/test_damage_seeding_resolution.py (test_nearest_node_distance_would_have_passed, test_along_the_long_axis_normal, test_quadratic_elements_halve_the_spacing).",
+  "references": {
+    "commit": "1a0dc9a43, 10b4d47fd",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D37, branch d37-seeding"
+  },
+  "related": [
+    "L20261107-f07t"
+  ],
+  "notes": "Refines the guard introduced by lesson L20261107-f07t (MIN_SEED_ELL_OVER_H = 1.0 is unchanged; only the h it compares against changed)."
+}

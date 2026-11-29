@@ -1,0 +1,112 @@
+{
+  "name": "simple_elastic",
+  "description": "Basic linear elastic material simulation for frontend-backend consistency testing",
+  "analysis_type": "quasistatic_mechanics",
+  "materials": [
+    {
+      "kind": "linear_elastic",
+      "name": "Steel_Elastic",
+      "description": "Standard structural steel - linear elastic",
+      "assigned_sets": [
+        {
+          "name": "all_elements",
+          "kind": "element"
+        }
+      ],
+      "youngs_modulus": {
+        "raw": 210000000000.0,
+        "dimension": "pressure"
+      },
+      "poissons_ratio": 0.3,
+      "density": {
+        "raw": 7850.0,
+        "dimension": "density"
+      }
+    }
+  ],
+  "solver": {
+    "nonlinear": {
+      "solver_type": "lbfgs",
+      "rtol": 1e-6,
+      "atol": 1e-10,
+      "max_iterations": 100,
+      "line_search": "armijo",
+      "armijo_c1": 1e-4,
+      "lbfgs_history_size": 10,
+      "lbfgs_gamma_rule": "sTy/yTy"
+    },
+    "linear": {
+      "solver_type": "cg",
+      "rtol": 1e-8,
+      "atol": 1e-12,
+      "max_iterations": 500,
+      "preconditioner": "diagonal",
+      "preconditioner_eps": 1e-12,
+      "reduction_mode": "pairwise"
+    },
+    "strategy": "staggered"
+  },
+  "time_settings": {
+    "time_steps": 10,
+    "total_time": 1.0,
+    "integration": {
+      "integrator_type": "newmark_average_accel",
+      "hht_alpha": 0.05,
+      "rho_infinity": 0.9,
+      "explicit_gamma": 0.5
+    },
+    "adaptive": {
+      "enabled": false,
+      "strategy": "error_based",
+      "dt_initial": 0.1,
+      "dt_min": 1e-6,
+      "dt_max": 0.1,
+      "safety_factor": 0.9,
+      "growth_factor": 2.0,
+      "shrink_factor": 0.5,
+      "tolerance": 1e-4
+    }
+  },
+  "boundary_conditions": [
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "bottom_face",
+        "kind": "node"
+      },
+      "description": "Fixed support at bottom",
+      "enabled": true,
+      "dofs": [0, 1, 2],
+      "values": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ]
+    },
+    {
+      "kind": "displacement",
+      "set_ref": {
+        "name": "top_face",
+        "kind": "node"
+      },
+      "description": "Applied displacement at top",
+      "enabled": true,
+      "displacement": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.001, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ],
+      "constrained_dofs": [0, 1, 2]
+    }
+  ],
+  "output_settings": {
+    "output_directory": "./output",
+    "output_frequency": 1,
+    "output_format": "vtu",
+    "fields_to_output": ["displacement", "stress", "strain"],
+    "simulation_name": "simple_elastic",
+    "delete_existing": true,
+    "homogenize": false,
+    "checkpoint_frequency": 0
+  }
+}

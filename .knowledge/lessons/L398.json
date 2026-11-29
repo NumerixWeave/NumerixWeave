@@ -1,0 +1,32 @@
+{
+  "id": "L398",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "tests.unit.eigen.test_orthogonalization",
+    "file": "libs/tisolvers/tests/unit/eigen/test_orthogonalization.py",
+    "symbol": "test_invalid_or_unrepresentable_transform_fails_and_reuse_resets",
+    "line_hint": "subnormal parameter of the invalid-transform test (was the float literal 1e-310)"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "The full tisolvers suite run on the integration worktree for the eigw/* stacks failed the subnormal cases of this test, while the same commit passed in the long-lived worktree; bisecting the 20 integration commits blamed the first, test-only commit, and running the base commit in the fresh worktree failed too, so the cause was the environment, not a commit."
+  },
+  "symptom": "orth.invalid stayed 0 for the subnormal block: pytest showed the parameter id as 0.0 instead of 1e-310, and in-process `float('1e-310')`, `2.0 ** -1030` and even `float(np.float64(subnormal))` all evaluated to 0.0 after ti.init. A checkout with cached bytecode compiled before Taichi initialised kept the true constant and passed.",
+  "root_cause": "Taichi's CPU runtime leaves flush-to-zero / denormals-are-zero set on the host thread after ti.init. Python compiles a test module's constants when pytest imports it; in a fresh checkout (no .pyc) that happens after conftest has initialised Taichi, so the literal 1e-310 is parsed under DAZ as 0.0, and any host floating-point comparison or conversion treats a subnormal as zero. The test's correctness therefore depended on stale bytecode.",
+  "fix": "The subnormal block is built from its bit pattern with numpy (np.full(shape, SUBNORMAL_BITS, dtype=np.uint64).view(np.float64)) and the test asserts the bits are non-zero; a bit move is immune to DAZ. Commit on the eigw/integ stack (test(tisolvers/eigen): build the subnormal of the invalid-transform test from bits).",
+  "prevention": "Never write a subnormal (or any value that depends on denormal handling) as a float literal or derive it with float arithmetic in a test that may run after ti.init; construct it from bits and check it bitwise. When a test passes in one worktree and fails in a fresh one at the same commit, suspect bytecode-cache state and the host FP mode before bisecting commits. The test file carries a pointer to this lesson.",
+  "references": {
+    "commit": "c0f1fa6db",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L396"
+  ]
+}

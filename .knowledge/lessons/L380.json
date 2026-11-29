@@ -1,0 +1,36 @@
+{
+  "id": "L380",
+  "date_found": "2026-09-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.__init__ and NixonRateHardening.get_H",
+    "line_hint": "rate-independent admission and compile-static rate factor"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Issue #760 item 2, reproduced using f32 m=0 and edot0=3e38 before the fix"
+  },
+  "symptom": "Valid rate-independent Nixon cards were rejected when their unused selected-dtype rate-floor ratio became subnormal or zero.",
+  "root_cause": "The constructor enforced ratio normality independently of m even though the rate factor is identically one and its derivative zero for m=0; get_H also evaluated the irrelevant division and power.",
+  "fix": "Only evaluate and validate the rate-floor ratio and derived factor when m is nonzero; specialize get_H to one for exactly m=0. Preserve all material and runtime validity guards and minimum-resistance checks.",
+  "prevention": "libs/ticonstit/tests/unit/plasticity/test_nixon_zero_rate_exponent.py tests f32 subnormal/zero ratios, f64 subnormal ratios, exact device H=1 and dH=0 through direct getters and eval_components, nonfinite runtime poisoning, and unchanged positive-m/invalid-card rejection.",
+  "references": {
+    "commit": "",
+    "issue": "#760",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L115",
+    "L116",
+    "L117",
+    "L118",
+    "L121"
+  ]
+}

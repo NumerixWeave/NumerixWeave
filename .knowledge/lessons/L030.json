@@ -1,0 +1,30 @@
+{
+  "id": "L030",
+  "date_found": "2026-06-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/base.py",
+    "symbol": "SolveStrategyBase._coerce_csv_path",
+    "line_hint": "diagnostics CSV path mock guard"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "strategy diagnostics tests using unittest.mock objects"
+  },
+  "symptom": "Tests with auto-vivifying mock debug namespaces could create stray diagnostics files named after MagicMock repr strings.",
+  "root_cause": "Path(str(value)) was applied to any truthy debug attribute, including mocks and sentinels that were not real filesystem paths.",
+  "fix": "Accept only str and pathlib.Path diagnostics values; treat every other object as no CSV requested.",
+  "prevention": "Diagnostics configuration tests exercise mock debug namespaces and real CSV paths.",
+  "references": {
+    "commit": "ca352bca",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

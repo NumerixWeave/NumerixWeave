@@ -1,0 +1,87 @@
+{
+  "app_id": "mockapp",
+  "title": "Mock application",
+  "description": "A deliberately domain-free application used to prove the contract is client-neutral. It is not TiFEM, TiFFT, or TiPF.",
+  "versions": {
+    "protocol": { "major": 1, "minor": 0, "patch": 0 },
+    "provider": { "major": 1, "minor": 0, "patch": 0 },
+    "document_schema": { "major": 1, "minor": 2, "patch": 0 },
+    "authoring_profile": { "major": 2, "minor": 0, "patch": 0 },
+    "run_event": { "major": 1, "minor": 0, "patch": 0 },
+    "widget": { "major": 1, "minor": 0, "patch": 0 }
+  },
+  "provider": {
+    "provider_id": "mockapp",
+    "distribution": "mockapp",
+    "distribution_version": "0.1.0",
+    "provider_api_version": { "major": 1, "minor": 0, "patch": 0 },
+    "revision": "mockapp-provider 0.1.0+abc1234"
+  },
+  "document_formats": ["yaml", "json"],
+  "document_schemas": [
+    {
+      "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+      "version": { "major": 1, "minor": 2, "patch": 0 },
+      "revision": "r7"
+    }
+  ],
+  "authoring_profile_id": "mockapp-case",
+  "capabilities": [
+    {
+      "id": "document.recognize",
+      "title": "Recognize a case document",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "document.parse",
+      "title": "Parse a case document",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "document.evaluate",
+      "title": "Evaluate a case document",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "document.render",
+      "title": "Render canonical YAML",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "document.migrate",
+      "title": "Migrate a case document",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "beta",
+      "available": false,
+      "unavailable_reason": "this build ships a single document-schema major, so there is nothing to migrate between"
+    },
+    {
+      "id": "authoring.profile",
+      "title": "Publish the authoring profile",
+      "contract_version": { "major": 2, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "catalog.list",
+      "title": "List dynamic catalogs",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "operation.invoke",
+      "title": "Invoke a resource operation",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "stable"
+    },
+    {
+      "id": "run.execute",
+      "title": "Execute a case",
+      "contract_version": { "major": 1, "minor": 0, "patch": 0 },
+      "maturity": "experimental"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L378",
+  "date_found": "2026-08-20",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.pf_czm",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/pf_czm.py",
+    "symbol": "PFCZMSeederFFT.gen_dspread",
+    "line_hint": "Taylor gradient admission before clipping"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "Issue #801; direct Taylor seeding at a pore centre reproduced uniform damage 0.999999 with zero analytic gradient."
+  },
+  "symptom": "Direct Taylor seeding silently produced a uniform clipped field instead of a pore when the expansion point was stationary.",
+  "root_cause": "Pore factories provide analytic gradients, so the previous missing-gradient check admitted a zero gradient; first-order expansion then reduced to constant d0.",
+  "fix": "Reject nonfinite or malformed gradients and nonfinite increments; require projected grid damage variation above eps64 * max(1, abs(d0)), preserving invariance to length-unit changes and directing stationary seeds to callable evaluation.",
+  "prevention": "test_damage_seeding_taylor.py covers analytic and finite-difference pore centres, invalid gradients, tiny unresolved projections, extreme equivalent length units, overflow and unchanged callable fields. Pore equilibrium and forwarding tests exercise surface_eps/fd_grad application kwargs.",
+  "references": {
+    "commit": "",
+    "issue": "#801; #803",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

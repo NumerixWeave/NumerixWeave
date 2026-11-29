@@ -1,0 +1,72 @@
+axis_order: xyz
+block_shape_xyz:
+- 2
+- 2
+- 2
+block_voxels: 8
+coarse_shape_xyz:
+- 4
+- 3
+- 2
+description: 'Deliberate coarse-block layout: each of the six unordered pairs occupies at
+  least one coarse boxel with equal plus/minus split along +x; remaining boxels are pure phases
+  0–3.'
+domain_lengths_xyz:
+- 1.0
+- 1.0
+- 1.0
+exact_normal_plus_to_minus:
+- 1.0
+- 0.0
+- 0.0
+fine_shape_xyz:
+- 8
+- 6
+- 4
+hdf5_spatial_order: zyx
+labels_dataset: phases
+name: four_phase_slabs
+normal_component_order: xyz
+pair_coarse_xyz:
+  '0_1':
+  - 0
+  - 0
+  - 0
+  '0_2':
+  - 1
+  - 0
+  - 0
+  '0_3':
+  - 2
+  - 0
+  - 0
+  '1_2':
+  - 3
+  - 0
+  - 0
+  '1_3':
+  - 0
+  - 1
+  - 0
+  '2_3':
+  - 1
+  - 1
+  - 0
+pairs_present:
+- - 0
+  - 1
+- - 0
+  - 2
+- - 0
+  - 3
+- - 1
+  - 2
+- - 1
+  - 3
+- - 2
+  - 3
+phase_ids:
+- 0
+- 1
+- 2
+- 3

@@ -1,0 +1,31 @@
+{
+  "id": "L377",
+  "date_found": "2026-09-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "workflow helper CLI robustness",
+    "package": "AutViam",
+    "module": "AutViam helper scripts (private agent harness)",
+    "file": "tests/test_autviam_helper_script_robustness.py",
+    "symbol": "gate_state.count_fails and gate_state.cmd_last_good_sha; shell project and plan helpers",
+    "line_hint": "bounded subprocess reproductions for the eight issue #675 defects"
+  },
+  "found_by": {
+    "type": "issue reconciliation",
+    "trigger": "Ported the eight downstream defensive-robustness findings in issue #675 to the maintained bundled helper scripts."
+  },
+  "symptom": "Project sync can crash on null content or unexpected JSON shapes; gate scans crash on non-object JSON; a missing --from operand crashes under nounset; default list limits miss entries and map output uses the locale encoding.",
+  "root_cause": "External JSON was treated as a fixed mapping shape, option parsing dereferenced an absent operand, GitHub CLI listing relied on its default 30-item limit, and the issue-map writer omitted an explicit encoding.",
+  "fix": "Guard nullable content and non-object gate blocks, normalize project-list shapes, return usage exit 2 for a missing --from value, specify UTF-8 for the issue-map writer, and request 100 labels/projects as prescribed by the bounded issue scope.",
+  "prevention": "Exercise the actual helper subprocesses against a stub gh executable, including malformed payloads and missing options; keep subprocess timeouts and shell syntax checks. The 100-item bound is explicit, not unlimited pagination.",
+  "references": {
+    "commit": "",
+    "issue": "#675",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Changed source files are the AutViam helper scripts gate_state.py, init_plan.sh, phase_git.sh, project_sync.sh and update_tracker.sh in the private agent harness. The exact reproducer is location.file because the current route schema does not admit the harness folder as a location root. No global policy or registry path grammar was expanded."
+}

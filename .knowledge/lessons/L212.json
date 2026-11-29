@@ -1,0 +1,32 @@
+{
+  "id": "L212",
+  "location": {
+    "area": "repo",
+    "package": "workspace",
+    "module": "",
+    "file": "apps/tifem/pyproject.toml",
+    "symbol": "tool.ruff.lint.per-file-ignores",
+    "line_hint": "missing table header; member ruff config without extend"
+  },
+  "found_by": {
+    "type": "lint",
+    "trigger": "`ruff check .` reporting 1192 errors, ~750 of them in apps/tifem whose pyproject already listed ignores for them"
+  },
+  "symptom": "Member ruff settings had no effect. apps/tifem's seven per-file-ignore globs were silently inert, and `[tool.uv.build-backend]` was being handed keys like \"src/**/*.py\" = [\"E741\"]. libs/ticonstit and apps/tifft were linted with ruff's built-in default ruleset instead of the workspace one, hiding roughly 3600 findings including every ambiguous-unicode and import-order rule.",
+  "root_cause": "Two independent TOML/ruff-resolution traps. (1) apps/tifem lost its `[tool.ruff.lint.per-file-ignores]` header, so the glob keys parsed as members of the preceding `[tool.uv.build-backend]` table — valid TOML, no error anywhere, and the member ended up with no ruff config at all. (2) libs/ticonstit and apps/tifft had a `[tool.ruff]` table without `extend`, and ruff resolves the nearest config per file without merging parent configs, so declaring any member table replaced the workspace ruleset rather than adding to it. Both failures are silent: `ruff check .` exits the same way whether a member is linted with the right rules or the wrong ones.",
+  "fix": "Restored the missing header and added `extend = \"../../pyproject.toml\"` to all four Taichi members. Repeated the workspace-wide per-file ignores inside each member, because a member's per-file-ignores replace the root's rather than merging.",
+  "prevention": "INV-PP-1 now requires `extend` in any member that declares a `[tool.ruff*]` table and names the missing-header trap; INV-PP-2 states that only the base ruleset is root-only and that member ignore lists replace rather than merge; the agent instructions record all three consequences. The invariants are review-enforced — a green `ruff check .` is not evidence a member is wired up, since a member linted with the wrong ruleset also passes.",
+  "date_found": "2026-08-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-17",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "59e91663",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L211"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L20261104-fjmg",
+  "date_found": "2026-11-04",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-04",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.unified_manager; tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/unified_manager.py",
+    "symbol": "UnifiedSimManager._populate_mesh_fields; _vtk_cell_types_from_mesh",
+    "line_hint": "loop that writes ICON from mesh.El_dict"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "public-beta demo V&V on macOS arm64 CPU, 2026-11-04: examples/fem/demos/24_cohesive_interface crashed at manager construction."
+  },
+  "symptom": "UnifiedSimManager(config) for the cohesive demo raised TypeError: unsupported operand type(s) for +: 'NoneType' and 'int' at icon_np[offset : offset + n_elems, :] in _populate_mesh_fields.",
+  "root_cause": "MeshFactory.create calls populate_cohesive_block, which adds the paired cohesive block to mesh.El_dict with global_offset=None and keeps it out of el_type_names and NELM (the bulk-exclusion invariant). _populate_mesh_fields iterated every El_dict entry, so it reached the cohesive block. Its nverts guard did not stop it because a paired quad4 cohesive block is 2*4 = 8 wide, the same as HEX8, so the code went on to offset + n_elems with offset None. _vtk_cell_types_from_mesh had the same El_dict-wide loop (and would also have sized the VTK code array with the cohesive count). The demo regression test test_demo_cohesive_interface.py only validated the schema and drove CohesiveInterface + CohesiveLaw directly, so no test built the manager from the demo config.",
+  "fix": "Both loops iterate mesh.el_type_names (the bulk types that own global element ids); the VTK helper falls back to entries with a non-None global_offset when a mesh has no el_type_names. New test test_demo_runs_end_to_end_through_unified_manager builds the manager from the demo config, checks ICON equals the HEX8 connectivity and runs the 10-step pre-onset ramp (top face at 1e-4 m, interface opening 1.05e-7 m < delta_n0 = 3e-7 m).",
+  "prevention": "mesh.El_dict is not the bulk element list: it can hold a cohesive block with global_offset=None. Anything that maps element blocks to global element ids must iterate el_type_names. A demo regression test should build UnifiedSimManager from the shipped config at least once; a law-level test alone does not exercise the wiring.",
+  "references": {
+    "commit": "47d84be2e",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L20261112-1rph",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.orientation.test_grouped_assembly",
+    "file": "apps/tifem/tests/integration/orientation/test_grouped_assembly.py",
+    "symbol": "_build_assembly_operator",
+    "line_hint": "Low-level manual constitutive-group fixtures"
+  },
+  "found_by": {
+    "type": "Broad TiFEM CPU continuation and full module replay",
+    "trigger": "Legacy manual assembly fixtures replace a single-owner manager material with separately built constitutive groups."
+  },
+  "symptom": "The broad continuation stopped after 409 passing cases because the builder rejected a constitutive object that differed from the authoritative manager binding.",
+  "root_cause": "The legacy tests mixed two distinct interfaces: manager-owned material dispatch and low-level assembly with deliberately replaced or miswired constitutive blocks. Their manual groups cannot satisfy the new manager ownership contract.",
+  "fix": "Use the existing unbound builder seam only while constructing the manual assembly fixture, then restore the manager binding before any operator execution. Add an explicit assertion that the normal manager-bound builder still rejects mismatched objects. Production binding validation is unchanged.",
+  "prevention": "Run all18 grouped assembly cases and retain the explicit normal-path rejection assertion. Manager/factory/strategy acceptance fixtures remain separate from these low-level assembly oracles.",
+  "references": {
+    "commit": "dffbbf7eb; replay snapshot28c6da0da2eae03507f3906e68fd2bae5dca2e552a9f92f3365cc51e1aede46a",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

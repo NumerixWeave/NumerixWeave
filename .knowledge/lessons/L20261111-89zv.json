@@ -1,0 +1,34 @@
+{
+  "id": "L20261111-89zv",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Elastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Elastic.py",
+    "symbol": "MechanicalIntegrator._checked_pk2",
+    "line_hint": "Check the signed deformation Jacobian before evaluating the material law."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Ran the normal quasi-static HEX8 YAML manager on the cfl_mods baseline with affine prescribed reflection F = diag(1, 1, -1) and all displacement degrees constrained."
+  },
+  "symptom": "The baseline reported convergence and advanced a negative-J state with near-zero Cauchy stress (maximum 1.39e-13).",
+  "root_cause": "The stateless PK2 law receives F but derives its unsigned volume from F transpose times F. A reflection gives the same right Cauchy-Green tensor as the identity. The constrained residual was zero and the adapter did not check the signed determinant before acceptance.",
+  "fix": "In checked grouped stateless total-Lagrangian assembly, check the signed determinant and finite constitutive outputs on device. Set one shared trial flag and observe it through the existing checked residual norm so cutback restores the last accepted state.",
+  "prevention": "The normal-manager grouped hyperelastic lifecycle test injects a physically inverted trial and NaN and signed infinities. It checks cutback or terminal refusal, exact rollback, and checkpoint continuation after reordering the owners. The warmed operator and paired residual trace guard against direct host accesses to the shared flag.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-bf1n",
+    "L20261111-ners",
+    "L101"
+  ]
+}

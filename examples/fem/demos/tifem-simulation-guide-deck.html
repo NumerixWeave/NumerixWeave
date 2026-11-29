@@ -1,0 +1,1857 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TiFEM — Four Canonical Simulations</title>
+<!--
+  Blueprint Editorial preset:
+    Warm cream paper + deep blueprint navy + oxidized copper.
+    Instrument Serif display + IBM Plex Sans body + JetBrains Mono code.
+    Surf image generation was unavailable (Gemini timeout) so visuals
+    are carried by CSS gradients, SVG decorations, and ruler accents.
+  Source: examples/demos/SIMULATION_GUIDE.md (4 simulations)
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  /* ============ THEME: Blueprint Editorial ============ */
+  :root {
+    --font-display: 'Instrument Serif', Georgia, serif;
+    --font-body: 'IBM Plex Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
+    /* Warm cream paper (light-first) */
+    --bg: #f5efe0;
+    --bg-2: #ede3ca;
+    --surface: #fffdf5;
+    --surface2: #ebe3ce;
+    --surface-elevated: #ffffff;
+    --border: rgba(30, 58, 95, 0.12);
+    --border-bright: rgba(30, 58, 95, 0.28);
+    --text: #1a1814;
+    --text-dim: #6b5d4a;
+    --accent: #1e3a5f;           /* blueprint navy */
+    --accent-soft: rgba(30, 58, 95, 0.08);
+    --accent-dim: rgba(30, 58, 95, 0.06);
+    --copper: #b5651d;           /* oxidized copper secondary */
+    --copper-dim: rgba(181, 101, 29, 0.10);
+    --sage: #5f7e4a;
+    --sage-dim: rgba(95, 126, 74, 0.10);
+    --brick: #a72929;
+    --brick-dim: rgba(167, 41, 41, 0.10);
+    --code-bg: #0f1a2a;
+    --code-text: #e8e2d0;
+    --code-hl: #c99b2b;
+    --code-cm: #6e7b8e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c1420;
+      --bg-2: #121c30;
+      --surface: #14213a;
+      --surface2: #1c2d4a;
+      --surface-elevated: #243766;
+      --border: rgba(201, 155, 43, 0.12);
+      --border-bright: rgba(201, 155, 43, 0.28);
+      --text: #ece5d0;
+      --text-dim: #9a907a;
+      --accent: #c99b2b;           /* warm gold */
+      --accent-soft: rgba(201, 155, 43, 0.10);
+      --accent-dim: rgba(201, 155, 43, 0.08);
+      --copper: #d89558;
+      --copper-dim: rgba(216, 149, 88, 0.10);
+      --sage: #9bbd6e;
+      --sage-dim: rgba(155, 189, 110, 0.10);
+      --brick: #e68a8a;
+      --brick-dim: rgba(230, 138, 138, 0.10);
+      --code-bg: #050b18;
+      --code-text: #e8e2d0;
+      --code-hl: #c99b2b;
+      --code-cm: #6e7b8e;
+    }
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: var(--font-body);
+    color: var(--text);
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  /* ============ DECK ENGINE ============ */
+  .deck {
+    height: 100dvh;
+    overflow-y: auto;
+    scroll-snap-type: y mandatory;
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .slide {
+    height: 100dvh;
+    scroll-snap-align: start;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: clamp(36px, 5.5vh, 72px) clamp(40px, 7vw, 110px);
+    isolation: isolate;
+    opacity: 0;
+    transform: translateY(32px) scale(0.985);
+    transition:
+      opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1),
+      transform 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .slide.visible { opacity: 1; transform: none; }
+
+  .slide .reveal {
+    opacity: 0;
+    transform: translateY(16px);
+    transition:
+      opacity 0.5s cubic-bezier(0.16, 1, 0.3, 1),
+      transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .slide.visible .reveal { opacity: 1; transform: none; }
+  .slide.visible .reveal:nth-child(1) { transition-delay: 0.08s; }
+  .slide.visible .reveal:nth-child(2) { transition-delay: 0.16s; }
+  .slide.visible .reveal:nth-child(3) { transition-delay: 0.24s; }
+  .slide.visible .reveal:nth-child(4) { transition-delay: 0.32s; }
+  .slide.visible .reveal:nth-child(5) { transition-delay: 0.40s; }
+  .slide.visible .reveal:nth-child(6) { transition-delay: 0.48s; }
+  .slide.visible .reveal:nth-child(7) { transition-delay: 0.56s; }
+  .slide.visible .reveal:nth-child(8) { transition-delay: 0.64s; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .slide, .slide .reveal { opacity: 1 !important; transform: none !important; transition: none !important; }
+  }
+
+  /* Shared dot-grid paper texture */
+  .slide::before {
+    content: '';
+    position: absolute; inset: 0;
+    background-image: radial-gradient(circle, var(--border) 1px, transparent 1px);
+    background-size: 32px 32px;
+    opacity: 0.35;
+    pointer-events: none;
+    z-index: 0;
+    mask-image: linear-gradient(180deg, transparent 0%, #000 15%, #000 85%, transparent 100%);
+  }
+
+  /* ============ NAV CHROME ============ */
+  .deck-progress {
+    position: fixed; top: 0; left: 0; height: 3px;
+    background: var(--accent); z-index: 100;
+    transition: width 0.3s ease; pointer-events: none;
+  }
+  .deck-dots {
+    position: fixed; right: clamp(10px, 1.5vw, 22px); top: 50%;
+    transform: translateY(-50%); display: flex; flex-direction: column;
+    gap: 7px; z-index: 100; padding: 8px 6px;
+    background: color-mix(in srgb, var(--bg) 60%, transparent 40%);
+    border-radius: 20px;
+    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  }
+  .deck-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--text-dim); opacity: 0.32; border: none; padding: 0;
+    cursor: pointer; transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .deck-dot:hover { opacity: 0.6; }
+  .deck-dot.active { opacity: 1; transform: scale(1.55); background: var(--accent); }
+  .deck-counter {
+    position: fixed; bottom: clamp(12px, 2vh, 24px); right: clamp(14px, 2vw, 26px);
+    font-family: var(--font-mono); font-size: 12px; color: var(--text-dim);
+    z-index: 100; font-variant-numeric: tabular-nums;
+    letter-spacing: 0.06em;
+    background: color-mix(in srgb, var(--bg) 60%, transparent 40%);
+    padding: 4px 10px; border-radius: 10px;
+    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  }
+  .deck-hints {
+    position: fixed; bottom: clamp(12px, 2vh, 24px); left: 50%;
+    transform: translateX(-50%); font-family: var(--font-mono);
+    font-size: 11px; color: var(--text-dim); opacity: 0.6; z-index: 100;
+    transition: opacity 0.5s ease; white-space: nowrap;
+    padding: 4px 12px; border-radius: 10px;
+    background: color-mix(in srgb, var(--bg) 60%, transparent 40%);
+    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  }
+  .deck-hints.faded { opacity: 0; pointer-events: none; }
+
+  /* ============ SHARED TYPE ============ */
+  .slide__display {
+    font-family: var(--font-display);
+    font-size: clamp(54px, 10.5vw, 138px);
+    font-weight: 400;
+    letter-spacing: -2.5px;
+    line-height: 0.92;
+    text-wrap: balance;
+    color: var(--accent);
+  }
+  .slide__heading {
+    font-family: var(--font-display);
+    font-size: clamp(30px, 5vw, 56px);
+    font-weight: 400;
+    letter-spacing: -0.5px;
+    line-height: 1.1;
+    text-wrap: balance;
+  }
+  .slide__subheading {
+    font-family: var(--font-display);
+    font-size: clamp(22px, 3.2vw, 36px);
+    font-weight: 400;
+    font-style: italic;
+    letter-spacing: 0px;
+    line-height: 1.2;
+    color: var(--copper);
+  }
+  .slide__body {
+    font-size: clamp(15px, 1.9vw, 20px);
+    line-height: 1.65;
+    color: var(--text-dim);
+    text-wrap: pretty;
+    max-width: 60ch;
+  }
+  .slide__subtitle {
+    font-family: var(--font-mono);
+    font-size: clamp(11px, 1.4vw, 15px);
+    color: var(--text-dim);
+    letter-spacing: 1.6px;
+    text-transform: uppercase;
+    font-weight: 500;
+  }
+  .slide__label {
+    font-family: var(--font-mono);
+    font-size: clamp(10px, 1.15vw, 13px);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 1.8px;
+    color: var(--accent);
+    margin-bottom: 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .slide__label::before {
+    content: '';
+    width: 28px; height: 1px; background: currentColor;
+  }
+  .slide__label--copper { color: var(--copper); }
+  .slide__label--sage { color: var(--sage); }
+  .slide__label--brick { color: var(--brick); }
+
+  /* ============ DECORATIVE SVG ============ */
+  .slide__decor {
+    position: absolute;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.9;
+  }
+
+  /* ============ SLIDE TYPE: TITLE ============ */
+  .slide--title {
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    background-image:
+      radial-gradient(ellipse at 50% 28%, var(--accent-soft) 0%, transparent 55%),
+      radial-gradient(ellipse at 50% 92%, var(--copper-dim) 0%, transparent 45%);
+  }
+  .slide--title .slide__display {
+    margin: clamp(18px, 2vh, 34px) 0;
+  }
+  .slide--title__ruler {
+    width: clamp(260px, 45vw, 560px);
+    height: 18px;
+    opacity: 0.5;
+  }
+
+  /* ============ SLIDE TYPE: DIVIDER ============ */
+  .slide--divider { justify-content: center; position: relative; }
+  .slide--divider .slide__number {
+    font-family: var(--font-display);
+    font-size: clamp(140px, 26vw, 340px);
+    font-weight: 200;
+    line-height: 0.82;
+    opacity: 0.07;
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -56%);
+    pointer-events: none;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+  }
+  .slide--divider .divider__body {
+    position: relative; z-index: 1;
+    max-width: 54ch;
+  }
+
+  /* ============ SLIDE TYPE: CONTENT ============ */
+  .slide--content .slide__inner {
+    display: grid;
+    grid-template-columns: 3fr 2fr;
+    gap: clamp(24px, 4vw, 64px);
+    align-items: center;
+    width: 100%;
+  }
+  .slide--content.right-heavy .slide__inner {
+    grid-template-columns: 2fr 3fr;
+  }
+  .slide__bullets {
+    list-style: none;
+    padding: 0;
+    font-family: var(--font-body);
+  }
+  .slide__bullets li {
+    padding: 10px 0 10px 26px;
+    position: relative;
+    font-size: clamp(15px, 1.85vw, 21px);
+    line-height: 1.55;
+    color: var(--text);
+  }
+  .slide__bullets li b, .slide__bullets li strong {
+    color: var(--accent); font-weight: 600;
+  }
+  .slide__bullets li code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    color: var(--copper);
+    background: var(--copper-dim);
+    padding: 1px 6px;
+    border-radius: 3px;
+  }
+  .slide__bullets li::before {
+    content: '';
+    position: absolute;
+    left: 0; top: 19px;
+    width: 12px; height: 2px;
+    background: var(--accent);
+  }
+  .slide__aside {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 200px;
+  }
+  .slide__aside-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--copper);
+    border-radius: 10px;
+    padding: clamp(20px, 2.4vh, 30px) clamp(22px, 2vw, 32px);
+    font-family: var(--font-mono);
+    font-size: clamp(12px, 1.3vw, 15px);
+    color: var(--text-dim);
+    line-height: 1.6;
+    max-width: 320px;
+  }
+  .slide__aside-card .k { color: var(--accent); font-weight: 600; }
+  .slide__aside-card .v { color: var(--copper); }
+  .slide__formula {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-size: clamp(20px, 2.8vw, 34px);
+    color: var(--accent);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--copper);
+    padding: clamp(16px, 2vh, 26px) clamp(20px, 2.2vw, 32px);
+    border-radius: 10px;
+    text-align: center;
+    line-height: 1.4;
+  }
+  .slide__formula sub, .slide__formula sup {
+    font-size: 0.65em;
+  }
+
+  /* ============ SLIDE TYPE: SPLIT ============ */
+  .slide--split { padding: 0; }
+  .slide--split .slide__panels {
+    display: grid;
+    grid-template-columns: 3fr 2fr;
+    height: 100%;
+  }
+  .slide--split.even .slide__panels { grid-template-columns: 1fr 1fr; }
+  .slide--split .slide__panel {
+    padding: clamp(40px, 6vh, 84px) clamp(32px, 4.5vw, 68px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    position: relative;
+  }
+  .slide--split .slide__panel--primary { background: var(--surface); }
+  .slide--split .slide__panel--secondary {
+    background: var(--surface2);
+    border-left: 1px solid var(--border);
+  }
+  .slide--split .slide__panel h2 { margin-bottom: clamp(8px, 1.2vh, 14px); }
+  .slide--split .slide__panel .slide__body { margin-bottom: clamp(8px, 1.2vh, 16px); }
+
+  /* ============ SLIDE TYPE: DIAGRAM ============ */
+  .slide--diagram {
+    padding: clamp(22px, 3.6vh, 42px) clamp(24px, 3.8vw, 60px);
+  }
+  .slide--diagram .slide__heading { margin-bottom: clamp(8px, 1.2vh, 18px); }
+  .mermaid-wrap {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: clamp(14px, 2vh, 24px);
+    overflow: auto;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  .mermaid-wrap::-webkit-scrollbar { width: 6px; height: 6px; }
+  .mermaid-wrap::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  .zoom-controls {
+    position: absolute; top: 10px; right: 10px;
+    display: flex; gap: 2px; z-index: 10;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 6px; padding: 2px;
+  }
+  .zoom-controls button {
+    width: 28px; height: 28px; border: none; background: transparent;
+    color: var(--text-dim); font-family: var(--font-mono); font-size: 14px;
+    cursor: pointer; border-radius: 4px;
+    display: flex; align-items: center; justify-content: center;
+    transition: background 0.15s, color 0.15s;
+  }
+  .zoom-controls button:hover { background: var(--border); color: var(--text); }
+  .mermaid-wrap { cursor: grab; }
+  .mermaid-wrap.is-panning { cursor: grabbing; user-select: none; }
+
+  .mermaid { transform-origin: center center; }
+  .mermaid .nodeLabel { color: var(--text) !important; font-family: var(--font-body) !important; }
+  .mermaid .edgeLabel { color: var(--text-dim) !important; background-color: var(--surface) !important; font-family: var(--font-mono) !important; }
+  .mermaid .edgeLabel rect { fill: var(--surface) !important; }
+  .slide--diagram .mermaid svg {
+    width: 100% !important;
+    height: auto !important;
+    max-width: 100% !important;
+  }
+  .slide--diagram .mermaid .nodeLabel { font-size: 17px !important; }
+  .slide--diagram .mermaid .edgeLabel { font-size: 13px !important; }
+  .slide--diagram .mermaid .node rect,
+  .slide--diagram .mermaid .node circle,
+  .slide--diagram .mermaid .node polygon {
+    stroke-width: 2px;
+  }
+  .slide--diagram .mermaid .edge-pattern-solid { stroke-width: 2px; }
+
+  /* ============ SLIDE TYPE: DASHBOARD ============ */
+  .slide--dashboard .slide__kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(clamp(160px, 20vw, 220px), 1fr));
+    gap: clamp(14px, 2vw, 26px);
+    margin-top: clamp(16px, 2vh, 28px);
+  }
+  .slide__kpi {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--accent);
+    border-radius: 10px;
+    padding: clamp(18px, 3vh, 32px) clamp(18px, 2vw, 28px);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .slide__kpi.kpi--copper { border-top-color: var(--copper); }
+  .slide__kpi.kpi--sage { border-top-color: var(--sage); }
+  .slide__kpi-val {
+    font-family: var(--font-display);
+    font-size: clamp(40px, 6.8vw, 76px);
+    font-weight: 400;
+    letter-spacing: -1.5px;
+    line-height: 1.05;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--accent);
+  }
+  .slide__kpi.kpi--copper .slide__kpi-val { color: var(--copper); }
+  .slide__kpi.kpi--sage .slide__kpi-val { color: var(--sage); }
+  .slide__kpi-label {
+    font-family: var(--font-mono);
+    font-size: clamp(9px, 1.1vw, 12px);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 1.5px;
+    color: var(--text-dim);
+    margin-top: 10px;
+  }
+  .slide__kpi-trend {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    margin-top: 4px;
+    color: var(--text-dim);
+  }
+
+  /* ============ SLIDE TYPE: TABLE ============ */
+  .slide--table { padding: clamp(24px, 3.8vh, 50px) clamp(24px, 3.8vw, 60px); }
+  .table-wrap {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    flex: 1;
+    min-height: 0;
+    margin-top: clamp(12px, 1.6vh, 22px);
+    display: flex;
+  }
+  .table-scroll { overflow: auto; flex: 1; min-width: 0; }
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-body);
+  }
+  .data-table th {
+    background: var(--surface2);
+    font-family: var(--font-mono);
+    font-size: clamp(10px, 1.25vw, 13px);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 1.2px;
+    color: var(--text-dim);
+    text-align: left;
+    padding: clamp(10px, 1.4vh, 16px) clamp(12px, 1.6vw, 22px);
+    border-bottom: 2px solid var(--border-bright);
+    white-space: nowrap;
+    position: sticky; top: 0;
+  }
+  .data-table td {
+    padding: clamp(9px, 1.35vh, 15px) clamp(12px, 1.6vw, 22px);
+    border-bottom: 1px solid var(--border);
+    font-size: clamp(13px, 1.55vw, 18px);
+    vertical-align: top;
+    color: var(--text);
+  }
+  .data-table tbody tr:last-child td { border-bottom: none; }
+  .data-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--surface) 94%, var(--accent) 6%); }
+  .data-table tbody tr { transition: background 0.15s; }
+  .data-table tbody tr:hover { background: var(--accent-soft); }
+  .data-table code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    background: var(--copper-dim);
+    color: var(--copper);
+    padding: 1px 6px;
+    border-radius: 3px;
+  }
+  .data-table .num { font-variant-numeric: tabular-nums; text-align: right; }
+  .data-table .center { text-align: center; }
+  .checkmark {
+    color: var(--sage);
+    font-weight: 700;
+    font-family: var(--font-mono);
+    font-size: 1.15em;
+  }
+  .dash {
+    color: var(--text-dim);
+    opacity: 0.4;
+    font-family: var(--font-mono);
+  }
+  .data-table th:first-child { border-top-left-radius: 10px; }
+  .data-table th:last-child { border-top-right-radius: 10px; }
+
+  /* ============ SLIDE TYPE: CODE ============ */
+  .slide--code { align-items: center; }
+  .slide__code-block {
+    background: var(--code-bg);
+    border: 1px solid var(--border-bright);
+    border-radius: 12px;
+    padding: clamp(26px, 4vh, 52px) clamp(26px, 4vw, 48px);
+    max-width: 920px;
+    width: 100%;
+    position: relative;
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.08);
+  }
+  .slide__code-filename {
+    position: absolute;
+    top: -13px; left: 28px;
+    font-family: var(--font-mono);
+    font-size: 11px; font-weight: 600;
+    padding: 5px 14px; border-radius: 4px;
+    background: var(--accent); color: var(--bg);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+  .slide__code-block pre { margin: 0; overflow-x: auto; }
+  .slide__code-block code {
+    font-family: var(--font-mono);
+    font-size: clamp(13px, 1.5vw, 17px);
+    line-height: 1.7;
+    color: var(--code-text);
+  }
+  .slide__code-block .hl { color: var(--code-hl); }
+  .slide__code-block .cm { color: var(--code-cm); font-style: italic; }
+  .slide__code-block .str { color: #9bbd6e; }
+
+  /* ============ SLIDE TYPE: FULL-BLEED ============ */
+  .slide--bleed {
+    padding: 0;
+    justify-content: flex-end;
+  }
+  .slide__bg {
+    position: absolute; inset: 0;
+    background-size: cover; background-position: center;
+    z-index: 0;
+  }
+  .slide__bg--gradient {
+    background:
+      radial-gradient(ellipse at 80% 20%, rgba(201, 155, 43, 0.38) 0%, transparent 42%),
+      radial-gradient(ellipse at 15% 80%, rgba(216, 149, 88, 0.25) 0%, transparent 48%),
+      linear-gradient(140deg, #0c1420 0%, #14213a 42%, #1e2d4a 100%);
+  }
+  .slide--bleed .slide__bg::after {
+    content: '';
+    position: absolute; inset: 0;
+    background-image: radial-gradient(circle, rgba(201, 155, 43, 0.18) 1px, transparent 1px);
+    background-size: 28px 28px;
+    opacity: 0.45;
+  }
+  .slide__scrim {
+    position: absolute; inset: 0;
+    background: linear-gradient(to top, rgba(4, 8, 16, 0.80) 0%, rgba(4, 8, 16, 0.28) 38%, transparent 72%);
+    z-index: 1;
+  }
+  .slide--bleed .slide__content {
+    position: relative; z-index: 2;
+    padding: clamp(44px, 6vh, 90px) clamp(40px, 7vw, 110px);
+    color: #fff9ea;
+    max-width: 900px;
+  }
+  .slide--bleed .slide__heading { color: #fff9ea; }
+  .slide--bleed .slide__subtitle { color: rgba(255, 249, 234, 0.72); }
+  .slide--bleed .slide__label { color: #c99b2b; }
+
+  /* ============ RESPONSIVE ============ */
+  @media (max-height: 760px) {
+    .slide { padding: clamp(24px, 4vh, 44px) clamp(32px, 6vw, 80px); }
+    .slide__display { font-size: clamp(40px, 8.5vw, 90px); }
+    .slide--divider .slide__number { font-size: clamp(100px, 20vw, 200px); }
+  }
+  @media (max-height: 640px) {
+    .slide__decor { display: none; }
+  }
+  @media (max-width: 820px) {
+    .slide--content .slide__inner { grid-template-columns: 1fr; }
+    .slide--content .slide__aside { display: none; }
+    .slide--split .slide__panels { grid-template-columns: 1fr; }
+    .slide--dashboard .slide__kpis { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+
+<div class="deck">
+
+  <!-- ======================================================
+       SLIDE 1 — TITLE
+       ====================================================== -->
+  <section class="slide slide--title">
+    <svg class="slide__decor" style="top:28px;left:28px;" width="88" height="88" viewBox="0 0 88 88">
+      <line x1="0" y1="0" x2="40" y2="0" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <line x1="0" y1="0" x2="0" y2="40" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <circle cx="0" cy="0" r="4" fill="none" stroke="var(--copper)" stroke-width="1" opacity="0.7"/>
+    </svg>
+    <svg class="slide__decor" style="top:28px;right:28px;" width="88" height="88" viewBox="0 0 88 88">
+      <line x1="88" y1="0" x2="48" y2="0" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <line x1="88" y1="0" x2="88" y2="40" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <circle cx="88" cy="0" r="4" fill="none" stroke="var(--copper)" stroke-width="1" opacity="0.7"/>
+    </svg>
+    <svg class="slide__decor" style="bottom:28px;left:28px;" width="88" height="88" viewBox="0 0 88 88">
+      <line x1="0" y1="88" x2="40" y2="88" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <line x1="0" y1="88" x2="0" y2="48" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <circle cx="0" cy="88" r="4" fill="none" stroke="var(--copper)" stroke-width="1" opacity="0.7"/>
+    </svg>
+    <svg class="slide__decor" style="bottom:28px;right:28px;" width="88" height="88" viewBox="0 0 88 88">
+      <line x1="88" y1="88" x2="48" y2="88" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <line x1="88" y1="88" x2="88" y2="48" stroke="var(--accent)" stroke-width="1.2" opacity="0.55"/>
+      <circle cx="88" cy="88" r="4" fill="none" stroke="var(--copper)" stroke-width="1" opacity="0.7"/>
+    </svg>
+    <div class="reveal">
+      <p class="slide__subtitle">Engineering Reference &nbsp;·&nbsp; April 2026</p>
+    </div>
+    <h1 class="slide__display reveal">TiFEM</h1>
+    <div class="reveal">
+      <p class="slide__subheading" style="margin-top:6px;">Four Canonical Simulations</p>
+    </div>
+    <div class="reveal" style="margin-top: clamp(24px, 3.2vh, 48px);">
+      <svg class="slide--title__ruler" viewBox="0 0 560 18">
+        <line x1="0" y1="9" x2="560" y2="9" stroke="var(--accent)" stroke-width="0.8" opacity="0.45"/>
+        <g stroke="var(--accent)" stroke-width="0.8" opacity="0.55">
+          <line x1="0" y1="2" x2="0" y2="16"/>
+          <line x1="140" y1="5" x2="140" y2="13"/>
+          <line x1="280" y1="2" x2="280" y2="16"/>
+          <line x1="420" y1="5" x2="420" y2="13"/>
+          <line x1="560" y1="2" x2="560" y2="16"/>
+        </g>
+        <rect x="268" y="1" width="24" height="16" fill="var(--bg)" stroke="var(--copper)" stroke-width="0.8"/>
+        <rect x="276" y="5" width="8" height="8" fill="var(--copper)" opacity="0.75"/>
+      </svg>
+    </div>
+    <div class="reveal" style="margin-top: clamp(20px, 2.8vh, 38px);">
+      <p class="slide__subtitle">Quasi-static &nbsp;&middot;&nbsp; Implicit dynamic &nbsp;&middot;&nbsp; Explicit dynamic &nbsp;&middot;&nbsp; Phase-field fracture</p>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 2 — OVERVIEW (content, left-heavy)
+       ====================================================== -->
+  <section class="slide slide--content" style="background-image:radial-gradient(ellipse at 15% 80%, var(--accent-soft) 0%, transparent 45%);">
+    <div class="slide__inner">
+      <div>
+        <p class="slide__label reveal">A brief of the deck</p>
+        <h2 class="slide__heading reveal">A catalogue of four canonical solid-mechanics demos.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(14px, 2vh, 28px);">
+          <li class="reveal"><b>Sim&nbsp;1</b> &mdash; quasi-static tension, <code>PowerLawSimple</code>, rate-independent plasticity.</li>
+          <li class="reveal"><b>Sim&nbsp;2</b> &mdash; implicit-dynamic thermo-mechanical coupling with Stefan-Boltzmann <code>RadiationBC</code>.</li>
+          <li class="reveal"><b>Sim&nbsp;3</b> &mdash; explicit-dynamic Johnson-Cook impact with <i>coupled</i> phase-field (spall&nbsp;+&nbsp;ASB).</li>
+          <li class="reveal"><b>Sim&nbsp;4</b> &mdash; quasi-static phase-field fracture driven by the tensile <i>volumetric</i> component.</li>
+        </ul>
+      </div>
+      <div class="slide__aside reveal">
+        <div class="slide__aside-card">
+          <div style="font-family:var(--font-display);font-style:italic;font-size:1.4em;color:var(--accent);margin-bottom:10px;">index</div>
+          <div><span class="k">sim 1</span> &nbsp; <span class="v">10_qs_tl_powerlaw_plastic</span></div>
+          <div><span class="k">sim 2</span> &nbsp; <span class="v">11_impdyn_tl_evp_thermorad</span></div>
+          <div><span class="k">sim 3</span> &nbsp; <span class="v">12_expdyn_tl_jc_coupled_pff</span></div>
+          <div><span class="k">sim 4</span> &nbsp; <span class="v">13_qs_tl_powerlaw_volumetric_pff</span></div>
+          <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border-bright);font-size:0.88em;">
+            validated against <code style="color:var(--copper);">SimConfig</code> &nbsp;&#10003;
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 3 — INFRASTRUCTURE DIAGRAM
+       ====================================================== -->
+  <section class="slide slide--diagram" style="background-image:radial-gradient(ellipse at 72% 18%, var(--copper-dim) 0%, transparent 42%);">
+    <p class="slide__label reveal">Common infrastructure</p>
+    <h2 class="slide__heading reveal">One manager, four strategies.</h2>
+    <div class="mermaid-wrap reveal">
+      <div class="zoom-controls">
+        <button onclick="zoomDiagram(this,1.2)" title="Zoom in">+</button>
+        <button onclick="zoomDiagram(this,0.8)" title="Zoom out">&minus;</button>
+        <button onclick="resetZoom(this)" title="Reset">&#8634;</button>
+        <button onclick="openDiagramFullscreen(this)" title="Open full size">&#x26F6;</button>
+      </div>
+      <pre class="mermaid">
+flowchart LR
+  Y["config.yaml"] --> S["SimConfig<br/>(Pydantic v2)"]
+  S --> M["UnifiedSimManager"]
+  M --> D{"Dispatch<br/>analysis_type<br/>damage / thermal"}
+  D -->|QS| S1["QuasiStaticStrategy"]
+  D -->|Implicit + thermal| S2["StaggeredMultiPhysics"]
+  D -->|Explicit + PFF| S3["ExplicitDynamicPFF"]
+  D -->|QS + PFF| S4["QS + PFFSubSolver"]
+  S1 --> V["VTU output"]
+  S2 --> V
+  S3 --> V
+  S4 --> V
+
+  classDef io fill:#fffdf5,stroke:#1e3a5f,stroke-width:2px,color:#1a1814
+  classDef core fill:#1e3a5f22,stroke:#1e3a5f,stroke-width:2px,color:#1a1814
+  classDef decision fill:#b5651d22,stroke:#b5651d,stroke-width:2px,color:#1a1814
+  classDef strat fill:#5f7e4a22,stroke:#5f7e4a,stroke-width:2px,color:#1a1814
+  classDef out fill:#b5651d33,stroke:#b5651d,stroke-width:2px,color:#1a1814
+
+  class Y,V io
+  class S,M core
+  class D decision
+  class S1,S2,S3,S4 strat
+      </pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 4 — STRATEGY DISPATCH (content, right-heavy)
+       ====================================================== -->
+  <section class="slide slide--content right-heavy" style="background-image:radial-gradient(ellipse at 85% 85%, var(--copper-dim) 0%, transparent 40%);">
+    <div class="slide__inner">
+      <div class="slide__aside reveal">
+        <svg viewBox="0 0 200 220" width="200" height="220">
+          <line x1="100" y1="10" x2="100" y2="50" stroke="var(--accent)" stroke-width="1.8" opacity="0.8"/>
+          <circle cx="100" cy="10" r="4" fill="var(--copper)"/>
+          <rect x="70" y="50" width="60" height="30" rx="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.5"/>
+          <text x="100" y="69" text-anchor="middle" font-family="var(--font-mono)" font-size="9" fill="var(--text)">DISPATCH</text>
+          <line x1="100" y1="80" x2="40" y2="120" stroke="var(--accent)" stroke-width="1.4" opacity="0.7"/>
+          <line x1="100" y1="80" x2="80" y2="120" stroke="var(--accent)" stroke-width="1.4" opacity="0.7"/>
+          <line x1="100" y1="80" x2="120" y2="120" stroke="var(--accent)" stroke-width="1.4" opacity="0.7"/>
+          <line x1="100" y1="80" x2="160" y2="120" stroke="var(--accent)" stroke-width="1.4" opacity="0.7"/>
+          <rect x="16" y="120" width="48" height="24" rx="3" fill="var(--surface)" stroke="var(--sage)" stroke-width="1.4"/>
+          <rect x="56" y="120" width="48" height="24" rx="3" fill="var(--surface)" stroke="var(--sage)" stroke-width="1.4"/>
+          <rect x="96" y="120" width="48" height="24" rx="3" fill="var(--surface)" stroke="var(--sage)" stroke-width="1.4"/>
+          <rect x="136" y="120" width="48" height="24" rx="3" fill="var(--surface)" stroke="var(--sage)" stroke-width="1.4"/>
+          <text x="40" y="136" text-anchor="middle" font-family="var(--font-mono)" font-size="7" fill="var(--text)">S1</text>
+          <text x="80" y="136" text-anchor="middle" font-family="var(--font-mono)" font-size="7" fill="var(--text)">S2</text>
+          <text x="120" y="136" text-anchor="middle" font-family="var(--font-mono)" font-size="7" fill="var(--text)">S3</text>
+          <text x="160" y="136" text-anchor="middle" font-family="var(--font-mono)" font-size="7" fill="var(--text)">S4</text>
+          <g stroke="var(--text-dim)" stroke-width="0.6" opacity="0.5">
+            <line x1="10" y1="170" x2="190" y2="170"/>
+            <line x1="10" y1="180" x2="190" y2="180"/>
+            <line x1="10" y1="190" x2="190" y2="190"/>
+            <line x1="10" y1="200" x2="190" y2="200"/>
+            <line x1="10" y1="210" x2="190" y2="210"/>
+          </g>
+          <text x="100" y="180" text-anchor="middle" font-family="var(--font-mono)" font-size="6" fill="var(--text-dim)">SolveStrategyOrchestrator</text>
+        </svg>
+      </div>
+      <div>
+        <p class="slide__label reveal slide__label--copper">Dispatch rules</p>
+        <h2 class="slide__heading reveal">How the orchestrator picks a strategy.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(14px, 2vh, 26px);">
+          <li class="reveal"><code>thermal.enabled=True</code> short-circuits to <b>StaggeredMultiPhysics</b>.</li>
+          <li class="reveal"><code>quasi_static</code> &rarr; <b>QuasiStaticStrategy</b> (PFFSubSolver attached if damage is on).</li>
+          <li class="reveal"><code>explicit_dynamic + damage</code> &rarr; <b>ExplicitDynamicPFFStrategy</b>.</li>
+          <li class="reveal"><code>implicit_dynamic</code> without thermal &rarr; <b>ImplicitDynamicStrategy</b>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 5 — DRIVER CODE
+       ====================================================== -->
+  <section class="slide slide--code" style="background-image:radial-gradient(ellipse at 50% 85%, var(--accent-soft) 0%, transparent 45%);">
+    <p class="slide__label reveal" style="text-align:center;align-self:center;">The driver is three lines of orchestration</p>
+    <h2 class="slide__heading reveal" style="text-align:center; margin-bottom: clamp(14px, 2vh, 24px);">All four demos share the same run.py skeleton.</h2>
+    <div class="slide__code-block reveal">
+      <span class="slide__code-filename">examples/demos/&lt;sim&gt;/run.py</span>
+      <pre><code><span class="hl">import</span> taichi <span class="hl">as</span> ti, yaml
+<span class="hl">from</span> pathlib <span class="hl">import</span> Path
+<span class="hl">from</span> tifem.Sim_managers.config.schema <span class="hl">import</span> SimConfig
+<span class="hl">from</span> tifem.Sim_managers.unified_manager <span class="hl">import</span> UnifiedSimManager
+
+ti.init(arch=ti.cpu, default_fp=ti.f64)
+
+<span class="cm"># 1. read and validate</span>
+raw    = yaml.safe_load(Path(<span class="str">"config.yaml"</span>).read_text())
+config = SimConfig(**raw)
+
+<span class="cm"># 2. build and run  (Sim 2 adds a RadiationBC hook here)</span>
+manager = UnifiedSimManager(config=config)
+manager.run()</code></pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 6 — DIVIDER 01
+       ====================================================== -->
+  <section class="slide slide--divider" style="background-image:radial-gradient(ellipse at 30% 50%, var(--accent-soft) 0%, transparent 45%);">
+    <span class="slide__number">01</span>
+    <div class="divider__body">
+      <p class="slide__subtitle reveal">Simulation One</p>
+      <h2 class="slide__heading reveal" style="margin-top:12px;">Quasi-static tension &mdash; power-law plasticity.</h2>
+      <p class="slide__subheading reveal" style="margin-top:10px;">Newton-Krylov, Armijo line search, Eisenstat-Walker.</p>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 7 — SIM 1 PHYSICS (left-heavy)
+       ====================================================== -->
+  <section class="slide slide--content" style="background-image:radial-gradient(ellipse at 15% 25%, var(--accent-soft) 0%, transparent 42%);">
+    <div class="slide__inner">
+      <div>
+        <p class="slide__label reveal">Sim 1 &middot; Physics</p>
+        <h2 class="slide__heading reveal">Rate- and temperature-independent hardening.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(12px, 1.8vh, 22px);">
+          <li class="reveal"><b>Analysis:</b> pseudo-time quasi-static load stepping.</li>
+          <li class="reveal"><b>Kinematics:</b> total-Lagrangian, Green-Lagrange strain.</li>
+          <li class="reveal"><b>Material:</b> <code>PowerLawSimple</code> isotropic hardening.</li>
+          <li class="reveal"><b>Solver:</b> Newton-Krylov with CG + diagonal preconditioner.</li>
+          <li class="reveal"><b>Globalization:</b> Armijo line search, Eisenstat-Walker forcing.</li>
+        </ul>
+      </div>
+      <div class="slide__aside reveal">
+        <div class="slide__formula">
+          &sigma;<sub>y</sub>(&epsilon;<sub>p</sub>) = &sigma;<sub>0</sub> + <i>K</i>&nbsp;&epsilon;<sub>p</sub><sup><i>n</i></sup>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 8 — SIM 1 FLOW DIAGRAM
+       ====================================================== -->
+  <section class="slide slide--diagram">
+    <p class="slide__label reveal slide__label--copper">Sim 1 &middot; Flow</p>
+    <h2 class="slide__heading reveal">Newton-Krylov around a load-stepped pseudo-time.</h2>
+    <div class="mermaid-wrap reveal">
+      <div class="zoom-controls">
+        <button onclick="zoomDiagram(this,1.2)">+</button>
+        <button onclick="zoomDiagram(this,0.8)">&minus;</button>
+        <button onclick="resetZoom(this)">&#8634;</button>
+        <button onclick="openDiagramFullscreen(this)">&#x26F6;</button>
+      </div>
+      <pre class="mermaid">
+flowchart TD
+  A["Load config + build mesh"] --> B["Apply Dirichlet BCs<br/>sym_x · sym_y · bottom · top ramp"]
+  B --> C["Time loop: 40 QS steps"]
+  C --> D["Newton-Krylov residual"]
+  D --> E{"Converged?"}
+  E -- no --> F["CG solve K·du = -R<br/>Eisenstat-Walker eta"]
+  F --> G["Armijo line search"]
+  G --> D
+  E -- yes --> H["Radial return<br/>stress + peeq update"]
+  H --> I["VTU: disp, stress, peeq"]
+  I --> C
+  C -- done --> Z["Finalize"]
+
+  classDef io fill:#fffdf5,stroke:#1e3a5f,stroke-width:2px
+  classDef dec fill:#b5651d22,stroke:#b5651d,stroke-width:2px
+  classDef loop fill:#1e3a5f22,stroke:#1e3a5f,stroke-width:2px
+  classDef out fill:#5f7e4a22,stroke:#5f7e4a,stroke-width:2px
+  class A,B io
+  class E dec
+  class C,D,F,G,H loop
+  class I,Z out
+      </pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 9 — SIM 1 PARAMETERS + RUN (split)
+       ====================================================== -->
+  <section class="slide slide--split">
+    <div class="slide__panels">
+      <div class="slide__panel slide__panel--primary">
+        <p class="slide__label reveal">Sim 1 &middot; Parameters</p>
+        <h2 class="slide__heading reveal" style="font-size:clamp(22px,3.2vw,34px);">Mild-steel defaults, 1% nominal strain.</h2>
+        <div class="table-wrap reveal" style="margin-top:clamp(12px,1.6vh,20px); border-radius:8px;">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+              <tbody>
+                <tr><td><code>E</code> &middot; <code>nu</code></td><td class="num">200&nbsp;GPa &middot; 0.29</td></tr>
+                <tr><td><code>sigma0</code></td><td class="num">250 MPa</td></tr>
+                <tr><td><code>K</code> &middot; <code>n</code></td><td class="num">500 MPa &middot; 0.25</td></tr>
+                <tr><td><code>n_steps</code></td><td class="num">40</td></tr>
+                <tr><td><code>top</code> ramp</td><td class="num">0 &rarr; 10 mm</td></tr>
+                <tr><td><code>rtol</code> / <code>atol</code></td><td class="num">1e-8 / 1e-10</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="slide__panel slide__panel--secondary">
+        <p class="slide__label reveal slide__label--copper">Run it</p>
+        <div class="slide__code-block reveal" style="max-width:none;padding:20px 24px;box-shadow:none;">
+          <span class="slide__code-filename">shell</span>
+          <pre><code><span class="cm"># from repo root</span>
+<span class="hl">cd</span> examples/demos/\
+10_qs_tl_powerlaw_plastic
+
+uv run python run.py
+
+<span class="cm"># GPU override</span>
+TI_BACKEND=cuda \
+uv run python run.py</code></pre>
+        </div>
+        <p class="slide__label reveal slide__label--brick" style="margin-top:clamp(18px,2.4vh,26px);">Caveats</p>
+        <ul class="slide__bullets reveal" style="font-size:clamp(13px,1.55vw,17px);">
+          <li>Mesh needs <code>sym_x</code>, <code>sym_y</code>, <code>bottom</code>, <code>top</code> point_sets.</li>
+          <li>No thermal effects &mdash; switch to <code>PowerLawRate</code> for softening.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 10 — DIVIDER 02
+       ====================================================== -->
+  <section class="slide slide--divider" style="background-image:radial-gradient(ellipse at 70% 35%, var(--copper-dim) 0%, transparent 45%);">
+    <span class="slide__number">02</span>
+    <div class="divider__body">
+      <p class="slide__subtitle reveal">Simulation Two</p>
+      <h2 class="slide__heading reveal" style="margin-top:12px;">Implicit dynamic thermo-mechanics with radiation.</h2>
+      <p class="slide__subheading reveal" style="margin-top:10px;">Newmark avg-accel &middot; Fourier conduction &middot; Stefan-Boltzmann loss.</p>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 11 — SIM 2 PHYSICS (right-heavy)
+       ====================================================== -->
+  <section class="slide slide--content right-heavy" style="background-image:radial-gradient(ellipse at 85% 30%, var(--copper-dim) 0%, transparent 42%);">
+    <div class="slide__inner">
+      <div class="slide__aside reveal">
+        <div class="slide__formula">
+          &sigma;<sub>y</sub> = &sigma;<sub>0</sub>&nbsp;(<i>&epsilon;<sub>p</sub></i>/&epsilon;<sub>0</sub>)<sup><i>n</i></sup>
+          &nbsp;(<i>&epsilon;&#775;</i>/&epsilon;&#775;<sub>0</sub>)<sup><i>m</i></sup>
+          &nbsp;(1&nbsp;&minus;&nbsp;<i>k</i>&nbsp;<i>T</i><sup>*</sup>)
+        </div>
+      </div>
+      <div>
+        <p class="slide__label reveal">Sim 2 &middot; Physics</p>
+        <h2 class="slide__heading reveal">Three couplings in one staggered loop.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(12px, 1.8vh, 22px);">
+          <li class="reveal"><b>Newmark avg-accel</b> (&beta;=1/4, &gamma;=1/2) &mdash; unconditionally stable.</li>
+          <li class="reveal"><b>PowerLawRate EVP</b> with rate &amp; thermal softening.</li>
+          <li class="reveal"><b>Taylor-Quinney</b>: plastic work pumps <code>El_Temp</code> locally and publishes a heat source.</li>
+          <li class="reveal"><b>Backward-Euler Fourier</b> solves the global temperature field each stagger.</li>
+          <li class="reveal"><b>Stefan-Boltzmann radiation</b> on the outer face, linearized as <code>h_rad = 4&epsilon;&sigma;T&sup3;</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 12 — SIM 2 FLOW DIAGRAM
+       ====================================================== -->
+  <section class="slide slide--diagram" style="background-image:radial-gradient(ellipse at 20% 80%, var(--accent-soft) 0%, transparent 45%);">
+    <p class="slide__label reveal slide__label--copper">Sim 2 &middot; Flow</p>
+    <h2 class="slide__heading reveal">The outer stagger closes over mechanics + thermal.</h2>
+    <div class="mermaid-wrap reveal">
+      <div class="zoom-controls">
+        <button onclick="zoomDiagram(this,1.2)">+</button>
+        <button onclick="zoomDiagram(this,0.8)">&minus;</button>
+        <button onclick="resetZoom(this)">&#8634;</button>
+        <button onclick="openDiagramFullscreen(this)">&#x26F6;</button>
+      </div>
+      <pre class="mermaid">
+flowchart TD
+  A["run.py attaches RadiationBC<br/>to thermal operator"] --> B["Time loop: 500 steps · dt=1ms"]
+  B --> C["Newmark avg-accel predictor"]
+  C --> D["Outer stagger loop"]
+  D --> E["Mechanical solve<br/>Newton-Krylov + CG"]
+  E --> F["Constitutive publishes<br/>Q = QT·sigma_VM·edot_p"]
+  F --> G["Thermal: Backward-Euler Fourier<br/>+ radiation q = εσF(T⁴-T∞⁴)"]
+  G --> H{"max dField < tol?"}
+  H -- no --> D
+  H -- yes --> I["Corrector: update v, a"]
+  I --> J["VTU: disp · stress · T · peeq"]
+  J --> B
+  B -- done --> Z["Finalize"]
+
+  classDef io fill:#fffdf5,stroke:#1e3a5f,stroke-width:2px
+  classDef dec fill:#b5651d22,stroke:#b5651d,stroke-width:2px
+  classDef mech fill:#1e3a5f22,stroke:#1e3a5f,stroke-width:2px
+  classDef therm fill:#b5651d33,stroke:#b5651d,stroke-width:2px
+  classDef out fill:#5f7e4a22,stroke:#5f7e4a,stroke-width:2px
+  class A,B io
+  class H dec
+  class C,D,E,F,I mech
+  class G therm
+  class J,Z out
+      </pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 13 — SIM 2 PARAMETER TABLE
+       ====================================================== -->
+  <section class="slide slide--table">
+    <p class="slide__label reveal">Sim 2 &middot; Parameters</p>
+    <h2 class="slide__heading reveal">Mild-steel EVP + Taylor-Quinney = 0.9.</h2>
+    <div class="table-wrap reveal">
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Group</th>
+              <th>Parameter</th>
+              <th>Value</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Elastic</td><td><code>E</code> / <code>nu</code> / <code>rho</code></td><td class="num">200 GPa / 0.3 / 7850</td><td>mild steel</td></tr>
+            <tr><td>Plastic</td><td><code>sigma0</code> / <code>eps0</code> / <code>n</code></td><td class="num">350 MPa / 1e-3 / 0.30</td><td>power-law base</td></tr>
+            <tr><td>Plastic</td><td><code>m</code> / <code>k</code></td><td class="num">0.02 / 1.0</td><td>rate &amp; thermal softening</td></tr>
+            <tr><td>Thermal</td><td><code>T_ref</code> / <code>T_melt</code></td><td class="num">293 K / 1793 K</td><td>reference temperatures</td></tr>
+            <tr><td>Thermal</td><td><code>QT_factor</code></td><td class="num">0.9</td><td>Taylor-Quinney</td></tr>
+            <tr><td>Thermal</td><td><code>conductivity</code> / <code>C_p</code></td><td class="num">45 W/(m·K) / 460 J/(kg·K)</td><td>Fourier k</td></tr>
+            <tr><td>Time</td><td><code>dt</code> / integrator</td><td class="num">1e-3 s / Newmark avg-accel</td><td>cannot be <code>auto</code></td></tr>
+            <tr><td>Radiation</td><td><code>epsilon</code> / <code>T_inf</code> / F</td><td class="num">0.8 / 293.15 K / 1.0</td><td>attached in <code>run.py</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 14 — SIM 2 RADIATION WIRING (split, code)
+       ====================================================== -->
+  <section class="slide slide--split">
+    <div class="slide__panels">
+      <div class="slide__panel slide__panel--primary" style="background:var(--surface2);">
+        <p class="slide__label reveal slide__label--brick">Why a custom run.py?</p>
+        <h2 class="slide__heading reveal" style="font-size:clamp(24px,3.6vw,40px);">Radiation BCs aren't wired through YAML.</h2>
+        <p class="slide__body reveal" style="margin-top:clamp(10px,1.5vh,18px);">
+          The YAML BC factory only translates <code style="font-family:var(--font-mono);color:var(--copper);background:var(--copper-dim);padding:1px 6px;border-radius:3px;">displacement</code>
+          Dirichlet and <code style="font-family:var(--font-mono);color:var(--copper);background:var(--copper-dim);padding:1px 6px;border-radius:3px;">traction</code> loads.
+          <code style="font-family:var(--font-mono);color:var(--copper);background:var(--copper-dim);padding:1px 6px;border-radius:3px;">RadiationBC</code>
+          is constructed in <code style="font-family:var(--font-mono);color:var(--copper);background:var(--copper-dim);padding:1px 6px;border-radius:3px;">run.py</code>
+          and merged into the thermal operator's <code style="font-family:var(--font-mono);color:var(--copper);background:var(--copper-dim);padding:1px 6px;border-radius:3px;">BCContext</code>
+          post-construction.
+        </p>
+        <ul class="slide__bullets reveal" style="margin-top:clamp(8px,1.2vh,14px); font-size:clamp(14px,1.6vw,18px);">
+          <li>Mesh must expose an <code>outer_surface</code> face group.</li>
+          <li><code>implicit_dynamic</code> needs an explicit <code>dt</code> &mdash; <code>auto</code> will raise.</li>
+        </ul>
+      </div>
+      <div class="slide__panel slide__panel--secondary" style="background:var(--bg-2);">
+        <div class="slide__code-block reveal" style="max-width:none;padding:22px 24px;box-shadow:none;">
+          <span class="slide__code-filename">run.py &middot; radiation hook</span>
+          <pre><code><span class="hl">from</span> tifem.bc_loads <span class="hl">import</span> BCContext
+<span class="hl">from</span> tifem.bc_loads.loads <span class="hl">import</span> RadiationBC
+
+manager = UnifiedSimManager(config=config)
+<span class="hl">thermal</span> = _get_thermal_operator(manager)
+
+n_faces = _n_faces_on_surface(mesh, <span class="str">"outer_surface"</span>)
+rad_bc  = RadiationBC(n_faces=n_faces, dtype=ti.f64)
+rad_bc.set_bc_from_surface(
+  mesh, <span class="str">"outer_surface"</span>,
+  emissivity=<span class="str">0.8</span>,
+  T_ambient=<span class="str">293.15</span>,
+  view_factor=<span class="str">1.0</span>,
+)
+
+<span class="cm"># merge into the existing thermal BC context</span>
+thermal.bc_context = BCContext(
+  constraints=thermal.bc_context.constraints,
+  loads=[*thermal.bc_context.loads, rad_bc],
+)
+
+manager.run()</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 15 — DIVIDER 03
+       ====================================================== -->
+  <section class="slide slide--divider" style="background-image:radial-gradient(ellipse at 35% 65%, var(--copper-dim) 0%, transparent 45%);">
+    <span class="slide__number">03</span>
+    <div class="divider__body">
+      <p class="slide__subtitle reveal">Simulation Three</p>
+      <h2 class="slide__heading reveal" style="margin-top:12px;">Explicit impact &mdash; Johnson-Cook with coupled phase field.</h2>
+      <p class="slide__subheading reveal" style="margin-top:10px;">Central-difference &middot; local adiabatic &middot; spall&nbsp;+&nbsp;ASB drivers in parallel.</p>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 16 — SIM 3 PHYSICS (left-heavy)
+       ====================================================== -->
+  <section class="slide slide--content" style="background-image:radial-gradient(ellipse at 25% 25%, var(--accent-soft) 0%, transparent 40%);">
+    <div class="slide__inner">
+      <div>
+        <p class="slide__label reveal">Sim 3 &middot; Physics</p>
+        <h2 class="slide__heading reveal">Impact mechanics with a damage twin.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(12px, 1.8vh, 22px);">
+          <li class="reveal"><b>Central difference</b>, CFL-sized <code>dt=auto</code>, <code>cfl_factor=0.6</code>.</li>
+          <li class="reveal"><b>Johnson-Cook</b> viscoplasticity with thermal softening.</li>
+          <li class="reveal"><b>Locally adiabatic</b> &mdash; <code>physics.thermal</code> stays off; each GP updates <code>El_Temp</code> in-place.</li>
+          <li class="reveal"><b>Coupled phase field</b> runs <i>both</i> drivers on one damage field.</li>
+          <li class="reveal"><b>Box-constrained FISTA</b> projects <code>d &ge; d_old</code> for irreversibility.</li>
+        </ul>
+      </div>
+      <div class="slide__aside reveal">
+        <div class="slide__formula" style="font-size:clamp(17px,2.3vw,26px);">
+          &sigma;<sub>y</sub> = (A + B&thinsp;&epsilon;<sub>p</sub><sup>n</sup>)<br>
+          &times;&nbsp;(1 + C&thinsp;ln(&epsilon;&#775;/&epsilon;&#775;<sub>0</sub>))<br>
+          &times;&nbsp;(1 &minus; <i>T</i><sup>*m</sup>)
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 17 — SIM 3 SPALL vs ASB (split)
+       ====================================================== -->
+  <section class="slide slide--split even">
+    <div class="slide__panels">
+      <div class="slide__panel slide__panel--primary" style="background:var(--surface);border-right:1px solid var(--border);">
+        <p class="slide__label reveal slide__label--copper">Driver A</p>
+        <h2 class="slide__heading reveal" style="font-size:clamp(26px,4vw,42px);">Spall.</h2>
+        <p class="slide__subheading reveal" style="font-size:clamp(16px,2vw,22px); color:var(--copper); margin-top:6px;">volumetric &middot; tensile</p>
+        <div class="slide__formula reveal" style="margin-top:clamp(18px,2.4vh,32px);font-size:clamp(18px,2.4vw,26px);">
+          &psi;<sup>+</sup><sub>vol</sub> = &frac12;&nbsp;K&nbsp;&#10216;tr(&epsilon;)&#10217;<sub>+</sub><sup>2</sup>
+        </div>
+        <ul class="slide__bullets reveal" style="margin-top:clamp(14px,2vh,22px); font-size:clamp(14px,1.6vw,18px);">
+          <li><code>Gc</code> = 2.7 kJ/m<sup>2</sup></li>
+          <li><code>ell</code> = 0.5 mm</li>
+          <li>driven by positive hydrostatic strain</li>
+        </ul>
+      </div>
+      <div class="slide__panel slide__panel--secondary" style="background:var(--surface2);">
+        <p class="slide__label reveal">Driver B</p>
+        <h2 class="slide__heading reveal" style="font-size:clamp(26px,4vw,42px);">ASB.</h2>
+        <p class="slide__subheading reveal" style="font-size:clamp(16px,2vw,22px);margin-top:6px;">deviatoric &middot; shear</p>
+        <div class="slide__formula reveal" style="margin-top:clamp(18px,2.4vh,32px);font-size:clamp(18px,2.4vw,26px);border-left-color:var(--accent);">
+          &psi;<sub>dev</sub> = <i>&sigma;</i>':&sigma;'&nbsp;/&nbsp;(4&nbsp;&mu;<sup>2</sup>)
+        </div>
+        <ul class="slide__bullets reveal" style="margin-top:clamp(14px,2vh,22px); font-size:clamp(14px,1.6vw,18px);">
+          <li><code>Gc</code> = 5.0 kJ/m<sup>2</sup> (higher for shear-band nucleation)</li>
+          <li><code>ell</code> = 0.5 mm</li>
+          <li>driven by deviatoric stress magnitude</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 18 — SIM 3 FLOW DIAGRAM
+       ====================================================== -->
+  <section class="slide slide--diagram">
+    <p class="slide__label reveal slide__label--copper">Sim 3 &middot; Flow</p>
+    <h2 class="slide__heading reveal">Explicit step, then one PF stagger per step.</h2>
+    <div class="mermaid-wrap reveal">
+      <div class="zoom-controls">
+        <button onclick="zoomDiagram(this,1.2)">+</button>
+        <button onclick="zoomDiagram(this,0.8)">&minus;</button>
+        <button onclick="resetZoom(this)">&#8634;</button>
+        <button onclick="openDiagramFullscreen(this)">&#x26F6;</button>
+      </div>
+      <pre class="mermaid">
+flowchart TD
+  A["Init Taichi f32 + JC + coupled PFF"] --> B["Time loop: t &lt; 50 us"]
+  B --> C["CFL dt = cfl · h/c"]
+  C --> D["Central diff predictor<br/>u_n+1 = u_n + dt·v + ½dt²a"]
+  D --> E["JC update<br/>El_Temp += QT·Wp/(ρ·Cp)"]
+  E --> F["PF history update<br/>H_spall · H_asb"]
+  F --> G["FISTA phi solve<br/>d_old ≤ d ≤ 1"]
+  G --> H["Corrector: a = -F/M"]
+  H --> I["VTU: disp · stress · phi · T"]
+  I --> B
+  B -- done --> Z["Finalize"]
+
+  classDef io fill:#fffdf5,stroke:#1e3a5f,stroke-width:2px
+  classDef mech fill:#1e3a5f22,stroke:#1e3a5f,stroke-width:2px
+  classDef pf fill:#b5651d22,stroke:#b5651d,stroke-width:2px
+  classDef out fill:#5f7e4a22,stroke:#5f7e4a,stroke-width:2px
+  class A,B io
+  class C,D,E,H mech
+  class F,G pf
+  class I,Z out
+      </pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 19 — SIM 3 PARAMETERS + CAVEATS (table)
+       ====================================================== -->
+  <section class="slide slide--table">
+    <p class="slide__label reveal">Sim 3 &middot; Parameters</p>
+    <h2 class="slide__heading reveal">AISI 4340 steel under 50&thinsp;&micro;s of impact.</h2>
+    <div class="table-wrap reveal">
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Group</th>
+              <th>Parameter</th>
+              <th>Value</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>JC Plastic</td><td><code>A</code>, <code>B</code>, <code>n</code></td><td class="num">792, 510, 0.26</td><td>MPa, MPa, &mdash;</td></tr>
+            <tr><td>JC Plastic</td><td><code>C</code>, <code>m</code></td><td class="num">0.014, 1.03</td><td>rate, thermal exp.</td></tr>
+            <tr><td>Thermal</td><td><code>T_ref</code> / <code>T_melt</code></td><td class="num">293 / 1793 K</td><td>softening bounds</td></tr>
+            <tr><td>Thermal</td><td><code>QT_factor</code></td><td class="num">0.9</td><td>local adiabatic only</td></tr>
+            <tr><td>PF &middot; spall</td><td><code>Gc</code> / <code>ell</code></td><td class="num">2.7 kJ/m² / 0.5 mm</td><td>tensile / volumetric</td></tr>
+            <tr><td>PF &middot; asb</td><td><code>Gc</code> / <code>ell</code></td><td class="num">5.0 kJ/m² / 0.5 mm</td><td>deviatoric / shear</td></tr>
+            <tr><td>Time</td><td><code>dt</code> / CFL</td><td class="num">auto / 0.6</td><td>central diff</td></tr>
+            <tr><td>Time</td><td><code>total</code></td><td class="num">50 &micro;s</td><td>impact window</td></tr>
+            <tr><td>Precision</td><td><code>ti_type</code></td><td class="num">f32</td><td>explicit benefits from f32</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 20 — DIVIDER 04
+       ====================================================== -->
+  <section class="slide slide--divider" style="background-image:radial-gradient(ellipse at 65% 55%, var(--accent-soft) 0%, transparent 45%);">
+    <span class="slide__number">04</span>
+    <div class="divider__body">
+      <p class="slide__subtitle reveal">Simulation Four</p>
+      <h2 class="slide__heading reveal" style="margin-top:12px;">Quasi-static fracture &mdash; volumetric phase field.</h2>
+      <p class="slide__subheading reveal" style="margin-top:10px;">Staggered alternating minimization &middot; tensile hydrostatic driver.</p>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 21 — SIM 4 PHYSICS (right-heavy, formula highlight)
+       ====================================================== -->
+  <section class="slide slide--content right-heavy" style="background-image:radial-gradient(ellipse at 82% 78%, var(--copper-dim) 0%, transparent 42%);">
+    <div class="slide__inner">
+      <div class="slide__aside reveal">
+        <div class="slide__formula">
+          &psi;<sup>+</sup><sub>vol</sub>(&epsilon;) = &frac12;&nbsp;<i>K</i>&nbsp;&#10216;tr(&epsilon;)&#10217;<sub>+</sub><sup>2</sup>
+        </div>
+      </div>
+      <div>
+        <p class="slide__label reveal">Sim 4 &middot; Physics</p>
+        <h2 class="slide__heading reveal">Compression never drives damage.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(12px, 1.8vh, 22px);">
+          <li class="reveal"><b>Quasi-static</b> pseudo-time load stepping (100 steps, finer than Sim 1).</li>
+          <li class="reveal"><b>PowerLawSimple</b> hardening underlying the damage field.</li>
+          <li class="reveal"><b>SPALL adapter</b>: only the positive part of <code>tr(&epsilon;)</code> drives <i>&phi;</i>.</li>
+          <li class="reveal"><b>Outer Newton-Krylov</b> on <i>u</i> with degraded stiffness <code>g(d)&middot;&sigma;</code>.</li>
+          <li class="reveal"><b>Inner FISTA</b> on <i>&phi;</i> with box projection <code>d_old &le; d &le; 1</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 22 — SIM 4 FLOW DIAGRAM
+       ====================================================== -->
+  <section class="slide slide--diagram" style="background-image:radial-gradient(ellipse at 25% 15%, var(--accent-soft) 0%, transparent 42%);">
+    <p class="slide__label reveal slide__label--copper">Sim 4 &middot; Flow</p>
+    <h2 class="slide__heading reveal">Alternating minimization: <i>u</i> then <i>&phi;</i> until tight.</h2>
+    <div class="mermaid-wrap reveal">
+      <div class="zoom-controls">
+        <button onclick="zoomDiagram(this,1.2)">+</button>
+        <button onclick="zoomDiagram(this,0.8)">&minus;</button>
+        <button onclick="resetZoom(this)">&#8634;</button>
+        <button onclick="openDiagramFullscreen(this)">&#x26F6;</button>
+      </div>
+      <pre class="mermaid">
+flowchart TD
+  A["Init PowerLawSimple + spall PF"] --> B["Time loop: 100 QS steps"]
+  B --> C["Stagger outer loop"]
+  C --> D["Mechanical: Newton-Krylov<br/>K_eff · du = -R &nbsp; with g(d)·sigma"]
+  D --> E["Radial return<br/>stress + peeq update"]
+  E --> F["Update history<br/>H = max(½·K·tr(eps)₊² , H_old)"]
+  F --> G["FISTA phi solve<br/>d_old ≤ d ≤ 1"]
+  G --> H{"max dphi < stagger_tol?"}
+  H -- no --> C
+  H -- yes --> I["VTU: disp · stress · phi · peeq"]
+  I --> B
+  B -- done --> Z["Finalize"]
+
+  classDef io fill:#fffdf5,stroke:#1e3a5f,stroke-width:2px
+  classDef dec fill:#b5651d22,stroke:#b5651d,stroke-width:2px
+  classDef mech fill:#1e3a5f22,stroke:#1e3a5f,stroke-width:2px
+  classDef pf fill:#b5651d33,stroke:#b5651d,stroke-width:2px
+  classDef out fill:#5f7e4a22,stroke:#5f7e4a,stroke-width:2px
+  class A,B io
+  class H dec
+  class C,D,E mech
+  class F,G pf
+  class I,Z out
+      </pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 23 — SIM 4 PARAMS + CAVEATS (split)
+       ====================================================== -->
+  <section class="slide slide--split">
+    <div class="slide__panels">
+      <div class="slide__panel slide__panel--primary">
+        <p class="slide__label reveal">Sim 4 &middot; Parameters</p>
+        <h2 class="slide__heading reveal" style="font-size:clamp(22px,3.2vw,34px);">AT2 at 15&thinsp;&micro;m length scale.</h2>
+        <div class="table-wrap reveal" style="margin-top:clamp(12px,1.6vh,20px); border-radius:8px;">
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+              <tbody>
+                <tr><td><code>E</code>/<code>nu</code>/<code>rho</code></td><td class="num">210 GPa / 0.3 / 7850</td></tr>
+                <tr><td><code>sigma0</code>/<code>K</code>/<code>n</code></td><td class="num">250/500 MPa / 0.25</td></tr>
+                <tr><td><code>Gc</code></td><td class="num">2.7 kJ/m²</td></tr>
+                <tr><td><code>ell</code></td><td class="num">15 &micro;m  (&ge; 2·h_min)</td></tr>
+                <tr><td><code>xi</code> / <code>m</code></td><td class="num">1.0 / 2.0 &nbsp;(AT2)</td></tr>
+                <tr><td><code>n_steps</code></td><td class="num">100</td></tr>
+                <tr><td><code>max_stagger</code></td><td class="num">10</td></tr>
+                <tr><td><code>stagger_tol</code></td><td class="num">1e-6</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="slide__panel slide__panel--secondary">
+        <p class="slide__label reveal slide__label--brick">Caveats</p>
+        <ul class="slide__bullets reveal" style="font-size:clamp(14px,1.65vw,18px);">
+          <li><b>Tensile hydrostatic only.</b> Pure compression / pure shear will not drive <i>&phi;</i>.</li>
+          <li><b>Mesh demands:</b> <code>ell</code> must stay &gt; 2&times; the smallest element edge.</li>
+          <li><b>Localization &rArr; bad Newton.</b> Once damage bands form, consider smaller <code>dt</code> or looser <code>rtol</code>.</li>
+          <li>Mesh needs volume tag <code>0</code>, point_sets <code>bottom</code>, <code>top</code>.</li>
+        </ul>
+        <p class="slide__label reveal slide__label--copper" style="margin-top:clamp(14px,1.8vh,22px);">Run</p>
+        <div class="slide__code-block reveal" style="max-width:none;padding:14px 18px;box-shadow:none;">
+          <span class="slide__code-filename">shell</span>
+          <pre><code><span class="hl">cd</span> examples/demos/\
+13_qs_tl_powerlaw_volumetric_pff
+uv run python run.py</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 24 — DIVIDER 05
+       ====================================================== -->
+  <section class="slide slide--divider" style="background-image:radial-gradient(ellipse at 50% 40%, var(--accent-soft) 0%, transparent 50%);">
+    <span class="slide__number">05</span>
+    <div class="divider__body">
+      <p class="slide__subtitle reveal">Synthesis</p>
+      <h2 class="slide__heading reveal" style="margin-top:12px;">Four sims, one matrix.</h2>
+      <p class="slide__subheading reveal" style="margin-top:10px;">Compare, pick, and run.</p>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 25 — PHYSICS MATRIX (table)
+       ====================================================== -->
+  <section class="slide slide--table">
+    <p class="slide__label reveal">Physics matrix</p>
+    <h2 class="slide__heading reveal">Where does each capability live?</h2>
+    <div class="table-wrap reveal">
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th class="center">Sim 1</th>
+              <th class="center">Sim 2</th>
+              <th class="center">Sim 3</th>
+              <th class="center">Sim 4</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Quasi-static</td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td></tr>
+            <tr><td>Implicit dynamic</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Explicit dynamic</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Total Lagrangian</td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003;</span></td></tr>
+            <tr><td>Rate sensitivity</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Thermal softening</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Adiabatic heating</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003; local</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Fourier conduction</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Radiation BC</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Phase-field fracture</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="checkmark">&#10003;</span></td></tr>
+            <tr><td>Coupled spall + ASB</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td><td class="center"><span class="dash">&mdash;</span></td></tr>
+            <tr><td>Volumetric-only PFF</td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="dash">&mdash;</span></td><td class="center"><span class="checkmark">&#10003;</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 26 — STRATEGY STACK (split panels, four sub-cards)
+       ====================================================== -->
+  <section class="slide" style="background-image:radial-gradient(ellipse at 50% 12%, var(--accent-soft) 0%, transparent 45%);">
+    <p class="slide__label reveal">Solver stacks</p>
+    <h2 class="slide__heading reveal">Each sim picks its own strategy + solver family.</h2>
+    <div class="reveal" style="display:grid; grid-template-columns: repeat(2, 1fr); gap: clamp(14px, 2vw, 28px); margin-top: clamp(16px, 2vh, 28px); flex:1; min-height:0;">
+      <div style="background:var(--surface); border:1px solid var(--border); border-top:3px solid var(--accent); border-radius:10px; padding: clamp(18px, 2.4vh, 28px) clamp(20px, 2vw, 28px); display:flex; flex-direction:column; min-width:0;">
+        <div style="font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--accent);">Sim 1</div>
+        <div style="font-family:var(--font-display);font-size:clamp(22px,2.8vw,32px); line-height:1.15; margin-top:6px;">QuasiStaticStrategy</div>
+        <div style="height:1px; background:var(--border); margin: clamp(10px,1.4vh,18px) 0;"></div>
+        <div style="font-family:var(--font-mono);font-size:clamp(11px,1.15vw,13px);color:var(--text-dim);line-height:1.9;">
+          <div><span style="color:var(--accent);">mech</span> &nbsp;&rarr;&nbsp; Newton-Krylov + CG</div>
+          <div><span style="color:var(--accent);">thermal</span> &nbsp;&rarr;&nbsp; &mdash;</div>
+          <div><span style="color:var(--accent);">damage</span> &nbsp;&rarr;&nbsp; &mdash;</div>
+        </div>
+      </div>
+
+      <div style="background:var(--surface); border:1px solid var(--border); border-top:3px solid var(--copper); border-radius:10px; padding: clamp(18px, 2.4vh, 28px) clamp(20px, 2vw, 28px); display:flex; flex-direction:column; min-width:0;">
+        <div style="font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--copper);">Sim 2</div>
+        <div style="font-family:var(--font-display);font-size:clamp(22px,2.8vw,32px); line-height:1.15; margin-top:6px;">StaggeredMultiPhysicsStrategy</div>
+        <div style="height:1px; background:var(--border); margin: clamp(10px,1.4vh,18px) 0;"></div>
+        <div style="font-family:var(--font-mono);font-size:clamp(11px,1.15vw,13px);color:var(--text-dim);line-height:1.9;">
+          <div><span style="color:var(--copper);">mech</span> &nbsp;&rarr;&nbsp; Newton-Krylov + CG</div>
+          <div><span style="color:var(--copper);">thermal</span> &nbsp;&rarr;&nbsp; Backward-Euler + CG</div>
+          <div><span style="color:var(--copper);">damage</span> &nbsp;&rarr;&nbsp; &mdash;</div>
+        </div>
+      </div>
+
+      <div style="background:var(--surface); border:1px solid var(--border); border-top:3px solid var(--sage); border-radius:10px; padding: clamp(18px, 2.4vh, 28px) clamp(20px, 2vw, 28px); display:flex; flex-direction:column; min-width:0;">
+        <div style="font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--sage);">Sim 3</div>
+        <div style="font-family:var(--font-display);font-size:clamp(22px,2.8vw,32px); line-height:1.15; margin-top:6px;">ExplicitDynamicPFFStrategy</div>
+        <div style="height:1px; background:var(--border); margin: clamp(10px,1.4vh,18px) 0;"></div>
+        <div style="font-family:var(--font-mono);font-size:clamp(11px,1.15vw,13px);color:var(--text-dim);line-height:1.9;">
+          <div><span style="color:var(--sage);">mech</span> &nbsp;&rarr;&nbsp; explicit central diff</div>
+          <div><span style="color:var(--sage);">thermal</span> &nbsp;&rarr;&nbsp; local only (GP)</div>
+          <div><span style="color:var(--sage);">damage</span> &nbsp;&rarr;&nbsp; FISTA (box-constrained)</div>
+        </div>
+      </div>
+
+      <div style="background:var(--surface); border:1px solid var(--border); border-top:3px solid var(--accent); border-radius:10px; padding: clamp(18px, 2.4vh, 28px) clamp(20px, 2vw, 28px); display:flex; flex-direction:column; min-width:0;">
+        <div style="font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:1.5px;text-transform:uppercase;color:var(--accent);">Sim 4</div>
+        <div style="font-family:var(--font-display);font-size:clamp(22px,2.8vw,32px); line-height:1.15; margin-top:6px;">QuasiStatic + PFFSubSolver</div>
+        <div style="height:1px; background:var(--border); margin: clamp(10px,1.4vh,18px) 0;"></div>
+        <div style="font-family:var(--font-mono);font-size:clamp(11px,1.15vw,13px);color:var(--text-dim);line-height:1.9;">
+          <div><span style="color:var(--accent);">mech</span> &nbsp;&rarr;&nbsp; Newton-Krylov + CG</div>
+          <div><span style="color:var(--accent);">thermal</span> &nbsp;&rarr;&nbsp; &mdash;</div>
+          <div><span style="color:var(--accent);">damage</span> &nbsp;&rarr;&nbsp; FISTA (box-constrained)</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 27 — DECISION TREE DIAGRAM
+       ====================================================== -->
+  <section class="slide slide--diagram">
+    <p class="slide__label reveal slide__label--copper">Which sim?</p>
+    <h2 class="slide__heading reveal">A three-question decision tree.</h2>
+    <div class="mermaid-wrap reveal">
+      <div class="zoom-controls">
+        <button onclick="zoomDiagram(this,1.2)">+</button>
+        <button onclick="zoomDiagram(this,0.8)">&minus;</button>
+        <button onclick="resetZoom(this)">&#8634;</button>
+        <button onclick="openDiagramFullscreen(this)">&#x26F6;</button>
+      </div>
+      <pre class="mermaid">
+flowchart TD
+  Q{"What physics?"} --> F1{"Fracture?"}
+  F1 -- no --> D1{"Dynamic?"}
+  D1 -- no --> S1["Sim 1<br/>QS elastic-plastic"]
+  D1 -- yes --> S2["Sim 2<br/>Impdyn EVP + thermo-rad"]
+  F1 -- yes --> R1{"Rate effects?"}
+  R1 -- yes --> S3["Sim 3<br/>Explicit JC + coupled PFF"]
+  R1 -- no --> S4["Sim 4<br/>QS power-law + volumetric PFF"]
+
+  classDef q fill:#b5651d22,stroke:#b5651d,stroke-width:2px,color:#1a1814
+  classDef sim fill:#5f7e4a22,stroke:#5f7e4a,stroke-width:2px,color:#1a1814
+  class Q,F1,D1,R1 q
+  class S1,S2,S3,S4 sim
+      </pre>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 28 — VALIDATION DASHBOARD
+       ====================================================== -->
+  <section class="slide slide--dashboard" style="background-image:radial-gradient(ellipse at 78% 25%, var(--accent-soft) 0%, transparent 42%);">
+    <p class="slide__label reveal">Validation</p>
+    <h2 class="slide__heading reveal">All four configs pass the Pydantic gate.</h2>
+    <div class="slide__kpis">
+      <div class="slide__kpi reveal">
+        <div class="slide__kpi-val">4&#8202;/&#8202;4</div>
+        <div class="slide__kpi-label">config.yaml validated</div>
+        <div class="slide__kpi-trend" style="color:var(--sage);">&#10003; SimConfig OK</div>
+      </div>
+      <div class="slide__kpi kpi--copper reveal">
+        <div class="slide__kpi-val">11</div>
+        <div class="slide__kpi-label">distinct capabilities</div>
+        <div class="slide__kpi-trend">from QS to coupled PFF</div>
+      </div>
+      <div class="slide__kpi kpi--sage reveal">
+        <div class="slide__kpi-val">4</div>
+        <div class="slide__kpi-label">solve strategies covered</div>
+        <div class="slide__kpi-trend">QS · Impdyn · ExpPFF · QS+PFF</div>
+      </div>
+      <div class="slide__kpi reveal">
+        <div class="slide__kpi-val">3</div>
+        <div class="slide__kpi-label">TI backends supported</div>
+        <div class="slide__kpi-trend">cpu · cuda · metal</div>
+      </div>
+      <div class="slide__kpi kpi--copper reveal">
+        <div class="slide__kpi-val">1</div>
+        <div class="slide__kpi-label">custom run.py (radiation)</div>
+        <div class="slide__kpi-trend">sim 2 only</div>
+      </div>
+      <div class="slide__kpi kpi--sage reveal">
+        <div class="slide__kpi-val">6</div>
+        <div class="slide__kpi-label">global caveats to read</div>
+        <div class="slide__kpi-trend">see next slide</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 29 — GLOBAL CAVEATS (content, left-heavy)
+       ====================================================== -->
+  <section class="slide slide--content" style="background-image:radial-gradient(ellipse at 20% 80%, var(--copper-dim) 0%, transparent 42%);">
+    <div class="slide__inner">
+      <div>
+        <p class="slide__label reveal slide__label--brick">Things that apply to all four</p>
+        <h2 class="slide__heading reveal">Before you run anything, read these.</h2>
+        <ul class="slide__bullets" style="margin-top: clamp(12px, 1.8vh, 22px);">
+          <li class="reveal"><b>Meshes are placeholders.</b> Bring a meshio-readable file with tag <code>0</code> and the named point_sets.</li>
+          <li class="reveal"><b>Element types are lowercase</b> literals &mdash; <code>hex8</code>, <code>hex20</code>, <code>tet4</code>, <code>tet10</code>.</li>
+          <li class="reveal"><b><code>extra="forbid"</code></b> on every model &mdash; YAML typos raise at load time.</li>
+          <li class="reveal"><b>Plastic and HyperElastic are mutually exclusive</b>; EOS requires Plastic.</li>
+          <li class="reveal"><b>Output format is <code>vtu</code> or <code>npz</code> only</b> &mdash; HDF5 is rejected.</li>
+          <li class="reveal"><b><code>updated_lagrangian</code> raises</b> &mdash; stick to <code>total_lagrangian</code> or <code>small_strain</code>.</li>
+        </ul>
+      </div>
+      <div class="slide__aside reveal">
+        <div class="slide__aside-card">
+          <div style="font-family:var(--font-display);font-style:italic;font-size:1.3em;color:var(--accent);margin-bottom:10px;">validation</div>
+          <div><span class="k">OK</span> &nbsp; <span class="v">10_qs_tl_powerlaw_plastic</span></div>
+          <div><span class="k">OK</span> &nbsp; <span class="v">11_impdyn_tl_evp_thermorad</span></div>
+          <div><span class="k">OK</span> &nbsp; <span class="v">12_expdyn_tl_jc_coupled_pff</span></div>
+          <div><span class="k">OK</span> &nbsp; <span class="v">13_qs_tl_powerlaw_volumetric_pff</span></div>
+          <div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--border-bright);font-size:0.88em;">
+            <span class="k">$</span> <span class="v">uv run python examples/demos/&lt;dir&gt;/run.py</span>
+          </div>
+          <div style="margin-top:8px;font-size:0.88em;">
+            <span class="k">$</span> <span class="v">TI_BACKEND=cuda uv run ...</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================
+       SLIDE 30 — CLOSING FULL-BLEED
+       ====================================================== -->
+  <section class="slide slide--bleed">
+    <div class="slide__bg slide__bg--gradient"></div>
+    <div class="slide__scrim"></div>
+    <svg class="slide__decor" style="top:clamp(34px,5vh,60px);right:clamp(34px,5vw,64px);" width="120" height="120" viewBox="0 0 120 120">
+      <line x1="120" y1="0" x2="120" y2="48" stroke="#c99b2b" stroke-width="1.5" opacity="0.55"/>
+      <line x1="72" y1="0" x2="120" y2="0" stroke="#c99b2b" stroke-width="1.5" opacity="0.55"/>
+      <circle cx="120" cy="0" r="5" fill="none" stroke="#c99b2b" stroke-width="1.2" opacity="0.65"/>
+    </svg>
+    <svg class="slide__decor" style="top:38%;left:clamp(40px,7vw,90px);" width="180" height="180" viewBox="0 0 180 180">
+      <circle cx="90" cy="90" r="72" fill="none" stroke="#c99b2b" stroke-width="0.8" opacity="0.28"/>
+      <circle cx="90" cy="90" r="52" fill="none" stroke="#c99b2b" stroke-width="0.8" opacity="0.22" stroke-dasharray="4 4"/>
+      <circle cx="90" cy="90" r="32" fill="none" stroke="#c99b2b" stroke-width="0.8" opacity="0.18"/>
+      <line x1="18" y1="90" x2="162" y2="90" stroke="#c99b2b" stroke-width="0.6" opacity="0.22"/>
+      <line x1="90" y1="18" x2="90" y2="162" stroke="#c99b2b" stroke-width="0.6" opacity="0.22"/>
+      <circle cx="90" cy="90" r="3" fill="#c99b2b" opacity="0.7"/>
+    </svg>
+    <div class="slide__content">
+      <p class="slide__label reveal">Next</p>
+      <h2 class="slide__heading reveal" style="font-size: clamp(36px, 6vw, 72px); line-height:1.08;">
+        Run any demo with a single command.
+      </h2>
+      <p class="slide__subtitle reveal" style="margin-top: clamp(16px, 2.2vh, 28px); font-size: clamp(13px, 1.7vw, 18px);">
+        uv&nbsp;run&nbsp;python&nbsp;examples/demos/&lt;dir&gt;/run.py
+      </p>
+      <p class="slide__subtitle reveal" style="margin-top: clamp(8px, 1.2vh, 16px); font-size: clamp(11px, 1.3vw, 14px); opacity: 0.75;">
+        SIMULATION_GUIDE.md &middot; TiFEM &middot; April 2026
+      </p>
+    </div>
+  </section>
+
+</div><!-- /deck -->
+
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+
+  const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'base',
+    look: 'classic',
+    themeVariables: {
+      primaryColor:         isDark ? '#14213a' : '#fffdf5',
+      primaryBorderColor:   isDark ? '#c99b2b' : '#1e3a5f',
+      primaryTextColor:     isDark ? '#ece5d0' : '#1a1814',
+      secondaryColor:       isDark ? '#1c2d4a' : '#ebe3ce',
+      secondaryBorderColor: isDark ? '#d89558' : '#b5651d',
+      secondaryTextColor:   isDark ? '#ece5d0' : '#1a1814',
+      tertiaryColor:        isDark ? '#182a1a' : '#eef1e4',
+      tertiaryBorderColor:  isDark ? '#9bbd6e' : '#5f7e4a',
+      tertiaryTextColor:    isDark ? '#ece5d0' : '#1a1814',
+      lineColor:            isDark ? '#9a907a' : '#6b5d4a',
+      fontSize: '17px',
+      fontFamily: 'var(--font-body)',
+      noteBkgColor:         isDark ? '#14213a' : '#fffdf5',
+      noteTextColor:        isDark ? '#ece5d0' : '#1a1814',
+      noteBorderColor:      isDark ? '#c99b2b' : '#1e3a5f',
+    }
+  });
+
+  function autoFit() {
+    document.querySelectorAll('.mermaid svg').forEach(function(svg) {
+      svg.removeAttribute('height');
+      svg.style.width = '100%';
+      svg.style.maxWidth = '100%';
+      svg.style.height = 'auto';
+      svg.parentElement.style.width = '100%';
+    });
+    document.querySelectorAll('.slide__kpi-val').forEach(function(el) {
+      if (el.scrollWidth > el.clientWidth) {
+        var s = el.clientWidth / el.scrollWidth;
+        el.style.transform = 'scale(' + s + ')';
+        el.style.transformOrigin = 'left top';
+      }
+    });
+    document.querySelectorAll('.slide--quote blockquote').forEach(function(el) {
+      var len = el.textContent.trim().length;
+      if (len > 100) {
+        var scale = Math.max(0.5, 100 / len);
+        var fs = parseFloat(getComputedStyle(el).fontSize);
+        el.style.fontSize = Math.max(16, Math.round(fs * scale)) + 'px';
+      }
+    });
+  }
+
+  mermaid.run().then(function() {
+    autoFit();
+    new SlideEngine();
+  });
+</script>
+
+<script>
+  /* ===== Mermaid zoom/pan + click-to-expand ===== */
+  var INITIAL_ZOOM = 1;
+  function zoomDiagram(b, f) {
+    var w = b.closest('.mermaid-wrap');
+    var t = w.querySelector('.mermaid');
+    var c = parseFloat(t.dataset.zoom || INITIAL_ZOOM);
+    var n = Math.min(Math.max(c * f, 0.5), 5);
+    t.dataset.zoom = n;
+    t.style.zoom = n;
+  }
+  function resetZoom(b) {
+    var w = b.closest('.mermaid-wrap');
+    var t = w.querySelector('.mermaid');
+    t.dataset.zoom = INITIAL_ZOOM;
+    t.style.zoom = INITIAL_ZOOM;
+  }
+  function openDiagramFullscreen(b) { openMermaidInNewTab(b.closest('.mermaid-wrap')); }
+  function openMermaidInNewTab(w) {
+    var svg = w.querySelector('.mermaid svg');
+    if (!svg) return;
+    var clone = svg.cloneNode(true);
+    clone.style.zoom = '';
+    clone.style.transform = '';
+    var styles = getComputedStyle(document.documentElement);
+    var bg = styles.getPropertyValue('--bg').trim() || '#ffffff';
+    var html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>Diagram</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:' + bg + ';padding:40px;box-sizing:border-box}svg{max-width:100%;max-height:90vh;height:auto}</style></head><body>' + clone.outerHTML + '</body></html>';
+    window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank');
+  }
+  document.querySelectorAll('.mermaid-wrap').forEach(function(w) {
+    w.addEventListener('wheel', function(e) {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      var t = w.querySelector('.mermaid');
+      var c = parseFloat(t.dataset.zoom || INITIAL_ZOOM);
+      var f = e.deltaY < 0 ? 1.1 : 0.9;
+      var n = Math.min(Math.max(c * f, 0.5), 5);
+      t.dataset.zoom = n;
+      t.style.zoom = n;
+    }, { passive: false });
+    var sX, sY, sL, sT, sTime, didPan;
+    w.addEventListener('mousedown', function(e) {
+      if (e.target.closest('.zoom-controls')) return;
+      w.classList.add('is-panning');
+      sX = e.clientX; sY = e.clientY;
+      sL = w.scrollLeft; sT = w.scrollTop;
+      sTime = Date.now(); didPan = false;
+    });
+    window.addEventListener('mousemove', function(e) {
+      if (!w.classList.contains('is-panning')) return;
+      var dx = e.clientX - sX, dy = e.clientY - sY;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) didPan = true;
+      w.scrollLeft = sL - dx;
+      w.scrollTop = sT - dy;
+    });
+    window.addEventListener('mouseup', function() {
+      if (!w.classList.contains('is-panning')) return;
+      w.classList.remove('is-panning');
+      if (!didPan && Date.now() - sTime < 300) openMermaidInNewTab(w);
+    });
+  });
+
+  /* ===== Slide engine ===== */
+  function SlideEngine() {
+    this.deck = document.querySelector('.deck');
+    this.slides = [].slice.call(document.querySelectorAll('.slide'));
+    this.current = 0;
+    this.total = this.slides.length;
+    this.buildChrome();
+    this.bindEvents();
+    this.observe();
+    this.update();
+  }
+  SlideEngine.prototype.buildChrome = function() {
+    var bar = document.createElement('div');
+    bar.className = 'deck-progress';
+    document.body.appendChild(bar);
+    this.bar = bar;
+
+    var dots = document.createElement('div');
+    dots.className = 'deck-dots';
+    var self = this;
+    this.slides.forEach(function(_, i) {
+      var d = document.createElement('button');
+      d.className = 'deck-dot';
+      d.title = 'Slide ' + (i + 1);
+      d.onclick = function() { self.goTo(i); };
+      dots.appendChild(d);
+    });
+    document.body.appendChild(dots);
+    this.dots = [].slice.call(dots.children);
+
+    var ctr = document.createElement('div');
+    ctr.className = 'deck-counter';
+    document.body.appendChild(ctr);
+    this.counter = ctr;
+
+    var hints = document.createElement('div');
+    hints.className = 'deck-hints';
+    hints.textContent = '\u2190 \u2192 or scroll to navigate';
+    document.body.appendChild(hints);
+    this.hints = hints;
+    this.hintTimer = setTimeout(function() { hints.classList.add('faded'); }, 4200);
+  };
+  SlideEngine.prototype.bindEvents = function() {
+    var self = this;
+    document.addEventListener('keydown', function(e) {
+      if (e.target.closest('.mermaid-wrap, .table-scroll, input, textarea, [contenteditable]')) return;
+      if (['ArrowDown', 'ArrowRight', ' ', 'PageDown'].indexOf(e.key) > -1) {
+        e.preventDefault(); self.next();
+      } else if (['ArrowUp', 'ArrowLeft', 'PageUp'].indexOf(e.key) > -1) {
+        e.preventDefault(); self.prev();
+      } else if (e.key === 'Home') {
+        e.preventDefault(); self.goTo(0);
+      } else if (e.key === 'End') {
+        e.preventDefault(); self.goTo(self.total - 1);
+      }
+      self.fadeHints();
+    });
+    var tY;
+    this.deck.addEventListener('touchstart', function(e) { tY = e.touches[0].clientY; }, { passive: true });
+    this.deck.addEventListener('touchend', function(e) {
+      var dy = tY - e.changedTouches[0].clientY;
+      if (Math.abs(dy) > 50) { dy > 0 ? self.next() : self.prev(); }
+    });
+  };
+  SlideEngine.prototype.observe = function() {
+    var self = this;
+    var obs = new IntersectionObserver(function(entries) {
+      entries.forEach(function(entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('visible');
+          self.current = self.slides.indexOf(entry.target);
+          self.update();
+        }
+      });
+    }, { threshold: 0.5 });
+    this.slides.forEach(function(s) { obs.observe(s); });
+  };
+  SlideEngine.prototype.goTo = function(i) {
+    this.slides[Math.max(0, Math.min(i, this.total - 1))].scrollIntoView({ behavior: 'smooth' });
+  };
+  SlideEngine.prototype.next = function() { if (this.current < this.total - 1) this.goTo(this.current + 1); };
+  SlideEngine.prototype.prev = function() { if (this.current > 0) this.goTo(this.current - 1); };
+  SlideEngine.prototype.update = function() {
+    this.bar.style.width = ((this.current + 1) / this.total * 100) + '%';
+    var c = this.current;
+    this.dots.forEach(function(d, i) { d.classList.toggle('active', i === c); });
+    this.counter.textContent = (this.current + 1) + ' / ' + this.total;
+  };
+  SlideEngine.prototype.fadeHints = function() {
+    clearTimeout(this.hintTimer);
+    this.hints.classList.add('faded');
+  };
+</script>
+
+</body>
+</html>

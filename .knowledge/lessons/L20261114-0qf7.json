@@ -1,0 +1,30 @@
+{
+  "id": "L20261114-0qf7",
+  "date_found": "2026-11-13",
+  "date_fixed": "2026-11-13",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Elements.Kinematics",
+    "file": "apps/tifem/src/tifem/Elements/Kinematics.py",
+    "symbol": "TLCorotated.stress_to_voigt_MID",
+    "line_hint": "Rate handed to the local update on the corotational Hughes-Winget TL route (also FE_integrator_Disp_Plastic._eig_rate_Q)"
+  },
+  "found_by": {
+    "type": "independent material-point convergence study",
+    "trigger": "Reviewing the fully consistent Hughes-Winget TL tangent plan: a NumPy material-point replica of the route on simple shear and on a rotating stretch showed observed order 1.00 against the exact hypoelastic solutions."
+  },
+  "symptom": "The corotational TL rate-form stress was first order in the step on every path whose spin and stretch do not commute: simple shear (gamma = 1) against the exact Jaumann solution 3.4e-2 -> 2.1e-3 relative error from 20 to 320 steps, rotating stretch (1 rad, 20 % log strain) 4.4e-2 -> 2.7e-3. Pure rotation, pure stretch and coaxial paths were exact or second order, so the existing tests did not notice. Orthotropic thermal expansion had to put its increment in R_half R_half Q_n to stay stress-free in free rotation, and a held-shape rotating body was then first order.",
+  "root_cause": "Rotating a rate that is already expressed on the midpoint configuration: D = sym(grad_x v) on the midpoint configuration is the midpoint-frame rate, but stress_to_voigt_MID rotated it again by R_half next to the stress rotation, so the update was sigma_{n+1} = R_h^2 sigma_n R_h^2T + R_h C:(R_h D R_h^T) R_h^T dt, the increment rotated half a step too far.",
+  "fix": "Hand the law the midpoint rate unrotated (keep the R_half rotations of the carried stress and of the result). The orthotropic eigenstrain increment frame becomes rate_frame (R_half Q_n); EigRot still advances as R_half R_half Q_n. Generalized GTN's midpoint material frame (R_half Q_n R0) now matches its rate without change. update_Cep_from_MID (rotation of all four legs) is kept: with the corrected update the FD tangent mismatch under a 0.1 rad spin with 1 % stretch drops from 4.5e-2 to 3.9e-3, and on a pure-rotation direction from 1.8e-1 to 2.5e-7. Test references that encoded the rotated rate (generalized GTN oracles, orthotropic eigenstrain NumPy reference) were updated.",
+  "prevention": "Every objective-rate update needs an order-of-convergence test on a non-coaxial path (simple shear and rotation with stretch against closed forms, three step counts, observed order >= 1.8); pure-rotation, pure-stretch and coaxial tests cannot detect a half-step frame error. When a reference is a replica of the route's own algebra, add one independent of it. Write down the frame of every quantity handed to a local update (stress, rate, material axes, tensor state) before choosing a rotation.",
+  "references": {
+    "commit": "e84da43bb",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

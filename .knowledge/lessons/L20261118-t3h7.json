@@ -1,0 +1,35 @@
+{
+  "id": "L20261118-t3h7",
+  "date_found": "2026-11-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers tests (unit/linear, unit/eigen); private cluster job kit",
+    "file": "libs/tisolvers/tests/unit/linear/test_multigrid_vcycle.py and libs/tisolvers/tests/unit/eigen/test_orthogonalization.py and libs/tisolvers/tests/unit/eigen/test_lobpcg_solver.py and libs/tisolvers/tests/unit/linear/test_chebyshev_jacobi.py",
+    "symbol": "test_strict_math_matches_the_host_sequential_row_dot, test_fused_orthogonalization_is_bitwise_under_strict_math, test_metric_schedules_agree_and_are_b_orthonormal, test_solver_results_agree_with_the_unfused_orthogonalization, TestChebyshevJacobiSmoother.test_power_iteration_beta_estimator; export TI_ARCH",
+    "line_hint": "the ti.init(arch=ti.cpu, ...) calls in the two test files; 'export TI_ARCH=\"${TI_ARCH:-$TI_BACKEND}\"' in the cluster job wrapper; 'TI_ARCH=\"$stage\" TI_BACKEND=\"$stage\"' on the per-file pytest line of the compile-bound lane script"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Linux-CUDA failures of issue #1020: the CUDA run of the tisolvers suites on the athena cluster (job 314571, NVIDIA A100, 2026-11-17). Tests written on the assumption that they run on the CPU failed on the GPU arm."
+  },
+  "symptom": "ti.init(arch=ti.cpu) does not force the CPU backend when TI_ARCH is set. Tests that request arch=ti.cpu (or that assume the CPU default of the suite fixture) print '[Taichi] Starting on arch=cuda' and miss exact-equality or tight-tolerance checks by rounding-level amounts: a strict-math row dot off by an FMA contraction, two Chebyshev spectral estimates one ulp apart (2.19618289711906 vs 2.1961828971190602), schedule residual norms of 1.07e-6 and 1.09e-6 against a 1e-6 limit, and 'assert solver.orth.fused' failing because the fused orthogonalization default exists only on the CPU arch. All green on macOS arm64 CPU.",
+  "root_cause": "Wrong conception: 'ti.init(arch=ti.cpu) pins the test to the CPU'. In Taichi 1.7.4, ti.init reads TI_ARCH after its own arguments and, when the variable is set, replaces the arch argument with it ('Following TI_ARCH setting up for arch=...' in taichi/lang/misc.py). This is the opposite of most options: for those handled by _EnvironmentConfigurator (offline_cache, fast_math, ...) and for default_fp/default_ip the ti.init argument wins and Taichi warns that the environment variable was overridden. The cluster job kit exports TI_ARCH for the stage on purpose (see L492; the compile-bound lane sets it per file), so 'CPU-only' tests ran on CUDA, where multiply-adds are contracted into FMAs even with fast_math=False (L504) and atomic-add reductions have no fixed summation order. The first triage of #1020 assumed those tests could not have run on the GPU.",
+  "fix": "The tests were made backend-correct instead of being pinned to the CPU. 32b3b5974: the strict-math row dot is bitwise on the CPU and held to an FMA contraction budget elsewhere. 11a130cd7: repeated Chebyshev spectral estimates agree to estimate_steps * n * eps relative (reduction-order budget). 0f8d0f576: the schedule subspace gap is bounded by eps over the column residual. 3dac6dd18: both LOBPCG orthogonalization schedules are selected explicitly with fused_orthogonalization=True/False instead of relying on the CPU default. Commits dated 2026-11-17 on main; proven on CUDA by athena job 316287 on 2026-11-18 (six files rc=0, including test_lobpcg_solver.py 43 passed, test_orthogonalization.py 60 passed, test_chebyshev_jacobi.py 51 passed, test_multigrid_vcycle.py 18 passed).",
+  "prevention": "Never rely on ti.init(arch=ti.cpu) to keep a test on the CPU. A test that is truly CPU-only must skip or assert on the resolved backend (ti.lang.impl.current_cfg().arch), or the job must unset TI_ARCH for it; otherwise write the assertion with a backend-aware rounding budget (FMA contraction, reduction order) and select arch-dependent defaults explicitly. When triaging a GPU-arm failure, read the '[Taichi] Starting on arch=' line of the log (compile_bound_lane.sh runs pytest with -s to keep it), not the ti.init call in the test.",
+  "references": {
+    "commit": "32b3b5974, 11a130cd7, 0f8d0f576, 3dac6dd18",
+    "issue": "#1020",
+    "pr": "",
+    "plan": "2026-11-17 job 314571 (failures) and 2026-11-18 job 316287 (CUDA proof)"
+  },
+  "related": [
+    "L504",
+    "L492",
+    "L404",
+    "L230"
+  ]
+}

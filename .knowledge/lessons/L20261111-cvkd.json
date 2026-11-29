@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-cvkd",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.staggered",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/staggered.py",
+    "symbol": "StaggeredMultiPhysicsStrategy._get_output_fields",
+    "line_hint": "Requested temperature_gp output"
+  },
+  "found_by": {
+    "type": "normal manager output audit",
+    "trigger": "Request temperature_gp in a full-support standalone Fourier run and inspect the accepted output directory after checking the device Gauss temperatures."
+  },
+  "symptom": "The accepted device Gauss temperatures agreed with nodal interpolation, but the requested temperature_gp.npy file was missing.",
+  "root_cause": "The collector tied Gauss-point temperature output to the presence of compact thermal support, even after the full-support checked operator began maintaining the same field.",
+  "fix": "Read the requested Gauss-point temperature through the original-order FieldSet interface when compact support or a checked standalone full-support Fourier integrator maintains it.",
+  "prevention": "Check actual written shape and values for insulated forward Euler and permuted loaded backward Euler. Count one Gauss temperature download when requested and zero when omitted. Keep the active-node mask specific to compact support.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus exact missing-file source 931283a66ffea0b3a10f2054c14d1c2bf99110de4056b0994479aa7361b3dee7 and output source 519a48f31dfc65a2d7eb95a28664071f3ebdcad4f92117c5e117a396a93107e1",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-0ebd",
+    "L20261111-rran"
+  ]
+}

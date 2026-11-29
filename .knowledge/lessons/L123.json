@@ -1,0 +1,37 @@
+{
+  "id": "L123",
+  "date_found": "2026-07-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "testing methodology",
+    "module": "ticonstit.LogStrainAssociative",
+    "file": "libs/ticonstit/src/ticonstit/LogStrainAssociative.py",
+    "symbol": "_hill48_criterion / _yld2004_criterion / _yld2011_criterion / _nixon_criterion (mutation targets); test libs/ticonstit/tests/plan_tests/aniso_plasticity_block/test_P8-2.py",
+    "line_hint": "mutation testing to prove test discrimination"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam aniso-blocks P8-2: implementer and reviewer per-mutant tables disagreed on which mutant caused which failure"
+  },
+  "symptom": "A per-mutant mutation-testing table misattributed offenders: mutating one criterion constructor produced a failure message naming a different criterion, so the table's claim that each specific mutation is caught was not supported by the runs it cited. The aggregate conclusion (every mutant failed, so the test discriminates) was still correct.",
+  "root_cause": "Every mutant replaced ti_type with ti.f64 in a criterion constructor call, making the source exactly one byte shorter, and the consecutive mutate/run/restore writes landed inside the same one-second mtime tick. CPython validates __pycache__ bytecode by (source mtime, source size), so with both the mtime second and the byte size matching an already-cached variant, the interpreter silently reused the previous mutant's compiled bytecode instead of recompiling the mutated file.",
+  "fix": "Process fix only, no production defect. The whole table was re-run with PYTHONDONTWRITEBYTECODE=1, __pycache__ purged before every run, and more than one second between successive source writes; the corrected table then attributed each failure to the mutant that caused it, with each failure message naming the expected criterion.",
+  "prevention": "Mutation testing anywhere in this repo (libs/ticonstit, apps/tifem, apps/tifft, apps/tipf) must run each mutate/run/restore cycle with PYTHONDONTWRITEBYTECODE=1, purge __pycache__ before each run, and either space successive source writes more than one second apart or choose a mutation that changes the file's byte length; pytest is additionally run with -p no:cacheprovider so its own cache cannot confound repeated runs. Recorded as a pitfall in the P8-2 task handoff and in the phase gate record so later gate reviews reject same-size-within-one-second mutation tables.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L095",
+    "L122",
+    "L124",
+    "L125",
+    "L128"
+  ],
+  "notes": "Process/methodology lesson, not a code defect, so no source docstring carries a pointer to it. Discovered on branch aniso-blocks_phase-8 during task P8-2; the correction is written up in the P8-2 task handoff under 'CORRECTION to the attempt-1 mutation table (stale-.pyc attribution artifact)'. Generalizable rule: a mutation table is evidence about per-mutant attribution only if each run is proven to have executed freshly compiled bytecode; an aggregate 'all mutants fail' result can be right while every row of the attribution is wrong."
+}

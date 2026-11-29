@@ -1,0 +1,31 @@
+{
+  "id": "L20261107-6h2v",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py",
+    "symbol": "QuasiStaticStrategy._step; QuasiStaticStrategy._archive_state",
+    "line_hint": "the stagger loop in QuasiStaticStrategy._step: converged is set only when max|dphi| < stagger_tol, the stagger-exhausted warning is gated on n_stagger > 1, and _archive_state runs only if converged; config solver.damage.max_stagger in examples/fem/demos/15_qs_two_ring_cracks_shear_tension/config.yaml"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Demo 15/18 redesign, 2026-11-07: once the ring seed actually produced damage, steps where phi moved were reported unconverged under the old solver.damage max_stagger: 1."
+  },
+  "symptom": "No visible error: with max_stagger: 1 every step in which phi moves by >= stagger_tol is returned as unconverged and _archive_state (old-state swap, plastic commit) is skipped, so history is never committed; the stagger-exhausted warning does not fire because it requires n_stagger > 1.",
+  "root_cause": "A step counts as converged only once a stagger pass sees max|dphi| < stagger_tol, which a single pass can never see when phi changes. QuasiStaticStrategy._step archives only converged steps, so max_stagger: 1 (the old 'history approach: one linear PFF solve per step' setting) silently disables archiving on every damage-evolving step.",
+  "fix": "a528a5479: demos 15/18 use solver.damage max_stagger: 10, stagger_tol: 1e-4 (config only; strategy code unchanged).",
+  "prevention": "Set max_stagger > 1 whenever damage evolves, and watch the unconverged-step count in the step results; a quasi-static run with damage and max_stagger: 1 does not commit history.",
+  "references": {
+    "commit": "a528a5479",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D30, branch d30-seed-guard"
+  },
+  "related": [],
+  "notes": "Surfaced alongside the unresolved ring seed in demos 15/18 (same commit)."
+}

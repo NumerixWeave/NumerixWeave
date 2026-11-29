@@ -1,0 +1,30 @@
+{
+  "id": "L131",
+  "date_found": "2026-08-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._compute_lumped_mass / _update_acceleration_velocity",
+    "line_hint": "operator mass validation at initialization and NumPy corrector"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "R8-7 review rounds 1 and 2 of the aniso_blocks plan"
+  },
+  "symptom": "A zero or negative nodal mass could be silently floored by the explicit corrector, allowing meaningless dynamics to complete; the initial repair evidence also omitted the uncommitted tests and integrator fix required to reproduce the green state from HEAD.",
+  "root_cause": "The corrector derived its divisor from mutable assembled state and preserved a numerical floor instead of treating invalid mass as a failed operator contract; repair commits did not include all contract-migration tests and the reversed-connectivity mass regression.",
+  "fix": "Validate a nonempty, finite, strictly positive operator-returned per-DOF mass vector at initialization, cache that vector for the NumPy corrector, reject malformed assembled mass explicitly, use abs(det(J)) for plastic reference mass, and commit the matching regression suite with the implementation.",
+  "prevention": "The R8-7 mass-contract, density, reversed-connectivity, unified-strategy, sub-solver, and grouped-boundary tests run with TI_CFG_OPTIMIZATION=0 and TI_OFFLINE_CACHE=0; review evidence must be regenerated from the committed review tree and the source docstring points to this lesson.",
+  "references": {
+    "commit": "14f322c6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

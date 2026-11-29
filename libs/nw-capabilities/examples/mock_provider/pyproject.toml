@@ -1,0 +1,17 @@
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[project]
+name = "nw-mock-provider"
+version = "0.1.0"
+description = "Reference provider for the nw-capabilities conformance contract"
+requires-python = ">=3.11, <3.14"
+dependencies = ["nw-capabilities>=0.1.0"]
+
+[project.entry-points."numerixweave.capability_providers"]
+mockapp = "nw_mock_provider:registration"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "nw_mock_provider"

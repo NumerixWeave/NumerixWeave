@@ -1,0 +1,32 @@
+{
+  "id": "L455",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L450"
+  ],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.batched_lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/batched_lobpcg.py",
+    "symbol": "BatchedLOBPCGSolver._ritz / _projection_retry_flags",
+    "line_hint": "one masked fresh-image projected retry"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Clustered-spectrum cached/fresh paired batch test at the CFP-1 absolute device tolerance 2e-12 in strict and fast math"
+  },
+  "symptom": "The cached batch path rejected its projected pencil around iteration 9 while fresh trial images converged around iteration 25 on the same seeded clustered problem.",
+  "root_cause": "Roundoff in carried AX/AW/AP images is amplified by compression coefficients for nearly dependent trial directions. A fresh search image alone does not restore the compressed trial image.",
+  "fix": "On a carried-image step, permit one device-only fresh AU retry for only running fields whose projected check failed; rerun the same projected gates and refresh successful search images. Mask all inactive work, preserve hard rank/nonfinite failures, and charge the extra operator columns.",
+  "prevention": "tools/tests/test_eigen_cfp1_batching.py::test_cached_clustered_tail_refreshes_compensated_search_images compares fresh and cached convergence at 2e-12 in strict and fast math, checks final original-operator residuals and periodic AP identity; masked-output isolation tests preserve unselected fields."
+}

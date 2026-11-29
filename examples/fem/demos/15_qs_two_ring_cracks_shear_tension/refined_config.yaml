@@ -1,0 +1,190 @@
+# =============================================================================
+# Demo 15 — 3D Quasi-Static Implicit, Small-Strain,
+#            Power-law J2 plasticity, Phase-field fracture (history approach),
+#            with TWO pre-seeded full ring cracks on the x = const and
+#            y = const planes, loaded by combined xy-shear and z-tension on the
+#            +z face.
+# =============================================================================
+# Geometry: 64^3 HEX8 cube of 25 mm (meshes/cube_n64.inp, built by gen_mesh.py;
+# scale_factor=1e-3), h = 0.39 mm.  Two full rings of radius 5 mm sit at the
+# cube centre (12.5,12.5,12.5) mm, their planes perpendicular to x and y, so
+# under the combined u_z (tension) + u_x (shear) drive on the top face the two
+# ring fronts feel different mode mixes.
+#
+# REFINED: same physics and ell on a 64^3 cube (h = 0.39 mm, ell/h = 2.56, the
+# earlier research runs' ell/dx = 2.6) - a mesh-convergence check at fixed ell.  run.py builds
+# meshes/cube_n64.inp on first use (~37 MB, not committed).
+#
+# Seed resolution on the base mesh: ell = 1 mm, so ell/h = 1.28 (tifem refuses
+# a pattern seed below ell/h = 1).  The seed is sampled at the nodes; the nodal maximum of
+# Phi is 0.988 (regression test: apps/tifem/tests/regression/
+# test_demo15_18_ring_seed.py).  The seed family (at1) matches the material
+# (canonical, xi = 1 = AT1).
+# =============================================================================
+
+name: sim15_qs_two_ring_cracks_shear_tension
+
+mesh:
+  file: meshes/cube_n64.inp          # not committed: run.py builds it (gen_mesh.py --n 64)
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall                    # volumetric-tensile driver
+    solver_approach: history
+    pf_viscosity: 0.0
+    initial_damage:
+      # Full ring on the x = 12.5 mm plane (crack normal = [1.0, 0.0, 0.0])
+      - type: pattern
+        pattern: curved_band
+        family: at1                     # material: canonical xi = 1 (AT1)
+        center: [12.5e-3, 12.5e-3, 12.5e-3]
+        normal: [1.0, 0.0, 0.0]
+        radius: 5.0e-3                  # ring radius
+        use_anisotropic_metric: false   # isotropic tube around the whole ring
+        tx: 2.0e-3                      # schema-required; unused without the metric
+        ty: 2.0e-3
+        tz: 2.0e-3
+        theta0: 0.0
+        d0: 0.999
+        profile: gaussian
+        ell0: 1.0e-3                    # = material ell
+        Gf: 2.7e3
+        ft: 1.0e9                       # PF-CZM only; ignored by at1
+        E0: 210.0e9                     # PF-CZM only; ignored by at1
+        # seed grid: spacing ell/5; half-width 9.5 mm along the normal and
+        # 14.3 mm in the ring plane, so the ring (5 mm), its profile tail
+        # (3.7 ell) and the seeder's 5 ell edge band all fit
+        grid_size: [96, 144, 144]
+        spacing: 2.0e-4
+        residual_tol: 1.0e-5
+        use_laplacian_history: true
+      # Full ring on the y = 12.5 mm plane (crack normal = [0.0, 1.0, 0.0])
+      - type: pattern
+        pattern: curved_band
+        family: at1                     # material: canonical xi = 1 (AT1)
+        center: [12.5e-3, 12.5e-3, 12.5e-3]
+        normal: [0.0, 1.0, 0.0]
+        radius: 5.0e-3                  # ring radius
+        use_anisotropic_metric: false   # isotropic tube around the whole ring
+        tx: 2.0e-3                      # schema-required; unused without the metric
+        ty: 2.0e-3
+        tz: 2.0e-3
+        theta0: 0.0
+        d0: 0.999
+        profile: gaussian
+        ell0: 1.0e-3                    # = material ell
+        Gf: 2.7e3
+        ft: 1.0e9                       # PF-CZM only; ignored by at1
+        E0: 210.0e9                     # PF-CZM only; ignored by at1
+        # seed grid: spacing ell/5; half-width 9.5 mm along the normal and
+        # 14.3 mm in the ring plane, so the ring (5 mm), its profile tail
+        # (3.7 ell) and the seeder's 5 ell edge band all fit
+        grid_size: [144, 96, 144]
+        spacing: 2.0e-4
+        residual_tol: 1.0e-5
+        use_laplacian_history: true
+
+materials:
+  - id: 0
+    regions: [0]
+    type: PowerLawSimp
+    Elastic:
+      E: 210.0e9
+      nu: 0.30
+      rho: 7850.0
+    Plastic:
+      sigma0: 250.0e6
+      K: 500.0e6
+      n: 0.25
+    Thermal:
+      thermal_expansion: 12.0e-6
+      specific_heat: 460.0
+      QT_factor: 0.0
+      conductivity: 45.0
+    PF_model:
+      pf_type: spall
+      params:
+        Gc: 2.7e3
+        ell: 1.0e-3                       # resolved: ell/h = 2.56 on cube_n64
+        kappa: 1.0e-8
+        xi: 1.0
+        m: 2.0
+        eta_d: 0.0
+
+boundary_conditions:
+  dirichlet:
+    # Clamp the z = 0 face fully.
+    - field: displacement
+      region: sym_z
+      components: [x, y, z]
+      value: 0.0
+    # Tension on the +z face: ramp u_z from 0 to 0.5% of edge length.
+    - field: displacement
+      region: top
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: 1.25e-4                  # ~0.5% nominal tensile strain
+        t_start: 0.0
+        t_end: 1.0
+    # Combined xy-shear on the same +z face: ramp u_x from 0 to 0.25% of edge.
+    - field: displacement
+      region: top
+      components: [x]
+      value:
+        type: ramp
+        start: 0.0
+        end: 6.25e-5                  # ~0.25% nominal shear (engineering)
+        t_start: 0.0
+        t_end: 1.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 100
+    dt: 0.01
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-7
+    atol: 1.0e-10
+    maxiter: 250
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-3
+    nk_krylov_maxiter: 500
+  damage:
+    type: staggered_iteration
+    # A step is archived only once max|dphi| < stagger_tol, so one stagger is not
+    # enough: the first step relaxes the Gaussian seed to the AT1 profile (max|dphi|
+    # 0.39, 4 staggers); later steps take one.
+    max_stagger: 10
+    stagger_tol: 1.0e-4
+    phi_solver:
+      type: fista                     # tisolvers box solve on [d_old, 1] with the history drive
+      rtol: 1.0e-7
+      maxiter: 500
+      preconditioner: diagonal
+
+output:
+  directory: results/sim15_two_ring_cracks_refined
+  frequency: 5
+  format: vtu
+  fields: [displacement, stress, phase_field, peeq, strain]
+
+optimization:
+  ti_type: f64                        # f32 stalls Newton at r ~ 1e-3 (rtol 1e-7)

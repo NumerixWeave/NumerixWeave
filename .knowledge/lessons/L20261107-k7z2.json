@@ -1,0 +1,31 @@
+{
+  "id": "L20261107-k7z2",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.fe_operators.adapters; tifem.Sim_managers.strategies.sub_solvers.thermal",
+    "file": "apps/tifem/src/tifem/fe_operators/adapters.py and apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/thermal.py",
+    "symbol": "ThermalOperatorPartial (apply_A, assemble_residual, update_operator); ThermalSubSolver._implicit_step",
+    "line_hint": "ThermalOperatorPartial.begin_backward_euler_step / use_steady and the is_transient branches of apply_A, assemble_residual, update_operator; the update_operator call in ThermalSubSolver._implicit_solve; test apps/tifem/tests/integration/thermal/test_implicit_thermal_backward_euler.py::test_cosine_mode_decays_at_the_backward_euler_rate"
+  },
+  "found_by": {
+    "type": "owner probe",
+    "trigger": "Owner decision D24, 2026-11-07 (found by the D18 fallback-review agent): on the examples/fem/demos/05_quench_block block, a 100 K linear profile, insulated, went to a uniform 350.00 K in one 1 ms step where the diffusion length is 0.11 mm. A real-sim bar test then showed the cosine amplitude unchanged after 20 steps on the coupled implicit_dynamic route."
+  },
+  "symptom": "solver.thermal.type implicit either jumped to the steady solution in one step (paths that assemble K) or did nothing (coupled sub-solver route); the temperature never evolved in time.",
+  "root_cause": "(1) ThermalOperatorPartial applied K only and its residual was the steady K T - Q - f_ext, with no C/dt capacity term, so every implicit step was a steady solve. (2) ThermalSubSolver._implicit_step never called update_operator, so K_thermal stayed zero and CG solved with a zero operator (a no-op step). (3) The diagonal preconditioner resolved to None on the sub-solver path. (4) The tests used uniform fields or single steps, which cannot tell a steady solve or a no-op from a transient one.",
+  "fix": "30c7107e3: a backward-Euler mode on ThermalOperatorPartial (begin_backward_euler_step / use_steady): A = C/dt + K, R = C (T - T_n)/dt + K T - Q - f_ext, with T_n archived before the new Dirichlet values are applied; C is the row-sum lumped capacity of the explicit route, or the consistent capacity when a lumped node is non-positive (HEX20 / TET10); Jacobi on diag(C/dt + K). ThermalSubSolver reassembles the operator (update_operator) every step.",
+  "prevention": "Every time integrator gets a real-manager test against an analytic time history with a non-uniform mode (apps/tifem/tests/integration/thermal/test_implicit_thermal_backward_euler.py: cosine-mode decay against the discrete backward-Euler factor to 1e-6). A uniform-field or single-step test cannot tell a steady solve or a no-op from a transient one.",
+  "references": {
+    "commit": "30c7107e3",
+    "issue": "",
+    "pr": "",
+    "plan": "Owner decision D24 (D18 fallback review), branch implicit-thermal"
+  },
+  "related": [],
+  "notes": "Demo 05 after the fix: centre at 922.3 K at 10 s, matching the explicit route (922.4 K)."
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L303",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "PFFSubSolver._solve_kwargs_for_call",
+    "line_hint": "FISTA natural-map certificate tolerance"
+  },
+  "found_by": {
+    "type": "four-agent forensic audit and scalar recurrence reproduction",
+    "trigger": "The bounded solve used certificate_tol equal to the outer coupled KKT gate although a contractive outer map regenerates inner error by the factor 1/(1-rho)."
+  },
+  "symptom": "For an outer contraction ratio near 0.975, a phase subproblem certified at the outer tolerance could leave a fixed-point error floor about forty times larger than that gate. Plain driver runs therefore had no guaranteed tolerance margin for refreshed mechanics and coefficients.",
+  "root_cause": "PFFSubSolver forwarded DamageSolverConfig.kkt_tol unchanged as FISTA certificate_tol. The configuration had one number for the outer entry gate and inner bounded-solve accuracy, while the Athena helper implemented an ad hoc split by replacing the subsolver config's kkt_tol.",
+  "fix": "DamageSolverConfig now defines a validated phi_inner_gate_ratio in (0,1), default 0.025. FISTA receives kkt_tol times this ratio while fresh channel and coupled entry certificates retain kkt_tol. The Athena strict-gate helper translates an explicit solve_maximum into the ratio so existing explicit campaign values remain exact.",
+  "prevention": "Unit tests pin the strict default, validation bounds, and exact FISTA certificate_tol. Strict-gate tests verify that an explicit solve_maximum remains the inner tolerance and that the default never equals the outer gate.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L288",
+    "L293"
+  ],
+  "notes": "The ratio is a fixed conservative default; it does not claim that rho is measured online. Users with measured contraction data may choose a smaller strict ratio."
+}

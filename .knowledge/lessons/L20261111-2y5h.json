@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-2y5h",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_GTN.py",
+    "symbol": "_assemble_gtn_element_force",
+    "line_hint": "Check retained ramp state even when the current nodal force does not use it."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Injected NaN into an active point's ramp counter and infinity into its frozen-force storage after the actual deletion check."
+  },
+  "symptom": "The trial could leave nonfinite ramp state even though the live integration point supplied a finite nodal force.",
+  "root_cause": "The force of a live integration point does not use the stored snapshot or ramp counter. The finite stress and nodal force reductions did not inspect these retained values.",
+  "fix": "Check the input and updated counter and the updated force snapshot in the owned force traversal. Report invalid values through the same grouped explicit attempt status and restore the accepted fields.",
+  "prevention": "Inject each invalid field in the second owner after a successful step, require bitwise rollback, and advance from the restored state.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L008"
+  ]
+}

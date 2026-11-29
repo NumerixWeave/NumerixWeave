@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-b6tj",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/base.py",
+    "symbol": "_StateSnapshot.take",
+    "line_hint": "Initial allocation of device snapshot copies"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Consecutive grouped explicit manager fixtures segfaulted during a later initial snapshot copy. A standalone Taichi 1.7.4 arm64 CPU probe with offline cache disabled reproduced the crash at the next copy after 512 SNode trees."
+  },
+  "symptom": "A process that initializes multiple simulations can crash during a native device snapshot copy.",
+  "root_cause": "Interleaving late field allocation with device copy launches materializes one SNode tree for each clone. On the observed Taichi runtime the next copy after 512 trees crashed.",
+  "fix": "Allocate every missing device clone before launching the first copy, so the pending fields materialize in one tree. Reuse the clones on subsequent attempts.",
+  "prevention": "Check that initializing multiple clone fields adds one SNode tree, and that warmed snapshot takes, restores and explicit retry leave the tree count unchanged. The isolated allocation probe completed 700 batched copies in 29 trees.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-t1ah"
+  ]
+}

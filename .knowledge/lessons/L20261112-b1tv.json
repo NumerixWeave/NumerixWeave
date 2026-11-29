@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-b1tv",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.unit.microstructure.test_kks_partition_newton",
+    "file": "libs/ticonstit/tests/unit/microstructure/test_kks_partition_newton.py",
+    "symbol": "_f64_runtime",
+    "line_hint": "Shared runtime remains available for sibling module fixtures"
+  },
+  "found_by": {
+    "type": "Broad CPU continuation across adjacent KKS test modules",
+    "trigger": "The Newton module f64 fixture reset Taichi at teardown before the slope module constructed its module-scoped runner."
+  },
+  "symptom": "Nine Newton tests passed, then the slope fixture raised TaichiRuntimeError because fields were created without a live initialized Program.",
+  "root_cause": "The session initialization fixture is cached. The function-scoped runtime recovery fixture runs after module-scoped fixtures, so it cannot repair runtime teardown before the next module allocates fields.",
+  "fix": "Initialize f64 before Newton fields are constructed and keep that shared runtime alive after the module. Do not reset the session runtime from this module fixture.",
+  "prevention": "Run Newton and partition-slope modules together after a deliberately injected f32 runtime. All16 cases must pass, then resume the broader CPU selection.",
+  "references": {
+    "commit": "3e1c747bc plus root follow-up; tested sourcee4239dca9cffdd7b01adce66465610bbf1e49414d8774df9c42d2470149dabeb",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-w1rt",
+    "L050"
+  ],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

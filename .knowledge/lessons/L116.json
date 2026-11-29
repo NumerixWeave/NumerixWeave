@@ -1,0 +1,33 @@
+{
+  "id": "L116",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.__init__",
+    "line_hint": "normal-range selected-dtype rate-floor ratio validation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 Gate B retry"
+  },
+  "symptom": "A card constructed before ti.init could pass host validation with a positive subnormal f32 floor ratio, then produce NaNs after Taichi flushed that ratio to zero on device.",
+  "root_cause": "The first derived-ratio guard rejected only zero and non-finite values; it did not model Taichi's flush-to-zero behavior for positive subnormal f32 values.",
+  "fix": "Require the selected-dtype floor ratio to be at least np.finfo(dtype).tiny, while preserving equality at the smallest normal value and valid f64 cards.",
+  "prevention": "tests/plan_tests/test_P5-4.py::TestTaskP5_4::test_nixon_hardening_rejects_preinit_subnormal_f32_rate_ratio constructs f64 and f32 cards in a subprocess before any ti.init call.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L115",
+    "L117"
+  ]
+}

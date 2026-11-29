@@ -1,0 +1,11 @@
+{
+  "schema_version": "failure-lesson-annotations/v1",
+  "categories": {},
+  "lessons": {
+    "L20261108-xrhc": {"superseded_by": "L20261112-njx6"},
+    "L20261107-vzjs": {
+      "superseded_by": "L20261119-0mzm",
+      "applicability": "Partly superseded: only the statement that the viscous-damage limit scales by (h/h0)^2 is replaced (that limit keeps its reference value). The deformed-mesh P-wave limit, scaled by h/h0, stands."
+    }
+  }
+}

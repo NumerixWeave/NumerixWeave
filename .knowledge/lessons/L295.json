@@ -1,0 +1,35 @@
+{
+  "id": "L295",
+  "date_found": "2026-09-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-13",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.CompositeCohesive",
+    "file": "libs/ticonstit/src/ticonstit/CompositeCohesive.py",
+    "symbol": "latched_cohesive_a1",
+    "line_hint": "returns a1_candidate unlatched, so pre-initiation a1 follows the live iterate"
+  },
+  "found_by": {
+    "type": "owner recollection, then confirmed in code and telemetry",
+    "trigger": "The owner recalled that the composite-interface model originally updated its state progressively through the stagger iteration, and that he had changed it because he thought it was the problem. That located commit 6abbb8e0, whose own message calls it a 'parent 2.3 amendment' and states 'Window-9 re-run stated' -- a re-run that was never done."
+  },
+  "symptom": "WITHDRAWN AS A ROOT CAUSE 2026-09-13, same day, after an external evidence audit. This entry is retained as a record of a mis-attribution, not as a finding. The observed behaviour it was written about is real: the mech<->damage stagger contracts with a degrading ratio, exhausts a 70-pass budget and rejects the load step while the response is still essentially elastic. The explanation below was wrong on three counts.",
+  "root_cause": "WRONG, on three independent counts.\n\n(1) THE DIRECTION OF THE COMMIT. I claimed commit 6abbb8e0 (E0.1a) introduced live pre-initiation tracking of a1. The diff shows the opposite: before it, the History kernels did `coh_a1[k] = cohesive_a1(K_eff2, G_c2, f_t2)` -- an unconditional assignment to the live candidate with NO latch at any point. E0.1a ADDED the post-initiation latch. It made the rule MORE stable, not less, and the fiber-rupture ADR positively REQUIRES pre-initiation tracking (a plane loaded in tension then shear must initiate at sigma_s, not at sigma_n sqrt(K_s/K_n)). I identified a stabilising fix as the regression.\n\n(2) THE 35x ARGUMENT DOES NOT SUPPORT DIVERGENCE. The residual ratios over the last four passes are 0.9259, 0.9270, 0.9272 -- decreasing about 7.3% per pass -- and the coefficient-drift norm also decreases, at about 0.932 per pass. Dividing two decreasing quantities produces the 'creeping' ratio I emphasised. It is not evidence of a floor or of divergence; four scalar norms cannot establish either.\n\n(3) THE ATTRIBUTION IS NOT FIRST-ORDER VALID. max|da1|/a1 is not max|dN_d|. Attributing the residual needs R_d,H dH + R_d,a1 da1 + R_d,rho drho + R_d,u du + ..., i.e. a sensitivity, the projection's active set, and spatial alignment of the maxima. A coefficient may change on an inactive bound without violating complementarity at all. Counting changed records establishes nothing about the limiting cause.",
+  "fix": "None; the diagnosis was withdrawn. The --combo-a1-latch knob built to test it is real code and remains, but `monotone` must be read as a DIFFERENT CONSTITUTIVE MODEL, not a convergence setting -- see notes. Default stays `live`, which is the ADR-required rule.",
+  "prevention": "Read the diff before naming a commit as a regression. One `git show` of 6abbb8e0 would have shown the pre-image was an unconditional live assignment, which falsifies the whole story in one line. I had the commit message and the ADR and reasoned from them instead.\n\nA ratio of two decaying quantities is not a divergence diagnostic. Check whether the numerator and denominator are both falling before calling a rising ratio a limiting mode.\n\nDo not attribute a residual to a coefficient by counting how many records changed. Residual units, sensitivities and the active set are all required, and none of them were in the evidence I used.\n\nThe deeper pattern for this session: nine parameter knobs and one structural hypothesis were tested, and the ones I designed myself were refuted by my own experiments three times. Each time the error was in the explanation attached to real telemetry, not in the telemetry.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "commit 6abbb8e0",
+    "pr": ""
+  },
+  "related": [
+    "L294",
+    "L293",
+    "L288"
+  ],
+  "notes": "THE SHIPPED KNOB CHANGES THE MATERIAL. `monotone` clamps a1 against the last accepted coefficient, and that lowers the phase-field SHEAR initiation threshold even though the separate H_env history-lock condition is untouched -- the commit message's claim that the initiation gate is identical 'because nucleation reads H, not a1' conflates two different equations. The phase residual at d = 0 is R_d(0) = 2 eta_Gamma G_c - a1 H, so a1 enters it directly.\n\nVerified independently: K_n = 100, K_s = 25, f = 1, G_c = 0.5, eta = 1, t_s = 0.75 gives live drive H = 0.01125 against a history-lock threshold of 0.02000 (lock NOT triggered), with R_live(0) = +0.4375 (intact permitted) and R_clamp(0) = -1.2500 (damage required). The shear onset moves from f to f sqrt(K_s/K_n) = 0.5f. That is precisely the property the fiber ADR warns about and that E0.1a's own test suite pins.\n\nSo arm 147356 (abl_a1_monotone) measured a different material, which is a second reason its result -- stagger total 267 -> 346, a STEEPER climb -- cannot be read as a statement about the baseline's convergence. The first reason, already recorded, is that I specified --steps 18 (indices 0..17) while the reference dies on index 18, so the discriminating step was never attempted.\n\nWhat survives from the underlying telemetry, as an open question rather than a cause: the retained frozen-tail replay (job 492373) shows a fixed-strain opening/history refresh reproducing 99.453% of the change at the limiting component, which does locate the feedback in the constitutive refresh rather than in mechanical redistribution. It does NOT separate physically necessary opening feedback from coefficient feedback. That separation is what the B0-B5 fixed-state attribution is for.\n\nCluster jobs: athena 146734, athena 146919, athena 146998, athena 147304.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-13 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

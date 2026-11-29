@@ -1,0 +1,269 @@
+# =============================================================================
+# Demo 21 — 3D Explicit Dynamic, Total-Lagrangian,
+#            2023 SS304L Stainless Steel,
+#            Johnson-Cook plasticity, elastic bulk (no EOS),
+#            COUPLED Phase-Field Fracture (spall + ASB drivers, Eq.11 form)
+#            Explicit forward-Euler, P2-4 cross-coupling, P2-5 demo.
+#
+# Reference: Zhang et al. 2023, expanding-shell SS304L, coupled spall + ASB.
+#
+# Physics:
+#   * Linear elastic bulk response, K = E/(3(1-2nu)) = 138.7 GPa; no EOS. The
+#     Mie-Gruneisen EOS + Zhang 2023 expanding-shell geometry is demo fem/26.
+#   * Johnson-Cook flow rule for deviatoric plasticity.
+#   * Locally adiabatic (no global thermal PDE; El_Temp updated via
+#     Taylor-Quinney at Gauss point).
+#   * Coupled phase-field fracture (pf_type="coupled", pf_coupling="coupled"):
+#     - Spall driver (SPALL/vol+): Zhang 2023 PF-CZM, eta_t=5e-9 s, b_t=10 um.
+#     - ASB driver (SHEAR/dev): canonical, eta_s=1e-8 s, b_s=10 um, drive pinned to
+#       the elastic deviatoric energy (asb.drive: {elastic: true, plastic: false}),
+#       the drive its CI test is tuned for (owner decision).
+#     - Cross-coupling (2023 Eq.11): (1-d_other) factor + d_combined = 1-(1-d_t)(1-d_s).
+#     - solver_approach="explicit" -> ExplicitForwardEulerPFFStrategy (P1-4/P2-4).
+#     - One forward-Euler nodal sweep per driver per step (no inner solve).
+#
+# SS304L material parameters (Zhang et al. 2023, Table 1; the EOS row is not used):
+#   JC:       G0=71.5 GPa, A=0.1 GPa, B=1.072 GPa, n=0.34, C=0.05, edot0=1
+#   Spall:    eta_t=5e-9 s, b_t=10 um, G_tf=1000 J/m2, f_t=2 GPa
+#   ASB:      eta_s=1e-8 s, b_s=10 um, G_fs=15200 J/m2, a1=0.8
+#
+# SCHEMA PARAMETER MAPPING (key for audit):
+#   rho0              -> materials[0].Elastic.rho = 7900.0
+#   JC G0 (shear)     -> Elastic: E=2*G0*(1+nu)=2*71.5e9*1.28=183.04 GPa, nu=0.28
+#   JC A              -> materials[0].Plastic.A = 0.1e9
+#   JC B              -> materials[0].Plastic.B = 1.072e9
+#   JC n              -> materials[0].Plastic.n = 0.34
+#   JC C              -> materials[0].Plastic.C = 0.05
+#   JC edot0          -> materials[0].Plastic.edot0 = 1.0
+#   spall eta_t       -> physics.damage.pf_viscosity = 5e-9          (TIME units)
+#   spall b_t         -> materials[0].PF_model.params.spall.b = 10e-6
+#   spall G_tf        -> materials[0].PF_model.params.spall.Gf = 1000.0
+#   spall f_t         -> materials[0].PF_model.params.spall.ft = 2e9
+#   ASB eta_s         -> physics.damage.pf_viscosity_asb = 1e-8      (TIME units)
+#   ASB b_s           -> materials[0].PF_model.params.asb.ell = 10e-6
+#   ASB G_fs          -> materials[0].PF_model.params.asb.Gc = 15200.0
+#   ASB a1            -> materials[0].PF_model.params.asb.a1 = 0.8
+#
+# Yield randomization (2023 §4):
+#   The paper uses a spatially-randomized yield strength to trigger realistic
+#   ASB nucleation. This demo enables that via the seeded per-element
+#   yield-strength scatter feature: physics.materials[0].Plastic gains
+#   yield_scatter_std (fractional std of A) and yield_scatter_seed. A per-element
+#   multiplier yield_scale = clip(1 + std*z, 0.05, ...) (z ~ N(0,1) from
+#   numpy.random.default_rng(seed)) scales the Johnson-Cook A inside
+#   get_R/get_dR, so yield and tangent stay consistent. Set below to
+#   yield_scatter_std=0.08, yield_scatter_seed=20240611 -> reproducible (same
+#   seed gives a bit-identical field). Setting std=0 recovers the byte-identical
+#   uniform-A path. See README §"Randomized yield strength" for the fine-mesh
+#   paper-reproduction recipe.
+#
+# CI mesh (coarse — qualitative smoke only):
+#   2x2x4 HEX8 (5mm x 5mm x 10mm), element edge h ~2.5mm >> b=10um.
+#   Damage is mesh-smeared; only boundedness + both drivers activate are tested.
+#   Fine-mesh recipe: gen_mesh.py --lz 5e-3 --hz 2.5e-6 (see README).
+#
+# Geometry (3D plate-impact, lateral roller confinement):
+#   impact_face (z=0): V/2 tabular velocity pulse, t_pulse=2*t_flyer/c.
+#   free_face   (z=L): traction-free spall / reflection surface.
+#   x_min/x_max (x faces): u_x=0 (lateral confinement, uniaxial strain).
+#   y_min/y_max (y faces): u_y=0 (lateral confinement, uniaxial strain).
+#   The expanding-shell case is inherently 3D; the roller BCs model the central
+#   region of a wide plate where uniaxial strain holds (same approach as demo 20
+#   OFHC reproduction).
+#
+# Impact loading (symmetric-impact V/2 pulse):
+#   Impact speed V=200 m/s; symmetric same-material impact gives impact-face
+#   particle velocity V/2=100 m/s. The pulse holds for
+#   t_pulse = 2*t_flyer/c = 2*2.5e-3/4570 ~ 1.094e-6 s, then releases.
+#   Flyer thickness t_flyer=2.5 mm assumed (same as specimen for full test).
+#   SS304L wave speed: c ~ 4570 m/s (Table 1 bulk sound speed; this elastic-bulk run:
+#   sqrt(K/rho) = 4190 m/s, c_L = sqrt((K + 4G/3)/rho) = 5440 m/s).
+#   t_spall ~ 2*L/c = 2*10e-3/4570 ~ 4.4 us; total run covers this.
+# =============================================================================
+
+name: demo21_ss304l_coupled_explicit
+
+mesh:
+  # CI regression test monkeypatches in a tiny 2x2x4 HEX8 plate.
+  # For production runs, generate the mesh first:
+  #   uv run python gen_mesh.py --lz 5e-3 --hz 2.5e-6 --out meshes/ss304l_fine_hz2p5um.inp
+  # then set file: meshes/ss304l_fine_hz2p5um.inp
+  file: meshes/ss304l_ci_coarse.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0               # mesh already in SI metres
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: coupled               # COUPLED: both spall (vol+) + ASB (dev) drivers active
+    solver_approach: explicit      # -> ExplicitForwardEulerPFFStrategy (P1-4 / P2-4)
+    pf_viscosity: 5.0e-9           # eta_t [TIME units] spall driver (5e-3 us = 5e-9 s)
+    pf_viscosity_asb: 1.0e-8       # eta_s [TIME units] ASB driver (0.01 us = 1e-8 s)
+    pf_coupling: coupled           # 2023 Eq.11 cross-coupling: (1-d_other) + d_combined
+
+# NOTE: solver.damage is intentionally ABSENT (explicit forward-Euler approach).
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    # Per-element yield-strength scatter: microstructural heterogeneity that
+    # seeds spatially-varying weak spots so ASB/spall localization nucleates
+    # at grain-scale defects rather than from a perfectly uniform field. The
+    # multiplier clip(1 + std*z, 0.05, 3.0), z~N(0,1), scales R(peeq) at the
+    # plasticity-model source (yield AND tangent stay consistent). The fixed
+    # seed makes the scatter field bit-reproducible across runs.
+    yield_scatter_std: 0.08          # 8% relative std of per-element yield
+    yield_scatter_seed: 20240611     # fixed seed -> reproducible scatter field
+    Elastic:
+      # G0 = 71.5 GPa (Zhang 2023). E = 2*G0*(1+nu) with nu=0.28 (SS304L typical).
+      # E = 2 * 71.5e9 * (1 + 0.28) = 183.04 GPa.
+      # G from E/nu: G = E / (2*(1+nu)) = 183.04e9 / 2.56 = 71.5 GPa (round-trip check).
+      E: 183.04e9                  # Young's modulus [Pa] derived from G0=71.5 GPa, nu=0.28
+      nu: 0.28                     # Poisson's ratio (SS304L typical)
+      rho: 7900.0                  # rho0 = 7.9 g/cm^3 = 7900 kg/m^3 (Zhang 2023 Table 1)
+    Plastic:
+      # Johnson-Cook: sigma_y = (A + B*eps_p^n)*(1 + C*ln(edot/edot0))*(1 - T*^m)
+      A: 0.1e9                     # initial yield [Pa] = 0.1 GPa (Zhang 2023 Table 2)
+      B: 1.072e9                   # hardening modulus [Pa] = 1.072 GPa (Table 2)
+      n: 0.34                      # hardening exponent (Table 2)
+      C: 0.05                      # rate sensitivity (Table 2)
+      m: 1.0                       # thermal softening exponent (not reported; use 1.0)
+      edot0: 1.0                   # reference strain rate [1/s] (Table 2)
+      T_ref: 300.0                 # reference temperature [K]
+      T_melt: 1700.0               # melting temperature [K] (SS304L ~1670-1727 K)
+    Thermal:
+      thermal_expansion: 17.2e-6  # SS304L CTE [1/K]
+      specific_heat: 500.0        # Cp [J/(kg*K)] (SS304L typical)
+      QT_factor: 0.9              # Taylor-Quinney fraction (locally adiabatic)
+      conductivity: 16.0          # [W/(m*K)] (not used: no global thermal PDE)
+    PF_model:
+      pf_type: coupled             # COUPLED: two sub-sections (asb + spall)
+      # Schema: CoupledPFParams{asb, spall}.
+      # asb  -> SHEAR/deviatoric driver (Phi_shear, Force_phi_shear, Mass_phi_shear)
+      # spall -> SPALL/volumetric-tensile driver (Phi, Force_phi, Mass_phi)
+      # Note: the config axis uses "asb/spall" (CoupledPFParams naming) but the
+      # runtime FieldTriplet tag for the ASB driver is SHEAR. This asb<->SHEAR
+      # bridge is a pre-existing codebase convention (Phase_2_context_summary.md).
+      params:
+        asb:
+          # ASB / shear damage driver (deviatoric stress energy, drive_mode='dev').
+          # Canonical model: Gc=G_fs, ell=b_s, a1 from Zhang 2023 Table 3.
+          # G_fs = 15200 J/m^2, b_s = 10 um = 10e-6 m, a1 = 0.8.
+          # The a1=0.8 degradation coefficient softens the ASB onset relative
+          # to the standard AT2 (a1=1), matching the SS304L paper calibration.
+          model: canonical
+          Gc: 15200.0              # G_fs = 15.2 kJ/m^2 (Zhang 2023 Table 3) [J/m^2]
+          ell: 10.0e-6             # b_s = 10 um (Table 3) [m]; need h_z < 5 um for resolution
+          a1: 0.8                  # degradation coefficient (Table 3; softens ASB onset)
+          # Owner decision: the elastic deviatoric drive the CI test is tuned for (the
+          # plastic-work default saturates phi_shear at CI-scale Gc).
+          drive: {elastic: true, plastic: false}
+          kappa: 1.0e-8            # residual stiffness
+          eta_d: 1.0e-9            # PF spatial regularizer (distinct from pf_viscosity_asb)
+        spall:
+          # Spall / tensile-hydrostatic driver (drive_mode='vol+').
+          # Zhang 2023 PF-CZM normalization: computes canonical {Gc, ell, xi=2, m=2.5,
+          # a1=a_t, a2=0.1748, c_alpha=pi} from {Gf=G_tf, ft=f_t, b=b_t}, here with the
+          # elastic bulk modulus (no EOS): K = E/(3(1-2nu)) = 183.04e9/1.32 = 138.7 GPa
+          # l_ch = K * G_tf / f_t^2 = 138.7e9 * 1000 / (2e9)^2 = 34.7 um
+          # a_t  = 4*l_ch / (pi * b_t) = 4*34.7e-6 / (pi * 10e-6) = 4.41
+          model: zhang_spall_pfczm
+          Gf: 1000.0               # G_tf = 1 kJ/m^2 (Zhang 2023 Table 3) [J/m^2]
+          ft: 2.0e9                # f_t = 2 GPa (Table 3) [Pa]
+          b: 10.0e-6               # b_t = 10 um (Table 3) [m]; need h_z < 5 um
+          volumetric_tangent: elastic_bulk  # K = E/(3(1-2nu)) for l_ch (no EOS)
+          kappa: 1.0e-8            # residual stiffness
+          eta_d: 1.0e-9            # PF spatial regularizer (distinct from pf_viscosity)
+
+boundary_conditions:
+  # Symmetric same-material flyer impact (2023 §4 expanding-shell loading).
+  # Model: the specimen is pre-loaded at V/2 = 100 m/s in the +z direction
+  # (initial_velocity), then the impact face is braked to rest via a short
+  # cosine ramp over the pulse duration t_pulse = 2*t_flyer/c ≈ 1.094 µs.
+  # This is the mirror image of the flyer impact in the lab frame: the
+  # specimen is initially moving at V/2 toward the stationary free surface,
+  # and the impact face is arrested by the reflected wave. The result is the
+  # same uniaxial-strain compressive pulse followed by tensile reflection at
+  # the free face (spall).
+  #
+  # Alternative (paper-exact): use a tabular pulse on the impact face starting
+  # from rest and rising to V/2 within t_rise << t_pulse. Both loading models
+  # produce equivalent stress/damage fields in the bulk. The initial_velocity
+  # model activates the spall and ASB drivers faster in a short CI run.
+  #
+  # Parameters:
+  #   V/2 = 100 m/s (V = 200 m/s impact speed)
+  #   t_pulse = 2*t_flyer/c = 2*2.5e-3/4570 = 1.094e-6 s
+  #   For CI, we shorten the cosine ramp to t_end=1e-6 s for faster damage onset.
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: &v_half 100.0          # V/2 = 100 m/s, +z = away from impact face
+  dirichlet:
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: cosine_ramp           # brake impact face: V/2 -> 0 (compression pulse)
+        start: *v_half              # start comoving with the specimen
+        end: 0.0                    # arrested (rigid-wall equivalent)
+        t_start: 0.0
+        t_end: 1.0e-6               # ~t_pulse; shortened for CI damage activation
+    # Lateral confinement: u_x=0 on x-faces, u_y=0 on y-faces => UNIAXIAL STRAIN
+    # (models the central region of a wide plate — standard 3D plate-impact setup).
+    - field: displacement
+      region: x_min
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: x_max
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: y_min
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: y_max
+      components: [y]
+      value: 0.0
+
+solver:
+  time:
+    # Total = ~5 us: t_spall ~ 2*L/c = 2*10e-3/4570 ~ 4.4 us + margin.
+    # CFL: mechanical dt_mech ~ 0.5*h_min/c; damage dt_damage ~ eta*h^2/(C*2*b^2).
+    # On the coarse CI mesh (h=2.5mm, c=4570 m/s):
+    #   dt_mech  ~ 0.5*2.5e-3/4570 ~ 2.7e-7 s  (governing)
+    #   dt_damage (spall) ~ 5e-9*(2.5e-3)^2/(1*2*(10e-6)^2) ~ 15.6 s  (not governing)
+    #   dt_damage (asb)   ~ 1e-8*(2.5e-3)^2/(1*2*(10e-6)^2) ~ 31.2 s  (not governing)
+    # Mechanical CFL governs by far on the coarse mesh. dt=auto uses min(dt_mech, dt_damage).
+    total: 5.0e-6                  # 5 us total run time
+    dt: auto                       # P1-6 min(dt_mech, dt_damage); mechanical CFL governs here
+    cfl_factor: 0.5                # conservative safety factor
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff    # required for analysis_type=explicit_dynamic
+
+# solver.damage intentionally ABSENT (explicit = one forward-Euler pass per step).
+
+output:
+  directory: results/demo21_ss304l_coupled
+  mode: step_count
+  frequency: 50
+  format: vtu
+  fields: [displacement, velocity, stress, strain, phase_field, peeq, temperature]
+
+debug:
+  step_diagnostics_csv: results/demo21_ss304l_coupled/step_diagnostics.csv
+
+optimization:
+  ti_type: f64                     # f64 reference precision

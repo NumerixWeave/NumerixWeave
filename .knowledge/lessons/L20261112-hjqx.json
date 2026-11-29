@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-hjqx",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "CheckpointManager.load",
+    "line_hint": "Pre-upload validation of Mass_phi on explicit spall support"
+  },
+  "found_by": {
+    "type": "Checkpoint source review and cold loader reproducer",
+    "trigger": "A schema-valid version-two partial explicit spall archive had its active Mass_phi entry replaced with zero, a negative value, NaN or positive infinity. The inactive entry remained zero."
+  },
+  "symptom": "The pre-fix loader accepted and uploaded all four malformed capacities. The reproducer exercised real checkpoint save and load with NumPy-backed fields and counted uploads. It did not advance a FEM trajectory.",
+  "root_cause": "The support identity described original active nodes, but the load guard only checked inactive nodal values. The partial forward-Euler sweep uses zero capacity to identify inactive nodes, so a zero at an active node can bypass that node's update when its local phase and residual are also zero.",
+  "fix": "Use the recorded original-node support to require finite positive archived Mass_phi at every active node before any state upload. Retain exact zero phase, residual and capacity outside support. Scope the guard to partial explicit spall checkpoints.",
+  "prevention": "Corrupt active capacity with zero, a negative value, NaN and positive infinity while preserving archive shape, dtype and inactive zeros. Require refusal before upload and an unchanged live registry. Run the normal-manager reordered partial restart fixture for both writer layouts against its independent continuation.",
+  "references": {
+    "commit": "Pre-fix checkpoint.py SHA-256 24e01b3c665feb5982f53b9e748177eb2e3389f69b256c576097d09f34903cd7. Corrected source content 01c9ebb76aa21f5b5c305d5110c654640ebab4c26697bb5b27ba0381979d2912, checkpoint.py SHA-256 db8d935ab654d370ad52e61dc423698bcdc780e69df7ce24639479fe893e64c5.",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-6nbc"
+  ],
+  "notes": "Cold red and green loader probes verify upload counts and a valid control. The integration test is test_yaml_partial_explicit_spall_restarts_across_reordering in apps/tifem/tests/integration/pff/test_explicit_spall_shared_baseline.py."
+}

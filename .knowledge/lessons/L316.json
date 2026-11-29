@@ -1,0 +1,34 @@
+{
+  "id": "L316",
+  "date_found": "2026-09-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib/app wiring",
+    "package": "tisolvers and tifft",
+    "module": "tisolvers.linear and tifft.SimManager",
+    "file": "libs/tisolvers/src/tisolvers/linear/base.py and libs/tisolvers/src/tisolvers/linear/gmres.py and libs/tisolvers/src/tisolvers/linear/gmres_fast.py and libs/tisolvers/src/tisolvers/linear/gmres_fused.py and libs/tisolvers/src/tisolvers/linear/gmres_fused_v2.py and apps/tifft/src/tifft/SimManager/SimManager.py",
+    "symbol": "LinearSolverBase.stopping and GMRES solve failure exits",
+    "line_hint": "finite stopping gate, initial true-residual bookkeeping, and per-solve work diagnostics"
+  },
+  "found_by": {
+    "type": "contract review",
+    "trigger": "A first-cycle singular-pivot rejection could return the preconditioned residual, and infinite residual/reference norms could satisfy infinity less-than-or-equal infinity."
+  },
+  "symptom": "Some GMRES failure exits reported beta=norm(M^-1 r) as if it were the true residual. Separately, nonfinite residual/reference pairs could pass the shared stopping predicate when both the residual and threshold overflowed to infinity.",
+  "root_cause": "The four GMRES variants initialized final_rnorm from the preconditioned Arnoldi seed instead of the verified original-system residual. LinearSolverBase.stopping compared arithmetic values without first validating norms and tolerances, and Arnoldi/back-solve paths did not uniformly reject nonfinite data before constructing a correction.",
+  "fix": "Initialize GMRES reporting from the initial unpreconditioned norm, preserve the last verified true norm on finite unchanged iterates, reject nonfinite inputs and Arnoldi data, and return an explicit failure with the measured nonfinite norm after an invalid update. Final true-residual acceptance now reduces and compares on device against a fixed finite threshold. Per-solve diagnostics partition Arnoldi operator actions, true-residual verification actions, estimated-pass/true-fail events, replacement restarts, and pivot rejections; Newton and tifft wiring retain those counters.",
+  "prevention": "Tests cover all nonfinite stopping inputs, early pivot rejection under a nonidentity preconditioner, nonfinite Arnoldi rejection before correction, device-certified true residuals, per-variant work counters, Newton aggregation, and bridge exposure.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": "Chen-2021 Task 08 active-coupled continuation preparation"
+  },
+  "related": [
+    "L302",
+    "L315"
+  ],
+  "notes": "This is a reporting and false-success guard. It does not establish that GMRES caused the prior SVE convergence failure. The pinned failure-memory package was unavailable locally, so the append-only registry fallback was used and schema validation was run manually."
+}

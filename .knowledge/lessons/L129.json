@@ -1,0 +1,35 @@
+{
+  "id": "L129",
+  "date_found": "2026-08-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit",
+    "module": "ticonstit tests: oracles.yld2004_reference, constitutive_harness.test_finite_strain_yld, _aniso_sym_ref, plan_tests",
+    "file": "libs/ticonstit/tests/oracles/yld2004_reference.py and libs/ticonstit/tests/constitutive_harness/test_finite_strain_yld.py and libs/ticonstit/tests/_aniso_sym_ref.py and libs/ticonstit/tests/plan_tests/aniso_plasticity_block/test_P8-2.py and libs/ticonstit/tests/plan_tests/aniso_plasticity_block/test_P8-6.py and tests/plan_tests/test_P4-2.py and tests/plan_tests/test_P4-3.py and tests/plan_tests/test_P4-8.py",
+    "symbol": "_ORACLE / _DEFAULT_BACKEND / _ALT_BACKEND / _ORACLE_A_TOL tables; _YLD2004_NON_DEFAULT_BACKEND; HillReferenceHencky._ln2/_exp2/_dln2_d2",
+    "line_hint": "any test table keyed on a production DEFAULT, and any oracle whose derivative pair is chosen to match one"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Owner asked to test the 2 yld2004 tests flagged in the v2 certification summary. A repo-wide sweep for the superseded default found 3 more that the certification run had never executed, and all 5 were confirmed red by running them."
+  },
+  "symptom": "Changing one production default (Yld2004 derivative backend source_numeric -> analytic_grad_numeric_hess, 1bb23b90) turned five tests red across four files, in three distinct ways. (a) A composed-numpy-oracle certification test failed with a large-looking elementwise relative difference (reported as 1.7e-4) that read like a device defect. (b) Three plan tests asserted the old default as a literal fact. (c) One test stayed GREEN but went vacuous: its 'non-default backend' probe value had become the default, so the dropped-kwarg it existed to catch could no longer make it fail.",
+  "root_cause": "Test-side artifacts that are DERIVED from a production default do not move when the default does, and nothing mechanically couples them. Three separate couplings broke at once: (1) test_finite_strain_yld's _ORACLE table pairs each criterion with the reference gradient/Hessian 'chosen to match its P4-8 default' -- the device switched to the analytic gradient while the oracle kept numerical_gradient/numerical_hessian, so the two were solving measurably different systems; (2) plan tests pinned the default as a string literal; (3) test_P8-2's discriminating probe was defined as 'the value that is not the default', a property, encoded as a literal. Separately, test_P4-8 encoded an INVARIANT that the owner ruling deliberately broke -- 'the shipped default IS the P4-8 benchmark selection' -- which is a dead contract, not a stale literal. Compounding the diagnosis: the recorded explanation ('the FD-vs-analytic converged-root distance') was never measured, and the FD gradient's accuracy is scale-dependent -- SIGMA_REF = 1.0 floors the FD step at h/|tau| ~ 1.3e-3 on the unit-scale GooseFFT card, giving 9.9e-7 gradient error where the same code gives 1.3e-10 at Pa scale. That 3-order swing is why the failure looked criterion-specific rather than default-specific.",
+  "fix": "Measured before recalibrating, host-only and then device-vs-both-oracles: the device reproduces an INDEPENDENT numpy implementation of the analytic-gradient root to 1.3e-14 while sitting 2.4e-6 from the FD oracle -- identical to the oracle-vs-oracle spread to every printed digit, so the device was right and the oracle was stale (the 1.7e-4 was numpy's elementwise max-relative-difference on a near-zero component, not a norm-wise gap). Added _spectral_data + coordinate_analytical_gradient/hessian to yld2004_reference.py mirroring yld2011_reference.py's existing structure (yld2004 had no analytic path at all), verified independently by Euler homogeneity: grad . sigma == q to 4e-16 at unit, MPa and Pa scale. Repointed _ORACLE, swapped the backend tables, and set _ORACLE_A_TOL[yld2004] 5e-8 -> 1e-5 from a MEASURED 5.06e-6. test_P8-2's probe repointed at source_numeric plus a module-level guard asserting the probe value differs from the class default. test_P4-8 keeps the benchmark's own answer asserted and replaces the equality with an explicit override plus '!= selected[\"yld2004\"]'. docs/libs/ticonstit/stability.md rewritten. Result: 22 passed in test_finite_strain_yld (worst oracle A 5.059e-06, resid 1.158e-14), 16 passed in test_P8-6, 9 passed in the P4 plan tests.",
+  "prevention": "When changing a production DEFAULT, grep the whole repo for the old value before believing any single test run -- a certification suite covers the files it runs, not the contract you changed (here it covered 2 of 5). Three specific traps. (1) An oracle whose derivative/algorithm choice is documented as 'matching the production default' is a DERIVED artifact: it must move with the default, or it silently certifies against a different system. (2) A test constant defined by a PROPERTY ('the non-default value') must assert that property at module level, not encode it as a literal -- otherwise a default change makes the test vacuous while it stays green, which is worse than red. (3) Distinguish a stale literal from a dead invariant: if a test asserts a RELATIONSHIP between two things (shipped default == benchmark selection) and a ruling deliberately broke it, assert the divergence rather than re-aligning the literal. Finally, never recalibrate a tolerance on a recorded explanation that carries no measurement -- run the host-only comparison first; it cost minutes here and reversed the diagnosis.",
+  "references": {
+    "commit": "b04d37de",
+    "issue": "",
+    "pr": "783",
+    "plan": ""
+  },
+  "related": [
+    "L126",
+    "L127",
+    "L128"
+  ],
+  "notes": "Found alongside a fourth face of L127: HillReferenceHencky._ln2/_exp2/_dln2_d2 in libs/ticonstit/tests/_aniso_sym_ref.py were byte-for-byte the helpers L127 fixed in LogStrainHill/LogStrainJ2, still on np.linalg.eig -- fixing production did not fix the defect CLASS, and the untouched copy was in the numpy oracle those production twins are certified against. At the exact L127 state F=diag(1.00209,.99896,.99896) the exp(ln(be)) round-trip was wrong by 4.35e-04 (eigh: 9.98e-16). Fixed in the same commit and proven inert first: 6.06e-14 across 2000 well-separated SPD draws, so none of the ~20 consumer test files can shift, and test_finite_strain_anisotropic.py passes 7/7. The general rule: when a lesson names a defect CLASS, grep the whole repo for the pattern including test oracles, not just the file that failed."
+}

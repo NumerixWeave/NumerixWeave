@@ -1,0 +1,30 @@
+{
+  "id": "L086",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.compatibility / __init__",
+    "line_hint": "generic J2 criterion compatibility"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C Phase 2 diff review selected by the user for repair"
+  },
+  "symptom": "The generic anisotropic behavior rejected the J2 criterion, so the plan-required analytically simple generic-J2 parity path could not be constructed.",
+  "root_cause": "The generic behavior compatibility allowlist omitted j2 even though J2 is part of the criterion contract table and is the specified certification criterion.",
+  "fix": "Added j2 to the generic behavior compatibility set so both factory and direct construction accept a contract-valid J2 criterion.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity.py asserts the exact five-criterion compatibility set and constructs the generic behavior with J2 through both the factory and direct constructor.",
+  "references": {
+    "commit": "pending",
+    "issue": "#736",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

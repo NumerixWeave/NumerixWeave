@@ -1,0 +1,30 @@
+{
+  "id": "L20261106-2e90",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Ref_elements.Tet10",
+    "file": "apps/tifem/src/tifem/Ref_elements/Tet10.py",
+    "symbol": "Tet10.get_dN (dN table row for midside node N_5 = 4xy)",
+    "line_hint": "the [c * y, c * x, 0.0] row of the dN table in get_dN"
+  },
+  "found_by": {
+    "type": "tool development",
+    "trigger": "2026-11-06, building tools/element_cfl_scan.py (element eigen-scan for the damage CFL, owner decision D7): the scan saw det J of a straight-sided Tet10 vary 0.11 to 1.89 across Gauss points and a nonzero sum of dN."
+  },
+  "symptom": "Tet10 shape-function gradients were wrong at three of the four Gauss points, so every Tet10 stiffness, B matrix, internal force and strain was wrong; det J of a straight-sided (affine) Tet10 varied 0.11 to 1.89 across Gauss points instead of being constant, and sum over nodes of dN was nonzero. No test caught it.",
+  "root_cause": "Typo in the hand-typed derivative table: dN_5/dx read 4x instead of 4y for N_5 = 4xy. The reference-element derivatives had no test against the shape functions themselves (no finite-difference or partition-of-unity check on dN).",
+  "fix": "The dN_5 row is [c*y, c*x, 0.0] (c = 4). New test test_shape_function_derivatives_match_central_differences in apps/tifem/tests/unit/elements/test_reference_elements.py compares get_dN with central differences of ShapeFunction and asserts sum dN = 0 for every reference element. The element CFL scan tool refuses an element whose sum dN != 0. Commit d5b4dc07e on branch tet10-dn-fix (same change e3ed4ca8b on cfl-scan).",
+  "prevention": "Every reference element gets a finite-difference derivative check of get_dN against ShapeFunction and partition-of-unity tests (sum N = 1, sum dN = 0); a hand-typed derivative table is never trusted without one. A straight-sided element with non-constant det J is a derivative bug, not geometry.",
+  "references": {
+    "commit": "d5b4dc07e",
+    "issue": "",
+    "pr": "",
+    "plan": "branch tet10-dn-fix (same change e3ed4ca8b on cfl-scan); damage CFL element scan, owner decision D7"
+  },
+  "related": []
+}

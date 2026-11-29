@@ -1,0 +1,33 @@
+{
+  "id": "L20261119-f0ej",
+  "date_found": "2026-11-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-19",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Generalized_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Generalized_GTN.py",
+    "symbol": "GroupedGeneralizedGTNIntegrator.Calc_Inner_Force, _restore_group_mirrors, _publish_history (Hydro mirror), midpoint_point_update",
+    "line_hint": "Calc_Inner_Force launches _restore_group_mirrors right after _update_group"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/integration/gtn/test_grouped_explicit_generalized_gtn.py::test_grouped_generalized_gtn_physical_latch_and_reordered_restart failed at the exact-state check after restore, right after the per-point bodies were moved into shared @ti.func functions."
+  },
+  "symptom": "Under fast math, an update kernel and a restore kernel can round the same derived mirror differently, so a checkpoint restore is not bitwise. The restored Hydro mirror differed from the accepted one by 1 ulp (max 1.1e-13 absolute, 2.1e-16 relative) at 7 of 24 points. Every history member, stress, force and frame matched. With fast_math=False the dump comparison was fully bitwise.",
+  "root_cause": "The update kernel computed the published mean stress inline from values it still held. Under Taichi's default fast_math the compiler may reassociate or contract that expression, or turn the division by 3 into a reciprocal product, depending on the inlining context. The restore kernel recomputes the mirror from the stored stress in a different kernel and context, so the two rounded differently. Writing the product by 1/3 explicitly in the update kernel alone was not enough.",
+  "fix": "Calc_Inner_Force runs the restore kernel (_restore_group_mirrors) right after _update_group, so the accepted and the restored mirrors come from the same kernel. The mean stress uses an explicit multiplication by ti.cast(1/3) in both places.",
+  "prevention": "Any output mirror that a checkpoint restore rebuilds must be written by the same kernel in the normal step. Keep mirrors in bitwise restart comparisons. When moving per-point code into shared functions, compare dumps with fast_math=False (expect bitwise) and with the default (expect at most 1 ulp in contracted quantities).",
+  "references": {
+    "commit": "a29e9c0ac",
+    "issue": "",
+    "pr": "",
+    "plan": "branch gen_gtn_admission_r2"
+  },
+  "related": [
+    "L20261112-4kdw",
+    "L504"
+  ]
+}

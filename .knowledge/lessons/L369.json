@@ -1,0 +1,33 @@
+{
+  "id": "L369",
+  "date_found": "2026-09-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "device local variational minimization",
+    "package": "ticonstit",
+    "module": "CompositeLocalEnergyDevice",
+    "file": "libs/ticonstit/src/ticonstit/CompositeLocalEnergyDevice.py",
+    "symbol": "DeviceLocalLaminateEnergy._settle",
+    "line_hint": "local trust-step actual decrease"
+  },
+  "found_by": {
+    "type": "saved-checkpoint CPU f64 directional and local-branch replay",
+    "trigger": "V1 trust-region target 8 stalled after invalid local trials from accepted target 7."
+  },
+  "symptom": "An evolving, opening interface voxel with positive local Hessian and a descending Newton step was reported LOCAL_NOT_CONVERGED; 14 voxels invalidated the V1 trial.",
+  "root_cause": "The device local minimizer subtracted nearly equal total energies to measure a tiny actual decrease. A positive decrease of about 1.02e-17 rounded to a negative difference of about -6.94e-18, rejecting a valid step. The host minimizer already used a stable termwise energy increment.",
+  "fix": "Measure fixed-strain, fixed-damage local trial energy change from gradient work, exact quadratic constituent increments, and the device interface energy remainder, then compare that signed change with the model prediction without host transfer.",
+  "prevention": "Retain a Taichi/host local energy-increment parity test at a sub-ulp step and replay V1 target 8 from its accepted target-7 checkpoint; keep CPU and CUDA continuation evidence separate.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L343",
+    "L353"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L468",
+  "date_found": "2026-10-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tools",
+    "package": "eigen",
+    "module": "cfp1_adapter",
+    "file": "tools/eigen/cfp1_adapter.py",
+    "symbol": "CSRPencilDevice._spmv_block / _spmv",
+    "line_hint": "opt-in guarded CSR accumulation"
+  },
+  "found_by": {
+    "type": "Athena failure capture and independent read-only arithmetic replay",
+    "trigger": "Job173718 first projected failure at step9, source074058d7, frozen r2d025 N19602 basis; serial host FMA exactly reproduces235224 captured GPU AU entries"
+  },
+  "symptom": "The native shifted-AMG LOBPCG rejected the projected matrix at relative skew1.0693e-12 above the unchanged1e-12 guard and returned an uncertified previous iterate.",
+  "root_cause": "Ordinary FP64 CSR row summation suffers cancellation in 24..66-term rows; the A-image error dominates the skew. Projected compensated reductions and basis conditioning do not explain this captured rejection. Strict math does not prevent FMA contraction/cancellation.",
+  "fix": "Provide explicit csr_accumulation=kahan for scalar/block K/K0 callbacks using existing tisolvers.utils.reductions.kahan_add and fast-math opaque_zero protection. Keep ordinary accumulation default. Actual opt-in CPU frozen projection passes unchanged guard at4.8453e-13. Complete CUDA solve/certification remains pending; no guard or certificate threshold change.",
+  "prevention": "libs/tisolvers/tests/unit/eigen/test_csr_kahan.py verifies an exact SPD cancellation fixture in strict/guarded fast math, scalar/block K/K0 parity and zero columns; native_kahan_replay.py verifies sealed snapshot/fixture hashes and baseline rejection versus compensated acceptance. Conditional CUDA kit gates throughput on complete original certificate acceptance.",
+  "references": {
+    "commit": "e1a81f780",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L396"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L035",
+  "date_found": "2026-06-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.multigrid_vcycle",
+    "file": "libs/tisolvers/src/tisolvers/linear/multigrid_vcycle.py",
+    "symbol": "MultigridVCyclePreconditioner.apply",
+    "line_hint": "layout-aware fine-level V-cycle I/O"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "issue #534 elasticity AMG apply path"
+  },
+  "symptom": "Applying scalar AMG hierarchy work vectors to a vector-field elasticity solve could write vector values into scalar slots and crash with out-of-bounds/SIGBUS.",
+  "root_cause": "The hierarchy is scalar CSR internally, but the fine-level caller buffer can be scalar, vector, or matrix; the old apply boundary copied without layout-aware dispatch.",
+  "fix": "Build fine-level work fields with the caller layout and use kind/vec_dim dispatch for fine input/output while keeping coarse hierarchy scalar.",
+  "prevention": "issue #534 layout-aware AMG tests cover vector-field apply boundaries.",
+  "references": {
+    "commit": "40ef13c5",
+    "issue": "#534",
+    "pr": "#571",
+    "plan": ""
+  },
+  "related": [
+    "L012",
+    "L041"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L308",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.SimManager.SimData",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "SimData.compute_pf_residual_scale",
+    "line_hint": "cohesive residual-scale maximum reduction"
+  },
+  "found_by": {
+    "type": "host-device communication audit of the D6 cache refresh path",
+    "trigger": "The generation fix made the scale correct after History refresh, but each stale generation still copied every composite and yarn gc_scale field to NumPy to obtain its maximum."
+  },
+  "symptom": "Every mode-dependent History refresh followed by certificate evaluation transferred complete cohesive gc_scale arrays from the device, even though the phase solver needs only their maximum scaled contribution.",
+  "root_cause": "SimData.compute_pf_residual_scale used gc_scale.to_numpy() inside its domain loop. The cache limited the frequency to once per stale generation but did not reduce the transferred volume.",
+  "fix": "Composite and yarn cohesive contributions are now folded by Taichi kernels into one device scalar maximum. The host reads only that maximum and a scalar NaN flag, then combines it with noncohesive host constants. The existing generation cache prevents repeated scalar reads within one History state.",
+  "prevention": "Integration tests compare the device result with independent host reconstructions for yarn and composite cohesive domains, reject a NaN that atomic_max alone could hide, and assert the production method no longer calls gc_scale.to_numpy().",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L306"
+  ],
+  "notes": "The Python float interface remains unchanged. A stale cache generation launches one reduction per cohesive domain and performs two scalar device-to-host reads total, independent of SVE size and number of cohesive domains."
+}

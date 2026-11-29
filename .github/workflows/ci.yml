@@ -1,0 +1,194 @@
+name: CI
+
+# Runs on pull requests into `dev` and `main`, on pushes to `main` and on manual
+# dispatch. The member matrix runs on Linux and macOS; each leg runs
+# tools/ci/pr_member_tests.sh on pull requests and pushes. NW_REQUIRE_GMSH=1 turns a
+# missing gmsh into a failure of the tests that build demo meshes, instead of a skip.
+# see lesson L206
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_ticonstit:
+        description: Run the full ticonstit suite as a manual, non-required experiment
+        required: false
+        default: false
+        type: boolean
+      run_tifft_slow:
+        description: Run the explicit tifft slow-test gate after the fast matrix
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.member }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    env:
+      NW_REQUIRE_GMSH: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        member:
+          # see lesson L204
+          # ticonstit is intentionally excluded until a measured bounded suite
+          # is selected for required PR CI. Use the opt-in job below meanwhile.
+          - libs/nw-flowtrace
+          - libs/tisolvers
+          - libs/tiprpo
+          - apps/tifem
+          - apps/tifft
+          - apps/tipf
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      # see lessons L201, L202, and L203
+      - name: Run fast PR tests
+        if: github.event_name != 'workflow_dispatch'
+        run: bash tools/ci/pr_member_tests.sh "${{ matrix.member }}"
+
+      - name: Run full member suite
+        if: github.event_name == 'workflow_dispatch' && matrix.member != 'apps/tifft'
+        run: uv run --group docs pytest ${{ matrix.member }}/tests -q
+
+      - name: Run tifft fast tests
+        if: github.event_name == 'workflow_dispatch' && matrix.member == 'apps/tifft'
+        run: uv run --group docs pytest apps/tifft/tests -q -m "not slow"
+
+  tifft-slow:
+    name: apps/tifft / slow / ubuntu-latest
+    needs: test
+    if: ${{ !cancelled() && inputs.run_tifft_slow }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      - name: Run tifft slow tests
+        run: uv run --group docs pytest apps/tifft/tests -q -m slow
+
+  ticonstit-manual:
+    name: libs/ticonstit / manual / ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_ticonstit }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      - name: Run ticonstit tests
+        run: uv run --group docs pytest libs/ticonstit/tests -q
+
+  cross-package:
+    name: cross-package/tests
+    # `needs: test` orders this after every member matrix leg (per the plan:
+    # "cross-package job runs after member jobs"). `if: !cancelled()` lets it
+    # still run when an unrelated member leg is red from pre-existing
+    # test-design debt on the workflow_dispatch full suite (e.g. the
+    # tisolvers GMRES wall-time benchmark under tests/regression). The tipf
+    # PR path is not such a source: in
+    # apps/tipf/tests/regression/test_boundary_performance_gates.py the
+    # wall-clock benchmark is `slow`-marked and deselected on pull requests,
+    # the remaining gates there are deterministic kernel-launch/allocation
+    # counts, and no tipf git-object meta-tests remain in the tier
+    # directories. The cross-package contract itself does not depend on
+    # those members passing.
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      NW_REQUIRE_GMSH: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      - name: Run fast PR cross-package tests
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          uv run pytest tests/cross_package -q \
+            -m "not slow and not gpu and not gui and not requires_display and not requires_gmsh and not requires_pyvista and not requires_meshio"
+
+      - name: Run full cross-package suite
+        if: github.event_name == 'workflow_dispatch'
+        run: uv run pytest tests/cross_package -q
+
+  tools:
+    name: tools/tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync --all-packages
+      - run: uv run pytest tools/tests -q
+      - run: uv run python tools/check_studio_separation.py
+      - run: uv run python tools/check_file_sizes.py --all
+
+  capability-platform:
+    name: capability platform/tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync --all-packages --extra server
+      - name: Run the inexpensive research capability CI command
+        run: uv run --with httpx --with jsonschema python tools/run_research_ci.py
+
+  required:
+    name: CI member suite
+    needs: [test, cross-package, tools, capability-platform]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every CI leg to pass
+        env:
+          MEMBER_RESULT: ${{ needs.test.result }}
+          CROSS_PACKAGE_RESULT: ${{ needs.cross-package.result }}
+          TOOLS_RESULT: ${{ needs.tools.result }}
+          CAPABILITY_PLATFORM_RESULT: ${{ needs.capability-platform.result }}
+        run: |
+          test "$MEMBER_RESULT" = success
+          test "$CROSS_PACKAGE_RESULT" = success
+          test "$TOOLS_RESULT" = success
+          test "$CAPABILITY_PLATFORM_RESULT" = success

@@ -1,0 +1,32 @@
+{
+  "id": "L029",
+  "date_found": "2026-05-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/base.py",
+    "symbol": "OutputManager._time_eps",
+    "line_hint": "interval-scaled output schedule slack"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #112 output scheduling review"
+  },
+  "symptom": "Time-based output scheduling could drift or miss writes once physical time grew large.",
+  "root_cause": "A fixed absolute epsilon of 1e-15 became effectively zero compared with f64 spacing at large time values.",
+  "fix": "Scale the comparison slack to the configured output interval.",
+  "prevention": "Output scheduling tests cover accumulated round-off and interval-scale comparisons.",
+  "references": {
+    "commit": "d542c9aa",
+    "issue": "",
+    "pr": "#112",
+    "plan": ""
+  },
+  "related": [
+    "L031"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L004",
+  "date_found": "2026-06-17",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Elastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Elastic.py",
+    "symbol": "MechanicalIntegrator._oriented_hist_store_kernel",
+    "line_hint": "flat element/GP history kernel"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "aniso Phase 3 oriented finite-strain Hill wiring"
+  },
+  "symptom": "The Taichi 1.7.4 JIT could hang compiling repeated heavy history-aware oriented return-map bodies.",
+  "root_cause": "Inlining the coupled Hill return map and dlog_spd tangent under an nGP-unrolled shape duplicated the heavy body in kernel IR.",
+  "fix": "Move the response cache into a flat (element, GP) kernel so the heavy _oriented_pk2_hist body appears once in IR.",
+  "prevention": "apps/tifem/tests/plan_tests/aniso/test_P3-3.py exercises the oriented history path and keeps the flat cache route live.",
+  "references": {
+    "commit": "43396cd0",
+    "issue": "",
+    "pr": "#486",
+    "plan": ""
+  },
+  "related": [
+    "L005"
+  ]
+}

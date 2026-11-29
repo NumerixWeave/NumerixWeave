@@ -1,0 +1,32 @@
+{
+  "id": "L005",
+  "date_found": "2026-06-17",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Elastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Elastic.py",
+    "symbol": "MechanicalIntegrator._oriented_pk2_hist",
+    "line_hint": "archived material-frame history"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso Phase 3 history-dependent oriented eval_pk2 review"
+  },
+  "symptom": "Force and tangent passes could double-step material history or become order-dependent if they read live history inside a Newton step.",
+  "root_cause": "History-dependent finite-strain laws must start every trial evaluation from the step-start archived state, not from fields overwritten earlier in the same step.",
+  "fix": "Read be_t0/ep_t0 for residual and tangent; write live be_t/ep_t only on the force/cache pass and archive only at accepted step cadence.",
+  "prevention": "apps/tifem/tests/plan_tests/aniso/test_P3-3.py checks oriented history assembly against the oracle path.",
+  "references": {
+    "commit": "43396cd0",
+    "issue": "",
+    "pr": "#486",
+    "plan": ""
+  },
+  "related": [
+    "L004"
+  ]
+}

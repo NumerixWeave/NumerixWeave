@@ -1,0 +1,82 @@
+version: "1.0"
+name: sim03_linear_elasticity_homogenization
+
+# Pure-elastic FFT-Galerkin homogenization, byte-for-byte matched to the
+# GooseFFT reference example small-strain/linear-elasticity.py (tdegeus/GooseFFT,
+# MIT). 31^3 (odd) grid, a single stiff cubical inclusion, applied macroscopic
+# shear. No damage — this is the canonical small-strain elastic verification
+# demo and the subject of the GooseFFT golden E2E test
+# (apps/tifft/tests/regression/goose/test_goose_linear_elasticity.py).
+
+grid:
+  dims: [31, 31, 31]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  # No damage section -> pure-elastic mechanical solve.
+
+materials:
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: { K: 0.833, G: 0.386 }
+  - id: 1
+    phase: inclusion
+    type: Elastic
+    Elastic: { K: 8.33, G: 3.86 }
+
+microstructure:
+  # Deterministic phase persisted from the GooseFFT reference (cubical
+  # inclusion of volume fraction 9^3 / 31^3). Path is resolved relative to
+  # this config file by run.py.
+  type: voxel_file
+  params:
+    type: voxel_file
+    path: ./microstructure.npz
+
+loading:
+  control: strain
+  # GooseFFT applies DE[0,1] = DE[1,0] = 0.01 (symmetric shear). In tifft's
+  # Voigt loading the single eps_xy component expands to the symmetric pair.
+  components:
+    - { field: eps_xx, value: 0.0 }
+    - { field: eps_yy, value: 0.0 }
+    - { field: eps_zz, value: 0.0 }
+    - { field: eps_xy, value: 0.01 }
+    - { field: eps_yz, value: 0.0 }
+    - { field: eps_zx, value: 0.0 }
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 1000
+
+output:
+  directory: results/sim03_linear_elasticity_homogenization
+  frequency: 1
+  format: vti
+  fields: [stress, strain, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

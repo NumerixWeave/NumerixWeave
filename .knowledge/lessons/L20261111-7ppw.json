@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-7ppw",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.capabilities.authoring_data.domain_receipts",
+    "file": "apps/tifem/src/tifem/capabilities/authoring_data/domain_receipts.py",
+    "symbol": "execution_source_identity",
+    "line_hint": "Verify directory symlinks in the source manifest"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Exported the domain audit from a frozen checkout containing tracked example mesh-directory symlinks."
+  },
+  "symptom": "The source snapshot was refused with 'Receipt source must be a file inside the audit checkout' despite matching manifest links.",
+  "root_cause": "The manifest verifier applied its regular-file check before distinguishing symlink records. A symlink to a directory does not resolve to a file.",
+  "fix": "Validate symlink records by checking the link, raw link target, and containment of its resolved target. Keep regular-file validation for content hashes.",
+  "prevention": "The domain audit receipt verifier fixture seals and validates a directory symlink alongside its hashed source file.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-ke81"
+  ]
+}

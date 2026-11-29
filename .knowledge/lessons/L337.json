@@ -1,0 +1,31 @@
+{
+  "id": "L337",
+  "date_found": "2026-09-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "phase-field history drive dispatch",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge._update_history_domain_asb",
+    "line_hint": "ASB history update from the post-mechanics degraded stress snapshot"
+  },
+  "found_by": {
+    "type": "interface qualification",
+    "trigger": "J05 compared the nonzero-damage ASB drive with the factory-built ticonstit effective-drive closure"
+  },
+  "symptom": "At partial damage d=0.55, the live bridge produced an ASB drive of 0.001528071434090131 instead of the undegraded reference 0.020000000000000004, causing damage to suppress its own driving force.",
+  "root_cause": "The bridge passed an already scalar-degraded stress into the quadratic psi_drive_instant closure. Because deviatoric energy is quadratic in stress, the drive acquired an unintended additional g squared factor even though phase-field assembly already applies the degradation derivative.",
+  "fix": "For scalar mechanics, pass the exact device-side degradation used by the stress producer and delegate recovery to ticonstit's psi_drive_instant_effective closure. For spectral or modal mechanics, which have no single scalar degradation to invert, evaluate the ASB source from the factory elastic stress at the active strain. Retain the existing SPALL then ASB max-composition policy for coupled history.",
+  "prevention": "apps/tifft/tests/integration/wiring/test_j05_asb_effective_drive.py exercises scalar, coupled, and spectral-mismatch ASB at nonzero damage, including the staggered strain_nr route; it compares with the undegraded factory-source drive and checks that SPALL composition is unchanged.",
+  "references": {
+    "commit": "5d7405b879e661442a2285c54ce2d52d61595c1c",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The correction reuses the source ticonstit effective-drive adapter; no degradation or constitutive energy formula is duplicated in tifft."
+}

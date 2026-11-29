@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-mex5",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.config.material_traits",
+    "file": "apps/tifem/src/tifem/Sim_managers/config/material_traits.py",
+    "symbol": "_supports_partial_spall_history",
+    "line_hint": "Check the number of owning cards before examining the route options."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Ran the existing one-card automatic-damage refusal case in the material-traits suite. Reproduced on the frozen pre-change source e7148ef6."
+  },
+  "symptom": "The expected unsupported-composition diagnostic was replaced by AttributeError for solver on a minimal trait-validation adapter.",
+  "root_cause": "Partial spall history requires exactly three cards. The predicate read the full solver and mechanics config before testing this necessary composition condition.",
+  "fix": "Reject the invalid owner count before accessing route-specific solver metadata. Keep the exact three-card predicate and diagnostics.",
+  "prevention": "Retain the one-card automatic-damage refusal test alongside the actual three-card normal manager fixtures.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

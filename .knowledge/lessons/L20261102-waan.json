@@ -1,0 +1,30 @@
+{
+  "id": "L20261102-waan",
+  "date_found": "2026-11-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-02",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_forward_euler_pff; tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_forward_euler_pff.py",
+    "symbol": "ExplicitForwardEulerPFFStrategy.initialize (lumped damage mass), crack_energy_scale, _DAMAGE_CFL_C",
+    "line_hint": "the lumped_damage_mass calls in initialize"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "pre-beta demo V&V: adding lateral rollers to demo 20 (spall plate) made damage fill every node of the CI column."
+  },
+  "symptom": "With solver_approach: explicit, the damage front advanced one element per time step at any practical dt until the whole domain was damaged; the old demo-20 test only passed because the free lateral faces kept the tension low.",
+  "root_cause": "PF_R assembles the energy-scaled phase-field residual (crack term Gc/(c_alpha ell) alpha', gradient 2 Gc ell/c_alpha), but the lumped damage mass was int eta N dOmega with eta the time-dimensioned viscosity. dt*R/m was therefore not dimensionless and the true forward-Euler stable step was about 1e-15 s, far below the CFL the strategy computed. The CFL constant C = 1 was also too loose for lumped HEX8 (lambda_max(M_L^-1 K) = 12/h^2).",
+  "fix": "Mass = int eta Gc/(c_alpha ell) N dOmega via crack_energy_scale for the spall and shear/ASB fields; _DAMAGE_CFL_C = 6 so dt <= eta h^2/(12 b^2); schema units contract updated. Demo 20 became a plate in uniaxial strain and its regression test checks wave arrival, the 2 u_p plateau, spall location/time and irreversibility. Commit a8e5c3481.",
+  "prevention": "For an explicit update phi <- phi - dt R/m, check that R/m has units 1/time by writing the residual's scaling next to the mass; derive the CFL constant from lambda_max of the lumped operator, and test with a configuration that actually loads the field (here: rollers + flyer pulse), not one that stays below threshold.",
+  "references": {
+    "commit": "a8e5c3481",
+    "issue": "",
+    "pr": "",
+    "plan": "pre-beta demo V&V 2026-11-02 (branch demo-quick-fixes)"
+  },
+  "related": []
+}

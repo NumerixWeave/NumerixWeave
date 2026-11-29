@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-5rpk",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "ComponentFactory.build",
+    "line_hint": "Attach boundary conditions by compatible field space."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Ran the normal loaded YAML manager with full-active shared scalar spall and mechanical vector traction."
+  },
+  "symptom": "Phase residual assembly failed in NodalLoadVector._assemble with atomic_add operand types *f64 and *[Tensor (3) f64]. Generic free-space wrappers also had access to the displacement constraint object.",
+  "root_cause": "ComponentFactory attached the same BCContext to all operators. The scalar spall operator used the mechanics context, whose external force and free-DOF map target a vector displacement field.",
+  "fix": "Leave the context unset on the owned natural-boundary scalar spall operator and retain it on mechanics. The guarded route only accepts mechanical loads and held displacement constraints.",
+  "prevention": "The loaded grouped spall YAML test toggles mechanical traction at fixed fields. The vector residual changes by the independently assembled traction while the scalar residual is unchanged. Its scalar free residual and matvec are checked against full unmasked quadrature.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261107-mbc5"
+  ]
+}

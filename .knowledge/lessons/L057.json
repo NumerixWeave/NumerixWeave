@@ -1,0 +1,32 @@
+{
+  "id": "L057",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "tiprpo graduation",
+    "module": "CI and plan-test discovery",
+    "file": ".github/workflows/ci.yml",
+    "symbol": "test matrix / cross-package job",
+    "line_hint": "member-collected P1/P2 gates"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #691 review MAJOR-2 and M-3/M-4"
+  },
+  "symptom": "Nine graduation gates were outside the member self-check and CI matrix; P2-3 re-invoked imported tests, while P1-2 loaded a branch-only Git object.",
+  "root_cause": "Scaffolding used root-level plan paths despite member quarantine discovery, and the parity test depended on a commit that is unreachable after squash merge.",
+  "fix": "Moved the nine direct gates into libs/tiprpo/tests/plan_tests, replaced the P2-3 wrapper with direct integration tests, pinned P1-2 golden field hashes, and added member plus remaining cross-package CI coverage.",
+  "prevention": "test_P2-4 asserts the member locations and CI commands; test_P1-2 no longer shells out to git show.",
+  "references": {
+    "commit": "9dcb9b65",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": [
+    "L051"
+  ]
+}

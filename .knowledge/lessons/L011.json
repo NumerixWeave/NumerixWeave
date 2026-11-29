@@ -1,0 +1,30 @@
+{
+  "id": "L011",
+  "date_found": "2026-05-25",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-05-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.sub_solvers.mechanical",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/mechanical.py",
+    "symbol": "MechanicalSubSolver._refresh_implicit_tangent",
+    "line_hint": "implicit dynamics tangent refresh"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "demo11 implicit dynamic solver path"
+  },
+  "symptom": "Implicit dynamic solves could stall as constitutive state changed within a step.",
+  "root_cause": "Reusing the first tangent through nonlinear Newton iterations degraded the solve to a modified-Newton scheme.",
+  "fix": "Refresh the effective stiffness tangent on each nonlinear implicit-dynamic Newton iterate, while preserving constant-tangent reuse for linear cases.",
+  "prevention": "apps/tifem/tests and demo11 implicit-dynamic checks keep the tangent refresh path active.",
+  "references": {
+    "commit": "91eaebae",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

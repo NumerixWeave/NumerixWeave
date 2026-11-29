@@ -1,0 +1,30 @@
+{
+  "id": "L040",
+  "date_found": "2026-06-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.orientation",
+    "file": "libs/ticonstit/src/ticonstit/orientation.py",
+    "symbol": "R_from_axis_angle / R_from_quaternion / normalize_quaternion",
+    "line_hint": "scale-before-norm orientation guards"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "anisotropy orientation robustness review"
+  },
+  "symptom": "Very large finite axes or quaternions could overflow their norm to infinity and then normalize to zeros or identity-like rotations.",
+  "root_cause": "Norms were computed directly on unscaled user inputs, so squaring large components overflowed before normalization.",
+  "fix": "Scale by the maximum absolute component before taking the norm, then normalize the scaled vector/quaternion.",
+  "prevention": "Orientation validation tests cover finite, nonzero, and large-magnitude inputs.",
+  "references": {
+    "commit": "c7ea351f",
+    "issue": "",
+    "pr": "#486",
+    "plan": ""
+  },
+  "related": []
+}

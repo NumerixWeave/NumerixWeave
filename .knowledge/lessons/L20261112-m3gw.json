@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-m3gw",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.unified_manager",
+    "file": "apps/tifem/src/tifem/Sim_managers/unified_manager.py",
+    "symbol": "UnifiedSimManager._initialize_held_temperature",
+    "line_hint": "Initial held temperature and accepted nodal/GP fields"
+  },
+  "found_by": {
+    "type": "integration regression",
+    "trigger": "Drive a constant 350 K temperature boundary on four full-support HEX8 nodes, compare five forward-Euler steps with a lumped finite-element reference, and inject a NaN heat source after the fifth accepted step."
+  },
+  "symptom": "The stepping projection held the prescribed nodes at 350 K and matched the finite reference, but initial accepted values were 307 K, the GP field stayed at setup, and accepted dTemperature stayed zero for a 0.373860701 K increment norm. A NaN source advanced the step and corrupted 16 free temperatures.",
+  "root_cause": "The legacy boundary was imposed only inside explicit stepping. The presence of Dirichlet conditions excluded this full route from checked staging and GP interpolation, so the direct update could publish a nonfinite trial and left the GP and increment mirrors stale.",
+  "fix": "Bind a static scalar constraint on the actual thermal support, impose it at setup before copying Temperature0 and interpolating T_GP, and reuse the checked forward-Euler transaction for supported fixed-step standalone Fourier. Identify the resolved original nodes and values in the restart layout.",
+  "prevention": "Verify setup nodal and Gauss-point temperatures, setup reservoir heat, each finite trajectory and reaction heat, accepted dTemperature, rejection of nonfinite input and same-time retry. Reject legacy restart without the bound-node identity before upload.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus prototype 6b102de7136313796b93a736f16df25c09942c41870600c1cd0a38d54b8f4c9e",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-0ebd"
+  ]
+}

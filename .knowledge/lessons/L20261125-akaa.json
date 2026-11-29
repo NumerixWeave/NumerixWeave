@@ -1,0 +1,30 @@
+{
+  "id": "L20261125-akaa",
+  "date_found": "2026-11-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN.generalized_palette",
+    "file": "libs/ticonstit/src/ticonstit/GTN/generalized_palette.py",
+    "symbol": "GeneralizedCarrierHardening.__init__ (_carrier_rate_factor probe kernel)",
+    "line_hint": "the construction-time probe of the carrier's rate factor at the rate floor"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Offline-cache hit test for a changed Johnson-Cook value on the generalized GTN payload route."
+  },
+  "symptom": "With every value of the update kernel read from the palette, a generalized GTN card with a changed Johnson-Cook value still added a kernel to the offline cache: the one launched while the card's hardening adapter was constructed, not the update.",
+  "root_cause": "GeneralizedCarrierHardening checks the carrier's rate factor at construction with a small kernel that takes the carrier as ti.template() and calls carrier.eval_components, which reads the carrier's values as compile-time constants. Each new card therefore traced a new kernel with its values in the frontend IR, and the cache missed once per card although the main kernels hit.",
+  "fix": "A carrier with row support is probed through _carrier_rate_factor_row, which takes the card's values as an ndarray argument and calls eval_components_params. The constant-valued probe stays only for carriers without rows, whose values are compiled in anyway.",
+  "prevention": "A construction-time check that launches a kernel is part of a run's cache footprint: pass the card's values to it as kernel arguments too. A cache-hit test must build the material for each value (not only rerun the update), so construction-time kernels are counted; libs/ticonstit/tests/integration/compile_cache/test_generalized_gtn_parameter_cache.py has a Johnson-Cook case.",
+  "references": {
+    "commit": "359245c0d (branch runtime_parameters_main)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

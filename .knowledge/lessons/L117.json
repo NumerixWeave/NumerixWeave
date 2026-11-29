@@ -1,0 +1,33 @@
+{
+  "id": "L117",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.__init__",
+    "line_hint": "device-order selected-dtype rate-floor division"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 final Gate B retry"
+  },
+  "symptom": "A boundary f32 card passed the normal-ratio host guard but the device's separately rounded operands produced a subnormal quotient that was flushed to zero.",
+  "root_cause": "Host validation divided the original double values and cast the quotient, which did not reproduce the device arithmetic order of casting numerator and denominator separately before division.",
+  "fix": "Cast the floor and reference-rate operands to the selected dtype first, divide those rounded operands, and then require the selected-dtype quotient to be finite and normal.",
+  "prevention": "tests/plan_tests/test_P5-4.py::TestTaskP5_4::test_nixon_hardening_matches_device_rounding_at_normal_boundary pins lower-neighbor, exact-normal, and subnormal boundary cards before ti.init in both f32 and f64.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L116",
+    "L118"
+  ]
+}

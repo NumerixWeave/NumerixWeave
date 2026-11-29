@@ -1,0 +1,44 @@
+generation_date: "2026-05-19"
+repo: NumerixWeave
+base_revision: "f83d7f550258e94c52b4a1ca572a0ed8f2bcd49d"
+package: "apps/tifem"
+output_mode: markdown
+profiles:
+  - scientific-compute
+  - mesh-geometry
+  - tooling
+generated_scope:
+  - docs/apps/tifem/document.md
+  - docs/apps/tifem/index.md
+  - docs/apps/tifem/README.md
+  - docs/apps/tifem/_profiles.md
+  - docs/apps/tifem/api/stability.md
+  - docs/apps/tifem/architecture/overview.md
+  - docs/apps/tifem/workflows/entrypoints.md
+  - docs/apps/tifem/conventions/units-and-frames.md
+  - docs/apps/tifem/glossary/data-types-and-symbols.md
+  - docs/apps/tifem/glossary/artifacts.md
+  - docs/apps/tifem/validation/verification-map.md
+  - apps/tifem/README.md
+authored_scope:
+  - docs/apps/tifem/anisotropic-plasticity.md
+  - docs/apps/tifem/workflows/hourglass-control.md
+  - docs/apps/tifem/workflows/fbar-hex8.md
+  - docs/apps/tifem/workflows/element-erosion.md
+  - docs/apps/tifem/workflows/eos-energy.md
+  - docs/apps/tifem/workflows/forward-euler-damage-subcycling.md
+  - docs/apps/tifem/workflows/phase-field-families.md
+source_methods:
+  - Python AST signature inventory
+  - direct source reads
+  - tests-to-module mapping from source tree
+quality_gates:
+  - git diff --check on touched documentation paths
+  - python3 tools/check_dependency_graph.py
+known_unknowns:
+  - "Detailed FE residual/tangent derivations are not restated unless explicit in source."
+  - "Generated Quarto build outputs and legacy GUI docs are no longer published and were not reconciled with source."
+inference_policy:
+  - "No invented modules/classes/functions."
+  - "Algorithm boxes only describe source-visible control flow."
+  - "Older prose is secondary to source and tests."

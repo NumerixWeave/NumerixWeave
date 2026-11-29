@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-69r1",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.mixed_element",
+    "file": "apps/tifem/src/tifem/Sim_managers/mixed_element.py",
+    "symbol": "validate_quadratic_reference_geometry",
+    "line_hint": "Signed Jacobian check at reference quadrature points"
+  },
+  "found_by": {
+    "type": "Higher-order mesh review and independent quadrature evaluation",
+    "trigger": "Move the first edge midpoint of the last TET10 cell past its endpoint while leaving the corner positions and connectivity unchanged."
+  },
+  "symptom": "The TET10 fixture has a reference Jacobian determinant of about -0.788854 at Gauss point 1, even though the determinants at the other three points are positive and the corner cell is correctly oriented. The previous setup would allow it into assembly.",
+  "root_cause": "The mixed mesh preflight checked topology and authored regions. The inherited geometry and integration paths do not reject nonpositive signed reference Jacobian determinants.",
+  "fix": "Evaluate the signed determinants at each quadratic mixed block's existing quadrature points using original mesh coordinates and the reference derivative table. Reject nonfinite or nonpositive determinants before simulation allocation, reporting the block type, original element ID and quadrature index.",
+  "prevention": "Keep the valid affine mixed fixture and reject both the folded TET10 and a nonfinite HEX20 before field allocation. Quadrature-point checks do not establish positivity throughout an element interior.",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "prototype source baa86d12b1ab9eeeaae9cd010ec80db61bc861add85230efcb7c212b96f61827 before the guard",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-nx8d"
+  ]
+}

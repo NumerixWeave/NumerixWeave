@@ -1,0 +1,32 @@
+{
+  "id": "L214",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.capabilities.templates",
+    "file": "apps/tipf/src/tipf/capabilities/templates.py",
+    "symbol": "build_templates and build_workflows",
+    "line_hint": "repository-root-scoped demo discovery"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "RW4-A constructed TipfCapabilityProvider(repository_root=<empty temporary directory>) and still received eight templates from the real checkout"
+  },
+  "symptom": "A provider configured with an empty repository root returned TiPF templates whose relative source paths belonged to a different checkout. In a packaged install, the fallback path could instead yield an empty catalog without explaining that repository demos were absent.",
+  "root_cause": "TipfCapabilityProvider stored its resolved repository_root for operations but called build_templates() and build_workflows() without it. Those builders silently fell back to Path(__file__).resolve().parents[5], bypassing the provider containment boundary and assuming a source-checkout layout.",
+  "fix": "Made repository_root mandatory for both TiPF template/workflow builders, threaded the provider-owned root into every call, removed the module-location fallback, and made a missing examples/pf/demos tree fail with an explicit packaged-install diagnostic.",
+  "prevention": "apps/tipf/tests/capabilities/test_authoring.py::test_template_discovery_is_contained_to_the_configured_repository_root asserts that both surfaces reject a root without the demo tree, while the cross-provider template conformance test exercises normal checkout discovery.",
+  "references": {
+    "commit": "8baca180",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L211"
+  ]
+}

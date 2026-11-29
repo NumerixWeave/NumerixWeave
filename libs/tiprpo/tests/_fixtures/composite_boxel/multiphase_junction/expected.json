@@ -1,0 +1,386 @@
+{
+  "example_per_pair": {
+    "0_1": {
+      "all_coarse_xyz": [
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        2,
+        0,
+        0
+      ],
+      "counts": {
+        "0": 4,
+        "1": 4
+      },
+      "runtime_material_id": 4,
+      "vol_frac_file": 0.5
+    },
+    "0_2": {
+      "all_coarse_xyz": [
+        [
+          2,
+          2,
+          0
+        ]
+      ],
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        2,
+        2,
+        0
+      ],
+      "counts": {
+        "0": 4,
+        "2": 4
+      },
+      "runtime_material_id": 5,
+      "vol_frac_file": 0.5
+    },
+    "2_3": {
+      "all_coarse_xyz": [
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        0,
+        1,
+        0
+      ],
+      "counts": {
+        "2": 4,
+        "3": 4
+      },
+      "runtime_material_id": 9,
+      "vol_frac_file": 0.5
+    }
+  },
+  "fixture": "multiphase_junction",
+  "kind_codes": {
+    "multiphase": 2,
+    "pair": 1,
+    "pure": 0
+  },
+  "kind_counts": {
+    "multiphase": 2,
+    "pair": 3,
+    "pure": 13
+  },
+  "kind_xyz": [
+    [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        0,
+        0
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1,
+        0
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        1,
+        0
+      ]
+    ]
+  ],
+  "note": "All multiphase boxels must receive runtime_material_id 10, never a pair laminate, even when a pair file is contaminated.",
+  "pair_code_xyz": [
+    [
+      [
+        255,
+        255
+      ],
+      [
+        5,
+        255
+      ],
+      [
+        255,
+        255
+      ]
+    ],
+    [
+      [
+        255,
+        255
+      ],
+      [
+        255,
+        255
+      ],
+      [
+        255,
+        255
+      ]
+    ],
+    [
+      [
+        0,
+        255
+      ],
+      [
+        255,
+        255
+      ],
+      [
+        1,
+        255
+      ]
+    ]
+  ],
+  "pair_contamination": [
+    {
+      "coarse_xyz": [
+        1,
+        1,
+        0
+      ],
+      "combimat": 2,
+      "note": "Pair-file composite contamination at a multiphase boxel; assembler must ignore pair outputs here (\u00a76.3).",
+      "pair_file": "combo_0_to_1.h5",
+      "runtime_material_id_expected": 10,
+      "vol_frac": 0.5
+    },
+    {
+      "coarse_xyz": [
+        2,
+        1,
+        0
+      ],
+      "combimat": 2,
+      "note": "Pair-file composite contamination at a multiphase boxel; assembler must ignore pair outputs here (\u00a76.3).",
+      "pair_file": "combo_0_to_1.h5",
+      "runtime_material_id_expected": 10,
+      "vol_frac": 0.5
+    }
+  ],
+  "phase_counts_xyz": [
+    [
+      [
+        [
+          8,
+          0,
+          0,
+          0
+        ],
+        [
+          8,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          4,
+          4
+        ],
+        [
+          0,
+          8,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          8,
+          0
+        ],
+        [
+          0,
+          0,
+          8,
+          0
+        ]
+      ]
+    ],
+    [
+      [
+        [
+          0,
+          8,
+          0,
+          0
+        ],
+        [
+          0,
+          8,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          2,
+          2,
+          4,
+          0
+        ],
+        [
+          0,
+          0,
+          8,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          8
+        ],
+        [
+          0,
+          0,
+          0,
+          8
+        ]
+      ]
+    ],
+    [
+      [
+        [
+          4,
+          4,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          8,
+          0
+        ]
+      ],
+      [
+        [
+          2,
+          2,
+          2,
+          2
+        ],
+        [
+          0,
+          0,
+          0,
+          8
+        ]
+      ],
+      [
+        [
+          4,
+          0,
+          4,
+          0
+        ],
+        [
+          8,
+          0,
+          0,
+          0
+        ]
+      ]
+    ]
+  ],
+  "quadruple_coarse_xyz": [
+    [
+      2,
+      1,
+      0
+    ]
+  ],
+  "runtime_material_id_sha256": "b05dd257dcf750897953767360847ec203298fb1b710d9507f585d06bf171107",
+  "runtime_material_id_xyz": [
+    [
+      [
+        0,
+        0
+      ],
+      [
+        9,
+        1
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      [
+        10,
+        2
+      ],
+      [
+        3,
+        3
+      ]
+    ],
+    [
+      [
+        4,
+        2
+      ],
+      [
+        10,
+        3
+      ],
+      [
+        5,
+        0
+      ]
+    ]
+  ],
+  "triple_coarse_xyz": [
+    [
+      1,
+      1,
+      0
+    ]
+  ]
+}

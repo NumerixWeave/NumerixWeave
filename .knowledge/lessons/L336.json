@@ -1,0 +1,30 @@
+{
+  "id": "L336",
+  "date_found": "2026-09-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "small-strain pure material dispatch",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py and apps/tifft/src/tifft/domains/mechanical_response.py",
+    "symbol": "_calc_stress_domain_elastic",
+    "line_hint": "oriented pure stress and tangent dispatch"
+  },
+  "found_by": {
+    "type": "parity-test",
+    "trigger": "J04 provider versus live SimData with nonidentity yarn orientations"
+  },
+  "symptom": "Pure small-strain anisotropic domains matched at identity orientation but differed by about two percent for nonidentity orientations; the provider and legacy tangent also disagreed.",
+  "root_cause": "The legacy pure-domain stress and tangent kernels applied the material-frame elastic law directly to global-frame tensors and never used the authoritative R_palette and orient_id fields.",
+  "fix": "Route both legacy kernels and the generalized provider through one ticonstit-backed rotate-in, elastic action, rotate-out helper, while retaining the normalized live degradation law.",
+  "prevention": "apps/tifft/tests/unit/operators/test_mechanical_response.py compares high-damage provider stress and tangent with live SimData and independently checks intact oriented elasticity against a NumPy C4 oracle.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

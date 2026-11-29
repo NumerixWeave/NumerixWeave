@@ -1,0 +1,32 @@
+{
+  "id": "L465",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "run_native_shifted_athena",
+    "file": "tools/eigen/run_native_shifted_athena.sh",
+    "symbol": "r3_steps",
+    "line_hint": "identity startup cap and flushed phase checkpoints"
+  },
+  "found_by": {
+    "type": "Athena terminal job receipt",
+    "trigger": "Job173090 source verification passed; identity child timed out at30s with an empty log before any solver."
+  },
+  "symptom": "The complete one-hour comparison aborted after39s without running any eigensolver because the identity startup child reached its30s cap.",
+  "root_cause": "The identity child included cold CuPy/Torch/Taichi imports, bridge loading and CUDA initialization under a30s allowance, with no flushed phase checkpoints to localize the delay. Exact stalled subphase is unknown.",
+  "fix": "Increase identity allowance to180s, use unbuffered Python and flush phase timing checkpoints; preserve bounded3460s aggregate child cap within3600s allocation.",
+  "prevention": "Check bash syntax, default PLAN child count/sum and runtime fail-closed allocation guard; next owner-approved GPU retry must complete identity before numerical qualification. CPU checks alone do not qualify CUDA startup.",
+  "references": {
+    "commit": "3eb79ddf0c47fd90e8a65d7218bc0a7f59146186",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L461"
+  ]
+}

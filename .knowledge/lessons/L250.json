@@ -1,0 +1,30 @@
+{
+  "id": "L250",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "NumerixWeave",
+    "module": "athena configuration",
+    "file": "tools/tests/test_athena_config.py",
+    "symbol": "test_athena_submission_environment_without_login_variables",
+    "line_hint": "submission environment"
+  },
+  "found_by": {
+    "type": "authorized cluster startup and user diagnosis",
+    "trigger": "Athena jobs 143260 and 143262 on poc_lit"
+  },
+  "symptom": "Job 143260 exited on unset PRJ_WORKSPACE; job 143262 could not import taichi. User identified container bind timing and supplied the Athena-specific environment.",
+  "root_cause": "Athena mounts the Slurm container before the batch script runs. Script-body APPTAINER_BIND is too late, login-only PRJ_WORKSPACE is unset, the home/work symlink needs its real target bound, and the DGX Python 3.10 venv is incompatible with the Athena Python 3.12 container. The site image also needs staged X11 libraries.",
+  "fix": "Export literal home and workspace binds in target.shell_init before sbatch; set TMPDIR=/tmp, select the user-prepared nw-venv-athena, and export the verified lib-x11 directory on LD_LIBRARY_PATH. Actual corrected cluster execution remains pending renewed approval after automatic review rejected resubmission.",
+  "prevention": "Run the configuration environment under an empty environment and set -u. Six configuration tests pass. Verify the generated batch and submission environments separately; do not assume script-body mounts are effective.",
+  "references": {
+    "commit": "a674d4f3a13f84404b900d92f26b9a502b6e6295 (base)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

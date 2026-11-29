@@ -1,0 +1,33 @@
+{
+  "id": "L315",
+  "date_found": "2026-09-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.gmres, gmres_fused, gmres_fused_v2, and gmres_fast",
+    "file": "libs/tisolvers/src/tisolvers/linear/gmres.py and libs/tisolvers/src/tisolvers/linear/gmres_fused.py and libs/tisolvers/src/tisolvers/linear/gmres_fused_v2.py and libs/tisolvers/src/tisolvers/linear/gmres_fast.py",
+    "symbol": "GMRESSolver.back_solve and GMRES solve success exits",
+    "line_hint": "upper-triangular solve after Givens rotations and the estimated-residual convergence branches"
+  },
+  "found_by": {
+    "type": "source-level algebra audit",
+    "trigger": "The one-dimensional rotated system H=[-1], g=[1] returned y=+1 even though exact back-substitution gives y=-1."
+  },
+  "symptom": "A negative triangular pivot was replaced by its magnitude, reversing the Krylov correction. On A=-1, b=1 the solver could take x=+1, whose true residual is 2, while the Arnoldi residual estimate was zero at happy breakdown.",
+  "root_cause": "The host GMRES variants divided by max(abs(H[k][k]), 1e-300), although their Givens convention leaves a negative diagonal negative when the subdiagonal is zero. All variants also trusted the rotated least-squares residual estimate at success exits without recomputing b-Ax; the GPU-native variant replaced a tiny negative pivot with a positive floor.",
+  "fix": "Preserve every nonsingular pivot sign, reject non-finite or scale-relative singular triangular factors explicitly, and recompute the unpreconditioned residual b-Ax before every successful GMRES exit. If an estimate passes but the true residual does not, restart from that actual residual while iteration budget remains. Apply the same contract to the standard, fused, fused-V2, and experimental fast variants.",
+  "prevention": "Unit tests pin the signed H=[-1], g=[1] back-solve, explicit singular-pivot rejection, the end-to-end negative scalar happy-breakdown solution for all four variants in f64 and f32, and injected wrong/no-update candidates whose estimated zero residual must not override the nonzero true residual.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": "source audit 2026-09-16"
+  },
+  "related": [
+    "L302"
+  ],
+  "notes": "This algebraic repair does not establish that GMRES caused the SVE convergence failure. It prevents false linear success and wasted nonlinear globalization work, especially for indefinite operators."
+}

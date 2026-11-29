@@ -1,0 +1,33 @@
+{
+  "id": "L094",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_coupled_return",
+    "line_hint": "componentwise current and trial stress finite guard"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C P3-3 Gate A attempt 1"
+  },
+  "symptom": "A trial stress containing NaN could bypass the plastic gate and be returned as an elastic converged result because the regularized equivalent stress remained numerically finite.",
+  "root_cause": "The validity check treated a finite scalar equivalent stress as proof that every current and trial stress component was finite, but criterion regularization and comparisons can mask NaN components.",
+  "fix": "Check every component of sigma_n and sigma_trial for NaN and unbounded magnitude before evaluating or accepting the elastic trial state; invalid input follows complete state and tangent reversion.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity_newton.py injects NaN, positive infinity, and negative infinity through a real J2 trial and requires original state, zero tangent, and converged false.",
+  "references": {
+    "commit": "b1a375ac",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L092",
+    "L124"
+  ]
+}

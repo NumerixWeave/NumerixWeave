@@ -1,0 +1,35 @@
+{
+  "id": "L139",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "failure-memory",
+    "module": "legacy single-file lesson registry",
+    "file": "private/legacy-lesson-registry",
+    "symbol": "L133-L136 location.file",
+    "line_hint": "multi-path delimiter compatibility after branch consolidation"
+  },
+  "found_by": {
+    "type": "tool failure",
+    "trigger": "Pinned F3 compiler regeneration after deterministic-memory and anisotropy histories were combined"
+  },
+  "symptom": "The pinned failure-memory compiler rejected the consolidated registry at L133 before it could regenerate nodes and routes.",
+  "root_cause": "The anisotropy branch appended L133-L136 with semicolon-separated location.file values after its history diverged from the deterministic-memory branch that introduced a fail-closed ban on semicolon multi-path authoring.",
+  "fix": "Replace only the four location.file delimiters with the configured literal ' and ' separator while preserving IDs, path order, and all lesson content.",
+  "prevention": "Every registry update runs the pinned compiler and CI projection contract, which rejects semicolon multi-path authoring before generated nodes or routes can drift.",
+  "references": {
+    "commit": "40366574",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L133",
+    "L134",
+    "L135",
+    "L136"
+  ]
+}

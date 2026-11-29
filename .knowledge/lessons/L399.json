@@ -1,0 +1,32 @@
+{
+  "id": "L399",
+  "date_found": "2026-10-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "linear.multigrid_vcycle",
+    "file": "libs/tisolvers/src/tisolvers/linear/multigrid_vcycle.py",
+    "symbol": "_block_gershgorin_lambda_max / _bg_launch",
+    "line_hint": "ti.ndarray work buffers of the device block-Gershgorin bound, freed around ti.reset()"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Moving the block-Gershgorin bound's scratch storage from per-call ti.field allocations (never freed, 20 SNode trees per 5 calls) to ti.ndarray buffers made the new device-bound tests crash on their second run with a warm offline cache: RuntimeError 'argument not found', 'invalid DeviceAllocation', or a segfault, always across a ti.reset()/ti.init() boundary."
+  },
+  "symptom": "Non-deterministic failures that depended on garbage-collection timing: a kernel launch that had to compile left its ndarray arguments alive; the arrays were freed later, after the test fixture had reset Taichi, and the free hit an allocation id of the new program.",
+  "root_cause": "Taichi 1.7.4 keeps every argument of a compiling kernel launch in a reference cycle (ASTTransformerContext <-> closure cell); non-compiling launches release theirs. An ndarray held in that cycle is only freed by Python's cyclic collector, which may run after ti.reset()/ti.init(); its delete_ndarray then frees a live allocation of the new program because allocation ids restart per program. Fields are unaffected (they are never freed), which is why the leak-prone field version never crashed.",
+  "fix": "After any call that compiled something (detected through runtime.get_num_compiled_functions() before/after the launch) the bound runs gc.collect() so the cycle is broken while the owning program is still alive. The staging and work buffers live in _bg_launch; the new test file pins no SNode-tree growth and no recompiles over repeated calls, and the bound against the numpy oracle and the dense formula for B in {1, 2, 3, 4, 6} on CPU and Metal.",
+  "prevention": "Any ndarray-based device container in tisolvers (the SA-setup-on-device design note's stage S1 included) must collect garbage after a compiling launch or keep its ndarrays alive for the program's lifetime; never rely on refcount-timed frees of ndarrays across ti.reset(). Test new device code twice in a row with the offline cache warm, since the compiling/non-compiling launch distinction hides the bug on a cold cache.",
+  "references": {
+    "commit": "ea57284cc",
+    "issue": "899",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L397"
+  ]
+}

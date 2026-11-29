@@ -1,0 +1,4 @@
+# Exact Git blobs exempted from the changed-files Ruff check of pull requests.
+# One row per file: "<blob id><TAB><repository-relative path>", sorted by path.
+# Any content change produces a different blob ID and re-enters the check.
+# No file is exempted at present.

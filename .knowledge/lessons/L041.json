@@ -1,0 +1,32 @@
+{
+  "id": "L041",
+  "date_found": "2026-06-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.base",
+    "file": "libs/tisolvers/src/tisolvers/linear/base.py",
+    "symbol": "TaichiRAPNumericRefresh._guard_contract",
+    "line_hint": "CSR topology fingerprint and exact pattern guard"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "hp-multigrid numeric-refresh contract review"
+  },
+  "symptom": "A provider could return a fresh operator with the wrong sparsity pattern, letting the cached AMG hierarchy reuse incompatible topology.",
+  "root_cause": "Numeric refresh is valid only when shape, nnz, indptr, and indices match the cached hierarchy; otherwise the transfer hierarchy and staged fields no longer describe the new operator.",
+  "fix": "Compare shape/nnz/hash fingerprints and then exact indptr/indices arrays before accepting a numeric refresh.",
+  "prevention": "hp-multigrid refresh tests and provider-contract checks keep topology mismatches loud.",
+  "references": {
+    "commit": "40ef13c5",
+    "issue": "",
+    "pr": "#571",
+    "plan": ""
+  },
+  "related": [
+    "L035"
+  ]
+}

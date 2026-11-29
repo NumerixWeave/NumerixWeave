@@ -1,0 +1,4 @@
+pairs:
+- minus_phase: 1
+  path: combo_0_to_1.h5
+  plus_phase: 0

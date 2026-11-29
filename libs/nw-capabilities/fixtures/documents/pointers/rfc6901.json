@@ -1,0 +1,48 @@
+{
+  "name": "rfc6901-section-5",
+  "source": "RFC 6901 section 5, verbatim",
+  "note": "The canonical escaping corpus. If any of this drifts, the wire path language has drifted.",
+  "document": {
+    "foo": ["bar", "baz"],
+    "": 0,
+    "a/b": 1,
+    "c%d": 2,
+    "e^f": 3,
+    "g|h": 4,
+    "i\\j": 5,
+    "k\"l": 6,
+    " ": 7,
+    "m~n": 8
+  },
+  "whole_document_pointers": [""],
+  "resolve": [
+    { "pointer": "/foo", "value": ["bar", "baz"] },
+    { "pointer": "/foo/0", "value": "bar" },
+    { "pointer": "/foo/1", "value": "baz" },
+    { "pointer": "/", "value": 0 },
+    { "pointer": "/a~1b", "value": 1 },
+    { "pointer": "/c%d", "value": 2 },
+    { "pointer": "/e^f", "value": 3 },
+    { "pointer": "/g|h", "value": 4 },
+    { "pointer": "/i\\j", "value": 5 },
+    { "pointer": "/k\"l", "value": 6 },
+    { "pointer": "/ ", "value": 7 },
+    { "pointer": "/m~0n", "value": 8 }
+  ],
+  "invalid_syntax": [
+    { "pointer": "solver.max_iter", "reason": "legacy dotted path" },
+    { "pointer": "spec.mesh.path", "reason": "legacy dotted path" },
+    { "pointer": "foo/bar", "reason": "missing leading slash" },
+    { "pointer": "/a~2b", "reason": "'~' must be followed by '0' or '1'" },
+    { "pointer": "/m~", "reason": "trailing '~' is not an escape" },
+    { "pointer": "~0", "reason": "escapes do not make a pointer; it still needs '/'" }
+  ],
+  "unresolvable": [
+    { "pointer": "/nonexistent", "reason": "no such object member" },
+    { "pointer": "/a/b", "reason": "the member is 'a/b', not a two-step path" },
+    { "pointer": "/foo/2", "reason": "array index past the end" },
+    { "pointer": "/foo/01", "reason": "leading zeros are not an array index" },
+    { "pointer": "/foo/-", "reason": "'-' is an append target, never resolvable" },
+    { "pointer": "/foo/0/x", "reason": "cannot descend into a string" }
+  ]
+}

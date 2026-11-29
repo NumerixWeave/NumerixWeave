@@ -1,0 +1,87 @@
+# MkDocs config for the active source-derived tifem documentation.
+
+site_name: tifem Documentation
+site_description: Source-derived finite-element application documentation
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+exclude_docs: |
+  README.md
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.arithmatex:
+      generic: true
+  - toc:
+      permalink: true
+  - tables
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+plugins:
+  - search
+  - minify:
+      minify_html: true
+
+nav:
+  - Home: index.md
+  - Package Manual: document.md
+  - Anisotropic plasticity: anisotropic-plasticity.md
+  - Overview:
+      - Profiles: _profiles.md
+  - Architecture:
+      - Overview: architecture/overview.md
+  - Workflows:
+      - Entry Points: workflows/entrypoints.md
+      - FEM Demo Reference: workflows/fem-demos.md
+      - Composite Boxels (Chen Interface): workflows/composite-boxel-interface.md
+      - HEX8 Hourglass Control: workflows/hourglass-control.md
+      - HEX8 F-bar: workflows/fbar-hex8.md
+      - Element Erosion: workflows/element-erosion.md
+      - EOS Energy: workflows/eos-energy.md
+      - Forward-Euler Damage Subcycling: workflows/forward-euler-damage-subcycling.md
+      - Phase-Field Families: workflows/phase-field-families.md
+      - Thermal Expansion: workflows/thermal-expansion.md
+  - Reference:
+      - Data Types & Symbols: glossary/data-types-and-symbols.md
+      - Artifacts: glossary/artifacts.md
+      - Units & Frames: conventions/units-and-frames.md
+      - Flexible GMRES in Mechanical Solves: api/fgmres.md
+      - API Stability: api/stability.md
+  - Validation:
+      - Verification Map: validation/verification-map.md

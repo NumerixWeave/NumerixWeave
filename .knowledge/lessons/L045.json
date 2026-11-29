@@ -1,0 +1,31 @@
+{
+  "id": "L045",
+  "date_found": "2026-07-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tests.integration",
+    "file": "apps/tipf/tests/integration/handoff/test_handoff.py",
+    "symbol": "_REPO_ROOT",
+    "line_hint": "module-level sys.path shim before `from tools.migrate_tipf_case import migrate` (also apps/tipf/tests/integration/manager/test_unified_manager.py)"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "uv run pytest apps/tipf/tests (PR #674 review follow-up); collection ImportError on tools.migrate_tipf_case"
+  },
+  "symptom": "After the Phase-4 tier migration, apps/tipf/tests/integration/{handoff,manager} test modules failed at pytest collection with ImportError on `from tools.migrate_tipf_case import migrate` when run via plain `uv run pytest` -- but only those two files; the rest of the member suite collected fine.",
+  "root_cause": "The tier migration moved these modules two directories deeper (tests/ -> tests/integration/<subsystem>/) but their sys.path shim still computed `_REPO_ROOT = Path(__file__).resolve().parents[3]`, which now points at apps/tipf instead of the repo root, so the `tools` namespace package was never on sys.path. The bug was masked during Phase-4 validation because the smoke command exported PYTHONPATH=...:. which put the repo root on sys.path independently of the shim.",
+  "fix": "Changed both shims to `parents[5]` with a comment spelling out each level (handoff/ -> integration/ -> tests/ -> tipf/ -> apps/ -> repo root). Validated with plain `uv run pytest apps/tipf/tests` (196 passed) without any PYTHONPATH export.",
+  "prevention": "Run member suites via plain `uv run pytest <member>/tests` (no PYTHONPATH export) so path-shim regressions surface at collection; when relocating test modules during tier migrations, grep the moved files for `parents[` and re-derive every index against the new depth.",
+  "references": {
+    "commit": "dce1a734",
+    "issue": "",
+    "pr": "#674",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "PR #674 review Part C had claimed all path-depth fixups were correct; these two were missed because the validation environment hid them."
+}

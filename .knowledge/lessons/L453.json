@@ -1,0 +1,30 @@
+{
+  "id": "L453",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.batched_band_operator / tisolvers.eigen.batched_lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/linear/batched_band_operator.py and libs/tisolvers/src/tisolvers/eigen/batched_lobpcg.py",
+    "symbol": "batched f64 kernel local accumulators",
+    "line_hint": "explicit ti.cast(..., ti.f64)"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "A read-only CPU probe under ti.init(default_fp=ti.f32) and the strict/fast ambient-f32 regression"
+  },
+  "symptom": "The f64 batched band action lost cancellation-scale entries: [0,2,-1e8] instead of [1,2,-99999999] even though its fields were f64.",
+  "root_cause": "Bare 0.0 initializers made local accumulators inherit ambient default_fp=f32; storing the result into an f64 field cannot recover discarded precision.",
+  "fix": "Explicitly initialize numerical kernel local accumulators and work vectors as f64 across the batched band operator, eigensolver and projected solver.",
+  "prevention": "tools/tests/test_eigen_cfp1_batching.py::test_f64_batch_contract_survives_ambient_f32 runs both strict and fast math with f32 ambient defaults and f64 numerical fields."
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L319",
+  "date_found": "2026-09-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib/app coupled constitutive output",
+    "package": "ticonstit and tifft POC",
+    "module": "ticonstit.CompositeLocalCZM_ti and the POC driver sve96_chen21",
+    "file": "libs/ticonstit/src/ticonstit/CompositeLocalCZM_ti.py",
+    "symbol": "LocalCZMDeviceState and _live_drive",
+    "line_hint": "recovered constituent volumetric traces used by the bulk phase drive"
+  },
+  "found_by": {
+    "type": "coupled-drive integration review",
+    "trigger": "The woven bulk drive must use recovered constituent strains in pair voxels, but the production local-CZM output dropped all constituent strain information when full diagnostics were disabled."
+  },
+  "symptom": "A scale-up driver could either assign the voxel-average strain to both constituents, which changes the heterogeneous closure, or rerun/copy the full constituent solve on the host at every coupled pass.",
+  "root_cause": "The compact device state retained aggregate stress and tangent but no minimal constituent quantity needed by the volumetric positive-energy drive.",
+  "fix": "Always write the two recovered constituent strain traces from the device E2 solution. The woven driver reads those scalar fields for pair voxels while pure and common-strain fallback voxels use the current global strain; full constituent tensors remain optional diagnostics.",
+  "prevention": "The device-oracle test checks each retained trace against the trace of the full recovered constituent tensor, and the woven integration manifest records the current-drive policy.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": "96-cubed periodic woven-cell Chen21 transfer"
+  },
+  "related": [
+    "L314"
+  ],
+  "notes": "This adds two scalar device fields per pair voxel and avoids enabling the much larger full constituent diagnostic tensors in production."
+}

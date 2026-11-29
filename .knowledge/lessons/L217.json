@@ -1,0 +1,30 @@
+{
+  "id": "L217",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "nw-capabilities",
+    "module": "nw_capabilities.process_supervisor",
+    "file": "libs/nw-capabilities/src/nw_capabilities/process_supervisor.py",
+    "symbol": "ProcessSupervisor.resolve_artifact",
+    "line_hint": "service-issued run artifact resolution boundary"
+  },
+  "found_by": {
+    "type": "integration",
+    "trigger": "X4-2 attempted to open opaque artifact event handles through the external Studio native path opener"
+  },
+  "symptom": "Run events correctly exposed opaque artifact handles, but the external Studio had no authenticated service operation that could turn a current completed-run handle into the contained local path required by the native open boundary.",
+  "root_cause": "The supervisor recorded announced artifacts and kept run-root ownership internal, while the HTTP contract exposed status, events, cancel, and delete only. Treating the opaque handle as a path in Studio would either fail or bypass the service's run-lifetime and containment authority.",
+  "fix": "Added an authenticated resolver that accepts only service-issued artifact handles for known successful runs, requires the artifact to have been announced, rejects traversal, symlinks, containment escapes, active or terminal-unsuccessful runs, stale registry entries, and shutdown state, and returns the contained local path only at the native-open boundary.",
+  "prevention": "libs/nw-capabilities/tests/services/test_artifact_resolution.py exercises authentication, successful resolution, active/cancelled/failed/stale handles, traversal, symlinks, shutdown, and path-redacted failures; the X4-2 execution matrix opens every announced artifact byte through the same supervisor authority.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L233",
+  "date_found": "2026-09-03",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-03",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.microstructure.interface_area",
+    "file": "libs/tiprpo/src/tiprpo/pre/microstructure/interface_area.py",
+    "symbol": "plane_box_cut",
+    "line_hint": "the vectorized bisection loop for the plane offset"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "test_interface_area_density.py::TestInvariances::test_batch_equals_per_boxel_loop (boxdamage Phase 0, eta_Gamma helper) asserted bit-identity between a batched call and a per-boxel loop and failed by one ulp (26.446086254658386 vs 26.446086254658383)."
+  },
+  "symptom": "A per-boxel quantity computed by a vectorized bisection differed in the last bit depending on which OTHER boxels were in the same batch, so the same geometry produced two different eta_Gamma values and downstream bit-identity tests (batch attach vs scalar reference) could not hold.",
+  "root_cause": "The bisection had a data-dependent early exit: `if np.all(hi - lo <= tol): break`. In a batch the loop keeps running until the SLOWEST element converges, so a fast element receives extra halvings whose midpoint rounding differs from the iterate it would have stopped at alone. The result per element therefore depended on its neighbours, not on its own data.",
+  "fix": "Run a FIXED iteration count with no early exit. Once lo and hi are adjacent floats the midpoint rounds to one of them and the iterate is stationary, so extra iterations are exact no-ops and the per-element result is independent of the batch composition (bit-identical batch == scalar).",
+  "prevention": "TestInvariances::test_batch_equals_per_boxel_loop asserts exact equality (==) between the batched and the per-boxel result; any data-dependent termination reintroduced into the loop fails it. Rule of thumb for vectorized iterative solvers whose outputs are cached per element: terminate on an element-independent criterion (fixed count or per-element masks that freeze converged lanes), never on a reduction over the batch.",
+  "references": {
+    "commit": "c62ef9ed",
+    "issue": "",
+    "pr": "#843",
+    "plan": ""
+  },
+  "related": [
+    "L229",
+    "L231"
+  ]
+}

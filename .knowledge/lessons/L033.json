@@ -1,0 +1,30 @@
+{
+  "id": "L033",
+  "date_found": "2026-04-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-04-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.gmres_fused_v2",
+    "file": "libs/tisolvers/src/tisolvers/linear/gmres_fused_v2.py",
+    "symbol": "GMRESSolverFusedV2._get_V_val / _scale_V / _fused_cgs_update / _accumulate_solution_fused",
+    "line_hint": "Taichi zero-initialization store-to-load workaround"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "GMRES fused vector/matrix layout bring-up"
+  },
+  "symptom": "Fused GMRES kernels for vector or matrix fields could miscompile or read stale initialized temporaries.",
+  "root_cause": "Taichi 1.7.4 had a suspected store-to-load forwarding issue around ti.Vector.zero()/ti.Matrix.zero() temporaries in these fused kernels.",
+  "fix": "Avoid vector/matrix zero helpers in the fused path and use explicit component loops and scalar initialization.",
+  "prevention": "GMRES fused layout tests and variant/convergence checks exercise scalar, vector, and matrix paths.",
+  "references": {
+    "commit": "2600f592",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

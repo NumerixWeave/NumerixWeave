@@ -1,0 +1,32 @@
+{
+  "id": "L464",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "native_shifted_probe",
+    "file": "tools/eigen/experiments/native_shifted_probe.py",
+    "symbol": "main and endpoint_status",
+    "line_hint": "native correction outcome and receipt finalization"
+  },
+  "found_by": {
+    "type": "parent source review and CPU regression",
+    "trigger": "Review of the prepared native shifted probe found zero-inertia rejected outputs labeled CERTIFIED and cleanup exceptions able to prevent result writing."
+  },
+  "symptom": "A rejected original-pencil certificate could be labeled CERTIFIED, and a factor cleanup failure could prevent the otherwise available diagnostic result from being written.",
+  "root_cause": "Endpoint labeling used only inertia_count==0 rather than joint original certificate acceptance; finally called close without preserving exceptions before result serialization.",
+  "fix": "Require accepted and inertia zero for CERTIFIED; report rejected zero-inertia as INERTIA_ZERO_UNQUALIFIED; catch cleanup errors, retain solve/certificate outcome, force qualified=false, and serialize a strict finite JSON receipt.",
+  "prevention": "CPU endpoint matrix, cleanup-failure receipt regression, and NaN/Inf serialization regression; CUDA boundary and convergence remain separate qualification.",
+  "references": {
+    "commit": "07c3e7432",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L463"
+  ]
+}

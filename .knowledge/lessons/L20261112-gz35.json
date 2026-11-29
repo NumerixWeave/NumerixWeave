@@ -1,0 +1,31 @@
+{
+  "id": "L20261112-gz35",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_forward_euler_pff",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_forward_euler_pff.py",
+    "symbol": "ExplicitForwardEulerPFFStrategy._finalize_explicit_trial",
+    "line_hint": "Grouped erosion finalization and CSV publication"
+  },
+  "found_by": {
+    "type": "Code review and targeted CPU regression",
+    "trigger": "Grouped explicit erosion could publish a diagnostic row after the device and host state had committed but before execute advanced its accepted clock."
+  },
+  "symptom": "A write or flush failure could expose newly eroded fields and a changed ledger with the prior accepted clock and partial CSV bytes.",
+  "root_cause": "The fallible file write sat outside the explicit acceptance transaction. It could fail after mass and phase support changed, host wall candidates refreshed, and accepted arrays had advanced.",
+  "fix": "Stage diagnostic rows inside the device and host acceptance transaction. Atomically replace the initial CSV from a staged sibling, truncate later appends to the saved offset on failure, and propagate I/O errors. Restore the accepted counter on a terminal grouped advance failure. Publish event messages only after execute advances the accepted clock.",
+  "prevention": "Exercise actual append flush failure after wall and mass topology change. Prove the staged topology was reached, then compare prior wall, fields, host ledger, accepted counters and CSV bytes exactly before retry. Exercise public manager execution through an accepted first row and a terminal second-step refusal.",
+  "references": {
+    "commit": "Validated source snapshots 4599385b5b38d6bbd27d46415e9e2f3c44c95a92ae6dfc00b6f0a4c721847d41 and df302d61f8efc04811bfb901d7dd37fc5e4a1a104f8529f17f7bb136c6dd6ef2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Regression coverage lives in apps/tifem/tests/integration/pff/test_explicit_spall_shared_baseline.py. The wall test verifies a real flush fault after each of two independent owner deletion transitions."
+}

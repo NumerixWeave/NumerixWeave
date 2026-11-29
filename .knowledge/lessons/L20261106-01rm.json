@@ -1,0 +1,33 @@
+{
+  "id": "L20261106-01rm",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators._pf_base",
+    "file": "apps/tifem/src/tifem/FE_integrators/_pf_base.py",
+    "symbol": "PFIntegratorBase._spall_drive_strain",
+    "line_hint": "seam: FE_integrator_Disp_VPF.py tl_volume_ratio / _volumetric_J; bound as _volume_seam to the spall and shear PF integrators in Sim_managers/factories/operator_factory.py; regression test apps/tifem/tests/integration/pff/test_spall_drive_volume_seam.py"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Code review of the one-point HEX8 (hourglass control) route on 2026-11-06, owner decision D5."
+  },
+  "symptom": "On distorted one-point HEX8 elements the spall drive's ln J disagreed with the J the mechanics used. On fem/12 with interior nodes jittered by +-15 % h, spall started at 6.1 us (during the compression wave) instead of 20.1 us. On parallelepiped meshes (stock fem/12) there was no visible effect (centroid gradient equals the mean gradient, 2.4e-14).",
+  "root_cause": "The separate PF integrator recomputed the kinematics itself (get_DefGrad at GP 0, the centroid) instead of reading the mechanics' volume ratio. The mean gradient that hourglass control uses is not the centroid gradient on non-parallelepiped cells, and under F-bar the mechanics uses J_bar, so the two J values diverged.",
+  "fix": "FE_integrator_Disp_VPF.tl_volume_ratio returns _volumetric_J(detF, J_bar); operator_factory binds the mechanics integrator as _volume_seam on both the spall and the shear PF integrators; PFIntegratorBase._spall_drive_strain reads ln J from that seam.",
+  "prevention": "Any reader of the element volume ratio outside the mechanics goes through the _volumetric_J seam (tl_volume_ratio) rather than recomputing det F. Tests of such readers use a distorted, non-affine element (test_spall_drive_volume_seam.py), since parallelepiped meshes hide the difference.",
+  "references": {
+    "commit": "f50a5393b",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261105-ykfs"
+  ],
+  "notes": "Branch impact-stack. Owner decision D5. Stock fem/12 change after the fix: 1.6e-7 relative. Docs: docs/apps/tifem/workflows/hourglass-control.md."
+}

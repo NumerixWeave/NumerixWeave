@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-v41c",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.operator_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/operator_factory.py",
+    "symbol": "build_grouped_mechanical_operator",
+    "line_hint": "Original-order TL scratch shared across group constructors"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "The grouped storage audit traced each plastic integrator constructor to the two full-mesh Gauss-point scratch allocations."
+  },
+  "symptom": "At fixed mesh size, each additional constitutive group added a full-mesh 6x6 material tangent and 3x3 PK2 field, even when it owned a small subset of elements.",
+  "root_cause": "The plastic integrator allocated scratch by total mesh size before receiving its group element IDs. Store and contraction kernels indexed scratch by original element IDs and needed only the group's rows.",
+  "fix": "Allocate the two scratch fields once per simulation and give each grouped integrator the same fields after validating that its original element IDs are disjoint. Preserve private scratch for independent integrators.",
+  "prevention": "Check identical field objects and constant logical payload for fixed-mesh grouped rebuilds with 1, 2, and 8 groups in f32 and f64. Reject duplicate ownership and preserve the quasi-static and implicit-dynamic two-material TL stress and history baselines in both card orders.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks"
+  ]
+}

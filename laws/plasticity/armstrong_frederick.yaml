@@ -1,0 +1,63 @@
+# Armstrong-Frederick nonlinear kinematic hardening — authoritative source.
+#
+# mechdsl-lawgen example law spec — Armstrong-Frederick (nonlinear kinematic hardening).
+#
+# PROVENANCE (R4 backfill, hand-authored): net-new Cycle-2 source. No MechDSL
+# upstream YAML exists yet. MechDSL YAML backfill logged as debt on Project #3.
+#
+# NET-NEW KINEMATIC-CARRIER SCHEMA (documented Cycle-2 extension)
+# --------------------------------------------------------------
+# MechDSL's frozen `PlasticityCarrierSpec` has only the three ISOTROPIC roles
+# (R/H/Q) and NO backstress role — kinematic hardening cannot be expressed
+# through it today. This file therefore DEFINES the Cycle-2 kinematic-carrier
+# schema (`kind: kinematic`) that the P2-2 `.py` carrier consumes:
+#
+#   kinematic.n_back                number of backstresses (AF = 1).
+#   kinematic.backstress_parameters list of [C_i, gamma_i] parameter-name pairs,
+#                                   length == n_back. C_i = hardening modulus (Pa),
+#                                   gamma_i = dynamic-recovery / saturation rate (-).
+#   kinematic.X                     CLOSED-FORM monotonic backstress X(p) under
+#                                   proportional loading (for the P2-3 FD check).
+#   kinematic.dX                    d X / d p of the closed form (FD-checked at
+#                                   rtol=1e-5 against a central difference of X).
+#   kinematic.dX_increment          INCREMENTAL AF evolution (per backstress),
+#                                   valid through load reversal for the cyclic
+#                                   Bauschinger test — closed-form saturation is
+#                                   monotonic-only, so the reversal leg needs this.
+#   yield_radius                    isotropic yield surface radius R(p). AF uses a
+#                                   CONSTANT sigma0 (pure kinematic).
+#
+# Monotonic closed form (proportional loading), single backstress:
+#   X(p)  = (C/gamma) * (1 - exp(-gamma*p))     saturates to C/gamma
+#   dX/dp = C * exp(-gamma*p)
+# Incremental ODE form (needed for reversal): with signed plastic increment dep,
+#   dX = C*dep - gamma*X*abs(dep)
+# where `dep` is the plastic-strain increment and `X` the current backstress
+# state (evolution inputs, not the standard [p, edot, T] axes).
+#
+# Numerical note (P2-2 carrier): exp(-gamma*p) with physical p >= 0 has arg <= 0,
+# so exp in (0, 1] — safe, no overflow (matches the SwiftVoce exp audit stance).
+
+name: ArmstrongFrederick
+kind: kinematic
+
+# C hardening modulus (Pa), gamma recovery rate (-), sigma0 constant yield radius (Pa).
+parameters: [C, gamma, sigma0]
+
+variables: [p, edot, T]
+
+kinematic:
+  n_back: 1
+  backstress_parameters: [[C, gamma]]
+  # Monotonic closed form (FD-checked in P2-3).
+  X: "(C/gamma)*(1 - exp(-gamma*p))"
+  dX: "C*exp(-gamma*p)"
+  # Incremental evolution (per backstress); dep = plastic-strain increment,
+  # X = current backstress state.
+  dX_increment: "C*dep - gamma*X*abs(dep)"
+
+yield_radius:
+  # Pure-kinematic AF: constant isotropic yield radius.
+  form: constant
+  expression: "sigma0"
+  parameters: [sigma0]

@@ -1,0 +1,45 @@
+
+======================================================================
+[demo 00] PROFILE coarse mesh, n_steps=2
+======================================================================
+
+[demo 00] mesh: NELM=1000, Nnodes=1331
+
+[demo 00] wall-time breakdown:
+  import taichi                                      100.0 ms
+  ti.init kernel_profiler=True                        50.0 ms
+  import tifem                                         1.000 s
+  config load + validate                              10.0 ms
+  UnifiedSimManager build                              0.500 s
+  manager.run() (2 steps total)                       60.000 s
+  TOTAL                                               62.000 s
+
+[demo 00] per-step wall time:
+  step 0:     45.000 s   (first — includes compile)
+  step 1:     15.000 s
+
+[demo 00] aggregated kernel profile:
+=== RAW TRACE ===
+[ 2500.00 ms | 2.500 ms ] _dot_pairwise_c0_0_kernel_0_range_for
+[ 2500.00 ms | 2.500 ms ] _dot_pairwise_c0_1_kernel_0_range_for
+[ 3000.00 ms | 6.000 ms ] _update_x_r_and_r2_c0_0_kernel_0_range_for
+[  250.00 ms | 1.250 ms ] _project_c0_0_kernel_0_range_for
+[  250.00 ms | 1.250 ms ] _project_c0_1_kernel_0_range_for
+=== SUMMARY ===
+
+--- Aggregated by logical kernel (base name) ---
+base kernel                                                   #variants   #calls     total ms
+-----------------------------------------------------------------------------------------------
+_dot_pairwise                                                        11     1000      5000.00
+_update_x_r_and_r2                                                    1      500      3000.00
+_project                                                              5      200       500.00
+
+--- Kernels with the MOST recompile variants (potential type-signature thrash) ---
+base kernel                                                   #variants   #calls     total ms
+-----------------------------------------------------------------------------------------------
+_dot_pairwise                                                        11     1000      5000.00
+_project                                                              5      200       500.00
+
+Profiler total accounted time: 8500.00 ms across 1700 kernel calls (3 distinct logical kernels, 17 total variants)
+
+[demo 00] STATUS: PASS

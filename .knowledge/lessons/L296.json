@@ -1,0 +1,35 @@
+{
+  "id": "L296",
+  "date_found": "2026-09-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-13",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.CompositeCohesive",
+    "file": "libs/ticonstit/src/ticonstit/CompositeCohesive.py",
+    "symbol": "latched_cohesive_a1 (--combo-a1-latch monotone)",
+    "line_hint": "the clamp against a1_accepted, seeded at the mode-I value"
+  },
+  "found_by": {
+    "type": "external evidence audit, then measured through the production solve",
+    "trigger": "An audit of the branch observed that the phase residual at d = 0 is R_d(0) = 2 eta_Gamma G_c - a1 H, so a1 enters it directly, and that a clamp raising a1 must therefore move phase-field initiation even though the separate H_env history lock is untouched."
+  },
+  "symptom": "A knob shipped and described as a convergence/latch policy silently changes the material. Measured onset -- the traction at which the SOLVED phi first leaves zero, through the production FISTA bounded solve -- on the production WARP transverse plane: pure mode I 5.05 both modes; pure mode II 10.10 live against 3.80 monotone; tension-then-shear the same; and on the NEUTRAL plane the ablation arm actually runs, 5.05 against 3.80 = 0.7527x = exactly sqrt(K_s/K_n). At sigma_s = 2 sigma_n the factor is 0.38x.",
+  "root_cause": "Two different initiation surfaces were treated as one. The H_env history lock reads the drive H and no a1; PHASE-FIELD initiation reads R_d(0) = 2 eta_Gamma G_c - a1 H, which a1 enters directly. A commit message asserting 'the initiation gate is identical under both modes because nucleation reads H, not a1' is therefore true of the lock and false of the law.\n\nThree aggravations found only by measuring: (i) it is NOT a tension-then-shear defect -- all three families seed a1 at the mode-I value at construction and a1_accepted copies it, so a VIRGIN plane already carries the mode-I anchor and virgin mode-II is byte-identical to tension-then-shear; (ii) at the monotone onset H_env is still 0, so the plane damages while its own cohesive history reports un-initiated and B_hist keeps tracking B_live -- the two surfaces disagree; (iii) 'locked planes agree exactly' holds for the scalar rule but not for the solved field, because the phase equation is nonlocal: in the seeded control the onset matches while the damage magnitude is ~13% higher, bled in through k0 grad^2 phi from a neighbour whose un-locked a1 is 7.06x larger.",
+  "fix": "The mode is kept, documented as a different constitutive model rather than a solver knob, with the closed form (onset = sigma_n sqrt(K_eff(B)/K_n * G_c(B)/G_Ic)) and the measured table in the docstring; a UserWarning at resolve time and an `a1_latch_warning` stamped into all three manifest surfaces so a hand-typed deck cannot run quiet; the arm docstring corrected to 'confounded, not neutral' with its original stress prediction withdrawn; and regression tests that pin the onset difference FROM THE SOLVED FIELD.",
+  "prevention": "MEASURE ONSET FROM THE SOLVED FIELD, NEVER FROM A HISTORY FLAG. Every initiation test in this repo reads H_env_new or a1_locked, and every one of them is blind to this class of change. The pre-existing test_transverse_pure_shear_initiates_at_sigma_s even names sigma_n sqrt(K_s/K_n) as the wrong answer and still cannot catch it, because it is not parameterized over the latch and it reads the lock. Worse, the test I added alongside the knob -- test_the_initiation_gate_is_identical_under_both_modes -- PASSES, correctly, and is blind for exactly that reason. A test that passes because it measures the wrong quantity is more dangerous than no test.\n\nA knob that moves no material INPUT can still change the LAW. 'No material number moves' was literally true of the argv and false of the physics.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "commit 4382bc29; external audit 2026-09-13",
+    "pr": ""
+  },
+  "related": [
+    "L295",
+    "L275",
+    "L285"
+  ],
+  "notes": "Consequence: job 147356 (abl_a1_monotone) measured a different material, so its result -- stagger total 267 -> 346, a steeper climb -- cannot be read as a statement about the baseline's convergence. The independent second reason is that the arm was specified with --steps 18 (indices 0..17) while the reference dies on index 18, so the discriminating step was never attempted.\n\nFlagged for separate investigation, pre-existing and unrelated to these changes: test_history_kernel_composes_the_ticonstit_helpers_exactly reports B = 1.0 against an expected 0.4987, a mode-mixity mismatch between the composite-pair History kernel and its ticonstit host twin.\n\nCluster jobs: athena 147356."
+}

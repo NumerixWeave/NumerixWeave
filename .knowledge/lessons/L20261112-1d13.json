@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-1d13",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EOS.EOS_functions",
+    "file": "libs/ticonstit/src/ticonstit/EOS/EOS_functions.py",
+    "symbol": "EOS_functions.full_energy_step_is_valid",
+    "line_hint": "The reference-connected cold base and affine full-energy denominator checks run before the owned explicit VPF return."
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Review of the yielded two-owner explicit full-energy EOS prototype derived finite negative-denominator trials on one owner."
+  },
+  "symptom": "A grouped explicit trial could compute finite stress beyond a compressive Hugoniot pole, or finite energy on the wrong side of the affine work-update singularity. Finiteness reductions could accept either state.",
+  "root_cause": "Squaring the cold denominator removes its sign. The affine energy division also permits a negative denominator and produces a finite number. Neither finite output nor positive determinant proves both divisors remain connected to the reference branch.",
+  "fix": "The checked linear Us–Up path validates both finite positive volumes, both active compression bases, and the positive finite end-energy denominator before the mechanical return. The constitutive interface latches the existing owner flag and the assembly skips the invalid point. The pressure routine evaluates only the active cold branch.",
+  "prevention": "Keep tests for a finite crossed cold base, a finite crossed energy denominator, exact rollback after an actual owner failure, and a positive-denominator half-step. Check tensile pressure at a singularity of the inactive compression formula, and keep higher-order pressure evaluation covered separately from the checked linear path.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261105-ykfs"
+  ],
+  "notes": "Manager coverage is in apps/tifem/tests/integration/pff/test_eos_full_energy_normal_manager.py. The checked reference-connected interval is established only for S2 = S3 = 0. Raw pressure and legacy tuple interfaces remain available."
+}

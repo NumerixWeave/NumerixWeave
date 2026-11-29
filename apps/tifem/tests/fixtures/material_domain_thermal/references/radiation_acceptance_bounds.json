@@ -1,0 +1,12 @@
+{
+  "purpose": "Prespecified CPU f64 fixture bounds for the existing mean-face old-temperature linearization. No candidate source or candidate execution precedes these limits.",
+  "absolute_nodal_temperature_K": 2e-09,
+  "absolute_gauss_temperature_K": 2e-09,
+  "absolute_accepted_increment_K": 2e-09,
+  "absolute_sensible_heat_J": 1e-07,
+  "absolute_discrete_boundary_heat_balance_J": 5e-08,
+  "reasoning": "The fixture has 47 J/K active total lumped capacity, so the 2e-9 K temperature budget implies a 9.4e-8 J absolute sensible heat scale. The existing CG relative tolerance is 1e-12; the smaller reaction-energy bound accounts for the converged discrete residual and f64 reductions. Positivity and failure restoration use exact comparisons.",
+  "physics": "A=C_L/dt+K+sum h_face A_face w_face w_face^T, r=K T_n+sum q_face A_face w_face. q and h evaluated at mean accepted old face temperature. Boundary heat into body is -dt sum A_face (q_face+h_face w_face^T delta T).",
+  "reporting": "Independent normative state and energy tolerances. Legacy warmed observation comparison uses equivalent manually bound radiation with no checkpoint/output/evidence reads in the measured windows.",
+  "not_tuned_to_candidate": true
+}

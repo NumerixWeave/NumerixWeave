@@ -1,0 +1,33 @@
+{
+  "id": "L205",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": ".github.workflows.ruff",
+    "file": ".github/workflows/ruff.yml",
+    "symbol": "jobs.lint",
+    "line_hint": "exact-blob historical baseline filter in the changed-file PR gate"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #795 Ruff format + lint required check"
+  },
+  "symptom": "The linear consolidation PR failed immediately because the changed-file Ruff gate classified every imported Python file as newly introduced and reported 355 formatting failures plus lint findings across 191 files.",
+  "root_cause": "The gate compared the complete history-replay branch to the old main tip and had no content-addressed way to distinguish accepted historical source blobs from new or subsequently modified Python content.",
+  "fix": "Generate a one-time baseline containing only the 423 currently noncompliant Git blob IDs and paths, then skip a changed file only when its current HEAD blob exactly matches its pinned entry; continue checking the other 452 changed Python files normally.",
+  "prevention": "tools/tests/test_ci_workflows.py validates every baseline blob against current file content and binds the workflow to HEAD blob resolution and the filtered Ruff commands. Any content edit changes the blob ID and automatically re-enters required Ruff CI; manual dispatch retains the full repository audit.",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "#795",
+    "plan": ""
+  },
+  "related": [
+    "L201",
+    "L204"
+  ]
+}

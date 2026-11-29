@@ -1,0 +1,32 @@
+{
+  "id": "L509",
+  "date_found": "2026-11-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema; tifem.Sim_managers.config.schema",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "PFParams._omit_derived_coefficients, FiberRupturePlaneParams._omit_penalty_free_beta, SimConfig._omit_small_strain_local_solver; tifem DamageConfig._omit_defaulted_gp_failure_threshold",
+    "line_hint": "the wrap model_serializers next to each model_fields_set check"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "sweep after L508 (2026-11-01): probe scripts dumping valid configs and re-validating them in python and json modes."
+  },
+  "symptom": "The canonical render of a valid config failed to re-parse: PFParams with model at2_miehe/wu_pfczm/smeared_cohesive (\"derives its low-level coefficients; remove: a1, a2, a3, c_alpha, m\"), FiberRupturePlaneParams on wu_nguyen_axial (\"penalty-free; remove beta\"), a small-strain composite_boxel deck (\"local_solver ... requires finite_strain\"). In tifem every deck with a damage block warned on re-parse that the deprecated gp_failure_threshold was used, though no author wrote it. None was in the capability corpus, so no test failed.",
+  "root_cause": "The L508 mechanism in more models: fail-closed validators keyed on model_fields_set (or a deprecation warning keyed on it), while model_dump writes defaults, so every defaulted field is explicitly set after a round trip.",
+  "fix": "A wrap model_serializer per model drops exactly the fields its validator would reject in that branch (PFParams' five derived coefficients off canonical, shared with the validator through _PF_DERIVED_COEFFICIENTS; beta on wu_nguyen_axial; composite_boxel.local_solver off finite strain, on SimConfig because only it knows the formulation; tifem gp_failure_threshold when not authored). Validators unchanged; JSON schemas byte-identical; normalize_pf_params argument packs unchanged. Round-trip tests in python and json modes. Commit 6f40e6950.",
+  "prevention": "Every model_fields_set-based rejection or warning needs a serializer with the same condition, and a dump -> validate identity test per branch. When adding such a validator, grep the schema for model_fields_set and probe the round trip of the default instance of each branch.",
+  "references": {
+    "commit": "6f40e6950",
+    "issue": "",
+    "pr": "",
+    "plan": "stable-prep promotion, local member suite pass 2026-11-01"
+  },
+  "related": [
+    "L508"
+  ]
+}

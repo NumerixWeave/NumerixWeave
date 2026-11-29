@@ -1,0 +1,159 @@
+# =====================================================================
+# tifem multi-material integration certification manifest
+# =====================================================================
+# This YAML is the DECLARATIVE certification manifest consumed by
+# test_multi_material_criteria_certification.py.  It is NOT a production
+# config: it records (a) the mixed criterion cards certified, (b) the
+# application matrix and the highest level at which each row is *wired*,
+# and (c) the quantified certification GAPS (end-to-end paths that are
+# still un-wired).  The test loads this file and asserts the manifest is
+# self-consistent with the ticonstit public contract (raw tensorial Voigt
+# order, the shear-slot map CP55=xz / CP66=yz, the test-owned Nixon
+# marking) and with the coverage the test bodies actually exercise.
+#
+# HARD CONTRACT: any Nixon material card used for a golden/stress-value
+# comparison is TEST-OWNED SYNTHETIC (not a production/calibrated card),
+# and its stress values use the explicitly test-owned MPa convention.
+
+title: tifem multi-material integration certification
+
+# Canonical raw tensorial Voigt order — asserted equal to
+# ticonstit.criteria.RAW_TENSORIAL_VOIGT_ORDER by the test.
+voigt_order: [xx, yy, zz, xy, xz, yz]
+
+# Physical Yld/Nixon source shear components map to canonical slots:
+# CP55 (physical 13) -> canonical index 4 (xz); CP66 (physical 23) ->
+# canonical index 5 (yz).  Certified via a5!=a6 discrimination on the
+# synthetic Nixon card (xz-only vs yz-only give different q).
+shear_slot_map:
+  CP55: {physical: "13", canonical_index: 4, canonical_name: xz}
+  CP66: {physical: "23", canonical_index: 5, canonical_name: yz}
+
+# Shared MPa-scale probe stress (raw tensorial Voigt) for the
+# mixed-criterion distinctness + Nixon oracle checks.
+probe_stress_mpa: [120.0, -60.0, 25.0, 40.0, -15.0, 10.0]
+probe_peeq: 0.1
+
+# --------------------------------------------------------------------
+# Mixed criterion cards (material-frame criteria; each owns NO
+# orientation).  build_constitutive_groups partitions materials into one
+# host-side group per distinct criterion_class signature.
+# --------------------------------------------------------------------
+criterion_cards:
+  - name: j2
+    criterion_class: j2
+    kind: isotropic_von_mises
+    pressure_insensitive: true
+    test_owned_synthetic: false        # parameter-free reference criterion
+  - name: hill48
+    criterion_class: hill48
+    kind: quadratic_orthotropic
+    pressure_insensitive: true
+    test_owned_synthetic: true
+    coeffs: [0.7, 0.45, 0.6, 1.4, 1.2, 1.6]
+  - name: yld2004_18p
+    criterion_class: yld2004_18p
+    kind: non_quadratic_barlat
+    pressure_insensitive: true
+    test_owned_synthetic: true
+    source_card: tests/oracles/data/yld2004_goldens.npz
+  - name: nixon_j2j3
+    criterion_class: nixon_j2j3
+    kind: piecewise_j2_j3_strength_differential
+    pressure_insensitive: true
+    test_owned_synthetic: true          # HARD CONTRACT: synthetic MPa card
+    convention: MPa
+    # Independent NumPy oracle (dual-number VUMAT transcription) lives at
+    # libs/ticonstit/tests/oracles/nixon_reference.py; its MATERIAL card is
+    # labelled "synthetic_test_owned_nixon_card".  The production Taichi
+    # NixonCriterion is built from the SAME synthetic card and compared to
+    # the oracle, so the golden is independent of the production path.
+    oracle: libs/ticonstit/tests/oracles/nixon_reference.py
+    oracle_material_label: synthetic_test_owned_nixon_card
+    # Independent uniaxial-compression anchor, peeq=0:
+    compression_anchor: {stress_mpa: [-900, 0, 0, 0, 0, 0], q_mpa: 927.5106898573933}
+
+# --------------------------------------------------------------------
+# Application matrix (tifem block).  For each
+# row: the highest level that is WIRED and certified by a
+# test, plus the un-wired remainder recorded as a GAP.
+# --------------------------------------------------------------------
+tier_d_matrix:
+  quasi_static:
+    wired: true
+    certified_at: application_grouped_dispatch    # grouped quasi-static assembly
+    test: test_mixed_j2_yld_nixon_multi_material_certification_success
+  implicit_dynamic:
+    wired: partial
+    certified_at: grouped_kernel_plus_jvp         # grouped mass + tangent
+    gap: gap_composite_compute_lumped_mass
+  explicit_dynamic:
+    wired: true
+    certified_at: application_grouped_dispatch     # no tangent
+    note: certified in sibling test_grouped_assembly.py; grouped kernels shared
+  pf_coupled:
+    wired: partial
+    certified_at: brick_composition                # damage_coupling brick
+    gap: gap_pf_operator_factory_flag
+  multi_material:
+    wired: true
+    certified_at: application_grouped_dispatch
+    test: test_mixed_j2_yld_nixon_multi_material_certification_success
+  multi_orientation:
+    wired: true
+    certified_at: host_partition                   # orient_id independent gather
+    test: test_mixed_j2_yld_nixon_multi_material_certification_success
+  multi_parameter:
+    wired: true
+    certified_at: host_partition                   # constit_param_id rows
+    test: test_mixed_j2_yld_nixon_multi_material_certification_success
+  eos_combination:
+    wired: partial
+    certified_at: brick_composition                # eos_coupling brick
+    gap: gap_eos_inert_seam
+
+# --------------------------------------------------------------------
+# Certified GAPS — quantified un-wired end-to-end paths.  Each is
+# certified at the highest level that IS wired; the remainder is recorded
+# here (do NOT claim end-to-end coverage of these).
+# --------------------------------------------------------------------
+certified_gaps:
+  gap_build_material_returns_evp_uni:
+    description: >
+      build_material(evp) still returns EVP_Uni.constitutive_model for
+      EVERY criterion (and the classical-GTN family GTN_Uni ignores it too),
+      so a hill48 / yld2004_18p / yld2011_27p / nixon_j2j3 Criterion on a
+      Plastic or classical GTN card would integrate the isotropic J2 block,
+      NOT the anisotropic block, on every formulation and analysis type.
+      SimConfig refuses those cards (_validate_anisotropic_criterion_is_wired);
+      the generalized-GTN behaviour and HyperElastic log_strain_associative
+      (nested Criterion) honour the criterion.  Wiring: issue #1082.
+      Quantified: at the manifest probe stress the four criteria differ by
+      >= 0.7% (J2 vs the anisotropic set by >= 1.5%), so the collapse is
+      numerically detectable — certified at the criterion level, un-wired
+      (and now refused) at the FE level.
+  gap_pf_operator_factory_flag:
+    description: >
+      MechanicalIntegrator._compose_pf_degradation defaults False; the
+      operator factory does not yet flip it for an anisotropic-PF group.
+      End-to-end anisotropic-EVP-under-phase-field FE run is un-wired;
+      certified at the damage_coupling brick level (bitwise vs EVP_Uni).
+  gap_eos_inert_seam:
+    description: >
+      MechanicalIntegrator._compose_eos defaults False and no live kernel
+      calls the EOS seam (needs Jn / internal-energy history fields absent
+      from the registry).  End-to-end EOS-composed FE run is un-wired;
+      certified at the eos_coupling brick level.
+  gap_composite_compute_lumped_mass:
+    description: >
+      GroupedMechanicalOperator exposes no compute_lumped_mass fan-out (and no
+      `.integrator`). The two dynamic strategies degrade DIFFERENTLY on a
+      composite: the IMPLICIT-dynamic Newmark sub-solver
+      (strategies/sub_solvers/mechanical.py) guards with
+      `hasattr(op, "compute_lumped_mass")` and falls back to UNIT MASS (silent,
+      wrong dynamics but runs); the EXPLICIT-dynamic strategy
+      (strategies/explicit_dynamic.py::_compute_lumped_mass) instead evaluates
+      `self._mech_op.integrator.lumped_mass_matrix`, and since the composite has
+      no `.integrator` attribute this raises AttributeError (fail-loud, does not
+      run). Certified via the group-aware lumped_mass_matrix kernel + explicit
+      Newmark JVP composition, not through either strategy hook.

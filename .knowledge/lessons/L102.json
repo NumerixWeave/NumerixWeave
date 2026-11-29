@@ -1,0 +1,33 @@
+{
+  "id": "L102",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.update / update_with_tangent",
+    "line_hint": "public device source contract around ordinary and retry paths"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-5 full ticonstit regression after adding local substepping"
+  },
+  "symptom": "The focused substepping suite passed, but the package suite failed the existing public device-source contract before exercising later regressions.",
+  "root_cause": "The retry helper names exposed the implementation detail `substepped` in the public device methods, while moving the ordinary elastic-predictor and coupled-return calls behind the shared result seam made those established source markers disappear.",
+  "fix": "Import the retry functions under neutral private aliases and document in both public methods that the shared result seam owns the ordinary elastic_predictor and _coupled_return operations.",
+  "prevention": "The full libs/ticonstit/tests package gate retains test_device_source_is_explicitly_elastic_only alongside the focused substepping source guards, so both the ordinary and opt-in retry surfaces are checked together.",
+  "references": {
+    "commit": "73d7ce5b",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L100",
+    "L101"
+  ]
+}

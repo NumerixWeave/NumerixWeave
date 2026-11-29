@@ -1,0 +1,32 @@
+{
+  "id": "L072",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "workflow shell mesh handler",
+    "file": "gui/src/workflows/workflow_shell.ts",
+    "symbol": "setMesh",
+    "line_hint": "write element_type into formState.mesh alongside file"
+  },
+  "found_by": {
+    "type": "E2E live telemetry",
+    "trigger": "Instrumented GUI Validate returned 'mesh/element_type: Field required' even though a hex8 mesh was loaded and its element_type was in the mesh facts."
+  },
+  "symptom": "After loading a mesh, Validate always reported 'mesh/element_type: Field required'. The config's mesh node only ever contained {file}, so a valid run was impossible from the GUI.",
+  "root_cause": "setMesh wrote only meshNode.file from the loaded MeshFacts; it never persisted facts.element_type. MeshConfig.element_type is a required Literal with no default, so the config never validated.",
+  "fix": "setMesh now also writes meshNode.element_type = facts.element_type when a mesh is loaded, so the required field is populated from the probe facts.",
+  "prevention": "tests/scenarios/workflow_scenarios.test.ts asserts that after setMesh(FACTS) the formState mesh node carries both file and element_type.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L071"
+  ]
+}

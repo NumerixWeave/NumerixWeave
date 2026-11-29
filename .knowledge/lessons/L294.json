@@ -1,0 +1,34 @@
+{
+  "id": "L294",
+  "date_found": "2026-09-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-13",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.CompositeCohesive",
+    "file": "libs/ticonstit/src/ticonstit/CompositeCohesive.py",
+    "symbol": "snapback_margin / cohesive_a1",
+    "line_hint": "margin = eta_Gamma*E_n*2*G_c/sigma_n^2, i.e. a1/(2*beta)"
+  },
+  "found_by": {
+    "type": "cluster experiment with a pre-committed prediction",
+    "trigger": "Job 146998 ran arm `interface` plus --combo-g2c 0.19 (G_IIc = 10x G_Ic) to lift every cohesive snap-back margin above 1, against a prediction written before submission."
+  },
+  "symptom": "Curing snap-back made the staggered solve dramatically WORSE. Against the reference arm the run died at step 8 (applied fraction 0.250) instead of step 18 (0.875), and stagger counts ran about 4x the reference at every step -- 57 at step 0, before any softening branch can have been reached. Wall time 2877 s for 8 steps against 2031 s for 17.",
+  "root_cause": "CORRECTED 2026-09-13, same day, after a closed-form two-block analysis. My first root cause -- that raising a1 makes omega steeper and so stiffens the coupling -- is WRONG on the equilibrium branch. For phi >> 1/a1 the boxel stiffness beta*omega is the same function of (phi, M) regardless of a1: beta cancels, and the contraction factor depends only on the snap-back margin M = 2*eta*E_eff(B)*G_c(B)/f_t(B)^2, which is itself beta-independent. The omega table comparing a1 = 156 against a1 = 1560 at fixed phi is real arithmetic but it is not what the solver sees at equilibrium.\n\nWhat actually cost the staggers: G_IIc != G_Ic arms a LIVE MIXITY LEVER. Under the current pre-initiation rule (ADR smeared_cohesive 2.3), rho(B_live) and a1(B_live) are recomputed every stagger for every un-initiated pair boxel, so the Benzeggagh-Kenane blend G_c(B) = G_Ic + (G_IIc - G_Ic) B^bk_eta stops being inert and becomes a 10x lever on those boxels' PF coefficients a0 and k0. The evidence is in work_progress.jsonl at step 0: the reference has gc_scale_changes = 0 after stagger 1 and phi_rel contracting at ~0.15 per stagger; the retune has gc_scale_changes = 124037 -- every pair boxel -- on EVERY stagger, gc_max_rel falling 0.9 -> 0.08, and phi_rel contracting at only ~0.83. That feedback loop is the 57 staggers at step 0, not the degradation curve.",
+  "fix": "Not available through --combo-g2c, but the earlier claim that 'no value can satisfy both ends' is TOO STRONG and is withdrawn. The true statement is narrower: under the current pre-initiation rule, ANY G_IIc != G_Ic arms the rho(B_live) lever, so a toughness retune cannot be tested in isolation until that rule is frozen at G_Ic for un-initiated boxels. A mixity-balanced card is still coherent -- choose (sigma_s, G_IIc) with G_IIc/sigma_s^2 = (E_n/G_s)*G_Ic/sigma_n^2 so M_II matches M_I per family -- but it must be paired with freezing that rule, or it re-arms the same lever.",
+  "prevention": "Distinguish what a parameter does to a CURVE from what it does at EQUILIBRIUM. a1 changes omega(phi) pointwise, which is easy to tabulate and easy to over-read; the staggered solve sees the equilibrium branch, where a1 cancels out of the contraction factor entirely. A pointwise table is not evidence about a fixed-point iteration.\n\nWhen a retune moves more than one thing, find which one moved. Here the toughness change also un-froze a mixity blend that is inert only while G_IIc == G_Ic, and the diagnostic was already in the telemetry -- gc_scale_changes going from 0 to 124037 per stagger. Read the coupled-state counters before theorising about the constitutive law.\n\nCommit the prediction before the run. That part worked: the prediction was written out in full beforehand and failed on three of four counts including the sign of the fourth, which made the refutation immediate. The error was in the explanation afterwards, not in the experiment.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "",
+    "pr": ""
+  },
+  "related": [
+    "L293",
+    "L288"
+  ],
+  "notes": "Consequence for an earlier reading: job 146926 (--combo-pf-family at1) showed flat stagger counts, which was taken as corroboration that the climb belongs to the cohesive interface population. Canonical AT1 carries a1 = 1.00 (confirmed in the captured state), so that corroboration was attributed to the wrong cause; whether it holds under the corrected mechanism is untested.\n\nAlso corrected: the a1 SPREAD (matrix 1.00, junction 1.70, interfaces 156-322, tows ~1700) is real and does scale with beta, but beta is NOT the disease and lowering it is the one direction guaranteed to hurt -- the stability fence is M > 1 + 1/beta, so beta=1 moves the fence to 2 and beta = h/(pi*ell) = 0.124 moves it to 9, which would put the ENTIRE interface population into snap-back. CONFIRMED BY EXPERIMENT 2026-09-13 (job 147304): beta = 10 against the beta = 100 reference left the stagger totals at 77 -> 79 over the same 8 steps (per-step deltas -1/-1/+1/-1/0/+1/+2/+1), while sigma_yy and E moved exactly the predicted traction-compliance amount (243.62 MPa, 203.0 GPa, both inside the pre-committed band). The a1 magnitude is not the lever, and the beta path is closed from both ends. beta in a1 is not a category error either: a1 = 2*delta_f/delta_0 with delta_0 = sigma_n/K_n, so a stiffer elastic rise requires a proportionally sharper omega, exactly as Wu's a1 carries the numerical ell.\n\nAnd the sqrt(2) anchor correction is NOT independent of this: sigma_n 299.81 -> 424 halves both M and a1, taking live margin medians 1.61 -> 0.81, 0.78 -> 0.39, 1.13 -> 0.57 and putting nearly the whole interface population below the fence. Corrected alone it will run WORSE than the reference. The invariant pairing is sigma_n * sqrt(2) together with G_c * 2 = 0.038 N/mm (the matrix value, which materials_poc.json marks owner_pending_knob): a1 and M both scale as G_c/f_t^2 and are then unchanged.\n\nThe deeper finding is that the cohesive zone is UNRESOLVED. Irwin length in mode I is l_ch,I = E_n*G_c/f_t^2 = 87 um against a 25 um boxel -- borderline, which is the M ~ 1 population. In mode II on the warp|weft shear floor (G_23 = 4 GPa) it is 1.4 um, which is hopeless at any grid this study can afford. That is what the E_eff = 6720 MPa, M = 0.11 boxel is.\n\nCluster jobs: athena 146998, athena 146919, athena 146926.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-13 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

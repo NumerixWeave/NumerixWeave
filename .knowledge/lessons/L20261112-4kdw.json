@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-4kdw",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.gtn.test_grouped_explicit_generalized_gtn",
+    "file": "apps/tifem/tests/integration/gtn/test_grouped_explicit_generalized_gtn.py",
+    "symbol": "test_grouped_generalized_gtn_physical_latch_and_reordered_restart",
+    "line_hint": "Checkpoint restore and next constitutive step comparisons"
+  },
+  "found_by": {
+    "type": "Integrated TiFEM arm64 CPU restart replay",
+    "trigger": "The physical GTN latch fixture advances a live two-owner manager and restarts the same accepted checkpoint with reversed cards and reordered Gauss-point storage."
+  },
+  "symptom": "The checkpoint restored all 86 compared fields byte-for-byte. The next exact comparison reported one ULP in gtn_alpha on the first run and one ULP in gtn_alphadot and its EPrate mirror on the repeated run. The independently computed affine reference accepted both observed branches.",
+  "root_cause": "The fixture applied the archive equality requirement to quantities recomputed by a nonlinear return. The committed plastic increment contributes to alpha, its rate and plastic work. Repeated first-step archives already varied in those three fields before any restart. The same compiled manager repeated the next step byte-for-byte after either device rollback or archive load. The operation responsible for the cross-run variation remains unidentified.",
+  "fix": "Keep the immediate restore byte-exact. Apply the existing nonlinear reference criterion to recomputed alpha, alphadot and W and verify both branches independently. Compare latched history, zero masks, within-manager mirrors and all other state and output fields exactly.",
+  "prevention": "Run the full physical latch and reordered restart fixture on an integrated CPU snapshot, including the missing-W rollback and partial Gauss-point cascade. Keep the independent oracle and the exact restored-state comparison in the fixture.",
+  "references": {
+    "commit": "f876a6cf27753ea265b7d491e0d8ab564a27f67e; integrated source c4b9d432c9281ad2b4428b496f0e98e7776ead02cbb1e955f0cd7b1d15391a39",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3tkx"
+  ]
+}

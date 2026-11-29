@@ -1,0 +1,30 @@
+{
+  "id": "L089",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.criteria.hill48",
+    "file": "libs/ticonstit/src/ticonstit/criteria/hill48.py",
+    "symbol": "_validate_coefficients",
+    "line_hint": "strictly positive F G H L M N coefficient guard"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C P3-2 Gate B attempt 1"
+  },
+  "symptom": "Partially zero and all-zero Hill coefficient sets were accepted; the all-zero set evaluated as a constant numerical floor with zero flow direction despite the declared degree-one criterion.",
+  "root_cause": "Host validation required only non-negative coefficients, so non-coercive singular yield metrics reached Taichi carrier construction.",
+  "fix": "Require every F, G, H, L, M, and N coefficient to be finite, non-boolean, and strictly positive before kernel materialization.",
+  "prevention": "libs/ticonstit/tests/criteria/test_hill48.py rejects zero independently in every coefficient position and rejects the all-zero set.",
+  "references": {
+    "commit": "7795efd3",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

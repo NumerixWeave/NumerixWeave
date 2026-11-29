@@ -1,0 +1,55 @@
+# Tabulated isotropic hardening law — authoritative source (piecewise-linear).
+#
+# mechdsl-lawgen example law spec — Tabulated isotropic (piecewise-linear isotropic hardening).
+#
+# PROVENANCE (R4 backfill, hand-authored): net-new Cycle-2 source. No MechDSL
+# upstream YAML exists yet. MechDSL YAML backfill logged as debt on Project #3.
+#
+# Schema extension (documented Cycle-2 addition)
+# ----------------------------------------------
+# A tabulated law has NO closed-form flow-stress expression, so it cannot use the
+# MechDSL isotropic `expressions.R` alone. This kind (`tabulated`) adds a `table`
+# block that IS the authoritative flow-stress data:
+#
+#   table.columns        column names, in order — [p, sigma_y] (independent axis
+#                        first, dependent flow stress second).
+#   table.interpolation  `linear` — piecewise-linear R(p); no spline (Phase-2
+#                        acceptance). The P2-2 carrier's get_dR returns the local
+#                        segment slope; segments are clamped (flat) outside the
+#                        tabulated range.
+#   table.data           list of [p, sigma_y] rows; p strictly increasing.
+#
+# `expressions.R` is set to a SENTINEL that references the table rather than a
+# closed-form formula (there is none); it documents that R(p) is the linear
+# interpolant of `table`. H and Q are the neutral factor `1` (rate-independent,
+# isothermal). `parameters` is empty: a tabulated law is data-driven, so its
+# "parameters" live entirely in the `table` rows.
+#
+# The example table below is a small monotone-increasing hardening curve (Pa)
+# for a mild-steel-like material; replace the rows per material card.
+
+name: TabulatedIsotropic
+kind: tabulated
+
+parameters: []
+
+variables: [p, edot, T]
+
+table:
+  columns: [p, sigma_y]
+  interpolation: linear
+  # [accumulated plastic strain p (-), flow stress sigma_y (Pa)].
+  data:
+    - [0.00, 200.0e6]
+    - [0.02, 240.0e6]
+    - [0.05, 275.0e6]
+    - [0.10, 310.0e6]
+    - [0.20, 350.0e6]
+    - [0.50, 400.0e6]
+
+expressions:
+  # SENTINEL (no closed form): R(p) is the piecewise-linear interpolant of
+  # `table` over columns [p, sigma_y]. The P2-2 carrier reads `table`, not this.
+  R: "interp_linear(table, p)"
+  H: "1"
+  Q: "1"

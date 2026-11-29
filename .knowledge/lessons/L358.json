@@ -1,0 +1,30 @@
+{
+  "id": "L358",
+  "date_found": "2026-09-23",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "energy-coordinate composite laminate staging",
+    "package": "tifft",
+    "module": "device local geometry adapter",
+    "file": "apps/tifft/src/tifft/domains/device_local_staging.py",
+    "symbol": "stage_device_local_geometry",
+    "line_hint": "pure-host-boxel constituent identity mapping"
+  },
+  "found_by": {
+    "type": "Wave 5 T22 parity review",
+    "trigger": "The declared 5^3 fixture has 50 physically pure matrix boxels, while the host local problem calls its sole law yarn_law and sets f_y=1 for every pure boxel."
+  },
+  "symptom": "Copying the host pure-boxel f_y into a fixed two-law device table evaluates pure matrix boxels with yarn stiffness, so local energy, stress, drive, and condensed HVP disagree with the host oracle without a solver failure.",
+  "root_cause": "The host pure-boxel yarn_law name is a single-constituent storage convention, not a physical yarn identity. The device table fixes yarn and matrix laws globally, so its fraction must be derived from the pure law's exact identity.",
+  "fix": "stage_device_local_geometry compares exact stiffness, degradation, and split; maps pure matrix to device f_y=0 and pure yarn to f_y=1; and rejects coincident reference stiffnesses, unmatched pure laws, and mismatched mixed laws.",
+  "prevention": "apps/tifft/tests/unit/domains/test_energy_device_poc_local.py checks all 125 fixture voxels against host local value, stress, drive, and HVP, asserts 50 pure matrix and 25 pure yarn device fractions, and tests the ambiguous-stiffness rejection.",
+  "references": {
+    "commit": "pending Wave 5 source commit; baseline 867100e754029cb40290fc357a85756e0d5e4bb6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

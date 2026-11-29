@@ -1,0 +1,30 @@
+{
+  "id": "L448",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tools",
+    "package": "eigen",
+    "module": "cfp1_certificate",
+    "file": "tools/eigen/cfp1_certificate.py",
+    "symbol": "CertificatePool.result / shutdown",
+    "line_hint": "timeout cleanup and parent-owned shared-memory slots"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "G5 shared-memory lifecycle tests and a CPU replay of the pre-change certificate module at c963bf3c9: a 0.01-second future timeout followed by shutdown still waited 2.023 seconds for a 2-second sleeping worker."
+  },
+  "symptom": "A certificate timeout raised promptly but context-manager shutdown waited for the still-running task; a genuinely stuck task could keep the driver stuck after the timeout. Releasing shared-memory slots before stopping such readers would additionally risk use-after-reuse or unlinking live data.",
+  "root_cause": "Future.result(timeout=...) only bounds the parent's wait; it does not stop the worker. ProcessPoolExecutor.shutdown(wait=True, cancel_futures=True) cancels queued work but waits for already-running tasks.",
+  "fix": "On timeout, broken pool or exceptional parent exit, terminate and join the pool's owned workers before shutdown and shared-memory cleanup. Normal shutdown still drains work. Slot reuse requires a completed future; parent-owned shared segments are closed and unlinked once after readers stop.",
+  "prevention": "tools/tests/test_eigen_cfp1_certificate.py tests timeout cleanup for both transports, worker death, exceptional parent exit, immutable submitted snapshots and bounded slot reuse; tests assert readers have stopped and shared segments cannot be reopened after cleanup.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L20261105-hgh1",
+  "date_found": "2026-11-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EVP_Uni",
+    "file": "libs/ticonstit/src/ticonstit/EVP_Uni.py",
+    "symbol": "Closest_Point_Projection_eff",
+    "line_hint": "Closest_Point_Projection / CPP_EOS return maps and get_Cep_cpp* tangents; consumers apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_VPF.py and FE_integrator_Disp_PF_Plastic.py (Stress0 / Sim.Stress, new Stress_eff / Stress_eff0 registry group phase_field_effective_stress)"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "fem/12 investigation on 2026-11-05 (spall smear / closure work): a review found the EVP return map tested yield at ws*sigma_y and scaled the result by ws again, then traced that tifem fed the degraded stress back as the next step's start stress."
+  },
+  "symptom": "The physical flow stress in damaged plastic zones was ws^2*sigma_y instead of ws*sigma_y. Worse, the damage factors (ws on the deviator, wt on the tensile mean stress) were applied again every step, so an elastic damaged Gauss point decayed geometrically with no strain change and damaged zones became nearly stress-free over thousands of explicit steps; PEEQ depended on the damage.",
+  "root_cause": "The stress update mixed physical and effective spaces: the return map started from the stored (degraded, physical) stress, degraded its output again, and tifem stored that output as the next step's start state (Stress0 / Sim.Stress), so the degradation compounded through the state.",
+  "fix": "The return map runs in effective stress from the effective start state with the undegraded yield and degrades its output once (Zhang 2023 eqs. 24/28/32); Closest_Point_Projection_eff returns both the physical and the effective stress. tifem stores Stress_eff / Stress_eff0 (field-registry group phase_field_effective_stress) and writes the degraded stress to Sim.Stress only for output and assembly; the tangents read the effective state and the ASB drive reads Stress_eff.",
+  "prevention": "A damaged constitutive update must carry its state in effective space; never feed a degraded (output) stress back as the next start state. Test that an elastic damaged point at fixed strain does not decay over steps, and that VM_phys = omega*sigma_y in steady flow at fixed damage.",
+  "references": {
+    "commit": "f6caad14b",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261104-bgct"
+  ],
+  "notes": "Branch demo-fixes; related to the deviatoric spall closure work (1520cba20). f6caad14b is a cherry-pick of 7c6e09117 (same tree and parent)."
+}

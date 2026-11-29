@@ -1,0 +1,95 @@
+version: "1.0"
+name: sim05_hyperelasticity_homogenization
+
+# Finite-strain FFT-Galerkin homogenization, matched to the GooseFFT reference
+# example finite-strain/hyper-elasticity.py (tdegeus/GooseFFT, MIT). 31^3 (odd)
+# grid, a single stiff cubical inclusion, one large macroscopic deformation step
+# (F[0,1] += 1.0). The constitutive law is St.-Venant–Kirchhoff (geometrically
+# nonlinear, materially linear): S = C4:E, E = ½(FᵀF − I), P = F·S. This is the
+# canonical finite-strain verification demo and the subject of the GooseFFT
+# golden E2E test (apps/tifft/tests/regression/goose/test_goose_hyperelasticity.py).
+
+grid:
+  dims: [31, 31, 31]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    # finite_strain selects the full 3×3 deformation-gradient DOF (9 components),
+    # the non-symmetric finite-strain Green operator, and the StVK PK1 stress /
+    # ∂P/∂F tangent. small_strain (the default) is byte-for-byte unaffected.
+    formulation: finite_strain
+    analysis_type: quasi_static
+  # No damage section -> pure-hyperelastic mechanical solve (cases 2 & 3 are
+  # damage-free).
+
+materials:
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: { K: 0.833, G: 3.86e-1 }
+  - id: 1
+    phase: inclusion
+    type: Elastic
+    Elastic: { K: 8.33, G: 3.86 }
+
+microstructure:
+  # Deterministic phase persisted from the GooseFFT reference (cubical inclusion
+  # of volume fraction 9^3 / 31^3 = 729 voxels). Identical to the golden phase
+  # apps/tifft/tests/regression/data/goose_hyperelasticity_phase.npz. Path is
+  # resolved relative to this config file by run.py.
+  type: voxel_file
+  params:
+    type: voxel_file
+    path: ./microstructure.npz
+
+loading:
+  # Finite-strain control: the full 3×3 deformation-gradient tensor. GooseFFT
+  # applies a single large step DbarF[0,1] = 1.0 on top of the identity, i.e.
+  # barF = I + DbarF. All 9 components are required by the schema; the diagonal
+  # is the identity and the only nonzero off-diagonal is F_xy.
+  control: deformation_gradient
+  components:
+    - { field: F_xx, value: 1.0 }
+    - { field: F_xy, value: 1.0 }
+    - { field: F_xz, value: 0.0 }
+    - { field: F_yx, value: 0.0 }
+    - { field: F_yy, value: 1.0 }
+    - { field: F_yz, value: 0.0 }
+    - { field: F_zx, value: 0.0 }
+    - { field: F_zy, value: 0.0 }
+    - { field: F_zz, value: 1.0 }
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 1000
+
+output:
+  directory: results/sim05_hyperelasticity_homogenization
+  frequency: 1
+  format: vti
+  # P / F are the finite-strain output fields (non-symmetric 3×3 → 9 components
+  # in the vti decomposition); phase_indicator is the per-voxel material id.
+  fields: [P, F, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

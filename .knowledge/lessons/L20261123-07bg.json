@@ -1,0 +1,30 @@
+{
+  "id": "L20261123-07bg",
+  "date_found": "2026-11-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge; tifft.Sim_managers.unified_manager; tifft.Sim_managers.strategies.macro_strain",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge._commit_local_czm_accepted, commit_load_step_transaction, commit_accepted_mechanical_step; MacroStrainStrategy.execute",
+    "line_hint": "the load-step commit that promotes the candidate interface damage z to its accepted value"
+  },
+  "found_by": {
+    "type": "cross-check",
+    "trigger": "The same laminate with a Chen cohesive interface was run in tifem and tifft. The two agreed to round-off through loading, peak and softening and diverged on unloading."
+  },
+  "symptom": "On a composite-boxel deck with a local cohesive interface and no bulk phase-field damage, the interface damage z fell back on unloading (0.994, 0.965, 0, 0 over three unloading steps) and the stress rose to the undamaged secant. No error or warning.",
+  "root_cause": "The promotion of the candidate interface damage z to its accepted value (the irreversibility bound of the next step) lived only inside the load-step transaction commit, and the manager opened that transaction only when bulk damage was enabled. The interface state's commit was tied to an unrelated feature flag. Monotonic loading hid it, because there the trial value equals the committed one.",
+  "fix": "MacroStrainStrategy calls a new accepted-step hook once after each converged step on the path without damage. SimDataBridge.commit_accepted_mechanical_step promotes z, refuses to run while a transaction is open, and is never reached by rejected steps. tifft 0.2.1.",
+  "prevention": "Give every history variable a commit on every accepted-step path, not only on the path of the feature that first needed a transaction. An irreversibility test must include unloading, because a monotonic path cannot detect a missing commit. apps/tifft/tests/integration/manager/test_local_czm_unloading.py pins the unloading secant against the closed form.",
+  "references": {
+    "commit": "250baa13d",
+    "issue": "",
+    "pr": "1085",
+    "plan": ""
+  },
+  "related": []
+}

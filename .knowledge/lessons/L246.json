@@ -1,0 +1,30 @@
+{
+  "id": "L246",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "SimManager.SimData",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "Mult_Q",
+    "line_hint": "heterogeneous phase gradient normalization"
+  },
+  "found_by": {
+    "type": "directional derivative and symmetry test",
+    "trigger": "Anisotropic cohesive extension tested mixed AT1 matrix and Wu yarn domains with nonuniform frozen lengths."
+  },
+  "symptom": "Primary-channel directional energy derivative differed from its assembled residual (5.137247 versus 5.147017 in the test fixture).",
+  "root_cause": "The heterogeneous gradient used Gc*ell inside D*Q D, then multiplied by 2/c_alpha outside the divergence. Spatially varying c_alpha makes that operator nonsymmetric and inconsistent with the crack-density energy.",
+  "fix": "Place the complete k0=2*Gc*ell/c_alpha, including local gc_scale and ell ratio, between gradient and divergence; remove the pointwise normalization after divergence.",
+  "prevention": "Mixed AT1/Wu nonuniform-coefficient energy-gradient and operator-symmetry regression in test_cohesive_aniso_operator.py.",
+  "references": {
+    "commit": "0b0236c8 (base); poc_lit anisotropic cohesive extension",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

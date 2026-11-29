@@ -1,0 +1,32 @@
+{
+  "id": "L507",
+  "date_found": "2026-11-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.manager.test_elastic_field_tl",
+    "file": "apps/tifem/tests/integration/manager/test_elastic_field_tl.py",
+    "symbol": "test_small_strain_hp_multigrid_revision_cache_and_frozen_reference",
+    "line_hint": "the ti.reset()/ti.init() at the end of each refresh-mode pass"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "stable-prep local per-file tifem pass 2026-11-01: the test failed alone with non-uniform end displacements (4.8e-11 vs the series-bar 1.05e-10) after a 'converged' 1-iteration solve; the full-member run segfaulted at the same test; on main (a0eab7249) it failed with max_iters and 0 linear iterations."
+  },
+  "symptom": "The second (refresh: frozen) pass of a two-mode loop gave undefined behaviour that varied by run and branch: SIGSEGV/SIGBUS in PCG _update_x_r_and_r2, a converged solve with garbage displacements, or a solve doing zero linear iterations. Each mode passed alone in its own process.",
+  "root_cause": "The loop called ti.reset(); ti.init() while the first pass's manager, law, preconditioner and operator were still bound. Those objects sit in reference cycles, so they were freed only when the names were rebound and the cyclic collector ran, after the second program had started allocating. Freeing the old program's object graph then corrupts the live program (Taichi 1.7.4). The exact object doing the damage was not pinned down; no ndarrays were alive, so it is not the L399 ndarray case, but it is the same garbage-collection-timing hazard.",
+  "fix": "Before ti.reset(), `del` every name holding the pass's Taichi-owning objects (m, law, pre, op) and call gc.collect(), so the old graph dies while its program is still alive. Commit d04861cfd; the test and its whole file (8 passed) pass.",
+  "prevention": "A test that resets Taichi mid-test must drop and collect every object built on the old program before ti.reset(); never rely on rebinding the names afterwards. A failure that appears only in the second pass of a reset loop, and that each pass alone does not show, is this hazard until proven otherwise.",
+  "references": {
+    "commit": "d04861cfd",
+    "issue": "",
+    "pr": "",
+    "plan": "stable-prep promotion, local member suite pass 2026-11-01"
+  },
+  "related": [
+    "L399"
+  ]
+}

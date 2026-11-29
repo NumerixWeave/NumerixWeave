@@ -1,0 +1,35 @@
+{
+  "id": "L285",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.local_tangent",
+    "line_hint": "the composite mass_delta, which now carries the a1 chain"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Closing T4, the missing composite a1 chain identified in L282."
+  },
+  "symptom": "The composite tangent omitted d2omega/dd da1 * (da1/dd) * H, so composite `a1` had to be guarded frozen. Every attempt that refreshed it was rejected rather than corrected.",
+  "root_cause": "The single-plane (composite) route had no way to obtain the opening pair (delta, delta') that refreshed_a1_derivative_ti requires -- it was computed and discarded inside cohesive_drive_derivative_ti, and only the two-plane (yarn) route had a helper returning it. Without da1/dd the chain term cannot be formed, so the coefficient had to be held fixed instead.",
+  "fix": "local_tangent now takes the entry-a1 snapshot and the cohesive record, differentiates the opening at the candidate-ENTRY a1 as the yarn does, obtains (delta, delta') from cohesive_opening_derivative_ti (L284), forms ap via refreshed_a1_derivative_ti and adds h * ap * domega_coefficient_derivative_ti to mass_delta -- the composite tail is now byte-parallel to yarn_tangent's. Gated on ti.static(G_Ic == G_IIc), exactly as the yarn is. Because a1 is now differentiated rather than frozen, its guard moves to the dynamic_a1 scope and a1_locked / B_hist_new leave the guard set -- they are OUTPUTS of the same refresh, which is why the yarn exempts the first and registers neither. All three are tied to the same dynamic_a1 condition, so a deck that fails the gate keeps the strict guard AND the frozen coefficient together.",
+  "prevention": "Relaxing a coefficient guard and adding the matching derivative term are one change, not two. Tying both to a single predicate makes it impossible to ship the relaxation without the term -- which is the shape of the L275 defect.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "rescue plan section 3.C",
+    "pr": ""
+  },
+  "related": [
+    "L284",
+    "L282",
+    "L275"
+  ],
+  "notes": "NOT EXERCISED. No test constructs a composite cohesive domain, so the rewritten local_tangent has never been compiled or run -- the 172 passing strategy and integration tests cover the yarn path and the guard logic, not this kernel. The first execution will be on CUDA. Two specific risks: the ti.static gate reads coh.params through a templated record, which the yarn does prove out, and the kernel gained four arguments whose per-boxel fields (B_hist, H_env, a1_accepted, a1_locked_accepted) are indexed by the same k as the rest but have not been checked for shape agreement at runtime. Also note a worktree artifact that masked this during development: uv installs ticonstit from the MAIN checkout and tifft's conftest pins its own src, so a worktree-only ticonstit helper is invisible to tifft tests until the lib src is pinned ahead of it.\n\nCluster jobs: athena 146195.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-11 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

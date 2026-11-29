@@ -1,0 +1,30 @@
+{
+  "id": "L060",
+  "date_found": "2026-07-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.damage.fista",
+    "file": "libs/tisolvers/src/tisolvers/damage/fista.py",
+    "symbol": "FISTASolver.estimate_lipschitz / FISTASolver.solve",
+    "line_hint": "power iteration seeded from the caller's d, not a random vector"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "libs/tiprpo/tests/plan_tests/test_P3-4.py (Task P3-4, cross-package tisolvers seeding test) while bridging the real FISTASolver into tiprpo's ImplicitRelaxation via NumpyGridAdapter"
+  },
+  "symptom": "FISTASolver.solve(lipschitz=None) on a genuine 32^3 box-constrained problem produced a badly wrong, spatially saturated solution (residual 5.14 vs a reference NumPy FISTA's 0.0625 on the identical operator/rhs) yet reported converged=True with no warning.",
+  "root_cause": "estimate_lipschitz seeds its power iteration from the caller's own initial d field instead of a random vector; ImplicitRelaxation always starts its s-coordinate from d0=0 on a fresh seed, so the seed vector is exactly zero, the power iteration returns L=0.0, FISTA floor-clamps it to L=1e-12, and the resulting step size 1/L=1e12 slams the first iterate to the box bounds almost everywhere. The pg_norm convergence check happens to read ~0 at that degenerate fixed point, so no non-convergence is ever reported.",
+  "fix": "Fixed at the source (issue #695): estimate_lipschitz now falls back to a deterministic index-hashed pseudo-random seed vector (_fill_power_seed) whenever the caller's seed has (near-)zero norm, so a cold-start d=0 yields a genuine spectral estimate instead of 0.0. Regression test test_fista_lipschitz_zero_initial_guess (libs/tisolvers/tests/test_damage_solvers.py) checks the zero-seed estimate against Gershgorin bounds and the end-to-end lipschitz=None cold-start solve against a dense NumPy reference. Earlier caller-side workarounds (test_P3-4.py's _TisolversFistaBridge._lipschitz_numpy, examples/damage_seeding/_tisolvers_bridge.py) pre-estimated L via a random-seeded NumPy power iteration and passed it explicitly via lipschitz=; they remain valid overrides and keep golden baselines deterministic.",
+  "prevention": "lipschitz=None (auto-estimate) is now safe with an all-zero initial d. Note the estimate still legitimately hits the L_FLOOR clamp for a genuinely zero OPERATOR (test_P3-3.py) — the fallback only repairs zero SEEDS. Callers wanting bit-reproducible step sizes across platforms should still pass lipschitz= explicitly.",
+  "references": {
+    "commit": "0bf234f6",
+    "issue": "#695",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

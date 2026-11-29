@@ -1,0 +1,30 @@
+{
+  "id": "L010",
+  "date_found": "2026-06-17",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.config.schema",
+    "file": "apps/tifem/src/tifem/Sim_managers/config/schema.py",
+    "symbol": "SimConfig._validate_anisotropic_elastic_requires_total_lagrangian",
+    "line_hint": "anisotropic elastic TL-only validator"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso Phase 3 validator review"
+  },
+  "symptom": "Anisotropic elastic material on small-strain or updated-Lagrangian routes could silently under-count shear stiffness.",
+  "root_cause": "Those routes consume get_Lmat directly, but anisotropic get_Lmat returns Pattern-1 tensorial stiffness while isotropic routes expect Pattern-2 shear-column scaling.",
+  "fix": "Reject anisotropic elastic outside the total-Lagrangian oriented eval_pk2 route until those formulations are implemented with the right convention.",
+  "prevention": "apps/tifem/tests/plan_tests/aniso/test_P3-1.py and schema tests pin the validator behavior.",
+  "references": {
+    "commit": "43396cd0",
+    "issue": "",
+    "pr": "#486",
+    "plan": ""
+  },
+  "related": []
+}

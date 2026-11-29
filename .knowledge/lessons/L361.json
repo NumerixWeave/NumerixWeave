@@ -1,0 +1,32 @@
+{
+  "id": "L361",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "device energy increments",
+    "package": "tifft",
+    "module": "Sim_managers.strategies.energy_device_backend",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/energy_device_backend.py",
+    "symbol": "CompositeEnergyDeviceBackend._reduce_change",
+    "line_hint": "signed reduction and strict arithmetic guard"
+  },
+  "found_by": {
+    "type": "bounded review and CPU reproduction",
+    "trigger": "Review finding 3 compared scalar atomic summation with ADR 7.3; the signed witness then tested reused solver reduction."
+  },
+  "symptom": "A single scalar summation chain loses small signed increments. On CPU, 2^54, sixty separate +1 contributions and -2^54 returned 0 instead of 60; the existing Kahan fold also returned 0 with fast_math=True and 60 with fast_math=False.",
+  "root_cause": "The backend bypassed shared tisolvers partial reductions. Fast-math reassociation additionally removes Kahan compensation arithmetic.",
+  "fix": "Reuse TwoPhasePartialsMixin bank, mapping and on-device compensated fold, with preallocated FP64 workspace; explicitly require ti.init(fast_math=False). Preserve local remainder, physical scaling and voxel normalization.",
+  "prevention": "Actual assembled signed cancellation witness and off-equilibrium 1e-2 to 1e-8 step ladder against an 80-digit contraction reference; hot transfer guards, persistent workspace identity and fast-math rejection. Partial-slot atomics remain uncompensated; CUDA is unqualified.",
+  "references": {
+    "commit": "uncommitted correction on baseline aaef1c10",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L209"
+  ]
+}

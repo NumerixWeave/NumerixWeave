@@ -1,0 +1,32 @@
+{
+  "id": "L20261108-4frg",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.cg_pcg / tisolvers.nonlinear.newton_krylov",
+    "file": "libs/tisolvers/src/tisolvers/linear/cg_pcg.py and libs/tisolvers/src/tisolvers/nonlinear/newton_krylov.py",
+    "symbol": "CG/PCG solve breakdown checks (p.Ap, r.z); NewtonKrylov null/non-finite direction handling and stagnation status",
+    "line_hint": "beta = rho_new / max(rho, 1e-300) with rho = r.z < 0 under an indefinite block-Jacobi preconditioner"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-08, owner decision D43: examples/fem/demos/11_impdyn_tl_evp_thermorad with average-acceleration Newmark (beta 0.25, gamma 0.5), NewtonKrylov + PCG (block_jacobi), died at step 68 on a NaN Newton direction."
+  },
+  "symptom": "The implicit-dynamic run ended on a NaN Newton direction at step 68. Before that NewtonKrylov repeated identical iterations up to max_iters on a zero direction returned by the inner PCG.",
+  "root_cause": "Block-Jacobi on an indefinite tangent gives r.z < 0. PCG's breakdown test only looked for p.Ap == 0, so it kept iterating with a negative rho, and beta = rho_new / max(rho, 1e-300) overflowed. NewtonKrylov did not treat a null or non-finite direction as a failure: it accepted the zero step and repeated the iteration.",
+  "fix": "CG/PCG report breakdown (info = 2) unless p.Ap and r.z are positive and finite (0 < value < inf), checked at start-up and every iteration. NewtonKrylov returns status 'failed' with a reason when the inner solve gives a null or non-finite direction above tolerance, and 'stagnated' when a sub-tolerance step no longer lowers ||F||. Stagnation is judged on the residual, not on the step size alone: in a test a sub-tolerance step still took ||F|| from 8.3e-11 to 1.2e-11. Commit d1e252390.",
+  "prevention": "A Krylov breakdown guard must check sign and finiteness of every curvature/inner product the method divides by, not only exact zero; an outer Newton must treat a null or non-finite inner direction as failure, not a step. libs/tisolvers/tests/unit/linear/test_cg.py::test_pcg_stops_on_an_indefinite_preconditioner_instead_of_overflowing fails on the pre-fix code (test_spd_pcg_is_unaffected_by_the_breakdown_guard keeps the SPD path); libs/tisolvers/tests/unit/nonlinear/test_newton_krylov.py::test_inner_breakdown_with_a_null_step_stops_instead_of_repeating, test_null_step_at_tolerance_still_converges and test_round_off_floor_is_reported_as_stagnated_not_spun.",
+  "references": {
+    "commit": "d1e252390",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D43 (implicit solver robustness); branch d43-solver-robustness-r"
+  },
+  "related": [
+    "L20261108-mxnw"
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L052",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.contracts",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/contracts.py",
+    "symbol": "omega_prime_from_params",
+    "line_hint": "flat clamped numerator derivative at d >= 1"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Gemini Code Assist review on PR #691"
+  },
+  "symptom": "The guarded omega derivative could remain nonzero after the clamped numerator was flat at full damage.",
+  "root_cause": "The derivative used a positive floor for 1-d after clamping, which preserved a small negative slope for d >= 1 although max(1-d, 0) is constant there.",
+  "fix": "Set the numerator derivative explicitly to zero whenever the clamped 1-d term is zero.",
+  "prevention": "tests/plan_tests/test_P2-1.py asserts the derivative is exactly zero at and beyond full damage.",
+  "references": {
+    "commit": "b6532304",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": []
+}

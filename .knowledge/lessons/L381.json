@@ -1,0 +1,35 @@
+{
+  "id": "L381",
+  "date_found": "2026-09-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.static_yield and NixonRateHardening.get_dH",
+    "line_hint": "zero-increment-consistent gate and clamped-rate derivative"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Issue #760 item 1 source/residual audit and owner-approved supersession of L114"
+  },
+  "symptom": "The rate-free Nixon gate delayed first yield and created a finite plastic-increment jump when H(0)<1, making nearby coefficient knots unreachable; the source-style nonzero derivative below the rate floor did not differentiate the clamped residual.",
+  "root_cause": "Elastic classification used R*Q while the plastic residual used R*H*Q at zero rate, and get_dH differentiated the power law at the floored rate even on the constant branch of max.",
+  "fix": "Following explicit owner approval, Nixon static_yield returns R*H(0)*Q and dR*H(0)*Q. get_dH is zero strictly below the floor, the power derivative above it, and the right derivative at equality; m=0 remains compile-static. This supersedes L114 for Nixon only and preserves the source value law, calibration, other carriers, generic skip safeguards, and historical lesson records.",
+  "prevention": "tests/plan_tests/test_P5-4.py deliberately locks the corrected gate; libs/ticonstit/tests/unit/plasticity/test_nixon_rate_consistency.py covers f32/f64 H0<1/H0>1 onset, smooth and one-sided rate derivatives, flow Jacobian chains, Newton/tangents and m=0 block parity; libs/ticonstit/tests/integration/constitutive_harness/test_nixon_rate_gate_knots.py checks actual Nixon zero-skip interior/continuation and composed tangents in both precisions.",
+  "references": {
+    "commit": "",
+    "issue": "#760",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L114",
+    "L119",
+    "L120",
+    "L121"
+  ]
+}

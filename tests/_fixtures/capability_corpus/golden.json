@@ -1,0 +1,103 @@
+{
+  "schema_version": "numerixweave.configuration-corpus.golden/v1",
+  "description": "Fast golden subset for cross-language and frontend tests. No scaffold/invalid/deprecated templates. Full corpus remains the release-gate inventory.",
+  "selection_policy": {
+    "smoke": [
+      "examples/fem/demos/00_elastic_smoke/config.yaml",
+      "examples/fft/demos/03_linear_elasticity_homogenization/config.yaml",
+      "examples/pf/demos/05_binary_allen_cahn_mixed_bc_3d/config.yaml"
+    ],
+    "authoring": [
+      "examples/fem/demos/02_plate_with_hole/config.yaml",
+      "examples/fft/demos/04_linear_elasticity_spheres/config.yaml",
+      "examples/pf/demos/01a_three_phase_liquid_layer_gb_2d/config.yaml"
+    ],
+    "exclusions": [
+      "scaffold",
+      "invalid",
+      "deprecated",
+      "GPU-only demos",
+      "refined/sweep long-run variants"
+    ]
+  },
+  "entries": [
+    {
+      "id": "tifem__fem__demos__00_elastic_smoke__config",
+      "path": "examples/fem/demos/00_elastic_smoke/config.yaml",
+      "app": "tifem",
+      "role": "runnable_smoke",
+      "primary_classification": "runnable_smoke",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": true,
+        "intended_valid": true
+      },
+      "why": "tiny existing demo; schema-valid; not GPU-only; primary=runnable_smoke"
+    },
+    {
+      "id": "tifft__fft__demos__03_linear_elasticity_homogenization__config",
+      "path": "examples/fft/demos/03_linear_elasticity_homogenization/config.yaml",
+      "app": "tifft",
+      "role": "runnable_smoke",
+      "primary_classification": "runnable_smoke",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": true,
+        "intended_valid": true
+      },
+      "why": "tiny existing demo; schema-valid; not GPU-only; primary=runnable_smoke"
+    },
+    {
+      "id": "tipf__pf__demos__05_binary_allen_cahn_mixed_bc_3d__config",
+      "path": "examples/pf/demos/05_binary_allen_cahn_mixed_bc_3d/config.yaml",
+      "app": "tipf",
+      "role": "runnable_smoke",
+      "primary_classification": "runnable_smoke",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": true,
+        "intended_valid": true
+      },
+      "why": "tiny existing demo; schema-valid; not GPU-only; primary=runnable_smoke"
+    },
+    {
+      "id": "tifem__fem__demos__02_plate_with_hole__config",
+      "path": "examples/fem/demos/02_plate_with_hole/config.yaml",
+      "app": "tifem",
+      "role": "valid_authoring",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "why": "tiny existing demo; schema-valid; not GPU-only; primary=valid_authoring"
+    },
+    {
+      "id": "tifft__fft__demos__04_linear_elasticity_spheres__config",
+      "path": "examples/fft/demos/04_linear_elasticity_spheres/config.yaml",
+      "app": "tifft",
+      "role": "valid_authoring",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "why": "tiny existing demo; schema-valid; not GPU-only; primary=valid_authoring"
+    },
+    {
+      "id": "tipf__pf__demos__01a_three_phase_liquid_layer_gb_2d__config",
+      "path": "examples/pf/demos/01a_three_phase_liquid_layer_gb_2d/config.yaml",
+      "app": "tipf",
+      "role": "valid_authoring",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "why": "tiny existing demo; schema-valid; not GPU-only; primary=valid_authoring"
+    }
+  ]
+}

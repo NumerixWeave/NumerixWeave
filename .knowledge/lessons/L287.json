@@ -1,0 +1,37 @@
+{
+  "id": "L287",
+  "date_found": "2026-09-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-12",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection",
+    "line_hint": "the composite route, end to end"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "Athena job 146582, the first working execution of the composite route."
+  },
+  "symptom": "Not a failure -- the outcome of the L282-L286 chain. The composite correction went from 0 accepted of 979 attempts to 821 accepted of 985, and the trajectory reached step 18 instead of step 10.",
+  "root_cause": "Four defects had to be fixed together before the composite route could run at all, and any one left in place hid the others: the tangent linearised about the wrong strain (L284), the coefficient guard baselined before a refresh rather than after (L282/L283), the a1 chain term T4 was absent (L285), and the record passed as a ti.template() argument was unhashable (L286). Only the fourth produced an error message; the first three produced silent rejections that all looked like the same coefficient-drift symptom.",
+  "fix": "All four landed. Job 146582: 821 warp corrections accepted against 164 rejected (83%), rejections now at evaluations 5-18 rather than uniformly at 1, damage moving on every accepted attempt, median merit reduction 98.9%, and 12 of 12 tail-capture audits passing their 2e-9 gate.",
+  "prevention": "A population that rejects 100% of correction attempts is not evidence that the correction is wrong for it -- it can equally mean the attempt never got far enough to be tested. Check WHERE the rejection fires (here: evaluations=1, before Newton moved a DOF) before concluding anything about the physics.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "rescue plan section 3.C",
+    "pr": ""
+  },
+  "related": [
+    "L286",
+    "L285",
+    "L284",
+    "L283",
+    "L282"
+  ],
+  "notes": "STILL SUBSTEP FLOOR, and the bottleneck MOVED rather than cleared. Terminal: step 18, applied_fraction 0.2812, 1h23m38s -- against baseline's step 10 / 0.9688 in 30m24s and the pre-fix composites arm's step 9 / 0.7125. Seventeen complete increments against nine, so roughly twice the strain, at roughly three times the wall time. The limiting DOF is no longer material 4 at [17,28,34] at 2.2e-05: all 12 captures now peak on material 0 -- a PURE material, outside the correction's support -- at 8.2e-06 to 9.9e-06, i.e. BELOW the 1e-5 gate. That the step still fails with the max under tolerance is consistent with L279: the rejection tests kkt_START_over_a0 across every channel with zero further relinearisations, not the end-state max. Worth a look on its own: the limiting voxels sit at [29,50,0], [25,50,0] and [21,30,65] -- z=0 and z=65 are the domain BOUNDARY planes of a 64x64x66 grid, and five of six captures land on them.\n\nCluster jobs: athena 146582, athena 146195, athena 146193.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-12 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

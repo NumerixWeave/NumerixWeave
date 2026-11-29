@@ -1,0 +1,33 @@
+{
+  "id": "L121",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.__init__ / get_R / get_H / get_dR / get_dH",
+    "line_hint": "separable adapter component representability"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 Gate B integration review"
+  },
+  "symptom": "The shared hardening adapter could return false zero flow stress when a separated H component underflowed even though the combined R*H source law remained normal; analogous runtime component or derivative underflow could also look like a valid zero.",
+  "root_cause": "The common adapter multiplies separately represented R, H, Q and derivative components, so information lost by component underflow cannot be recovered from a representable combined product.",
+  "fix": "Reject cards whose selected-dtype minimum R or H component is non-finite or non-normal, and poison mathematically positive runtime R, H, dR, or dH values that underflow instead of returning plausible zeros; preserve structural scale/n/m zeros.",
+  "prevention": "tests/plan_tests/test_P5-4.py::TestTaskP5_4::test_nixon_hardening_rejects_preinit_subnormal_floor_components and test_nixon_hardening_poisons_runtime_f32_underflow cover construction, runtime, complete eval/static, and shared _flow_resistance paths.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L120",
+    "L122"
+  ]
+}

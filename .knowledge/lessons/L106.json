@@ -1,0 +1,32 @@
+{
+  "id": "L106",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.behaviour_factory",
+    "file": "libs/ticonstit/src/ticonstit/bricks/behaviour_factory.py",
+    "symbol": "_normalize_evp_behaviour_options / build_evp_behaviour",
+    "line_hint": "strict Behaviour.options and context ti_type forwarding"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Selected anisotropic-plasticity review finding"
+  },
+  "symptom": "Explicit Behaviour solver options had no effect, unsupported options were not rejected at the factory boundary, and a selected f32 context could construct a default-f64 behaviour.",
+  "root_cause": "The factory discarded Behaviour.options and omitted context.ti_type from constructor arguments.",
+  "fix": "Normalize a per-behaviour option vocabulary, convert nested anisotropic substepping to SubstepPolicy, reject unknown fields, and forward the context-selected ti_type and supported options.",
+  "prevention": "Factory regressions cover supported option forwarding, invalid option and block shapes, nested option rejection, and f32 context propagation.",
+  "references": {
+    "commit": "040fea9d",
+    "issue": "#733",
+    "pr": "#744",
+    "plan": ""
+  },
+  "related": [
+    "L105"
+  ]
+}

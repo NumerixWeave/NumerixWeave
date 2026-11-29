@@ -1,0 +1,32 @@
+{
+  "id": "L219",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "cross-repository",
+    "package": "nw-capabilities and NumerixWeave-Studio",
+    "module": "OpenAPI client generation",
+    "file": "tools/check_studio_separation.py",
+    "symbol": "combined Studio separation and protocol-sync gate",
+    "line_hint": "cross-repository protocol drift validation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "RW4-B inspected the Studio generated-client check and protocol artifact references"
+  },
+  "symptom": "Studio's generated TypeScript client and copied OpenAPI protocol matched the backend at review time, but existing checks could still pass after byte drift because they only scanned selected strings and never compared either artifact to its source.",
+  "root_cause": "The generated-client check did not regenerate deterministically, and the cross-repository protocol copy had no explicit authoritative-input comparison contract.",
+  "fix": "Studio now regenerates the TypeScript client to a temporary output and byte-compares it, and exposes a cwd-independent protocol-sync command that requires and byte-compares an explicit authoritative NumerixWeave OpenAPI path.",
+  "prevention": "Studio tests deliberately mutate temporary artifact copies and require both guards to fail; combined verification supplies the authoritative NumerixWeave artifact path explicitly and checks the real repositories without vendoring provider source.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L216"
+  ]
+}

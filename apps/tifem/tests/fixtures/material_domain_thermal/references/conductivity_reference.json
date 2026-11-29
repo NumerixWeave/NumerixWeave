@@ -1,0 +1,839 @@
+{
+  "scope": "Independent axial reduction for full HEX8, constant capacity and natural insulation.",
+  "levels": [
+    0,
+    1,
+    2,
+    4,
+    5
+  ],
+  "owners": [
+    7,
+    101,
+    7
+  ],
+  "owner_initial_K": {
+    "7": 285.0,
+    "101": 520.0
+  },
+  "owner_rhoCp_J_m3_K": {
+    "7": 6.0,
+    "101": 35.0
+  },
+  "owner_constant_conductivity_W_mK": {
+    "7": 2.0,
+    "101": 11.0
+  },
+  "tables": {
+    "7": {
+      "T": [
+        300.0,
+        350.0,
+        400.0,
+        445.0
+      ],
+      "values": [
+        2.0,
+        10.0,
+        26.0,
+        45.0
+      ]
+    },
+    "101": {
+      "T": [
+        488.0,
+        494.0,
+        500.0,
+        510.0
+      ],
+      "values": [
+        4.0,
+        15.0,
+        32.0,
+        50.0
+      ]
+    }
+  },
+  "dt_s": 0.05,
+  "initial_temperature_K": [
+    285.0,
+    485.609756097561,
+    520.0,
+    285.0,
+    285.0
+  ],
+  "lumped_capacity_J_K": [
+    3.0,
+    20.5,
+    17.5,
+    3.0,
+    3.0
+  ],
+  "initial_sensible_heat_J": 21620.0,
+  "scalar": [
+    {
+      "step": 1,
+      "temperature_K": [
+        291.46964045571036,
+        485.5588541270203,
+        518.9505468016544,
+        285.0,
+        285.00000000000006
+      ],
+      "increment_K": [
+        6.469640455710362,
+        -0.050901970540678576,
+        -1.0494531983456454,
+        0.0,
+        5.684341886080802e-14
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            327.39382970628446,
+            443.2159263912765
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            492.8772697614954,
+            512.7324863360654
+          ],
+          "gauss_conductivity_W_mK": [
+            11.0,
+            11.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 11.0
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 2,
+      "temperature_K": [
+        297.7290912868917,
+        485.51261622233153,
+        517.931662490373,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        6.2594508311813115,
+        -0.04623790468878042,
+        -1.0188843112813402,
+        0.0,
+        5.684341886080802e-14
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            332.4855174113985,
+            444.54297717133215
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            492.6153490871387,
+            511.89405184153594
+          ],
+          "gauss_conductivity_W_mK": [
+            11.0,
+            11.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 11.0
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.00000000000006
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 3,
+      "temperature_K": [
+        303.78527260361966,
+        485.47071210545835,
+        516.9425476586997,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        6.0561813167279865,
+        -0.04190411687318374,
+        -0.9891148316733052,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            337.4124194191851,
+            445.82928809003806
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            492.3635668114899,
+            511.0807119012146
+          ],
+          "gauss_conductivity_W_mK": [
+            11.0,
+            11.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 11.0
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 4,
+      "temperature_K": [
+        309.6448713217502,
+        485.43283286566685,
+        515.9824178450615,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        5.859598718130542,
+        -0.037879239791493546,
+        -0.9601298136382184,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            342.179923652428,
+            447.07606105665
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            492.12149351780124,
+            510.2917662463568
+          ],
+          "gauss_conductivity_W_mK": [
+            11.0,
+            11.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 11.0
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21619.999999999996
+    },
+    {
+      "step": 5,
+      "temperature_K": [
+        315.31434933174523,
+        485.39868963159716,
+        515.0505036889725,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        5.669478009995032,
+        -0.03414323406968833,
+        -0.9319141560889648,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            346.7932386348706,
+            448.28446555254646
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            491.88871979962175,
+            509.5265309111066
+          ],
+          "gauss_conductivity_W_mK": [
+            11.0,
+            11.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 11.0
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21619.999999999996
+    },
+    {
+      "step": 6,
+      "temperature_K": [
+        320.79995136376175,
+        485.36801232425756,
+        514.1460510435103,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        5.485602032016516,
+        -0.03067730733960161,
+        -0.9044526454622428,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            351.2573996531415,
+            449.4556393102009
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            491.6648552462916,
+            508.784338074278
+          ],
+          "gauss_conductivity_W_mK": [
+            11.0,
+            11.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 11.0
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21619.999999999993
+    }
+  ],
+  "tabulated": [
+    {
+      "step": 1,
+      "temperature_K": [
+        342.8501153846689,
+        479.96348444517037,
+        516.6970412982857,
+        285.0,
+        285.00000000000006
+      ],
+      "increment_K": [
+        57.850115384668925,
+        -5.646271652390624,
+        -3.3029587017142603,
+        0.0,
+        5.684341886080802e-14
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            327.39382970628446,
+            443.2159263912765
+          ],
+          "gauss_conductivity_W_mK": [
+            6.383012753005515,
+            44.24672447631676
+          ],
+          "table_region": [
+            1,
+            3
+          ],
+          "integrated_axial_conductance_W_K": 25.314868614661137
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            492.8772697614954,
+            512.7324863360654
+          ],
+          "gauss_conductivity_W_mK": [
+            12.941661229408282,
+            50.0
+          ],
+          "table_region": [
+            1,
+            4
+          ],
+          "integrated_axial_conductance_W_K": 31.47083061470414
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [
+            0,
+            0
+          ],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 2,
+      "temperature_K": [
+        388.11910405264035,
+        475.75885599070074,
+        513.8620651447266,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        45.26898866797143,
+        -4.204628454469628,
+        -2.8349761535591824,
+        0.0,
+        5.684341886080802e-14
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            371.8255796466311,
+            450.98802018320816
+          ],
+          "gauss_conductivity_W_mK": [
+            16.984185486921962,
+            45.0
+          ],
+          "table_region": [
+            2,
+            4
+          ],
+          "integrated_axial_conductance_W_K": 30.99209274346098
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            487.72619840300877,
+            508.93432734044734
+          ],
+          "gauss_conductivity_W_mK": [
+            4.0,
+            48.08178921280521
+          ],
+          "table_region": [
+            0,
+            3
+          ],
+          "integrated_axial_conductance_W_K": 26.040894606402606
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.00000000000006
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [
+            0,
+            0
+          ],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 3,
+      "temperature_K": [
+        420.5116014393766,
+        473.1799231578336,
+        511.33010119693034,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        32.39249738673624,
+        -2.5789328328671104,
+        -2.531963947796214,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            406.6395628350949,
+            457.2383972082461
+          ],
+          "gauss_conductivity_W_mK": [
+            28.803370974817856,
+            45.0
+          ],
+          "table_region": [
+            3,
+            4
+          ],
+          "integrated_axial_conductance_W_K": 36.901685487408926
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            483.8110115366809,
+            505.8099095987464
+          ],
+          "gauss_conductivity_W_mK": [
+            4.0,
+            42.45783727774352
+          ],
+          "table_region": [
+            0,
+            3
+          ],
+          "integrated_axial_conductance_W_K": 23.22891863887176
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [
+            0,
+            0
+          ],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 4,
+      "temperature_K": [
+        441.75298242142645,
+        471.9683752378871,
+        509.1079634490877,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        21.24138098204986,
+        -1.211547919946554,
+        -2.2221377478426234,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            431.6417274376466,
+            462.0497971595636
+          ],
+          "gauss_conductivity_W_mK": [
+            39.359840473673,
+            45.0
+          ],
+          "table_region": [
+            3,
+            4
+          ],
+          "integrated_axial_conductance_W_K": 42.1799202368365
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            481.2420043971296,
+            503.2680199576343
+          ],
+          "gauss_conductivity_W_mK": [
+            4.0,
+            37.88243592374173
+          ],
+          "table_region": [
+            0,
+            3
+          ],
+          "integrated_axial_conductance_W_K": 20.941217961870866
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [
+            0,
+            0
+          ],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 5,
+      "temperature_K": [
+        454.6049949125085,
+        471.7410115672846,
+        507.1711016076079,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        12.852012491082064,
+        -0.22736367060247176,
+        -1.9368618414798107,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            448.1382462415298,
+            465.58311141778364
+          ],
+          "gauss_conductivity_W_mK": [
+            45.0,
+            45.0
+          ],
+          "table_region": [
+            4,
+            4
+          ],
+          "integrated_axial_conductance_W_K": 45.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            479.81689371782306,
+            501.2594449691517
+          ],
+          "gauss_conductivity_W_mK": [
+            4.0,
+            34.26700094447301
+          ],
+          "table_region": [
+            0,
+            3
+          ],
+          "integrated_axial_conductance_W_K": 19.133500472236506
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [
+            0,
+            0
+          ],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    },
+    {
+      "step": 6,
+      "temperature_K": [
+        462.0925469642293,
+        472.0759496998572,
+        505.495165157728,
+        285.0,
+        285.0000000000001
+      ],
+      "increment_K": [
+        7.487552051720797,
+        0.33493813257257443,
+        -1.6759364498798845,
+        0.0,
+        0.0
+      ],
+      "quadrature": [
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            458.22626132566006,
+            468.119745154133
+          ],
+          "gauss_conductivity_W_mK": [
+            45.0,
+            45.0
+          ],
+          "table_region": [
+            4,
+            4
+          ],
+          "integrated_axial_conductance_W_K": 45.0
+        },
+        {
+          "owner_id": 101,
+          "old_gauss_temperature_K": [
+            479.22827057634953,
+            499.6838425985429
+          ],
+          "gauss_conductivity_W_mK": [
+            4.0,
+            31.104220695871618
+          ],
+          "table_region": [
+            0,
+            2
+          ],
+          "integrated_axial_conductance_W_K": 17.55211034793581
+        },
+        {
+          "owner_id": 7,
+          "old_gauss_temperature_K": [
+            285.0,
+            285.0000000000001
+          ],
+          "gauss_conductivity_W_mK": [
+            2.0,
+            2.0
+          ],
+          "table_region": [
+            0,
+            0
+          ],
+          "integrated_axial_conductance_W_K": 2.0
+        }
+      ],
+      "sensible_heat_J": 21620.0
+    }
+  ]
+}

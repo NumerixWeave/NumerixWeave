@@ -1,0 +1,32 @@
+{
+  "id": "L505",
+  "date_found": "2026-10-21",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-10-31",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.SimManager.SimData",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "SimData._calc_stress_domain_anisotropic (inlines the registered ticonstit Hill48 update_with_tangent), launched from SimData._calc_stress_domain_plastic; _FastMathOffForF32",
+    "line_hint": "the _calc_stress_domain_anisotropic launch inside _calc_stress_domain_plastic, wrapped by _FastMathOffForF32"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena compile-bound lane, Linux x64 only, identical in jobs 272272, 274978 and 278728 (default flags): apps/tifft/tests/integration/backends/test_anisotropic_backend_portability.py::test_tifft_anisotropic_fft_solve_is_backend_portable[f32-cpu] missed the CPU-f64 reference with stress_field scaled error 1.673e-3 vs rtol 1e-5. First seen in 272272 (2026-10-21/27)."
+  },
+  "symptom": "f32-cpu anisotropic FFT solve on Linux x64: stress_field scaled error 1.673e-3 (rtol 1e-5), PEEQ off by 2.4e-2, Newton-Krylov needs 4 iterations / 163 Krylov instead of 2 / 38. The same test on arm64 CPU f32 (also fast_math on) gives 2.6e-6 and on CUDA f32 5.8e-6.",
+  "root_cause": "Taichi 1.7.4 x64 fast-math code generation of the f32 registered anisotropic return/tangent; not a tolerance problem. Job 279212 (variants): only fast_math=False cures (2.68e-6); single thread, NK tolerance and constitutive tolerance are not the cause; no local constitutive failures. Job 283146 (per-kernel fast-math bisection script f32cpu_kernel_bisect.py; Taichi reads CompileConfig.fast_math at a kernel's first launch, so setting it around a launch scopes it to that kernel): the culprit is _calc_stress_domain_anisotropic alone; fast math on only there gives 1.33e-5 (necessary), the full miss needs other kernels too. IR: the fast-math flags are 'reassoc ninf nsz' (no arcp/afn); fast math folds ~280 fadd (x*0 and +0 from zero-initialised blocks) and the 20 'fcmp ord' NaN guards (still covered by |x|<1e30 compares); the same IR-level folding happens on arm64 and is harmless there (material-point probe: same accuracy fast math on/off). So the x64-only defect is in x86 code generation under Taichi's fast-math TargetOptions (likely FMA contraction / heavy vectorisation; under LLVM 15 'unsafe-fp-math' alone enables multiply-add fusion); the exact construct is not localised (localisation script f32cpu_local_replay.py kept in the private cluster kit).",
+  "fix": "_FastMathOffForF32 context manager in SimData.py wraps the _calc_stress_domain_anisotropic launch: when default_fp is f32 the kernel compiles with fast_math=False; f64 is unchanged and every other kernel keeps the global setting. Unit test apps/tifft/tests/unit/precision/test_f32_fast_math_scope.py.",
+  "prevention": "When a miss (f32 or otherwise) is x64-only and fast_math=False cures it, bisect per kernel by toggling impl.current_cfg().fast_math around each launch (it is read at first launch) instead of turning fast math off globally, and scope the fix to the culprit kernel. Compare the LLVM IR on arm64 vs x64 before blaming source constructs: identical IR folding that is harmless on arm64 points at x86 code generation, not the kernel source.",
+  "references": {
+    "commit": "a84416de2",
+    "issue": "",
+    "pr": "",
+    "plan": "stable-prep promotion, compile-bound lane follow-ups (jobs 272272, 274978, 278728, 279212, 283146)"
+  },
+  "related": [
+    "L504"
+  ]
+}

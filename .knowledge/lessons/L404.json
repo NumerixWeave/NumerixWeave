@@ -1,0 +1,32 @@
+{
+  "id": "L404",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "67fd14370",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "date_found": "2026-10-06",
+  "date_fixed": "2026-10-06",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "tests (Taichi offline cache)",
+    "file": "libs/tisolvers/tests/conftest.py",
+    "symbol": "pytest runs sharing ~/.cache/taichi",
+    "line_hint": "concurrent Taichi processes (agents, suites) compiling into the shared offline cache"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A full libs/tisolvers/tests run on one worktree while two other agents ran Taichi test suites and qualification scripts on the same machine; 69 tests failed with cache/compilation-related errors and all passed on a clean re-run."
+  },
+  "symptom": "Dozens of spurious failures (and in another run a fatal interpreter error ending a single-process suite) that do not reproduce when the suite runs alone or per test directory.",
+  "root_cause": "Taichi's offline kernel cache under ~/.cache/taichi is shared by every process on the machine and is not safe against concurrent writers compiling the same kernels; a single pytest process over all test directories also accumulates runtime state across ti.init/ti.reset cycles.",
+  "fix": "Gate runs use TI_OFFLINE_CACHE=0 when other Taichi processes may run, and the tisolvers suite is run one test directory per pytest process (the per-directory run passed 1,474 tests where the single-process run died).",
+  "prevention": "Never gate on a single-process run of all tisolvers tests; run per directory and set TI_OFFLINE_CACHE=0 whenever concurrent Taichi work (agents, cluster-side scripts) is possible; a failure that disappears on a clean solo re-run is a cache/isolation artefact, not a code defect, and must not be 'fixed' in code.",
+  "related": [
+    "L398"
+  ]
+}

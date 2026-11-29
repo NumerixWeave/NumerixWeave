@@ -1,0 +1,33 @@
+{
+  "id": "L235",
+  "date_found": "2026-09-03",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-03",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.SimManager.SimData",
+    "file": "apps/tifft/tests/integration/domains/test_combo_wu_mixed_family.py",
+    "symbol": "MechBase.set_Is / ti.Matrix.from_numpy (first kernel launch of a test after repeated ti.reset cycles)",
+    "line_hint": "any multi-test tifft session on arm64 CPU; the crashing test is the victim, not the corruptor"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "boxdamage Phase 0 PR-B gate: untouched test_combo_wu_mixed_family.py segfaulted at its 9th test in the worktree (same site as the new smeared file at its 11th test), while a pristine checkout of the base commit passed 11/11 -- looked like a regression introduced by the PR."
+  },
+  "symptom": "SIGSEGV inside taichi launch_kernel during ti.Matrix.from_numpy in MechBase.set_Is while build_materials constructs the PF material, after 8-11 ti.reset()+ti.init() cycles of a pytest session. Deterministic for a given directory state, but the crashing test passes alone and the file passes in a scratch tree carrying byte-identical source.",
+  "root_cause": "Latent arm64 Taichi runtime corruption across ti.reset cycles (the hazard recorded for mid-test root SNode placement) whose manifestation depends on process heap layout. Bisect proof: the base tree with every PR-B tifft file applied passes; the worktree with the new sibling test file parked passes; a ONE-LINE stub named test_combo_smeared_cohesive.py that only raises on import -- and is never imported because only the Wu file is collected -- reproduces the crash on both trees. The extra directory entry pytest scans shifts allocation history enough to expose the stale-pointer reuse. Offline-cache state, relative vs absolute PYTHONPATH, JIT vs cached kernels and machine load were each ruled out by direct experiment.",
+  "fix": "No code fix (not a code defect of the PR). Gate procedure: run Taichi-heavy tifft directories one pytest session per file or per class, treat a segfault whose victim passes alone as the reset-cycle landmine, and prove attribution with the never-imported-stub experiment before touching source.",
+  "prevention": "Before blaming a diff for a Taichi SIGSEGV on arm64: (1) run the victim alone; (2) run the file in a scratch tree carrying the identical source; (3) if both pass, drop a never-imported stub file into the directory of the pristine tree -- if that reproduces the crash, the cause is heap layout, not the diff. Note the tifft tests conftest pins apps/tifft/src at sys.path[0], so PYTHONPATH overlay bisects silently do nothing: copy files into the scratch tree instead. CI on Linux is the arbiter for these files.",
+  "references": {
+    "commit": "c62ef9ed",
+    "issue": "",
+    "pr": "#843",
+    "plan": ""
+  },
+  "related": [
+    "L233",
+    "L234"
+  ]
+}

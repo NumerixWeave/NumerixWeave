@@ -1,0 +1,33 @@
+{
+  "id": "L312",
+  "date_found": "2026-09-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib/app/POC driver",
+    "package": "ticonstit/tifft",
+    "module": "ticonstit.PFF.normalize_pf_params, tifft.domains.composite_bulk_pf, and the POC local_czm_laminate driver",
+    "file": "libs/ticonstit/src/ticonstit/PFF/normalize_pf_params.py and apps/tifft/src/tifft/domains/composite_bulk_pf.py",
+    "symbol": "QUADRATIC_AT1_PROFILE, resolve_constituent_bulk_pf_profile, _physical_materials, and _bulk_pf_profiles",
+    "line_hint": "Task-08 quadratic AT1 coefficients propagated to the host closure and mechanical material objects"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "The Chen-2021 B-T manifest called the bulk model AT1 while its canonical xi=1 profile still selected the generic rational degradation law."
+  },
+  "symptom": "The claimed AT1 bulk law evaluated omega=(1-d)^2/((1-d)^2+d), giving omega''(0)=-2 and a negative fixed-drive local curvature instead of the usual quadratic degradation and positive curvature.",
+  "root_cause": "The Task-08 profile used the generic canonical defaults (xi,m,a1,a2,a3)=(1,2,1,0,0). In the existing rational law that tuple does not cancel the denominator, so a profile called AT1 did not have quadratic degradation.",
+  "fix": "Kept the single rational host/Taichi implementation and resolved Task-08 AT1 with (xi,m,a1,a2,a3,c_alpha)=(1,2,2,-0.5,0,8/3). The denominator then equals one identically. The exact tuple is installed in both the bulk closure profile and the MaterialConfig consumed by mechanical UniPF_Frac objects; host diagnostics read those same runtime parameters, with no label-controlled constitutive branch.",
+  "prevention": "CPU f64 tests pin the exact resolved tuple; host and Taichi omega, omega prime, omega double-prime, and degradation; positive composite drive curvature; mechanical local-CZM stiffness installation; local re-equilibration; and the real MaterialFactory/SimData device carrier. Tests reject a profile labelled Task-08 AT1 with a different tuple.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L311"
+  ],
+  "notes": "This is an explicit Task-08 material-profile correction, not a new constitutive family and not a solver-only change. Generic canonical, PF-CZM, and cohesive coefficient surfaces remain rational and unchanged. No GPU or cluster qualification was performed."
+}

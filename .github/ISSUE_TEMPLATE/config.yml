@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or usage help
+    url: https://github.com/NumerixWeave/NumerixWeave/discussions
+    about: Ask questions and share ideas in GitHub Discussions. Issues are for bugs and feature requests.
+  - name: Documentation
+    url: https://numerixweave.github.io/NumerixWeave/
+    about: Read the user guides, API notes and the supported-backend table before opening an issue.

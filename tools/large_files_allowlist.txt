@@ -1,0 +1,6 @@
+# Files allowed over the tools/check_file_sizes.py limit (20 MiB).
+# One repo-relative path per line. Adding a path here is the explicit,
+# reviewable step for versioning a large file; prefer a manifest entry
+# (path, bytes, sha256) with the bytes kept outside Git.
+#
+# Seeded 2026-10-14 with every tracked file already over the limit.

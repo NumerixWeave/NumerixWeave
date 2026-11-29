@@ -1,0 +1,30 @@
+{
+  "id": "L258",
+  "date_found": "2026-09-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.wiring.strain_diagonal",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/strain_diagonal.py",
+    "symbol": "StrainDiagonalAssembly",
+    "line_hint": "Frozen mechanical preconditioner assembly and solve-time forwarding"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Accepted residual audit and mechanical SPD/preconditioning investigation on 2026-09-08."
+  },
+  "symptom": "The strain-Galerkin diagonal choice selected PCG workspace in the factory but the linear mechanics solve passed no preconditioner; CGPCGSolver.solve treats precond=None as plain CG.",
+  "root_cause": "The factory recorded a preconditioner choice without downstream physical diagonal assembly or solve-time forwarding.",
+  "fix": "Assemble a positive local Mandel diagonal from six live constitutive actions, apply G D^-1 G via the library ProjectedDiagonalPreconditioner, rebuild before each frozen mechanical solve, and pass it explicitly to CGPCGSolver.solve. Refuse unsupported routes.",
+  "prevention": "test_trial_replay_budget_and_projected_pcg verifies actual production preconditioner applications; test_projected_inverse_matches_dense_and_rejects_invalid covers f32/f64 and NaN/Inf/nonpositive rejection; audit_coupled_state.py checks the restricted operator and preconditioner spectra.",
+  "references": {
+    "commit": "pending (base 46859bcec0d276dc79769e180e9b4ab4668faeb9)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L20261112-6nbc",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies._forward_euler_pff_kernel",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_forward_euler_pff_kernel.py",
+    "symbol": "_forward_euler_damage_kernel",
+    "line_hint": "Zero-capacity branch for unsupported nodes"
+  },
+  "found_by": {
+    "type": "Independent Taichi CPU f64 probe",
+    "trigger": "Write NaN independently into live phase, archived phase, and residual at a zero-capacity node in the partial explicit sweep."
+  },
+  "symptom": "All three NaN writes left the phase trial failure flag clear, although finite nonzero values and signed infinities latched failure.",
+  "root_cause": "The zero-capacity bypass used ordered inequality to compare with zero, then skipped the general finite check. Taichi's ordered inequality is false for NaN under the compiled runtime.",
+  "fix": "Before skipping the division, check live phase, archived phase, and residual with the existing bit-level finite_as predicate, and require all three to equal zero. Latch the existing checked phase failure flag when either invariant fails.",
+  "prevention": "Run the isolated CPU kernel probe with separate live and archived phase fields and finite nonzero, NaN and signed infinity values in all three inputs. Run the normal manager's reversed-order partial fixture with finite nonzero, NaN and infinity residual and phase writes after accepted advancement and check exact rollback.",
+  "references": {
+    "commit": "Red source c6830a62f7387b147c25306ecf2d95c0e874c0814faee16e9c8365c0c8984df5; fixed source bfa54700713d536bb9fe64aefef4ada5d2e2a2c891e01f1114bae11b360a5b88",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Use the existing aggregate explicit attempt read. The bit-level finite predicates execute only when a partial-support node has zero capacity."
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L002",
+  "date_found": "2026-07-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Elements.CohesiveInterface",
+    "file": "apps/tifem/src/tifem/Elements/CohesiveInterface.py",
+    "symbol": "CohesiveInterface.commit_history",
+    "line_hint": "X/U both-or-neither accepted-state promotion"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/test_cohesive_history_idempotent.py::test_commit_history_requires_both_or_neither_xu"
+  },
+  "symptom": "Accepted cohesive history could promote a stale trial state if callers supplied only X or only U.",
+  "root_cause": "The accepted-state re-evaluation contract needs both geometry and displacement; partial arguments skipped re-evaluation but still allowed promotion.",
+  "fix": "commit_history now requires both X and U or neither, re-evaluating trial history before promotion when both are supplied.",
+  "prevention": "apps/tifem/tests/test_cohesive_history_idempotent.py covers the partial-argument ValueError and accepted-state promotion.",
+  "references": {
+    "commit": "24c98a86",
+    "issue": "#445",
+    "pr": "#647",
+    "plan": ""
+  },
+  "related": [
+    "L001"
+  ]
+}

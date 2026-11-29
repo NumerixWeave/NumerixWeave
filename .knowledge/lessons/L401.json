@@ -1,0 +1,32 @@
+{
+  "id": "L401",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "6641b5b6f",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "date_found": "2026-10-07",
+  "date_fixed": "2026-10-07",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "eigen.orthogonalization / eigen.lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/orthogonalization.py",
+    "symbol": "BlockOrthogonalizer.compress_device (fused vs per-column schedule)",
+    "line_hint": "dispatch of the per-iteration dense work: fused per-column reduction tasks vs the wide per-column kernels"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Athena job 170918 ran the fused LOBPCG iteration path (backend tasks per iteration 277 -> 103, CPU non-operator time halved) against the old path on one A100: the fused path was 24 % SLOWER (7.46 vs 6.02 ms per scheduled iteration). The Nsight kernel summary imported on the login host attributed it."
+  },
+  "symptom": "A per-iteration budget built from Python-call counts and from the CUDA API summary of job 170507 (cuLaunchKernel at 4.7 us per call) predicted ~1.9 ms of launch overhead per iteration and a CPU microbenchmark confirmed a 2x gain, yet on the GPU the inactive iteration cost did not move (4.61 -> 4.72 ms) and the active cost doubled (2.51 -> 4.80 ms).",
+  "root_cause": "Two wrong conceptions. (1) On this Taichi/CUDA stack launches overlap the GPU work: cuda_api_sum launch times are queue waits (the per-call average rose from 18 to 68 us when the GPU became the bottleneck), so launch count is not the cost; only cuda_gpu_kern_sum durations are. (2) Fusing a wide parallel pass (the rank-fold deflation, a 3.5 us kernel) into the threads of a latency-bound chunk reduction multiplies the serial chain by the fan-in: the three fused per-column tasks took 197 + 148 + 145 us against ~190 us for the twenty small kernels they replaced, +3.6 ms per iteration at 12 columns. The CPU, arithmetic-bound, rewards the fusion and so predicted the wrong sign.",
+  "fix": "Per-column (wide) orthogonalization kernels are the CUDA production path again (`fused = (arch == ti.cpu)` default; the fused schedule stays the CPU default and is selectable); the launch-neutral, duration-reducing fusions stay: local-matrix projected Jacobi (1,134 -> 589 us), no-atomics residual certificate (369 -> 176 us), fused trial/extract/Gram, compile-time flags instead of scalar launch arguments. Confirmed in job 170966: 5.36 vs 5.99 ms per scheduled iteration, bit-identical certificates.",
+  "prevention": "Judge a device kernel change by cuda_gpu_kern_sum durations from an Nsight capture on the target GPU, never by launch counts, CUDA API times or CPU timings; keep wide passes wide even at the price of a launch when the alternative lengthens a latency-bound reduction chain; any fusion lands only after an A/B with the old path on the GPU (tools/eigen/run_gpu_confirm_athena.sh, time_fixed_schedule.py). Docs: eigen-benchmark-qualification.md 'LOBPCG per-iteration budget'.",
+  "related": [
+    "L396"
+  ]
+}

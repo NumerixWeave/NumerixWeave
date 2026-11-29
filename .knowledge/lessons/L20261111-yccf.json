@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-yccf",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Thermal",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Thermal.py",
+    "symbol": "ThermalIntegrator.explicit_update",
+    "line_hint": "Compact forward-Euler increment staging and publication"
+  },
+  "found_by": {
+    "type": "integration regression",
+    "trigger": "Check accepted dTemperature after injecting an active NaN source following five valid compact forward-Euler steps."
+  },
+  "symptom": "All 20 accepted increment values became zero after rejection. The largest overwritten magnitude was 0.885307 K; accepted nodal and Gauss-point temperatures had not advanced.",
+  "root_cause": "The update kernel staged tentative increments in the accepted dTemperature field. The error branch cleared that field to discard the failed trial, also erasing the prior accepted increment.",
+  "fix": "Stage explicit increments in one compact active-node field, clear only this scratch on failure, and publish dTemperature with Temperature in the existing acceptance kernel. Reuse the same acceptance kernel for compact backward Euler.",
+  "prevention": "Reject NaN and both signs of infinity after a nonzero accepted step. Assert exact equality of accepted temperature, archived temperature, GP temperature and accepted increment, plus unchanged source and same-time successful retry. Require one kernel scalar return and no new host transfers.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus rollback regression, snapshot d3f82010af044001a27b979aa2704e8d8b864ddded3d87f3db244679726a6f79",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-rqyr"
+  ]
+}

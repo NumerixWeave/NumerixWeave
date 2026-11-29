@@ -1,0 +1,33 @@
+{
+  "id": "L275",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py and libs/ticonstit/src/ticonstit/CompositeCohesiveDerivative.py",
+    "symbol": "ReducedCohesiveCorrection.check_coefficients / yarn_tangent",
+    "line_hint": "refreshed yarn coefficient chain and guard support"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "All observed warp corrections in jobs 492496 and 145208 rejected at evaluation1; saved fine-tail 492495 entry versus history-only fields isolated the changes."
+  },
+  "symptom": "Correction never reached Newton on the crop despite a smooth fixed-coefficient fixture passing; every attempt reported only reduced_cohesive_branch_or_coefficient_change.",
+  "root_cause": "The guard treated trial mixity and live fiber a1 as fixed inputs, although the transverse opening uses accepted fiber a1. Three unlatched warp coefficients also genuinely changed on refresh; the reduced tangent omitted H times partial(domega)/partial(a1) times da1/dd and used refreshed rather than candidate-entry a1 in the opening derivative. Restricting correction to accepted-locked voxels excluded the actual maximizer and was falsified on the saved state.",
+  "fix": "For two-plane yarn with equal mode toughness, differentiate the production one-refresh mixity/latch coefficient update and retain entry a1 for opening differentiation. Continue evaluating the full refreshed residual. Guard accepted anchors, gradient scale and relevant contact; report named per-field counts with one small readback and explicit nonfinite checks. Mixed-toughness and single-plane routes retain their fixed-coefficient guard.",
+  "prevention": "Independent coefficient and opening finite differences; both accepted-latch and live-initiation production fixtures; saved fine crop localized/spatial JVP checks, nonzero Newton damage progress, and forced rejection after mechanics with exact fields/tensors/metadata rollback.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L273"
+  ],
+  "notes": "CPU-f64 fine tail: one Newton/one Krylov, alpha1, local norm1.115854 to0.004417729; refreshed full primary1.238436e-5, fiber9.611118e-5, mechanics9.139691e-6. Fresh mechanics still fails; no physical acceptance or CUDA qualification claimed."
+}

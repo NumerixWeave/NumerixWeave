@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-7c4r",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.time_step",
+    "file": "apps/tifem/src/tifem/Sim_managers/time_step.py",
+    "symbol": "SimTimeStep.dt (formerly the Python attribute UnifiedSimManager.dt); kernel reads in FE_integrator_Disp_Plastic, FE_integrator_Disp_PF_Plastic, FE_integrator_Disp_VPF, FE_integrator_Disp_GTN, FE_integrator_Disp_Generalized_GTN, _erosion (_erosion_stability_ratio) and Time_integration/Explicit_Newmark.ExplicitNewmark.step",
+    "line_hint": "every kernel read of Sim.dt, now Sim.dt_field[None]; ExplicitNewmark kernels take dt as an argument"
+  },
+  "found_by": {
+    "type": "probe test",
+    "trigger": "2026-11-07, owner decision D20: the memory-reduction agent's probe showed a kernel kept dt = 1.0 after the attribute was set to 2.0; confirmed by apps/tifem/tests/integration/time_integration/test_sim_dt_runtime.py and apps/tifem/tests/unit/time_integration/test_explicit_newmark.py::test_step_dt_reaches_kernels_after_first_compile."
+  },
+  "symptom": "In explicit runs the clipped steps (velocity-ramp end, last step clipped to solver.time.total) computed Johnson-Cook strain rates, Hughes-Winget D and erosion stability ratios with the first step's dt; end states were off about 1 % in stress (up to 25 % locally in examples fem/21). ExplicitNewmark.step(dt) ignored a new dt.",
+  "root_cause": "A Python scalar attribute read inside a @ti.kernel/@ti.func is a compile-time constant: Taichi bakes the value in at the first compile and does not recompile the kernel when the attribute changes, so sim.dt and ExplicitNewmark.self.dt were frozen at the first step's value.",
+  "fix": "SimTimeStep (apps/tifem/src/tifem/Sim_managers/time_step.py) makes sim.dt a property over a 0-d field dt_field (runtime default_fp); SimManagerBase inherits it and the integrator and _erosion kernels read Sim.dt_field[None]. ExplicitNewmark takes dt and gamma as kernel arguments. ExplicitDynamicStrategy (Sim_managers/strategies/explicit_dynamic.py) pushes sim.dt as soon as each step's dt is resolved, before the stress update. Probe tests test_sim_dt_runtime.py and test_step_dt_reaches_kernels_after_first_compile. Commit 830795a03.",
+  "prevention": "Per-step values (dt, t, load factors) reach Taichi kernels as kernel arguments or 0-d fields, never as Python attributes read inside the kernel. Keep a probe test for each such value: compile at dt1, change dt, and compare against a fresh build at dt2.",
+  "references": {
+    "commit": "830795a03",
+    "issue": "",
+    "pr": "",
+    "plan": "branch d20-dt-field; owner decision D20"
+  },
+  "related": []
+}

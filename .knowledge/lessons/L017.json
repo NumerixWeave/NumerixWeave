@@ -1,0 +1,30 @@
+{
+  "id": "L017",
+  "date_found": "2026-07-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-04",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.substepping",
+    "file": "libs/ticonstit/src/ticonstit/bricks/substepping.py",
+    "symbol": "apply_substepped",
+    "line_hint": "rate-consistent Dt split"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Codex adversarial review of MFront-mimic Cycle 0"
+  },
+  "symptom": "Rate-active Swift-Voce substepping could return a converged but wrong stress when each sub-step saw the full physical Dt.",
+  "root_cause": "Splitting strain increment without splitting Dt reduced the effective strain rate by about 1/n_sub inside the rate law.",
+  "fix": "Each sub-step advances delta_eps/n_sub over Dt/n_sub so the strain rate is preserved.",
+  "prevention": "MFront Cycle 0 tests cover rate-active substepping; review checks forbid full-Dt passthrough on rate-dependent laws.",
+  "references": {
+    "commit": "bb0f2ea8",
+    "issue": "",
+    "pr": "#632",
+    "plan": ""
+  },
+  "related": []
+}

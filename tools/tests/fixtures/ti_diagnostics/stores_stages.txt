@@ -1,0 +1,38 @@
+[Taichi] version 1.7.4, llvm 15.0.7, commit b4b956fd, osx, python 3.13.11
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [witness_c1_0] Initial IR:
+kernel {
+  <f64> $0 = const 1.0
+  <*f64> $1 = alloca
+  <[Tensor (3) f64]> $2 = [$0, $0, $0]
+  $3 : local store [$1 <- $2]
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [witness_c1_0.simplify] die:
+kernel {
+  <f64> $0 = const 1.0
+  <*f64> $1 = alloca
+  <f64> $2 : local store [$1 <- $0]
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [witness_c1_0] Typechecked:
+kernel {
+  <f64> $0 = const 1.0
+  <*f64> $1 = alloca
+  <[Tensor (6) f64]> $2 = [$0, $0, $0, $0, $0, $0]
+  <f64> $3 : local store [$1 <- $2]
+  <i32> $4 = const 2
+  <f64> $5 : local store [$1 <- $4]
+  <*[Tensor (3) f64]> $6 = alloca
+  <[Tensor (3) i32]> $7 = [$4, $4, $4]
+  <[Tensor (3) f64]> $8 : local store [$6 <- $7]
+  <*f64> $9 = shift ptr [$6 + $4]
+  $10 : local store [$1 <- $9]
+  <f64> $11 : local store [$1 <- $0]
+  <*f64> $12 = global ptr [S1place<f64>], index [] activate=true
+  $13 : global store [$12 <- $2]
+  <[Tensor (3) f64]> $14 : local store [$6 <- $2]
+}
+[I 10/26/26 00:00:00.000 1] [ir_printer.cpp:operator()@993] [clean_c2_0] Typechecked:
+kernel {
+  <f64> $0 = const 1.0
+  <*f64> $1 = alloca
+  <f64> $2 : local store [$1 <- $0]
+}

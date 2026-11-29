@@ -1,0 +1,31 @@
+{
+  "id": "L208",
+  "date_found": "2026-08-20",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-20",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tests.integration.finite_strain.test_composite_finite_load_path",
+    "file": "apps/tifft/tests/integration/finite_strain/test_composite_finite_load_path.py and apps/tifft/tests/integration/finite_strain/test_composite_finite_failure_path.py",
+    "symbol": "TestF73LoadPath.test_load_path_with_unloading_proves_a_cache_is_warm_start_not_history",
+    "line_hint": "lattice dims choice plus the per-voxel F spread non-degeneracy assertion"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Phase F7.3 evidence review on branch Task/ComoFinite_F7: the load-path test (the checker closing frozen ledger row F0-warm-start-not-history) initially used a 2x2x2 lattice and reported suspiciously perfect results (newton=1, residual=0.0) on a heterogeneous lattice; a direct probe showed the per-voxel deformation-gradient spread was exactly zero."
+  },
+  "symptom": "An FFT solve on a 2x2x2 periodic grid converges instantly with a perfectly homogeneous field regardless of material heterogeneity, so any assertion about path independence, warm starts, or heterogeneous response is vacuously true.",
+  "root_cause": "On a 2x2x2 grid every non-DC frequency is a Nyquist frequency; the Green-operator projection of the polarization is identically zero there, so the fluctuation field never updates and F equals F_bar everywhere. The solver is not wrong - the grid has no representable fluctuation modes.",
+  "fix": "Moved the load-path test to a 3x3x3 lattice and added an explicit non-degeneracy assertion (per-voxel F spread must exceed a floor; observed 2.9e-2 to 5.7e-2 against 4 percent applied strain). The failure-path test deliberately kept 2x2x2, now with the reason stated in its docstring (an F_bar that cannot drift makes the host-side precondition transfer verbatim).",
+  "prevention": "Any tifft lattice test whose claim depends on a heterogeneous per-voxel field must (a) use a grid with at least one non-Nyquist fluctuation mode per periodic axis (at least 3 points; odd sizes safest given the even-grid Nyquist conventions) and (b) assert field non-degeneracy (spread above a floor) so a silently frozen field fails loudly instead of proving nothing. Conversely, 2x2x2 is a legitimate tool when F pinned to F_bar is wanted - say so in the docstring.",
+  "references": {
+    "commit": "c349dae5",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Branch Task/ComoFinite_F7, plan Phase F7.3, frozen ledger row F0-warm-start-not-history. Related prior knowledge outside this registry: tifft even-grid solver.fft.nyquist handling and the odd-grid FFT centered-get_q/ifftshift bug."
+}

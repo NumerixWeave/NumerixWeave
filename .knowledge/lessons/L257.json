@@ -1,0 +1,30 @@
+{
+  "id": "L257",
+  "date_found": "2026-09-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.strategies.anderson_controller",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/anderson_controller.py",
+    "symbol": "intermediate_eligible",
+    "line_hint": "Intermediate eligibility and fixed-scale joint merit"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "DGX job 492055 had 1745 post-Picard evaluations but only 44 eligible states, all already damage converged; local fixed-damage production probe isolated post-history loss of equilibrium."
+  },
+  "symptom": "Anderson never evaluated a trial despite hundreds of coupled passes and successful inner mechanical solves.",
+  "root_cause": "ADR revision 3 required the final fresh mechanical certificate before collecting mixing pairs. History/coefficient updates after a converged mechanical solve change stiffness and invalidate equilibrium, so every useful intermediate state reset the mixer.",
+  "fix": "Separate intermediate eligibility from unchanged final common-state acceptance. Require successful inner solves, valid bounds, finite residuals and no contact flips; compare AA and Picard by max(damage KKT / configured damage tolerance, fresh mechanical residual / S0 mechanical threshold), freezing both positive scales per attempt. Retain strict final gates and rollback.",
+  "prevention": "test_post_history_disequilibrium_can_mix_but_cannot_commit and test_joint_merit_keeps_final_gate_and_fixed_comparison_scales cover proposal reachability, strict final rejection, joint deterioration, fixed scales, and invalid residuals. Cluster performance validation remains pending.",
+  "references": {
+    "commit": "pending (base 46859bcec0d276dc79769e180e9b4ab4668faeb9)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

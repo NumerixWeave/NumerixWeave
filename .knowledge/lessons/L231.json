@@ -1,0 +1,30 @@
+{
+  "id": "L231",
+  "date_found": "2026-09-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.quality",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/quality.py",
+    "symbol": "_residual_grid",
+    "line_hint": "the PF-CZM residual return expression"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Generalizing the AT1 seeder residual to the divergence form div(ell grad d) = ell*lap + grad(ell).grad(d) for anisotropic per-axis ell (PR #830)."
+  },
+  "symptom": "test_pf_czm_public_run_parity::test_public_run_preserves_representative_seeded_fields and a new scalar-path bit-identity test both failed, while every anisotropic test passed. The change was supposed to be a no-op whenever no per-voxel ell is supplied, and algebraically it was.",
+  "root_cause": "Rewriting `(2.0 * ell0 / c_alpha) * Gf * lap_grid` as `(2.0 / c_alpha) * Gf * (ell * lap_grid)` to factor out the divergence term changes the ORDER of the float multiplications. IEEE-754 multiply is not associative, so the results differ in the last ulp. The regression fixture and the new test both asserted exact equality (np.array_equal), which is the right contract for a path advertised as bit-identical - so a mathematically identical refactor broke it.",
+  "fix": "Keep the original expression verbatim and add the new physics as a SEPARATE additive contribution that is skipped entirely when absent: compute `res = (2.0 * ell / c_alpha) * Gf * lap_grid - ...` exactly as before, then `if grad_ell_dot_grad_d is not None: res = res + (2.0 / c_alpha) * Gf * cross`. Same treatment in PFCZMSeederFFT._compute_history. Scalar callers then re-execute the original instruction sequence and stay bit-identical.",
+  "prevention": "When a change is advertised as bit-identical on the untouched path, do not re-associate or re-factor the existing arithmetic - extend it additively and guard the new term. Assert the contract with np.array_equal, not allclose: allclose would have hidden this, and the whole value of an 'isotropic limit is bit-identical' claim is that it is exact.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "#830",
+    "plan": ""
+  },
+  "related": []
+}

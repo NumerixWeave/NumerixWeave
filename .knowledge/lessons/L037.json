@@ -1,0 +1,30 @@
+{
+  "id": "L037",
+  "date_found": "2026-05-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._apply_velocity_bcs",
+    "line_hint": "independent velocity and displacement BC branches"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #112 velocity BC review"
+  },
+  "symptom": "Displacement-BC nodes could retain stale velocity/acceleration whenever any velocity BC existed elsewhere in the model.",
+  "root_cause": "The velocity-BC and displacement-derived velocity updates were chained with elif, so the displacement branch was skipped globally after velocity BC application.",
+  "fix": "Apply the velocity constraint policy and the displacement-derived velocity update independently.",
+  "prevention": "Explicit-dynamics BC tests and PR #112 review checks cover mixed velocity/displacement BC models.",
+  "references": {
+    "commit": "d542c9aa",
+    "issue": "",
+    "pr": "#112",
+    "plan": ""
+  },
+  "related": []
+}

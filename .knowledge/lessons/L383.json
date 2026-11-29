@@ -1,0 +1,30 @@
+{
+  "id": "L383",
+  "date_found": "2026-10-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-02",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "post-convergence stress snapshot of fiber-modal tow voxels",
+    "package": "apps/tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge.snapshot_stress_all_domains / update_history_for_domain",
+    "line_hint": "the pure-material branch that chose between _snapshot_stress_domain_spectral and _snapshot_stress_domain_elastic"
+  },
+  "found_by": {
+    "type": "post-processing of archived fields",
+    "trigger": "family25 dense saves: the stored fibre-direction stress of damaged pure tow voxels was about 0.6 of q.eps although the fibre-modal law keeps it at any bulk damage; the stored field's plane-mean traction differed between lattice planes by up to 40-80 % after the peak, and by 0.1-1 % once the tow voxels were re-evaluated with the documented law (POC report script tow_split_check.py)."
+  },
+  "symptom": "In every --fiber-modal-rupture pure run, sd.stress and therefore sigma_bar, the dense-field stress and every frozen-tangent probe stress were too low once pure tow voxels carried bulk damage: nothing up to the stress peak (<= 0.7 % on 3,278 root saves), median 1.4 % after the peak on non-spanning root saves, median 13 % (max 38 %) on spanning ones. No crash, no failed certificate: the mechanics, strain and damage were right.",
+  "root_cause": "SimData.Calc_Stress and Apply_C_deps dispatch pure tow voxels to the opt-in fiber-modal law (cm.fiber_modal), but the two places that write the converged stress into sd.stress (snapshot_stress_all_domains and the per-PFF-domain snapshot in update_history_for_domain) were not given that branch when the law was added. They fell through to cm.eval_spectral_pf, the plain modal-Amor split, which degrades the fibre mode the residual keeps. A second copy of a constitutive dispatch drifted from the first.",
+  "fix": "Added SimDataBridge._snapshot_stress_domain_fiber_modal (law.stress(eps, d, phi_F), the same call as SimData._calc_stress_domain_fiber_modal) and the fiber_modal branch, ahead of the spectral one, at both snapshot sites. The archived dense saves are corrected offline from stored strain and damage (POC report script dense_stress_fix.py); probe tangents need a rerun.",
+  "prevention": "apps/tifft/tests/integration/domains/test_fiber_modal_blocks.py::test_the_stress_snapshot_is_the_residual_stress_on_the_fiber_pure_voxels compares sd.stress after each snapshot site with the Calc_Stress output on the fibre voxels. Any new constitutive branch in SimData.Calc_Stress needs its snapshot twin in the same change; a cheap archive-side check is that the plane-mean traction of a stored stress field is the same on every lattice plane.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

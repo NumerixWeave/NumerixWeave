@@ -1,0 +1,33 @@
+{
+  "id": "L271",
+  "date_found": "2026-09-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.domains.composite_fiber_fields",
+    "file": "apps/tifft/src/tifft/domains/composite_fiber_fields.py",
+    "symbol": "CompositeFiberPlaneData.box_plus / box_minus / box_plus_accepted / box_minus_accepted",
+    "line_hint": "contact selection in constituent condensation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "boxdamage plan regression note; independent host-condensation regression fails before the patch"
+  },
+  "symptom": "Candidate constituent stiffness used accepted contact while accepted-reference stiffness depended on mutable trial contact.",
+  "root_cause": "The accepted-history rewrite crossed four contact-field selections while correctly separating current and accepted a1.",
+  "fix": "Pair current a1 with current contact and accepted a1 with accepted contact on both constituent sides.",
+  "prevention": "test_composite_fiber_contact_anchors.py compares nontrivially degraded plus/minus selectors to NumPy condensation under independently varied contacts; fixed-anchor refresh and exact rollback checks.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L268"
+  ],
+  "notes": "Does not establish cause of crop step-0 failure: both fiber damage arrays in retained 492193 state are zero."
+}

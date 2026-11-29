@@ -1,0 +1,160 @@
+# =============================================================================
+# Sim 2 — 3D Implicit Dynamic, Total-Lagrangian,
+#          Small-Strain / Large-Rotation,
+#          Linear Elastic + Viscoplastic Power-Law (EVP),
+#          Adiabatic heating (Taylor-Quinney) + Fourier conduction +
+#          Stefan-Boltzmann radiation BC (attached in run.py)
+# =============================================================================
+# Flow stress:   sigma_y = sigma0 * (1 + eps_p/eps0)^n * (edot/edot0)^m * (1 - (T/T_melt)^k)
+#                (ticonstit PowerLawModel; T absolute, T_ref unused)
+# Coupling:      Thermal enabled -> orchestrator routes through
+#                StaggeredMultiPhysicsStrategy (implicit Newmark mechanics
+#                staggered with Backward-Euler Fourier conduction).
+# Adiabatic:     QT_factor > 0 + specific_heat + conductivity on the material.
+#                The return map heats the Gauss-point El_Temp by
+#                chi * sigma : d eps_p / (rho c_p); the integrator publishes the
+#                same heat as the source Q = chi * sigma : d eps_p / dt [W/m^3]
+#                (Heat_Source), which feeds the backward-Euler heat equation,
+#                and every accepted step resets El_Temp to the interpolated
+#                nodal temperature (heat counted once, conduction seen by the
+#                thermal softening).
+# Radiation:     RadiationBC is NOT wired through YAML — it is attached to the
+#                thermal operator post-construction in run.py.
+# Start:         consistent initial velocity. The pulled face moves at v = 10 mm/s
+#                from t = 0, and the body starts with the matching homogeneous
+#                elastic stretching rate (boundary_conditions.initial_velocity).
+#                config.yaml ramps the face up from rest instead.
+# =============================================================================
+
+name: sim02_impdyn_tl_evp_thermorad_initial_velocity
+
+mesh:
+  # Replace with your own .msh. Requires physical volume tag 0, and
+  # point_sets named {sym_x, sym_y, sym_z, top_face, outer_surface}.
+  file: meshes/block.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: implicit_dynamic
+  thermal:
+    enabled: true
+    coupling: staggered
+    initial_temperature: 293.15        # [K]
+
+materials:
+  - id: 0
+    regions: [0]
+    type: PowerLawModel                # EVP power law with rate + thermal softening (ticonstit name)
+    Elastic:
+      E: 200.0e9
+      nu: 0.3
+      rho: 7850.0
+    Plastic:
+      sigma0: 350.0e6                  # yield stress [Pa]
+      eps0: 1.0e-3                     # reference plastic strain  (must be > 0)
+      n: 0.30                          # hardening exponent
+      edot0: 1.0                       # reference strain rate [1/s]
+      m: 0.02                          # rate sensitivity exponent
+      k: 1.0                           # thermal softening coefficient
+      T_ref: 293.0                     # [K]
+      T_melt: 1793.0                   # [K]
+    Thermal:
+      thermal_expansion: 12.0e-6       # alpha_T [1/K]
+      specific_heat: 460.0             # Cp [J/(kg*K)]
+      QT_factor: 0.9                   # Taylor-Quinney fraction (adiabatic heating)
+      conductivity: 45.0               # k [W/(m*K)]
+
+boundary_conditions:
+  # The velocity field of uniform uniaxial straining at edot = v / L = 0.01 / 0.025 = 0.4 /s,
+  # with the elastic lateral contraction nu * edot on the free faces:
+  #   v_z = edot z,  v_x = -nu edot x,  v_y = -nu edot y   (X in m after scale_factor).
+  # It vanishes on the symmetry planes and equals the face velocity on top_face, so the
+  # Newmark start is consistent and nothing rings. Without it the run warns
+  # (InconsistentImplicitStartWarning) and the face velocity alternates 0 / 2v.
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: 0.0
+      gradient: [0.0, 0.0, 0.4]        # [1/s]
+    - region: all
+      components: [x]
+      value: 0.0
+      gradient: [-0.12, 0.0, 0.0]      # -nu * edot [1/s]
+    - region: all
+      components: [y]
+      value: 0.0
+      gradient: [0.0, -0.12, 0.0]
+  dirichlet:
+    # Mechanical constraints
+    - field: displacement
+      region: sym_x
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: sym_y
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: sym_z
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: top_face
+      components: [z]
+      value:
+        type: ramp                     # 5 mm over 0.5 s: v = 10 mm/s from t = 0
+        start: 0.0
+        end: 5.0e-3                    # 5 mm displacement
+        t_start: 0.0
+        t_end: 0.5
+    # Ambient temperature is governed by initial_temperature; the radiation BC
+    # on ``outer_surface`` is attached in run.py.  Add a temperature Dirichlet
+    # here if you want to clamp a face to a fixed T.
+  loads: []
+
+solver:
+  time:
+    total: 0.5
+    dt: 2.0e-3                         # implicit_dynamic REQUIRES explicit dt
+    integrator:
+      type: newmark_average_accel      # label only: beta / gamma come from solver.newmark
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: block_jacobi
+    rtol: 1.0e-7
+    atol: 1.0e-9
+    maxiter: 500
+    line_search: armijo
+    nk_eta_choice: eisenstat_walker
+  thermal:
+    type: implicit                     # Backward-Euler heat equation
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-7
+    maxiter: 500
+  newmark:
+    # Average acceleration (trapezoidal rule): no numerical dissipation. The initial
+    # velocity above makes its start consistent. See README "Starting from rest".
+    beta: 0.25
+    gamma: 0.5
+  n_T_skip: 1                          # solve thermal every mechanical step
+
+output:
+  directory: results/sim02_impdyn_tl_evp_thermorad_initial_velocity
+  frequency: 25
+  format: vtu
+  fields: [displacement, stress, temperature, peeq]
+
+debug:
+  print_solver_diagnostics: true
+  solver_iteration_csv: results/sim02_impdyn_tl_evp_thermorad_initial_velocity/solver_iteration_diagnostics.csv
+  step_diagnostics_csv: results/sim02_impdyn_tl_evp_thermorad_initial_velocity/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

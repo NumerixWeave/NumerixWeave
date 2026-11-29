@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-vap2",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "CheckpointLayout.from_components",
+    "line_hint": "Thermal flux integration identity in route fingerprint"
+  },
+  "found_by": {
+    "type": "historical production checkpoint replay",
+    "trigger": "Save a version-2 checkpoint from an old standalone Fourier run whose YAML declares a 20 W/m² exterior heat flux, then try to restore it with a bound exterior integration operator."
+  },
+  "symptom": "The old archive preserves the original uniform temperature after two steps despite the prescribed heat. Matching boundary input bytes do not establish that the archived thermal history integrated that load.",
+  "root_cause": "The former route hash included boundary configuration but did not distinguish exterior flux integration from a route that discarded the heat load.",
+  "fix": "Include the bound exterior-quad integration contract in the checkpoint route hash and require version-2 layout for that route. Preserve fingerprints for configurations without the bound flux operator.",
+  "prevention": "Reject an actual pre-integration checkpoint before state uploads. Exercise a valid restarted loaded trajectory across material ordering and permutation, and reject an archive missing accepted GP temperature before uploads.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus historical writer c9bfcac4b8f4ad77f31beb052fd683d964bf64258b1da0f91889f75a98fb496b and checked reader 6d5e67a0ca2d06e475850a9b373571bb557e6b66c6ef0c18b0135b76cf5482bb",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-wndy",
+    "L20261111-xny4"
+  ]
+}

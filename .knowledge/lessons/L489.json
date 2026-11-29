@@ -1,0 +1,30 @@
+{
+  "id": "L489",
+  "date_found": "2026-06-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Elements.hex8_hourglass",
+    "file": "apps/tifem/src/tifem/Elements/hex8_hourglass.py",
+    "symbol": "hex8_hourglass_stiffness; MechanicalIntegrator.enable_hourglass_control",
+    "line_hint": "one-point HEX8 (Hexahedron8R reducedI=True) on the small-strain elastic route"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "Wiring the hp_multigrid preconditioner into 00_elastic_smoke: the constrained N x N x N block tangent at u = 0 had 4N - 1 near-null modes (lambda < 1e-8 lambda_max) and the AMG dense coarsest solve diverged; issue #533."
+  },
+  "symptom": "Reduced-integration HEX8 meshes assemble a singular tangent whose near-null space grows with refinement (7, 11, 15, 19, 23 modes for N = 2..6). Diagonal-preconditioned CG still converges because the right-hand side stays in the range, so the shipped demos looked healthy while any direct or coarse-grid solve failed.",
+  "root_cause": "The one-point element samples strain only at the centre, so its 6 x 24 strain operator has 18 null directions: 6 rigid motions plus 12 hourglass modes. No stabilisation term existed in the element or assembly path, and mesh connectivity and BCs suppress only part of those modes.",
+  "fix": "Opt-in mesh.hourglass_control: deviatoric_fluctuation. Per element the host precomputes the mean-gradient baseline (V0, gbar on the exact 2x2x2 rule) and the factors H and A of K_h = Q A Q^T (Q = H (x) I3 the orthonormal non-affine basis and A = sum_g D_g^T (M C_dev) D_g w det J, D_g = (B_g - Bbar) Q, mu from the bound ticonstit law); only H and the packed A are stored. The elastic integrator uses Bbar over V0, applies K_h u to the force as three small contractions and forms K_h in registers for Ktangent, once per element; the schema refuses the knob outside small-strain quasi-static isotropic elasticity on reduced HEX8 in f64. The default is unchanged (reduced, unstabilised).",
+  "prevention": "tests/unit/elements/test_hex8_hourglass_stiffness.py pins 18 -> 6 null modes, affine annihilation and the selective-integration identity; tests/integration/elements/test_hex8_hourglass_assembly.py pins Taichi = host operators and finite-difference force/tangent/energy consistency; tests/regression/hpmg/test_issue533_hex8_hourglass_spectrum.py pins 4N - 1 near-null modes without control and none with it. Count the near-null modes of the constrained tangent whenever a new element or quadrature rule is wired: a CG solve that converges does not prove the operator is nonsingular.",
+  "references": {
+    "commit": "803ad8315",
+    "issue": "#533",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

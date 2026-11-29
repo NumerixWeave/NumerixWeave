@@ -1,0 +1,33 @@
+{
+  "id": "L391",
+  "date_found": "2026-10-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "post-convergence History update of fiber-modal tow voxels",
+    "package": "apps/tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge.update_history_for_domain / _update_history_domain_fiber_modal",
+    "line_hint": "the pure-material has_spall branch that called _update_history_domain_spall with cm.PF_Spall.psi_drive_instant"
+  },
+  "found_by": {
+    "type": "code audit",
+    "trigger": "read-only audit after the L383 fix (2026-10-06): the stress snapshot sites had been given the fiber-modal branch, but the History update in the same method still sent pure tow voxels to the plain modal-Amor PF_Spall drive. The solver drives d there with the modal_amor_axial drive (composite_bulk_pf_drive.ConstituentDriveLaw.psi_plus_at), which leaves out the fibre row."
+  },
+  "symptom": "In every --fiber-modal-rupture pure run, SimData.History on pure tow voxels held the modal-Amor psi+ of the eigen basis, which includes the fibre-direction tensile energy, rather than H_d, the open complement energy of the axial split. The training output v2 writes this field as history_H, so history_H on those voxels is not the drive the phase solve used (the rays32q v2 dense saves are affected). On the fixture it was 85 % off. No crash and no failed certificate: the phase solve reads the live DriveSlot, not History.",
+  "root_cause": "The same drift as L383, in a third copy of the constitutive dispatch. The fiber-modal law changed the d drive on pure tow voxels in DeviceConstituentDrive (kind modal_amor_axial), and its stress in SimData.Calc_Stress. The bridge's History update is a separate dispatch keyed on cm.has_spall / has_dev_degradation, and it was not given a fiber_modal branch when the law was added in 0b16fbd9b. The L383 fix patched the stress snapshot four lines above it, but not the History update.",
+  "fix": "Added SimDataBridge._update_history_domain_fiber_modal: psi = H_d from law.drives(sym eps) (ticonstit FiberModalAmorDamage, the object whose modes the solver's modal_amor_axial drive holds), then _resolved_history_value, the same irreversibility handling as the spall kernel. The fiber_modal branch comes ahead of the spall branch and reads the strain the solver drive reads (strain_nr when staggered). ASB, dev_degradation or a missing SPALL drive on a fiber-modal tow are refused. Non-fiber-modal materials take the old path unchanged. Composite (pair / multiphase) voxels are not affected by the fiber-modal law.",
+  "prevention": "apps/tifft/tests/integration/domains/test_fiber_modal_blocks.py::test_the_history_update_is_the_solver_drive_on_the_fiber_pure_voxels checks that History after update_history_for_domain is max(H_n, solver drive slot) on the fiber pure voxels, and is bit-identical to the run with the law detached everywhere else. Review rule (extends L383): a new constitutive branch must be carried to every dispatch twin in the same change, namely Calc_Stress, Apply_C_deps, both stress snapshots, the History update and the drive law. Any field written as training data needs a test against the quantity the solver actually used.",
+  "references": {
+    "commit": "787a1f903",
+    "issue": "",
+    "pr": "",
+    "plan": "follow-up of L383; audit of 2026-10-06 (journal entry to be cited by the coordinator); bug introduced by 0b16fbd9b (2026-09-26)"
+  },
+  "related": [
+    "L383"
+  ],
+  "notes": "The trajectory is not affected: under irreversibility_mode='bounds' (sve96_chen21._build_bridge), the d solve, FISTA certificate, restart, event checkpoints and stiffness probes never read History. Only history_H in the v2 dense saves is wrong. Under bounds, History is the instantaneous drive with no max, so the correct value on pure tow voxels is the tow slot of the stored live_drive at the same save (float32 copy)."
+}

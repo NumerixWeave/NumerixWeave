@@ -1,0 +1,33 @@
+{
+  "id": "L288",
+  "date_found": "2026-09-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-12",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "POC cluster driver fiber_three_cases",
+    "file": "private/poc-fiber-three-cases-driver",
+    "symbol": "the --phi-kkt-tol argument",
+    "line_hint": "the hardcoded 1e-5, against install_strict_gates maximum=1e-5"
+  },
+  "found_by": {
+    "type": "offline analysis",
+    "trigger": "Asking whether the mech<->damage stagger contracts or stalls, from the per-pass phase_kkt_start_over_a0 already recorded in job 146582's work_progress.jsonl. No cluster time."
+  },
+  "symptom": "Load steps rejected as stagger_nonconverged after a full 70-pass budget, at ~1% mean damage on an essentially elastic response, with the reported end-state residual BELOW the acceptance gate. Acceptance looked stochastic: attempt 27 ended at 9.9362e-06 and passed that channel, attempt 28 at 1.0701e-05 and did not -- same run, adjacent attempts.",
+  "root_cause": "The damage sub-solver's stopping tolerance and the acceptance gate are the SAME number: --phi-kkt-tol 1e-5 (fiber_three_cases.py) against install_strict_gates(maximum=1e-5). Acceptance (macro_strain.py:620-645) needs every channel's ENTRY residual to be a KKT point with zero further relinearisations -- and that entry residual can be no better than the accuracy the previous sub-solve stopped at. So the fixed point the stagger converges to sits exactly ON the gate it is judged against. The data shows the contraction is real and healthy -- 9.5e-3 to ~1e-5 over 70 passes -- but the per-pass ratio degrades from 0.22 to 0.90 as it approaches, and kkt_end never drops below ~5.8e-6 in any pass because the solver has no reason to go further. This is not a stalled coupling and not a physical limit point.",
+  "fix": "Separate the two tolerances: the sub-solve must converge tighter than the gate. The FIRST attempt at this -- routing --phi-kkt-tol from NW_PHI_KKT_TOL and setting the composites_tol arm to 1e-6 -- was a NO-OP, because install_strict_gates overwrites the sub-solver's kkt_tol with its own `maximum`; see L291. Job 146659 ran the whole 1h23m under an unchanged 1e-5 and rejected all 12 captured passes at an entry residual of 1.03e-05..1.19e-05, exactly the behaviour this lesson describes. The working fix is install_strict_gates(..., solve_maximum=...), which sets the sub-solver kkt_tol (reaching FISTA as certificate_tol) independently of the injected kkt_max_tolerance/kkt_rms_tolerance acceptance gate. NOT yet qualified -- no completed run has used it.",
+  "prevention": "An inner solver's stopping tolerance and the outer acceptance gate must not be the same number when acceptance tests the inner solver's OWN output as an entry condition. The symptom is diagnostic: a criterion that flips on adjacent attempts at the same physical state is a tolerance coincidence, not a physical threshold. Reading the per-pass residual series -- which was already in the telemetry -- separated 'contracts into a wall' from 'does not contract' in minutes, and the two call for completely different work.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "rescue plan section 3.D",
+    "pr": ""
+  },
+  "related": [
+    "L287"
+  ],
+  "notes": "This redirects the plan. Section 3.D (coupled Newton / field-split) was the indicated next step on the theory that the coupling would not converge. The measurement says it contracts cleanly and is being judged against its own noise floor. Corrected after owner review 2026-09-12: that is CONSISTENT with an inner-accuracy floor, not proof of one, and job 146734 confirmed the inner solve tightens by 10.7x while the median entry residual stays three orders above the gate. So 3.D is demoted to a conditional fallback rather than refuted.\n\nCluster jobs: athena 146582.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-12 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-e5et",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py",
+    "symbol": "QuasiStaticStrategy._solve_phase_field",
+    "line_hint": "Forward the assembled shared phase diagonal to the guarded history solve."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Compared the accepted history phase solution and actual solver arguments of two normal manager YAML cases differing only in the configured phase preconditioner, then measured matched-iteration tisolvers CG and PCG."
+  },
+  "symptom": "Both diagonal and none ran bare CG twice, allocated no z workspace, and produced bitwise identical Phi. Directly forwarding the diagonal to ordinary PCG on a matched three-iteration problem increased dot-accumulator observations from 9 to 12.",
+  "root_cause": "The phase operator assembled its diagonal for apply_precond, while the quasi-static history solve passed only the operator and tolerances. Ordinary PCG also reads r dot M^-1 r on the host separately from the physical residual norm.",
+  "fix": "The owned full-active spall history route binds its one assembled global diagonal to opt-in scalar f64 Kahan PCG before the first solve. The library keeps rho device-resident and folds breakdown into existing curvature and physical residual observations. Strict history invokes the solver once and propagates exceptions for trial rollback.",
+  "prevention": "The loaded manager checks that each actual phase solve receives the same aggregate diagonal and matches an independent HEX8 assembly. The library verifies equal read counts at matched iterations, checks the physical residual before acceptance, and rejects invalid diagonals and curvature. The restart fixture verifies exact state restoration when a phase solve raises after mutating its increment.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-5rpk",
+    "L20261108-4frg"
+  ]
+}

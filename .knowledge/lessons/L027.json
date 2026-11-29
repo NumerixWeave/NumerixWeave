@@ -1,0 +1,33 @@
+{
+  "id": "L027",
+  "date_found": "2026-06-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Mesh.Mesh_base",
+    "file": "apps/tifem/src/tifem/Mesh/Mesh_base.py",
+    "symbol": "MeshClass_base.populate_cohesive_block",
+    "line_hint": "configured cohesive face surfaces loaded into El_dict"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "review #426 high finding"
+  },
+  "symptom": "A configured cohesive mesh could load its interface faces as surfaces but still run bulk-only.",
+  "root_cause": "read_mesh was config-agnostic and kept face groups out of El_dict, while the cohesive builder only looked in El_dict for the configured block.",
+  "fix": "Add a config-aware populate_cohesive_block path that pairs bottom/top face surfaces and registers the cohesive connectivity in El_dict.",
+  "prevention": "cohesive mesh/factory tests cover real loaded meshes and fail-loud configured cohesive blocks.",
+  "references": {
+    "commit": "98db5d90",
+    "issue": "#426",
+    "pr": "#447",
+    "plan": ""
+  },
+  "related": [
+    "L028",
+    "L042"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L20261106-yrzd",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._corrector_on_device; ExplicitDynamicStrategy._lumped_mass / _frozen_dofs setters",
+    "line_hint": "the _mass_dev / frozen_dev allocation in _corrector_on_device (refilled in place on the stale flags); regression test apps/tifem/tests/integration/manager/test_explicit_dynamic_strategy.py::test_device_corrector_refills_its_mass_and_frozen_fields_in_place"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "fem/12 erosion runs (compression_only, accept_last) died with rc 139 'Fatal Python error: Segmentation fault' at 52-65 us after 246-372 erosion events, 2026-11-06; faulthandler pointed at from_numpy on a freshly allocated frozen_dev, and the crash time varied with the thread count."
+  },
+  "symptom": "fem/12 erosion runs segfaulted (rc 139) at 52-65 us, after 246-372 element-erosion events, inside from_numpy on a newly allocated device frozen-DOF field. The crash time moved with the CPU thread count, so it looked like a race rather than a resource limit.",
+  "root_cause": "Introduced in a220b2482 (device-side explicit step state). Every erosion event replaces _lumped_mass and _frozen_dofs, and _corrector_on_device reallocated the two device fields (mass and frozen mask) on each change. Every Taichi field allocated after a kernel launch materialises a new SNode tree that is never freed, even when the Python references are dropped, and the CPU backend segfaults past roughly 512 trees: a 20-line repro crashes between 500 and 550 fields. Hundreds of erosion events times two fields crossed the limit.",
+  "fix": "8383107c5: the device mass and frozen-mask fields are allocated once and refilled in place; the _lumped_mass / _frozen_dofs setters only mark them stale (_mass_dev_stale / _frozen_dev_stale) and the next corrector refills them. Test test_device_corrector_refills_its_mass_and_frozen_fields_in_place asserts that the field objects keep their identity across mass and frozen-mask changes.",
+  "prevention": "Never allocate a Taichi field on a per-step or per-event path: each one is a new SNode tree that is never freed and the CPU backend dies past ~512. Allocate device buffers once (or once per size), refill them in place on a stale flag, and pin the field identity in a test.",
+  "references": {
+    "commit": "8383107c5 (fix); a220b2482 (introduced)",
+    "issue": "",
+    "pr": "",
+    "plan": "fem/12 ASB erosion runs on branch pf-policy"
+  },
+  "related": [],
+  "notes": ""
+}

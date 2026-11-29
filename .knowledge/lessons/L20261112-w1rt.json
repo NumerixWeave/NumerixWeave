@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-w1rt",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.unit.microstructure.test_kks_partition_newton",
+    "file": "libs/ticonstit/tests/unit/microstructure/test_kks_partition_newton.py",
+    "symbol": "_f64_runtime; newton",
+    "line_hint": "Module-scoped precision fixture before the coupling and runner are constructed"
+  },
+  "found_by": {
+    "type": "CPU member-suite failure and controlled runtime contamination",
+    "trigger": "A preceding test initializes Taichi with default_fp=f32 while the session taichi_initialized fixture remains cached."
+  },
+  "symptom": "KKS replay root failed rtol1e-9 after1925 suite passes: concentration error3.10465834e-10 (relative7.87910142e-9). The same module passed all9 cases in a clean f64 runtime.",
+  "root_cause": "The module used a session-scoped initialization sentinel without owning the actual runtime precision. A sibling reset/reinitialization can leave f32 active. Constructing nominally f64 fields does not make all newly created equilibrium constants and local expressions use f64. A prior-f32 fixture probe reproduced the exact failed values.",
+  "fix": "Initialize and tear down an explicit module-scoped CPU f64 runtime before creating the Newton fixture. Keep the constitutive implementation, Newton tolerances and numerical assertions unchanged.",
+  "prevention": "Run all9 KKS partition tests after a deliberate prior f32 initialization as well as in isolation. Precision-sensitive module fixtures must establish their own runtime before constructing fields and kernels.",
+  "references": {
+    "commit": "53f1b3bc2 plus root takeover test-only fix; frozen31581dbadc754b284f0cf4129bf41a3b8a68e4adabe0a39fedef1dc399ab13ab",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L050"
+  ],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

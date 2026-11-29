@@ -1,0 +1,30 @@
+{
+  "id": "L021",
+  "date_found": "2026-05-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_strain",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py",
+    "symbol": "MacroStrainStrategy.execute",
+    "line_hint": "FISTA phi seed before solve"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "tifft P4-2 FISTA seam fix"
+  },
+  "symptom": "The PFF FISTA inner loop could take an enormous step size and crash under realistic grid sizes.",
+  "root_cause": "Starting from all-zero phi made the Lipschitz power-iteration estimator return L=0, which was clamped to a tiny floor and inverted into a huge step size.",
+  "fix": "Seed all-zero PFF voxels to a small irreversibility-safe floor before the first FISTA call of each load step.",
+  "prevention": "apps/tifft/tests/test_macro_strain_stagger_loop.py and apps/tifft/tests/wiring/test_demo_smoke.py assert phi_seed_fn and gather hooks fire.",
+  "references": {
+    "commit": "564dbe0c",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

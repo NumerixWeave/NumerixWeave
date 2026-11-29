@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-qr85",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.material_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/material_factory.py",
+    "symbol": "build_constitutive_groups",
+    "line_hint": "One-pass element buckets for signature and parameter-row grouping"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Scaling audit traced setup masks through material signature and parameter-row grouping."
+  },
+  "symptom": "Grouping setup repeatedly scanned the same element ownership arrays for each signature and material parameter row, so setup work grew with material count times mesh size.",
+  "root_cause": "Each signature used np.isin over the full mesh; each material updated parameter IDs using another full-mesh equality mask; row splitting repeated an equality mask over its whole signature group.",
+  "fix": "Bucket original element IDs by signature in one traversal, gather parameter IDs from the material lookup table, and split concrete material rows with one traversal per signature.",
+  "prevention": "Fixed 256-element ownership tests exercise 1, 2, 8, 32 and 128 material objects in both card orders. Require exact once-only visits, unchanged original ID order and reuse of the actual material object. Existing group builder tests remain green.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-v41c"
+  ]
+}

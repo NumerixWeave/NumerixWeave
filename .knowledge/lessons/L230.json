@@ -1,0 +1,33 @@
+{
+  "id": "L230",
+  "date_found": "2026-09-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft test session (Taichi runtime)",
+    "file": "apps/tifft/tests/integration/domains/test_combo_pf_smallstrain.py",
+    "symbol": "TestComBoPFThroughUnifiedSimManager",
+    "line_hint": "cross-module pytest run with a warm ~/.cache/taichi/ticache"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Adding a UnifiedSimManager-building test to test_combo_pf_smallstrain.py made the two-module run 'test_combo_pf_smallstrain.py test_pf_drive_irreversibility.py' die with Fatal Python error: Segmentation fault (exit 139)."
+  },
+  "symptom": "A hard segfault at a Taichi kernel launch inside a PRE-EXISTING test (SimData.Calc_Stress, the 12th test) that runs BEFORE the newly added tests. Reproducible 3/3 at the same test. Each module passed alone; deselecting the new tests made the pair pass; the previous commit's version of the file was green. Every signal pointed at the new test as the cause, and at the known 512-SNode-tree cliff (L078) as the mechanism - both wrong.",
+  "root_cause": "A stale/corrupt entry in Taichi's on-disk offline kernel cache (~/.cache/taichi/ticache). Adding tests changes the set of compiled kernels and therefore which cached artifacts are loaded; a bad entry was loaded and segfaulted at launch in an unrelated test. The crash location has no causal relationship to the change that exposes it.",
+  "fix": "Delete ~/.cache/taichi/ticache and re-run. No test or source change was needed. Confirmed by a 2x2: warm poisoned cache = segfault 3/3; TI_OFFLINE_CACHE=0 = 36 passed; cache cleared (cold) = 36 passed; warm REBUILT cache = 36 passed in 38s, i.e. cache hits and green.",
+  "prevention": "When a Taichi suite segfaults in a test the change does not touch, run the same selection once with TI_OFFLINE_CACHE=0 BEFORE attributing it to the change. Equal timings between the green and red runs mean the cache was being read in both; a green cold run followed by a green warm-rebuilt run proves the old cache was the poison. Only after that is it worth reaching for the SNode-tree cliff (L078) or test-isolation explanations - both cost hours here and neither applied.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L078",
+    "L229"
+  ]
+}

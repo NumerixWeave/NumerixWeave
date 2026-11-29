@@ -1,0 +1,165 @@
+version: "1.0"
+name: composite_boxel_4phase_finite
+
+# Four-phase FINITE-STRAIN composite-boxel deck (Plan-2 F7.5). The finite
+# twin of examples/fft/composite_boxel_4phase: same microstructure, same
+# committed ComBoNormal pair HDF5s, four log-J Neo-Hookean constituents
+# instead of four linear-elastic ones.
+#
+# combo_normal_torch.py is frozen (sha256
+# 42efdb317d242e5005b0c3830e2e0c6767ef1ce64cc0af0e013b7cca81d4bd67)
+# and is not invoked from this example — the geometry it produced is
+# committed under the four_phase_slabs fixture and consumed as data.
+#
+# grid.dims must match the assembled coarse shape (4, 3, 2). Relative
+# pair / label paths resolve against this file's directory when run.py
+# passes config_dir.
+
+grid:
+  dims: [4, 3, 2]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    # finite_strain selects the full 3x3 deformation-gradient DOF, the
+    # non-symmetric finite-strain Green operator, and the F5 composite
+    # pair residual/tangent dispatch.
+    formulation: finite_strain
+    analysis_type: quasi_static
+
+# Four DISTINCT log-J Neo-Hookean phases (plan section 9). Engineering
+# (E, nu) parameterization; the schema accepts (lam, mu) instead but
+# never a mixture of the two. Contrast is 4x (phase 1 vs phase 2) —
+# enough to make the composite boxels do real work, moderate enough that
+# a resolved reference converges in a handful of Newton steps.
+materials:
+  - id: 0
+    type: HyperElasticNeoHookeanLogJ
+    NeoHookeanLogJ: { model: neo_hookean_logj, E: 100.0, nu: 0.25 }
+  - id: 1
+    type: HyperElasticNeoHookeanLogJ
+    NeoHookeanLogJ: { model: neo_hookean_logj, E: 200.0, nu: 0.30 }
+  - id: 2
+    type: HyperElasticNeoHookeanLogJ
+    NeoHookeanLogJ: { model: neo_hookean_logj, E: 50.0, nu: 0.20 }
+  - id: 3
+    type: HyperElasticNeoHookeanLogJ
+    NeoHookeanLogJ: { model: neo_hookean_logj, E: 150.0, nu: 0.28 }
+
+microstructure:
+  type: composite_boxel_bundle
+  params:
+    phase_ids: [0, 1, 2, 3]
+    fine_phase_labels:
+      path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/labels.npz
+      dataset: phases
+      axis_order: xyz
+    block_shape: [2, 2, 2]
+    pair_results:
+      - plus_phase: 0
+        minus_phase: 1
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_0_to_1.h5
+      - plus_phase: 0
+        minus_phase: 2
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_0_to_2.h5
+      - plus_phase: 0
+        minus_phase: 3
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_0_to_3.h5
+      - plus_phase: 1
+        minus_phase: 2
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_1_to_2.h5
+      - plus_phase: 1
+        minus_phase: 3
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_1_to_3.h5
+      - plus_phase: 2
+        minus_phase: 3
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_2_to_3.h5
+    invalid_pair_policy: error
+    multiphase_policy: voigt
+
+# The plan section 13.2 local-solver block. Only legal on a
+# composite_boxel_bundle deck under formulation: finite_strain, and only
+# with ti_type: f64. These ARE the frozen F0 defaults, written out so the
+# deck documents the surface rather than hiding it; omitting the block
+# entirely gives exactly the same solver.
+composite_boxel:
+  local_solver:
+    rel_tol: 1.0e-10
+    abs_tol: 0.0
+    max_iter: 20
+    warm_start: true
+    # Production finite-strain ComBo requires the section 8 projection.
+    # false is a diagnostic setting and warns.
+    selective_backprojection: true
+
+loading:
+  # Finite-strain control: the full 3x3 macroscopic deformation gradient.
+  # All nine components are required by the schema. Ramped over three
+  # increments so the run exercises the multi-increment path (and the
+  # warm-started local solve) rather than a single jump.
+  control: deformation_gradient
+  components:
+    - field: F_xx
+      value: { type: ramp, start: 1.0, end: 1.06, t_start: 0.0, t_end: 3.0 }
+    - field: F_xy
+      value: { type: ramp, start: 0.0, end: 0.02, t_start: 0.0, t_end: 3.0 }
+    - { field: F_xz, value: 0.0 }
+    - field: F_yx
+      value: { type: ramp, start: 0.0, end: 0.01, t_start: 0.0, t_end: 3.0 }
+    - field: F_yy
+      value: { type: ramp, start: 1.0, end: 0.97, t_start: 0.0, t_end: 3.0 }
+    - { field: F_yz, value: 0.0 }
+    - { field: F_zx, value: 0.0 }
+    - { field: F_zy, value: 0.0 }
+    - field: F_zz
+      value: { type: ramp, start: 1.0, end: 1.02, t_start: 0.0, t_end: 3.0 }
+
+solver:
+  time:
+    total: 3.0
+    n_steps: 3
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+  mechanical:
+    # newton_krylov + gmres is the F5.4 selection. The finite composite
+    # gate REJECTS cg/minres pending an operator measurement, so this is
+    # not a preference — a different linear_solver fails validation.
+    type: newton_krylov
+    linear_solver: gmres
+    preconditioner: none
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 400
+
+output:
+  directory: results/composite_boxel_4phase_finite
+  frequency: 1
+  format: npz
+  # P / F are the finite-strain fields; the seven combo_* names are the
+  # frozen section 14.5 scattered diagnostics. Non-pair voxels carry the
+  # documented sentinels (-1 for the four int views, 0.0 for J+/J-).
+  fields:
+    - P
+    - F
+    - combo_local_iterations
+    - combo_backprojection_count
+    - combo_local_converged
+    - combo_failure_reason
+    - combo_a
+    - combo_J_plus
+    - combo_J_minus
+
+optimization:
+  # f64 only for the first finite-strain composite release (plan section
+  # 1, 18). f32 is rejected at deck validation, at factory construction
+  # and at cache allocation.
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

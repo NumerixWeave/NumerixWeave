@@ -1,0 +1,36 @@
+{
+  "id": "L125",
+  "date_found": "2026-07-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.hencky_anisotropic",
+    "file": "libs/ticonstit/src/ticonstit/bricks/hencky_anisotropic.py",
+    "symbol": "_MAX_ABS_OUTPUT (consumed by _finite_output_scalar / _finite_output_matrix / _finite_r4)",
+    "line_hint": "OUTPUT postcondition bound, module-scope constant beside _MAX_ABS_ENTRY"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam aniso-blocks P8-3 Gate B attempt 3: review of the input/output bound split questioned the 1e300 output bound, and a runtime probe under ti.init(default_fp=ti.f32) returned 1 for ti.abs(inf) <= 1.0e300"
+  },
+  "symptom": "The finiteness postcondition on the constitutive outputs P, be, ep and dP/dF - folded into the converged flag so a caller can never see non-finite stress or tangent beside converged == 1 - stopped detecting Inf under an f32 program. Measured on Taichi 1.7.4/arm64: with default_fp=ti.f32, ti.abs(inf) <= 1.0e300 evaluates to 1 (leaks) while ti.abs(nan) <= 1.0e300 is 0 and ti.abs(inf) <= 1.0e15 is 0; with default_fp=ti.f64 all three are 0. All four postcondition legs therefore silently degraded from Inf+NaN detection to NaN-only, reopening exactly the inf-beside-converged == 1 failure the guard was written to prevent.",
+  "root_cause": "A bare float literal in Taichi kernel scope is typed default_fp, not f64. An earlier revision correctly separated the dimensionless INPUT bound (_MAX_ABS_ENTRY = 1e15, a plausibility test on F/F_t/be_t) from a dimensional OUTPUT bound - outputs scale with the caller's stress unit, so the postcondition must test finiteness only - but chose _MAX_ABS_OUTPUT = 1.0e300, just under the f64 ceiling. Under ti.init(default_fp=ti.f32) that literal overflows to f32 inf, and ti.abs(inf) <= inf is true, so the comparison becomes vacuously satisfied for infinite values. The leak keys on default_fp, not on the compared value's own dtype: f32-typed and f64-typed operands behave identically. This repo does ship f32 configurations, e.g. examples/fem/demos/14_expdyn_jc_pff_seeded_penny/run.py and examples/fem/demos/15_qs_two_ring_cracks_shear_tension/run.py.",
+  "fix": "_MAX_ABS_OUTPUT = 1.0e30. Far above any physical stress in any unit system, so the bound stays unit-agnostic and does not couple the convergence flag to Pa-vs-MPa, yet finite in f32 so ti.abs(x) <= BOUND keeps rejecting Inf under every default_fp the module can be initialised under. This is the same bound libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py::_finite_candidate (around lines 884-886) already applies to dimensional quantities - the in-repo precedent that was copied.",
+  "prevention": "Standing rule, recorded as a full explanatory comment at the constant in hencky_anisotropic.py: never choose a Taichi kernel-scope guard constant near the f64 ceiling. A bare literal is default_fp-typed, so anything above roughly 3.4e38 becomes inf under default_fp=ti.f32 and any ti.abs(x) <= BOUND test against it is vacuously true for infinite x. Pick a bound finite in EVERY dtype the module can be initialised under - 1e30 for dimensional quantities is the established repo choice - or annotate the constant's dtype explicitly. Any guard meant to catch both NaN and Inf must be verified under default_fp=ti.f32 as well as f64; the f64 path alone will look correct. libs/ticonstit/tests/plan_tests/aniso_plasticity_block/test_P8-3.py drives the degenerate cases through the real device path and requires finite output with converged False.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L124",
+    "L123",
+    "L094",
+    "L095"
+  ],
+  "notes": "Found on branch aniso-blocks_phase-8 during task P8-3, Gate B attempt 3; write-up in the P8-3 task handoff. The defective value (1e300) never shipped, so no source docstring carries a #L125 pointer - the constant's own comment states the rule directly and cross-references L124. Same family as L124 (value != value folded to false): a guard that reads correctly, passes review, and silently does not fire, but a DIFFERENT mechanism - literal retyping under default_fp rather than comparison folding - and a different fix, which is why the two are recorded separately. Graded minor rather than medium because this module is already effectively bound to default_fp=f64: spd_log/spd_exp return ti.math.mat3, itself default_fp-typed, so under default_fp=f32 the core spectral arithmetic degrades well before the bound matters. That coupling is pre-existing and separate. The defect was still real: the revision removed a check that had been working."
+}

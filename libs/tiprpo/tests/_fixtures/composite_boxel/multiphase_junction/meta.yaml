@@ -1,0 +1,47 @@
+axis_order: xyz
+block_shape_xyz:
+- 2
+- 2
+- 2
+block_voxels: 8
+coarse_shape_xyz:
+- 3
+- 3
+- 2
+contamination: combo_0_to_1.h5 has combimat==2 and vol_frac==0.5 at every triple/quadruple
+  boxel; those cells remain runtime id 10.
+description: Four-phase junction fixture with deliberate triple and quadruple coarse boxels
+  (runtime id 10), genuine binary and pure boxels, and intentional pair-file contamination
+  at junctions in combo_0_to_1.h5.
+domain_lengths_xyz:
+- 1.0
+- 1.0
+- 1.0
+fine_shape_xyz:
+- 6
+- 6
+- 4
+hdf5_spatial_order: zyx
+labels_dataset: phases
+name: multiphase_junction
+normal_component_order: xyz
+pairs_present:
+- - 0
+  - 1
+- - 0
+  - 2
+- - 2
+  - 3
+phase_ids:
+- 0
+- 1
+- 2
+- 3
+quadruple_coarse_xyz:
+- - 2
+  - 1
+  - 0
+triple_coarse_xyz:
+- - 1
+  - 1
+  - 0

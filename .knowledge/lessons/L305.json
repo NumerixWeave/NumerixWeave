@@ -1,0 +1,33 @@
+{
+  "id": "L305",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib and app",
+    "package": "tisolvers and tifft",
+    "module": "tisolvers.nonlinear.anderson and tifft anderson_controller",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/anderson.py and apps/tifft/src/tifft/Sim_managers/strategies/anderson_controller.py",
+    "symbol": "AndersonMixer.discard_latest_observation and run_anderson_coupled_step",
+    "line_hint": "rejected candidate and ineligible Picard lifecycle plus trial merit"
+  },
+  "found_by": {
+    "type": "four-agent forensic audit and synthetic fixed-point reproduction",
+    "trigger": "A rho=0.975 contraction converged rapidly through the bare Type-II mixer, while campaign logs showed most controller passes clearing or rebuilding an effective depth-one window."
+  },
+  "symptom": "Safeguarded Anderson performed little better than Picard in the POC despite a correct mixer. Ineligible Picard evaluations and single rejected trials erased all retained secants, and an infinity-norm acceptance merit judged candidates against a different objective from the mixer's weighted-L2 least-squares problem.",
+  "root_cause": "The application controller called reset() on every intermediate-ineligible Picard evaluation and reject() on every failed AA trial. The latter intentionally has a full-window reset contract in tisolvers. The controller also folded channel and mechanical residuals with max even though Anderson's Gram system weights each channel voxel by 1/n_c.",
+  "fix": "Transient ineligible passes now skip observation and preserve older secants unless contact or initiation changes the physical branch. A rejected trial calls a new lifecycle-only discard_latest_observation operation, which removes the newest generating Picard pair while retaining older eligible history; reject() keeps its established full-reset semantics. Candidate merit is now the fixed-scale weighted-L2 norm of per-channel natural-map RMS values and the normalized mechanical residual. Final physical acceptance still uses the original maximum KKT and mechanical gates.",
+  "prevention": "A wrapped-ring tisolvers test checks that dropping the latest observation preserves chronological history and the next Type-II proposal. Tifft tests cover ineligible-pass retention, rejected-pair removal, weighted multi-channel merit, and a rho=0.975 affine map driven through the complete controller with the real mixer.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L257"
+  ],
+  "notes": "The fix changes only the controller safeguard and mixer lifecycle storage. The Type-II Gram solve, weights, coefficients, projection and candidate numerics are unchanged. The supplied bare-mixer reproduction required 206 Picard passes to reach 1e-5 and 13-18 Anderson passes depending on safeguard; the new controller regression reaches its stricter 1e-6 physical gate within 18 ordinary passes."
+}

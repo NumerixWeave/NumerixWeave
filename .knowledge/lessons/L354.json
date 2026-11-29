@@ -1,0 +1,31 @@
+{
+  "id": "L354",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "NW-ENERGY-01 G3 repair",
+    "package": "ticonstit",
+    "module": "generalized V1 derivatives",
+    "file": "libs/ticonstit/src/ticonstit/CohesiveVariational.py and libs/ticonstit/src/ticonstit/CompositeLocalEnergy.py",
+    "symbol": "evaluate_variational_interface and condense_local_energy",
+    "line_hint": "G3 blocker repair"
+  },
+  "found_by": {
+    "type": "numerical investigation",
+    "trigger": "Owner-authorized Astra-high blocker investigation and CPU reproduction."
+  },
+  "symptom": "I-S target7 rejects a converged degraded contact tie; resolved I-T8 and reload49 expose continuous envelope ties.",
+  "root_cause": "A smooth-factor-only validity guard rejects continuous energy/gradient ties. Inconsistent q-distance versus damage-distance tie coordinates can also hide a selected generalized branch near accepted-history reactivation.",
+  "fix": "Label contact/envelope tie kind and selected side explicitly; retain frozen generation identity; permit only finite positive local limiting factors on every adjacent side; use the same active-set distances as the guard. Keep split-switch and singular-factor rejection.",
+  "prevention": "Both-sided contact and onset/history/saturation derivative checks, advanced-history distance test, singular limiting-factor rejection and original target certificates.",
+  "references": {
+    "commit": "pending",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Manual append under explicit owner instruction; pinned akms_failure_memory package unavailable. Both launcher check and ci-check report identity_pin; JSON and append-only preservation validated, no package validation claimed."
+}

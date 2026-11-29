@@ -1,0 +1,15 @@
+site_name: NumerixWeave Developer Tools
+site_description: Maintained commands, diagnostics, and packaging policy
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+
+nav:
+  - Overview: index.md
+  - Command Reference: command-reference.md
+  - Diagnostics: diagnostics.md
+  - Packaging Proposal: packaging-proposal.md

@@ -1,0 +1,32 @@
+{
+  "id": "L397",
+  "date_found": "2026-10-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tools",
+    "package": "tools.eigen",
+    "module": "cfp1_gbuild",
+    "file": "tools/eigen/cfp1_gbuild.py",
+    "symbol": "fill_columns / cfp1_adapter.build_G",
+    "line_hint": "process pool for the n_b SuperLU solves of G = P^T K0^-1 P"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Athena job 170683 showed the threaded G build running serially on the node (272 s for n_b = 12,312, 384 s for 16,932, against 5.9 s locally), so the build was moved to a process pool; the first implementation with a multiprocessing.Pool (fork) hung forever on the real plate after ti.init and a threaded stage had run."
+  },
+  "symptom": "The parent blocked in Pool.imap_unordered with all eight workers alive and idle; one task was lost. Python warned that fork() in a multi-threaded process may deadlock. The small-matrix unit test passed, so the hang only appeared at full size after Taichi initialisation.",
+  "root_cause": "fork() from a process that already holds Taichi's runtime threads and a ThreadPoolExecutor copies a process whose other threads do not exist in the child; a worker died or was respawned mid-task and multiprocessing.Pool never re-queues a task lost that way, so the parent waits forever.",
+  "fix": "concurrent.futures.ProcessPoolExecutor with the spawn (default) or forkserver start method; fork is refused with a ValueError. Each worker rebuilds splu(K0) once in its initializer (K0 arrays and P through initargs). A dead worker raises GBuildError (wrapping BrokenProcessPool) and a no-progress watchdog (60 s + 0.1 s per chunk column) raises instead of hanging. Spawn children are kept from re-importing the Taichi-importing __main__ by hiding __main__.__file__ and __spec__ while the pool starts. G is bitwise identical to the threaded build (same SHA-256 across six real-plate runs).",
+  "prevention": "Never fork after ti.init (or after any thread pool) in this repository; use spawn or forkserver and a watchdog on result waits. tools/tests/test_eigen_cfp1_adapter.py covers threads-vs-processes bitwise identity, the forkserver start method, the fork refusal, the watchdog and the dead-worker error. Pool start-up costs about 0.5 s of factor per worker, so processes win only where threads do not parallelise (the cluster node), not on the Mac.",
+  "references": {
+    "commit": "4a5bdfad9",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L393"
+  ]
+}

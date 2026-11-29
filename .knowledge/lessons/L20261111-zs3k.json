@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-zs3k",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._deformed_cfl_source",
+    "line_hint": "Failure-only deformed-mesh CFL diagnostic"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "The collapsing-element CFL test reached the timestep floor on the baseline and raised NameError before reporting the element."
+  },
+  "symptom": "A total-Lagrangian explicit run approaching element collapse can stop with NameError instead of ExplicitDtCollapse and the source element.",
+  "root_cause": "The CFL hot path was changed to reduce geometry on the device, but the deferred diagnostic closure still referenced the removed local host coordinate and displacement arrays.",
+  "fix": "Pass the reduced length to the diagnostic and reconstruct element geometry on the host only when the floor is crossed.",
+  "prevention": "Drive an element through the CFL floor and require ExplicitDtCollapse with the source element. Keep the full geometry transfers inside the failure-only diagnostic.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261108-qrbv",
+    "L20261108-ywf2"
+  ]
+}

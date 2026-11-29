@@ -1,0 +1,32 @@
+{
+  "id": "L110",
+  "date_found": "2026-07-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit",
+    "module": "constitutive_harness.test_taichi_behaviour_adapter",
+    "file": "libs/ticonstit/tests/constitutive_harness/test_taichi_behaviour_adapter.py",
+    "symbol": "_HardeningCarrier / _HillCriterion",
+    "line_hint": "direct behaviour-adapter fixture contract"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P4-6 broad libs/ticonstit/tests Gate C"
+  },
+  "symptom": "The package-wide constitutive-harness test stopped before kernel execution because its stale hardening carrier lacked the current static-yield adapter surface; after that host failure was exposed, its placeholder criterion also contained unsupported raises inside Taichi functions.",
+  "root_cause": "The direct adapter fixture predated the hardened anisotropic behaviour contract and was not updated when static_yield and compile-valid value_grad/value_grad_hess surfaces became mandatory, while the focused Phase 3 gate did not run this package-wide harness file.",
+  "fix": "Make the fixture explicitly elastic with a finite high static_yield/eval_components value and provide compile-valid zero derivative carriers for the runtime-unreached plastic branch.",
+  "prevention": "Run the direct constitutive-harness adapter file whenever the anisotropic behaviour protocol changes, and require test carriers to implement the same host and Taichi device surfaces validated by production construction.",
+  "references": {
+    "commit": "pending",
+    "issue": "#734",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L098"
+  ]
+}

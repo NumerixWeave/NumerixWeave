@@ -1,0 +1,32 @@
+{
+  "id": "L405",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "67fd14370",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "date_found": "2026-10-06",
+  "date_fixed": "2026-10-06",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "eigen.orthogonalization / eigen.projected",
+    "file": "libs/tisolvers/src/tisolvers/eigen/projected.py",
+    "symbol": "ProjectedJacobi(local=...) / statically unrolled per-column kernels",
+    "line_hint": "Taichi 1.7.4 compile time for statically unrolled kernels and thread-local matrices"
+  },
+  "found_by": {
+    "type": "profile",
+    "trigger": "Building the fused per-iteration kernels: a single kernel statically unrolled over all block columns, and a projected Jacobi with thread-local matrices sized by the block capacity."
+  },
+  "symptom": "Kernel compile time exploded: 127 s for the fully unrolled orthogonalization at c = 12, and 0.2 s at capacity 12 but 17 s at 48 and 280 s at 96 for the local-matrix Jacobi; the first solve of a session stalled for minutes.",
+  "root_cause": "Taichi 1.7.4's compile time is quadratic in the number of statically unrolled tasks (about 0.9 c^2 s) and in the square of a dynamically indexed local-matrix capacity; the unrolling and the local storage are both lowered to straight-line code.",
+  "fix": "Per-column kernels driven by a device column counter instead of a static unroll; thread-local matrices only up to LOCAL_CAPACITY = 16 (field storage above, `local=` override).",
+  "prevention": "Bound every ti.static unroll and every local-matrix capacity by a measured compile-time budget and keep a fallback path; check the compile time of a new kernel at the largest supported size before adopting it.",
+  "related": [
+    "L401"
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L454",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.batched_lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/batched_lobpcg.py",
+    "symbol": "BatchedLOBPCGSolver._certificate",
+    "line_hint": "peak-scaled certificate norms"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Tiny 1e-200 and large 1e200 operator certificate regression during integration review"
+  },
+  "symptom": "An unscaled residual norm could underflow to zero and falsely report convergence at tiny scales; squared large operator-image norms could overflow and reject an exact eigenpair.",
+  "root_cause": "The batched certificate squared residual, AX and X values before scaling, unlike the scalar solver peak-scaled norm calculation.",
+  "fix": "Find per-field per-column peaks before squaring scaled values, then recover residual and image norms with compensated reductions and nonfinite guards.",
+  "prevention": "tools/tests/test_eigen_cfp1_batching.py::test_batched_certificates_scale_norms_before_squaring prevents tiny-scale false convergence and verifies finite large-scale exact-image certificates."
+}

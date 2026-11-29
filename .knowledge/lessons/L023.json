@@ -1,0 +1,30 @@
+{
+  "id": "L023",
+  "date_found": "2026-05-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "PFParams._reject_non_at2_xi",
+    "line_hint": "AT2-only xi validator"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "issue #264 / tifft AT1 feature-gate review"
+  },
+  "symptom": "Configs with xi != 1.0 could imply AT1 or arbitrary-xi phase-field fracture while the runtime still assembled the AT2 c_alpha path.",
+  "root_cause": "MaterialDomainManager uploaded a hard-coded AT2 c_alpha value, so accepting other xi values made schema-declared crack physics disagree with the assembled residual.",
+  "fix": "Reject xi values other than 1.0 until the AT1/arbitrary-xi assembly path is implemented and c_alpha is computed from the selected model.",
+  "prevention": "tifft schema validation tests and issue #264 keep unsupported xi values fail-closed.",
+  "references": {
+    "commit": "5e496912",
+    "issue": "#264",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

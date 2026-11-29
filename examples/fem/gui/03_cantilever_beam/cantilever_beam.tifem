@@ -1,0 +1,107 @@
+{
+  "meta": {
+    "name": "Cantilever Beam",
+    "description": "Classic cantilever beam under end loading. Compare with Euler-Bernoulli theory.",
+    "version": "1.0.0",
+    "schema_version": 1,
+    "unit_system": "SI",
+    "created_at": "2026-01-24T00:00:00",
+    "modified_at": "2026-01-24T00:00:00"
+  },
+  "analysis_type": "static_mechanics",
+  "mesh_state": {
+    "source": "generated",
+    "path": null,
+    "template_name": "simple_beam",
+    "template_params": {
+      "length": 200.0,
+      "height": 20.0,
+      "width": 10.0,
+      "mesh_size": 5.0
+    },
+    "physical_groups": {
+      "left": {
+        "name": "left",
+        "kind": "node",
+        "description": "Left face nodes (fixed support)",
+        "entities": null
+      },
+      "right": {
+        "name": "right",
+        "kind": "node",
+        "description": "Right face nodes (applied force)",
+        "entities": null
+      },
+      "top": {
+        "name": "top",
+        "kind": "face",
+        "description": "Top surface",
+        "entities": null
+      },
+      "bottom": {
+        "name": "bottom",
+        "kind": "face",
+        "description": "Bottom surface",
+        "entities": null
+      },
+      "domain": {
+        "name": "domain",
+        "kind": "element",
+        "description": "All elements",
+        "entities": null
+      }
+    },
+    "node_count": 0,
+    "element_count": 0,
+    "element_type": "hex8",
+    "dimension": 3
+  },
+  "materials": [
+    {
+      "kind": "linear_elastic",
+      "name": "Steel",
+      "youngs_modulus": {
+        "si_value": 210000000000.0,
+        "dimension": "pressure",
+        "display_unit": "gigapascal"
+      },
+      "poissons_ratio": 0.3,
+      "density": {
+        "si_value": 7850.0,
+        "dimension": "density",
+        "display_unit": "kg/m^3"
+      }
+    }
+  ],
+  "boundary_conditions": [
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "left",
+        "kind": "node",
+        "description": null,
+        "entities": null
+      },
+      "dofs": [0, 1, 2],
+      "values": [
+        {"si_value": 0.0, "dimension": "length", "display_unit": "m"},
+        {"si_value": 0.0, "dimension": "length", "display_unit": "m"},
+        {"si_value": 0.0, "dimension": "length", "display_unit": "m"}
+      ]
+    }
+  ],
+  "named_sets": [],
+  "solver_settings": {
+    "solver_type": "newton",
+    "max_iterations": 50,
+    "tolerance": 1e-6,
+    "time_steps": 1,
+    "total_time": 1.0
+  },
+  "output_settings": {
+    "output_directory": "./output",
+    "output_frequency": 1,
+    "output_format": "vtk",
+    "fields_to_output": ["displacement", "stress", "strain"]
+  }
+}

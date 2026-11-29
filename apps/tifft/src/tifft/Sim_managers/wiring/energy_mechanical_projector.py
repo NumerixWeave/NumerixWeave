@@ -1,0 +1,98 @@
+"""Orthogonal compatible-strain projector ``D (D*D)^-1 D*`` with ``D u = sym(u ⊗ xi)``.
+
+Used by the variational energy route (symmetric strain, Frobenius pairing), unlike the
+full-gradient Green projector of the residual route; runs on the live FFT workspaces.
+"""
+
+# No postponed annotations: Taichi needs concrete ndarray/template annotations at compile time.
+
+import taichi as ti
+
+
+@ti.data_oriented
+class SymmetricCompatibleProjector:
+    """Device projector onto periodic, symmetric, zero-mean compatible strain."""
+
+    def __init__(self, sim_data) -> None:
+        if sim_data.GOps.formulation != "small_strain":
+            raise ValueError("variational symmetric-strain projection requires small_strain")
+        self.sd = sim_data
+
+    @ti.kernel
+    def _project_fourier(
+        self,
+        real: ti.types.ndarray(element_dim=2),
+        imag: ti.types.ndarray(element_dim=2),
+    ):
+        for index in ti.grouped(self.sd.Xis):
+            xi_real = self.sd.Xis[index]
+            xi_imag = self.sd.Xis_imag[index]
+            if ti.static(self.sd.xi_flag):
+                xi_imag = ti.Vector.zero(self.sd.default_fp, 4)
+            inv_norm_sq = xi_real[3]
+            projected_real = ti.Matrix.zero(self.sd.default_fp, 3, 3)
+            projected_imag = ti.Matrix.zero(self.sd.default_fp, 3, 3)
+            if inv_norm_sq > 0.0:
+                # Symmetrize so antisymmetric roundoff is projected out rather than entering D*.
+                value_real = 0.5 * (real[index] + real[index].transpose())
+                value_imag = 0.5 * (imag[index] + imag[index].transpose())
+
+                # v = D* B = B conj(xi)
+                v_real = ti.Vector.zero(self.sd.default_fp, 3)
+                v_imag = ti.Vector.zero(self.sd.default_fp, 3)
+                for i, j in ti.static(ti.ndrange(3, 3)):
+                    v_real[i] += value_real[i, j] * xi_real[j] + value_imag[i, j] * xi_imag[j]
+                    v_imag[i] += value_imag[i, j] * xi_real[j] - value_real[i, j] * xi_imag[j]
+
+                # (D*D)^-1 = 2/|xi|^2 I - xi xi^H/|xi|^4.
+                scalar_real = 0.0
+                scalar_imag = 0.0
+                for i in ti.static(range(3)):
+                    scalar_real += xi_real[i] * v_real[i] + xi_imag[i] * v_imag[i]
+                    scalar_imag += xi_real[i] * v_imag[i] - xi_imag[i] * v_real[i]
+                displacement_real = ti.Vector.zero(self.sd.default_fp, 3)
+                displacement_imag = ti.Vector.zero(self.sd.default_fp, 3)
+                inv_norm_fourth = inv_norm_sq * inv_norm_sq
+                for i in ti.static(range(3)):
+                    xi_scalar_real = xi_real[i] * scalar_real - xi_imag[i] * scalar_imag
+                    xi_scalar_imag = xi_real[i] * scalar_imag + xi_imag[i] * scalar_real
+                    displacement_real[i] = (
+                        2.0 * inv_norm_sq * v_real[i] - inv_norm_fourth * xi_scalar_real
+                    )
+                    displacement_imag[i] = (
+                        2.0 * inv_norm_sq * v_imag[i] - inv_norm_fourth * xi_scalar_imag
+                    )
+
+                # D u = sym(u tensor xi), with no conjugation on D.
+                for i, j in ti.static(ti.ndrange(3, 3)):
+                    left_real = (
+                        displacement_real[i] * xi_real[j] - displacement_imag[i] * xi_imag[j]
+                    )
+                    left_imag = (
+                        displacement_real[i] * xi_imag[j] + displacement_imag[i] * xi_real[j]
+                    )
+                    right_real = (
+                        xi_real[i] * displacement_real[j] - xi_imag[i] * displacement_imag[j]
+                    )
+                    right_imag = (
+                        xi_real[i] * displacement_imag[j] + xi_imag[i] * displacement_real[j]
+                    )
+                    projected_real[i, j] = 0.5 * (left_real + right_real)
+                    projected_imag[i, j] = 0.5 * (left_imag + right_imag)
+            real[index] = projected_real
+            imag[index] = projected_imag
+
+    def project(self, out, vector) -> None:
+        """Apply the projector using the live device FFT workspaces."""
+        from tifft.Sim_managers.wiring.sim_data_bridge import (
+            _copy_field_to_torch_kernel,
+            _copy_torch_to_field_kernel,
+        )
+
+        sd = self.sd
+        _copy_field_to_torch_kernel(sd.res1, vector)
+        sd.res2.zero_()
+        sd.fft.fft_tensor(sd.res1, sd.res2)
+        self._project_fourier(sd.res1, sd.res2)
+        sd.fft.ifft_tensor(sd.res1, sd.res2)
+        _copy_torch_to_field_kernel(out, sd.res1)

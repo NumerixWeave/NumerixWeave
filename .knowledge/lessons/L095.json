@@ -1,0 +1,33 @@
+{
+  "id": "L095",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_coupled_return",
+    "line_hint": "backtracking candidate acceptance and retry loop"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C P3-3 Gate A attempt 1"
+  },
+  "symptom": "The focused suite passed without proving that the bounded backtracking path ever reduced a Newton step, so removal or corruption of retry logic could escape detection.",
+  "root_cause": "Existing convergence cases accepted full Newton steps and asserted only final outputs, leaving the residual-decrease, finite-candidate, and nonnegative-multiplier retry contract behaviorally undiscriminated.",
+  "fix": "Add an oscillatory hardening case whose full step is rejected: zero retries must revert while eight retries must find a finite nonnegative residual-decreasing step and converge.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity_newton.py compares line_search_steps=0 with line_search_steps=8 on the same nonlinear real-J2 state and requires opposite deterministic outcomes.",
+  "references": {
+    "commit": "b1a375ac",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L091",
+    "L123"
+  ]
+}

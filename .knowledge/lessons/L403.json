@@ -1,0 +1,30 @@
+{
+  "id": "L403",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "524023f15",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "date_found": "2026-10-06",
+  "date_fixed": "2026-10-06",
+  "location": {
+    "area": "tools",
+    "package": "tools.eigen",
+    "module": "cfp1_certificate",
+    "file": "tools/eigen/cfp1_certificate.py",
+    "symbol": "HostCertifier shift (K - sigma K0)",
+    "line_hint": "a 'data-only' shifted operator K.data - sigma * K0.data on the shared CSR pattern"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A bitwise before/after comparison of the certificate's delta and residual values when the 10 ms sparse subtraction (K - sigma K0) was replaced by a data-array subtraction on the shared CSR pattern."
+  },
+  "symptom": "The shortcut changed the certificate values at the last bits: the sparse-matrix subtraction and the data-array subtraction were not bitwise equal although both operands share the pattern.",
+  "root_cause": "SciPy sparse binary operations drop exact zeros from the result, and the plate operator K0_p2o_off0 carries two explicit zeros in its pattern; the sparse subtraction therefore produces a different nnz structure (and a different factorization) from the data-only subtraction, which keeps the explicit zeros.",
+  "fix": "The real sparse subtraction is kept (10 ms per field); the shortcut was rejected and documented.",
+  "prevention": "Never assume a CSR pattern is preserved through SciPy sparse arithmetic when bitwise reproducibility is a requirement: check for explicit zeros (A.data == 0) and compare the result's indptr/indices, not only the values.",
+  "related": []
+}

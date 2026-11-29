@@ -1,0 +1,32 @@
+{
+  "id": "L113",
+  "date_found": "2026-07-19",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-20",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "criteria.yld2004 / criteria.yld2011 / criteria.yld_common",
+    "file": "libs/ticonstit/src/ticonstit/criteria/yld_common.py",
+    "symbol": "_equivalent_stress power sum (ti.pow over eigenvalue differences)",
+    "line_hint": "pre-power normalization vs eigensolver prescaling at yld_common.py:207-225"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #745 finding Y2: f32 Yld equivalent stress at SI (Pa) scale"
+  },
+  "symptom": "The Yld2004/Yld2011 equivalent-stress power sum overflows to inf/NaN in f32 at SI (Pa) scale, so f32-at-Pa evaluation is effectively unusable while f32-at-MPa and f64 work.",
+  "root_cause": "ti.pow was applied to un-normalized (dimensional) eigenvalue differences. At Pa scale those magnitudes (~1e8) raised to the Yld exponent (6-8) exceed the f32 max (~3.4e38) before the final 1/a root brings them back, so the intermediate powering overflows.",
+  "fix": "R-3/P1-3 scale-free powering: factor the maximum eigenvalue-difference magnitude out before ti.pow and multiply it back after the 1/a root, mirroring the eigensolver's own prescaling at yld_common.py:207-225. Exploits the degree-1 homogeneity trait.",
+  "prevention": "Homogeneity-based pre-scaling by the stress/eigenvalue infinity-norm before any ti.pow, one multiply each way. f32-at-SI value and gradient property tests in the shared criteria suite (R-12).",
+  "references": {
+    "commit": "62dcd6b6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L111"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L203",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": ".github.workflows.ci",
+    "file": ".github/workflows/ci.yml",
+    "symbol": "jobs.test",
+    "line_hint": "non-GUI tier discovery and transitional tisolvers smoke selection"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #794 apps/tifem and libs/tisolvers member jobs on ubuntu-latest and macos-latest"
+  },
+  "symptom": "The transitional fast gate treated tifem's GUI-only tests/unit tree as a runnable non-GUI tier and exited with no tests selected, while tisolvers' marker fallback admitted platform-sensitive plan goldens that failed only on Ubuntu.",
+  "root_cause": "File existence under tests/unit did not prove that any test survived the CI marker exclusions, and legacy positive unit markers were too broad to distinguish stable smoke coverage from historical plan tests with exact floating-point and QR sparsity goldens.",
+  "fix": "Ignore tests/unit/gui when deciding whether the migrated unit tier exists, keep tifem on its deterministic structural smoke until non-GUI unit tests land, and give pre-migration tisolvers an explicit three-file solver smoke set without the broad positive unit marker.",
+  "prevention": "tools/tests/test_ci_workflows.py binds the non-GUI discovery predicate and exact transitional tisolvers paths; the selected 16 tisolvers tests pass locally, and required main/stable CI exercises the selector on both hosted operating systems.",
+  "references": {
+    "commit": "fefa06c4",
+    "issue": "",
+    "pr": "#794",
+    "plan": ""
+  },
+  "related": [
+    "L201",
+    "L202"
+  ]
+}

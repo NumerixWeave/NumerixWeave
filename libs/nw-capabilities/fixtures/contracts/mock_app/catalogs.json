@@ -1,0 +1,45 @@
+{
+  "catalogs": [
+    {
+      "id": "solver-kinds",
+      "title": "Linear solvers",
+      "revision": "2026-08-17.1",
+      "parameter_schema": {
+        "schema_id": "https://numerixweave.invalid/schemas/mockapp/solver-params",
+        "version": { "major": 1, "minor": 0, "patch": 0 }
+      },
+      "entries": [
+        {
+          "value": "cg",
+          "label": "Conjugate gradient",
+          "description": "Symmetric positive-definite systems.",
+          "evidence": [
+            { "kind": "test", "reference": "tests/unit/test_cg.py::test_converges" },
+            { "kind": "demo", "reference": "examples/mockapp/demos/01_cg" }
+          ]
+        },
+        {
+          "value": "gmres",
+          "label": "GMRES",
+          "description": "Non-symmetric systems.",
+          "evidence": [{ "kind": "benchmark", "reference": "benchmarks/gmres_restart.md" }]
+        },
+        {
+          "value": "pardiso",
+          "label": "PARDISO (direct)",
+          "available": false,
+          "unavailable_reason": "the optional direct-solver extra is not installed in this environment"
+        }
+      ]
+    },
+    {
+      "id": "length-units",
+      "title": "Length units",
+      "revision": "2026-08-17.1",
+      "entries": [
+        { "value": "mm", "label": "Millimetres" },
+        { "value": "m", "label": "Metres" }
+      ]
+    }
+  ]
+}

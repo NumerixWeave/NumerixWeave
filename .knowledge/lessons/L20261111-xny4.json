@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-xny4",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.config.schema",
+    "file": "apps/tifem/src/tifem/Sim_managers/config/schema.py",
+    "symbol": "ThermalMaterialParams._serialize_declared_qt_factor",
+    "line_hint": "JSON roundtrip of an undeclared thermal mirror"
+  },
+  "found_by": {
+    "type": "strict receipt validation and roundtrip probe",
+    "trigger": "Two fully active backward-Euler fixtures passed their independent heat/trajectory references, and all retained byte/card/source hashes matched. Revalidating their normalized config still failed the strict idempotency check."
+  },
+  "symptom": "For both cards with omitted Taylor–Quinney input, the first normalized config contained Thermal.QT_factor=0.9 and Physical.taylor_quinney=null. Revalidating this JSON changed Physical.taylor_quinney to 0.9 while the runtime Thermal.QT_factor remained 0.9.",
+  "root_cause": "Physical reconciliation correctly treated undeclared thermal defaults as absent declarations. JSON serialization emitted the runtime default as if declared, so the second parse resolved it into Physical.",
+  "fix": "Omit only the undeclared runtime default QT_factor from normalized JSON. Keep it in Python material-factory payloads and preserve explicitly supplied or reconciled values. Rehydrate that single omitted default when building historical checkpoint hashes so the old checkpoint identity remains available.",
+  "prevention": "Test JSON round trips for omitted, explicit default, explicit nondefault and Physical override values plus conflict rejection, and replay a historical full-active checkpoint using its unmodified metadata. Strict receipt validation compares the complete normalized config before attachment.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-v7fc"
+  ]
+}

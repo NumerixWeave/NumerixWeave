@@ -1,0 +1,20 @@
+{
+  "basis": "Fixed before the actual free-DOF run. Independent scalar projected Newmark equilibrium, exact J2 radial return, full 2x2x2 HEX8 quadrature, capacity-lumped backward Euler and Gauss-source assembly. The CPP residual tolerance is 1e-6 relative to local flow stress, so the end-to-end limits include the inherited return residual and propagation through the one free coordinate. Mechanical norms/iterations are separately observed.",
+  "absolute_displacement_m": 2e-10,
+  "absolute_velocity_m_s": 5e-5,
+  "absolute_acceleration_m_s2": 15.0,
+  "absolute_stress_Pa": 10000.0,
+  "absolute_total_strain": 4e-7,
+  "absolute_PEEQ": 6e-8,
+  "absolute_EPrate_per_s": 0.012,
+  "absolute_temperature_K": 2e-5,
+  "absolute_temperature_increment_K": 1.2e-5,
+  "absolute_heat_source_W_m3": 25000000.0,
+  "absolute_owner_heat_J": 1e-7,
+  "absolute_cumulative_heat_J": 2e-7,
+  "absolute_independent_projected_balance_N": 0.015,
+  "absolute_actual_projected_residual_N": 5e-7,
+  "absolute_actual_source_vs_temperature_energy_J": 2e-11,
+  "minimum_warmed_conduction_effect_K": 2e-4,
+  "minimum_free_inertial_force_N": 0.3
+}

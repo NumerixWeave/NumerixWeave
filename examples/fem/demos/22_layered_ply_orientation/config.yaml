@@ -1,0 +1,146 @@
+# =============================================================================
+# Demo 22 — 3D Implicit QS TL, Orthotropic Elastic, Layered-Ply Orientation
+# =============================================================================
+# A 4-ply laminate block (10 mm × 10 mm × 4 mm) with one orthotropic material
+# and a palette of ply angles (0° / 45° / 90° / −45°) assigned per ply via
+# orient_id.  Each ply is one element thick (2×2 HEX8 per ply = 16 elements).
+#
+# Material: Carbon/epoxy-like orthotropic stiffness tensor (Voigt, material frame).
+#   E1=140 GPa, E2=E3=9 GPa, G12=G13=4.5 GPa, G23=3.0 GPa, ν12=0.30, ν23=0.45
+#   (representative CFRP unidirectional ply; fibre along the material X axis).
+#
+# Orientation palette (all rotations about Z):
+#   index 0 → identity (0°  → fibre aligned with global X)
+#   index 1 → Rz(45°) → fibre at +45° in the X-Y plane
+#   index 2 → Rz(90°) → fibre transverse (global Y)
+#   index 3 → Rz(135°) → fibre at −45° (= +135° = same as −45° in-plane angle)
+#
+# Ply region mapping (ELSET names = integer mesh IDs):
+#   Mesh ELSET 1 (ply 1, z=0..1 mm)  → orient_id=0 (0°)
+#   Mesh ELSET 2 (ply 2, z=1..2 mm)  → orient_id=1 (45°)
+#   Mesh ELSET 3 (ply 3, z=2..3 mm)  → orient_id=2 (90°)
+#   Mesh ELSET 4 (ply 4, z=3..4 mm)  → orient_id=3 (−45° ≡ 135°)
+#
+# Loading: uniaxial X-stretch (left face clamped in X, right face displaced in
+# X).  All fibres lie in the X-Y plane (rotations about Z), so X-loading is the
+# correct excitation that makes each ply's fibre angle visible:
+#   ply 1 (0°,  fibre || X): maximum axial stiffness E1 = 140 GPa.
+#   ply 3 (90°, fibre || Y): minimum axial stiffness E2 =   9 GPa.
+#   plies 2/4 (±45°): intermediate stiffness + shear–normal coupling.
+# Per-ply σ_xx will differ by more than an order of magnitude (ratio ≈ 15:1).
+#
+# Kinematics: Total-Lagrangian (rotationally invariant for small strains).
+# Solver: Newton-Krylov (CG + diagonal), 5 QS steps.
+# =============================================================================
+
+name: sim22_layered_ply_orientation
+
+mesh:
+  file: meshes/layered_ply_4.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3          # mm -> m
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    regions: [1, 2, 3, 4]       # all four ply ELSETs
+    type: Elastic
+    Elastic:
+      # Orthotropic stiffness (Voigt, 6×6, material frame, Pa).
+      # Carbon/epoxy UD ply: E1=140 GPa (fibre), E2=E3=9 GPa, G12=G13=4.5 GPa,
+      # G23=3.0 GPa, ν12=0.30, ν23=0.45.  Computed from engineering constants:
+      # C11=143.5e9, C22=C33=11.4e9, C12=C13=4.0e9, C23=4.6e9,
+      # C44=3.0e9 (G23), C55=C66=4.5e9 (G13=G12).
+      model: anisotropic
+      C_voigt:
+        - [143.5e9,  4.0e9,  4.0e9,  0.0,    0.0,    0.0  ]
+        - [  4.0e9, 11.4e9,  4.6e9,  0.0,    0.0,    0.0  ]
+        - [  4.0e9,  4.6e9, 11.4e9,  0.0,    0.0,    0.0  ]
+        - [  0.0,    0.0,    0.0,    3.0e9,  0.0,    0.0  ]
+        - [  0.0,    0.0,    0.0,    0.0,    4.5e9,  0.0  ]
+        - [  0.0,    0.0,    0.0,    0.0,    0.0,    4.5e9]
+      rho: 1600.0               # CFRP density [kg/m³]
+    orientation:
+      # palette[0] = identity (0° — fibre along global X). Elements not covered by
+      # any assignment default to orient_id=0 (identity no-op).  The identity at
+      # index 0 is the contract required by the orientation factory.
+      palette:
+        - input_form: explicit_R
+          R: [[1.0, 0.0, 0.0],
+              [0.0, 1.0, 0.0],
+              [0.0, 0.0, 1.0]]
+        # palette[1] = Rz(45°): fibre at +45° in the global X-Y plane
+        - input_form: axis_angle
+          axis: [0.0, 0.0, 1.0]
+          angle: 0.7853981633974483   # π/4 rad
+        # palette[2] = Rz(90°): fibre transverse (global Y)
+        - input_form: axis_angle
+          axis: [0.0, 0.0, 1.0]
+          angle: 1.5707963267948966   # π/2 rad
+        # palette[3] = Rz(135°): fibre at −45° (135° ≡ −45° in-plane)
+        - input_form: axis_angle
+          axis: [0.0, 0.0, 1.0]
+          angle: 2.356194490192345    # 3π/4 rad
+      assignments:
+        - orient_id: 0         # 0° (identity) — ply 1
+          regions: [1]
+        - orient_id: 1         # 45° — ply 2
+          regions: [2]
+        - orient_id: 2         # 90° — ply 3
+          regions: [3]
+        - orient_id: 3         # −45° (135°) — ply 4
+          regions: [4]
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: left             # x=0 face — clamped in X (prevents rigid body along X)
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: bottom           # z=0 face — clamped in Y and Z (removes remaining RBM)
+      components: [y, z]
+      value: 0.0
+    - field: displacement
+      region: right            # x=10 mm — uniaxial stretch along X
+      components: [x]
+      value:
+        type: ramp
+        start: 0.0
+        end: 1.0e-5            # 0.001 % nominal strain (1e-5 m on a 10 mm span)
+        t_start: 0.0
+        t_end: 5.0
+
+solver:
+  time:
+    total: 5.0
+    n_steps: 5                 # 5 quasi-static steps (fast smoke run)
+    dt: 1.0
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-6
+    atol: 1.0e-9
+    maxiter: 200
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-4
+    nk_krylov_maxiter: 200
+
+output:
+  directory: results/sim22_layered_ply_orientation
+  frequency: 1
+  format: vtu
+  fields: [displacement, stress, strain]
+
+optimization:
+  ti_type: f64

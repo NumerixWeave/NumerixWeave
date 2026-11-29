@@ -1,0 +1,30 @@
+{
+  "id": "L362",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "curvature probe workspace",
+    "package": "tisolvers",
+    "module": "nonlinear.constrained_curvature",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/constrained_curvature.py",
+    "symbol": "bounded_feasible_probes",
+    "line_hint": "pre-mutation writable storage validation"
+  },
+  "found_by": {
+    "type": "bounded review",
+    "trigger": "Finding 2 constructed distinct mixed-vector wrappers sharing writable fields with state or another workspace vector."
+  },
+  "symptom": "Distinct Python vector wrappers could pass identity-only validation while probe gradient writes or direction updates overwrite the input state or another workspace vector.",
+  "root_cause": "The fixed-workspace check compared vector wrapper identities rather than underlying mechanical and damage storage.",
+  "fix": "Validate every mechanical/damage block pair before copy_gradient: exact NumPy shares_memory checks and Taichi scalar-member SNode identities. Permit shared immutable weights and reject unsupported storage.",
+  "prevention": "Regression cases create distinct ndarray views and Taichi field/vector wrappers aliasing either block with state and workspace peers, plus cross-block aliases. They assert rejection before callbacks or mutation; independent writable fields with shared weights remain valid.",
+  "references": {
+    "commit": "uncommitted correction on baseline aaef1c10",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L498",
+  "date_found": "2026-10-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EVP_Uni",
+    "file": "libs/ticonstit/src/ticonstit/EVP_Uni.py",
+    "symbol": "the cut-plane Stress_Update core (lines ~487-525), the PF-degraded update (~571-655) and _CPP_EOS_impl (~712-786): `VM*, _ = self._vm_and_normal(...)` after `..., _ = self.StressModel.eval_components(...)`",
+    "line_hint": "a throwaway `_` first bound to a scalar return of eval_components, later rebound to the Tensor(6) normal returned by _vm_and_normal"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 271396 (class E of job 270107 rerun on x64 with TI_CFG_OPTIMIZATION=0, 2026-10-25): `Fatal Python error: Aborted` with `llvm::StoreInst::AssertOK ... \"Ptr must be a pointer to Val type!\"` at launch_kernel in apps/tifem/tests/integration/orientation/test_eos_coupling_composition.py (test kernel `run` calling evp.CPP_EOS, 15 s) and apps/tifem/tests/integration/time_integration/test_finite_strain_dynamics.py (op.assemble_residual, the explicit-residual assembly, 108 s). Under the default CFG lane (job 270107) both files COMPILED: the dead stores were optimised away before codegen; the L494 lane keeps them. Located on macOS with print_ir (TI_PRINT_IR=1 TI_OFFLINE_CACHE=0, pytest -s, stdout+stderr into one file) and the streaming store-type scanner (tools/ti_diagnostics): two `local store` of `Tensor (6) f64` into `*f64` slots in the EOS test's kernel, present from the first printed stage."
+  },
+  "symptom": "On the Linux Taichi 1.7.4 wheel the pytest process aborts at the first launch of any kernel that inlines these functions, but only in the bounded-compile lane (cfg_optimization off, the lane every tifem/ticonstit certified number comes from, L126); the default lane compiles and runs the same code. macOS compiles both lanes. Nothing numerical is affected: the stored normal is never read.",
+  "root_cause": "The L494 mechanism in production code: `_` is a real local in a @ti.func, typed by its first assignment (f64 from `eval_components`); `VM, _ = self._vm_and_normal(sij)` then local-stores the 6-vector normal into that f64 slot. The Python frontend does not check the shape, the C++ type check only casts primitives, and codegen emits `store <6 x double>, double*`, which the assertion-enabled LLVM of the Linux wheel rejects. Four sites in EVP_Uni.py (two in the cut-plane core, one each in the PF-degraded and EOS updates); the EOS test compiled two of them (hence two mismatched stores). The explicit-residual dynamics test (op.assemble_residual, 12,999 printed blocks) shows 0 tensor-into-scalar stores after the fix; its Linux abort came from the same four sites through the material update, and the class-E rerun on the fixed tree is its Linux proof.",
+  "fix": "Name the unused return (`_n_cp`, `_n_final`) at the four sites so each slot keeps one type; no numerical change. Verified on macOS: the EOS test kernel dump has 0 mismatched stores over all 400 printed stages (2 before). Stable-prep commit in the `references`.",
+  "prevention": "In Taichi functions `_` is not a throwaway: it is a typed local, and rebinding it to a value of another shape is a store of the wrong type. Give every unused tuple member its own name (`_n`, `_rate0`), or at least never rebind `_` across shapes in one function. A `TI_CFG_OPTIMIZATION=0` lane that ABORTS where the default lane compiles is this defect, not an optimizer bug; run `python -m tools.ti_diagnostics stores` on a print_ir dump of the kernel (capture with offline cache off and pytest `-s`). The same `, _ = self.<helper>` shape remains in GTN_Uni.py, PFF_Elastic.py and HyperElastic.py where the second return is scalar or the name is not rebound; the scanner is the check, not the grep.",
+  "references": {
+    "commit": "2bfa27b61",
+    "issue": "#909",
+    "pr": "",
+    "plan": "R32 compile-bound lane follow-up (jobs 270107, 271396)"
+  },
+  "related": [
+    "L494",
+    "L496",
+    "L126"
+  ]
+}

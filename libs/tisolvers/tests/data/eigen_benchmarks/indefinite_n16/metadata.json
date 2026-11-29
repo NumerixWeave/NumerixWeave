@@ -1,0 +1,23 @@
+{
+  "case_id": "indefinite_n16",
+  "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+  "source_files": {
+    "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+    "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+    "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+    "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+  },
+  "seed": 1729,
+  "description": "periodic Laplacian minus2.2I",
+  "n": 16,
+  "kind": "indefinite",
+  "symmetric": true,
+  "project_free_required": false,
+  "oracle": "analytic periodic Fourier basis",
+  "oracle_max_residual": 3.1378551316268913e-15,
+  "effective_n": 16,
+  "artifact_sha256": {
+    "matrix.npz": "6e0193e1926fea1facb0564380bf890f2be96ccaaab9aa2b944491ff0d73e629",
+    "oracle.npz": "1134801c5d199c0179dfad45c0369b807a35eb479ab4dec74a37926f8cfbc0b7"
+  }
+}

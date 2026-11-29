@@ -1,0 +1,33 @@
+{
+  "id": "L243",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.strategies.macro_strain and Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py",
+    "symbol": "MacroStrainStrategy.execute / run_substepped_step",
+    "line_hint": "KKT acceptance and adaptive acceptance callback"
+  },
+  "found_by": {
+    "type": "code review and regression test",
+    "trigger": "Implementation of the strain-driven P0 recovery plan found stale mechanical diagnostics after History refresh and a nested-only adaptive acceptance payload."
+  },
+  "symptom": "A coefficient-count gate could indefinitely reject small updates without evaluating their mechanical effect. The adaptive callback passed only inner phase diagnostics, so its classifier never saw an exhausted outer stagger.",
+  "root_cause": "Mechanical convergence preceded updated constitutive coefficients; exact equality was substituted for final equilibrium. Outer diagnostics were handed to the callback separately from its pff key but the caller discarded them.",
+  "fix": "Add an observational projected mechanical residual certificate on the unchanged small-strain elastic candidate after all damage channels certify at entry and skip; preserve contact and nonfinite gates, retain packed coefficient magnitudes as diagnostics, and pass both outer and inner diagnostics to adaptive acceptance. Reject common-state exhaustion before commit. Expose dtol none for controlled comparisons.",
+  "prevention": "test_macro_strain_kkt_criterion.py rejects stale and nonfinite certificates and verifies rollback; test_coupled_state_consistency.py verifies production state and FFT scratch unchanged; test_run_poc_case.py exercises the actual controller with a converged inner solve and exhausted outer stagger.",
+  "references": {
+    "commit": "528b4941 (base); poc_lit implementation",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L135",
+    "L136"
+  ]
+}

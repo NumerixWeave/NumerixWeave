@@ -1,0 +1,30 @@
+{
+  "id": "L20261108-snq4",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._resolve_explicit_dt / ExplicitDynamicStrategy._step_end_time (callers: _step in explicit_dynamic_pff.py, explicit_forward_euler_pff.py, explicit_dynamic_gtn.py)",
+    "line_hint": "self.dt = self._resolve_explicit_dt(self._time); t = self._step_end_time()"
+  },
+  "found_by": {
+    "type": "measurement",
+    "trigger": "2026-11-07, owner decision D40, found by the D20 agent logging every sim.dt write: steps of 1e-23 to 1e-20 s at ramp ends and at the end time (demo12_coupled 1.3e-23 s, demo20 4.4e-20 s, hourglass bar 7.1e-22 s), and the GTN explicit strategy overshooting solver.time.total (demo 04: 86 x 2.35e-9 s for 2e-7 s, ending at 2.0209e-7 s)."
+  },
+  "symptom": "Explicit dynamic runs took sliver steps of 1e-23 to 1e-20 s right after ramp ends and at the end time; the GTN explicit strategy ran past solver.time.total with a fixed dt.",
+  "root_cause": "Clipping dt to event - t and advancing t + dt can miss the event by an ulp, and for some float pairs no dt makes t + dt == event (e.g. t = 7.64e-7, event = 3.32e-6); a varying dt (deformed-mesh CFL, reaction-limited forward Euler) leaves sub-ulp remainders that become sliver steps. Separately ExplicitDynamicGTNStrategy._step never re-resolved dt, so it neither clipped to the end time nor to ramp events.",
+  "fix": "_resolve_explicit_dt absorbs a remainder below 1e-9 dt (_EVENT_ABSORB_RTOL) into the current step and records the event; _step_end_time returns that event as the step's end time instead of t + dt. ExplicitDynamicGTNStrategy._step starts each step with _resolve_explicit_dt. Commit a10ecdb29 on branch d40-dt-hygiene.",
+  "prevention": "Every explicit _step takes its end time from _step_end_time(); never compute the end time as t + dt when landing on an event, and every explicit strategy resolves dt through _resolve_explicit_dt each step. apps/tifem/tests/unit/time_integration/test_explicit_dt_event_landing.py pins exact landing.",
+  "references": {
+    "commit": "a10ecdb29",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D40 (explicit dt hygiene), found by the D20 agent; branch d40-dt-hygiene"
+  },
+  "related": []
+}

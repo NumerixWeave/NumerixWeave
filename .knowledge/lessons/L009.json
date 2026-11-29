@@ -1,0 +1,30 @@
+{
+  "id": "L009",
+  "date_found": "2026-04-12",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-04-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.config.schema",
+    "file": "apps/tifem/src/tifem/Sim_managers/config/schema.py",
+    "symbol": "SimConfig._validate_explicit_needs_dynamic",
+    "line_hint": "removed GTN explicit-only schema gate"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "issue #553 physics-combination gate review"
+  },
+  "symptom": "A stale schema-level GTN explicit-only rule could reject valid implicit GTN paths or duplicate strategy-orchestrator authority.",
+  "root_cause": "The schema mixed structural solver checks with physics-combination support checks that belong to the strategy map.",
+  "fix": "Remove the duplicate GTN explicit-only validator and leave supported physics combinations to the strategy orchestrator; keep only explicit-solver vs dynamic-analysis validation.",
+  "prevention": "Strategy-map tests and schema validation tests check fail-fast unsupported combinations at the orchestrator boundary.",
+  "references": {
+    "commit": "2600f592",
+    "issue": "#553",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,138 @@
+# ============================================================================
+# Demo 01: Taylor Impact — JC + Grüneisen EOS + Phase-Field Spall Fracture
+# ============================================================================
+# OFE copper cylinder impacts a rigid wall at 300 m/s.  Phase-field
+# fracture with volumetric+ (spall) driving force captures tensile
+# damage from reflected pressure waves.
+#
+# Run twice:
+#   (a) Pristine cylinder — mushrooming + potential spall
+#   (b) Same mesh with pre-seeded crack (see run.py --seeded)
+#
+# Material: Johnson-Cook + Mie-Grüneisen EOS + SPALL PFF.
+# Element:  HEX8, Total Lagrangian, explicit dynamics.
+# ============================================================================
+
+name: taylor_impact
+
+mesh:
+  file: meshes/taylor_cylinder.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3                      # mm → m
+  # F-bar (fully integrated HEX8, one element dilatation J_bar = det F at the centroid).
+  # The standard 2x2x2 HEX8 locks under the isochoric JC flow and checkerboards the per-GP
+  # volume: single GPs in the compressed impact zone reach ln J ~ +0.02 (GP tension
+  # ~2.5 GPa) while their element is in compression, and the spall drive reads that GP
+  # tension (docs/apps/tifem/workflows/fbar-hex8.md).
+  integration: full
+  volumetric: fbar
+  fbar_jbar: centroid
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall                           # volumetric+ driving force
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 124.0e9                             # Young's modulus [Pa]
+      nu: 0.34                               # Poisson's ratio
+      rho: 8960.0                            # Density [kg/m³]
+    Plastic:
+      A: 90.0e6                              # Initial yield [Pa]
+      B: 292.0e6                             # Hardening modulus [Pa]
+      n: 0.31                                # Hardening exponent
+      C: 0.025                               # Strain rate sensitivity
+      m: 1.09                                # Thermal softening exponent
+      edot0: 1.0                             # Reference strain rate [1/s]
+      T_ref: 293.0                           # Reference temperature [K]
+      T_melt: 1356.0                         # Melting temperature [K]
+    Thermal:
+      thermal_expansion: 16.5e-6             # Thermal expansion [1/K]
+      specific_heat: 385.0                   # Specific heat [J/(kg·K)]
+      QT_factor: 0.9                         # Taylor-Quinney coefficient
+    EOS:
+      eos_type: Gruneisen
+      rho0: 8960.0                           # Reference density [kg/m³]
+      C0: 3940.0                             # Bulk sound speed [m/s]
+      S1: 1.489                              # Hugoniot slope
+      gamma0: 1.99                           # Grüneisen parameter
+      a: 0.47                                # Volume correction
+    PF_model:
+      pf_type: spall
+      params:
+        Gc: 8000.0                           # Fracture energy for spall [J/m²]
+        ell: 5.0e-4                          # Length scale [m] (0.5 mm)
+        # Tensile volumetric energy of the FULL EOS pressure, -int H(-p) p d ln J (Zhang
+        # 2023 eq. 19, as demos 25/26); the default for an EOS material with plasticity, set
+        # here explicitly. The selectable 'cold' form K (ln J + 1/J - 1) (the default before
+        # 2026-11-08) is a function of J alone: in the plastically heated impact end the
+        # Grueneisen thermal pressure (gamma0 E) keeps p >= 0 at J > 1, and the cold form reads
+        # that thermal dilatation as tensile strain energy: on the mushroom rim it crosses the
+        # AT1 onset 3 Gc/(16 ell) = 3 MJ/m^3 at ~7 us, where the full drive stays below
+        # 0.9 MJ/m^3.
+        drive:
+          eos_energy: full
+
+boundary_conditions:
+  # Units: the mesh is in mm (z in [0, 25], impact_face at z = 0) and is
+  # scaled to m by mesh.scale_factor; the material block is SI, so the
+  # velocities below are m/s. The cylinder flies in -z toward the wall.
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: -300.0                          # v0 = 300 m/s toward the wall
+  dirichlet:
+    # Rigid wall: the impact-face v_z goes from -300 m/s to 0 over a 3 us cosine ramp,
+    # then the face is a unilateral wall. The classical instantaneous stop drives a 14 GPa
+    # uniaxial-strain shock, which the explicit scheme (no artificial bulk viscosity)
+    # carries with ringing, and whose lateral release focuses on the axis as up to 7 GPa
+    # hydrostatic tension 0-4 mm from the face at 1-1.5 us: the spall drive then damages
+    # the compressive end. 3 us is ~5 radial transit times (R / c_L ~ 0.64 us) and 3 % of the
+    # run; the largest element tension then stays below 0.25 GPa through 15 us (README).
+    # see lesson L20261107-tdsj
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: cosine_ramp
+        start: -300.0
+        end: 0.0
+        t_start: 0.0
+        t_end: 3.0e-6
+      # Unilateral after the ramp (as demo 12): a held face would bond the rod to the wall.
+      after_ramp: contact
+
+solver:
+  time:
+    # 30 us (~15 min on a 24-core CPU). The plastic arrest of the rod takes ~100 us, but dt
+    # follows the flattening wall element on the axis (12.6 ns -> 0.48 ns by 51 us), so
+    # 100 us is a cluster job (~5-15 h CPU); set total: 100.0e-6 for it (README).
+    total: 30.0e-6
+    dt: auto                                 # CFL-based
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+  damage:
+    type: staggered_iteration
+    max_stagger: 1                           # single stagger per time step
+    stagger_tol: 1.0e-6
+    phi_solver:
+      type: fista
+
+output:
+  directory: results/taylor_impact
+  frequency: 50
+  fields: [displacement, stress, phase_field, peeq, temperature]

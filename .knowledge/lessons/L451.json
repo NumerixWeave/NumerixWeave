@@ -1,0 +1,30 @@
+{
+  "id": "L451",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "tool",
+    "package": "eigen",
+    "module": "cfp1_certificate",
+    "file": "tools/eigen/cfp1_certificate.py",
+    "symbol": "CertificatePool.wait_ready / _init_worker",
+    "line_hint": "two all-worker startup barriers"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Four-worker certificate-pool integration review and snapshot/refill regression"
+  },
+  "symptom": "Certificate-pool ready time could report completion while some workers were still factoring K0, shifting unmeasured setup into the field phase.",
+  "root_cause": "Submitting one trivial ready task per worker does not ensure distinct worker assignment; one initialized worker can drain all ready tasks while others are still starting.",
+  "fix": "Synchronize every worker initializer through two startup barriers and collect shared per-worker setup durations before reporting ready; preserve timeout cleanup and parent-owned shared-memory lifetime.",
+  "prevention": "tools/tests/test_eigen_cfp1_batching.py::test_four_workers_snapshot_independent_K_before_refill plus existing certificate-pool timeout and dead-worker cleanup tests."
+}

@@ -1,0 +1,160 @@
+{
+  "step": 5,
+  "time": 0.30000000000000004,
+  "dt": 0.05000000000000001,
+  "config_hash": "",
+  "n_fields": 15,
+  "field_names": [
+    "Heat_Flux",
+    "Heat_Source",
+    "K_thermal",
+    "Lumped_Capacity",
+    "Lumped_Capacity_inv",
+    "M_thermal",
+    "Residual_T",
+    "T_GP",
+    "T_fixed",
+    "T_prescribed",
+    "Temperature",
+    "Temperature0",
+    "Thermal_GlobalDiag",
+    "Thermal_PreC",
+    "dTemperature"
+  ],
+  "layout_version": 2,
+  "identity": {
+    "storage": "global-original",
+    "mesh_sha256": "fc05b73afa398777702b8580fc46570d44f7c9f0ca5bc3295771dce1df6757e9",
+    "original_element_ids": [
+      0,
+      1,
+      2
+    ],
+    "element_type_ids": [
+      0,
+      0,
+      0
+    ],
+    "quadrature": {
+      "type": "hex8",
+      "integration": "full",
+      "gauss_points": 8
+    },
+    "material_ids": [
+      7,
+      101,
+      7
+    ],
+    "physics_masks": [
+      129,
+      129,
+      129
+    ],
+    "physics_channels": [
+      "Temperature"
+    ],
+    "constitutive_hash": "13a0e45f1c5d1f54",
+    "route_hash": "ff83219d5c7501c1"
+  },
+  "field_schema": {
+    "Heat_Flux": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "Heat_Source": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "K_thermal": {
+      "shape": [
+        3,
+        8,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Lumped_Capacity": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "Lumped_Capacity_inv": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "M_thermal": {
+      "shape": [
+        3,
+        8,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "Residual_T": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "T_GP": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "T_fixed": {
+      "shape": [
+        20
+      ],
+      "dtype": "|i1"
+    },
+    "T_prescribed": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "Temperature": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "Temperature0": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "Thermal_GlobalDiag": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    },
+    "Thermal_PreC": {
+      "shape": [
+        3,
+        8
+      ],
+      "dtype": "<f8"
+    },
+    "dTemperature": {
+      "shape": [
+        20
+      ],
+      "dtype": "<f8"
+    }
+  },
+  "aliases": {},
+  "controls": {}
+}

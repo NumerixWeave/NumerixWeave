@@ -1,0 +1,30 @@
+{
+  "id": "L20261108-5gyp",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Plastic / FE_integrator_Disp_PF_Plastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Plastic.py and apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_PF_Plastic.py",
+    "symbol": "MechanicalIntegrator.Calc_Inner_Force small-strain branch (and the PF_Plastic counterpart)",
+    "line_hint": "cpp_strain = dstrain / self.Sim.dt_field[None]"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "2026-11-08, owner decision D41: the staggered quasi-static small-strain case of the new plastic-heat test showed PEEQ = 0."
+  },
+  "symptom": "On the staggered and implicit-dynamic routes the implicit small-strain paths of Disp_Plastic and PF_Plastic never yielded (PEEQ = 0) under loads that should plasticise.",
+  "root_cause": "The implicit small-strain paths passed the strain increment to Closest_Point_Projection, whose elastic predictor multiplies its first argument by dt. That is correct only for QuasiStaticStrategy's dt = 1; with a physical dt the trial strain was scaled by dt and stayed elastic. The explicit path already passed dstrain/dt.",
+  "fix": "Every small-strain path passes the strain rate dstrain/dt (bitwise unchanged on dt = 1 routes). Commit 491323621.",
+  "prevention": "State a return map's input convention (rate vs increment) at the call site and test each integrator on a route with dt != 1; apps/tifem/tests/integration/thermal/test_plastic_heat_source.py runs the quasi-static small-strain stagger with a physical dt.",
+  "references": {
+    "commit": "491323621",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D41 (demo-11 thermal coupling); branch d41-heat-source"
+  },
+  "related": []
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-0hhg",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "NumerixWeave",
+    "module": "private pre-release tooling",
+    "file": "private/pre-release-payload-ignore-rules",
+    "symbol": "retained material-domain binary payloads",
+    "line_hint": "Scoped exceptions to the root binary ignore rule"
+  },
+  "found_by": {
+    "type": "artifact custody audit",
+    "trigger": "Compare retained binary references in verification receipts with git check-ignore and git ls-files --others --exclude-standard before freezing the checked raw-output source."
+  },
+  "symptom": "All 167 byte-preserved files were present locally, yet ignored by Git and omitted from repository-based source freezing. The affected files included independent reference arrays, actual checkpoint copies and raw output.",
+  "root_cause": "The repository-wide *.bin ignore rule matched the retained .npz.bin and .npy.bin suffixes as well as raw writer outputs. Testing the existence and SHA-256 of a file did not check its Git visibility.",
+  "fix": "Allow binary payloads in the explicitly enumerated verification directories only. Preserve the exact filenames and bytes, and record an inventory without reattributing historical executions.",
+  "prevention": "Compare every retained binary receipt path against git check-ignore and the source freezer's tracked or unignored file inventory. Verify unrelated binary paths remain ignored and hash the exact retained bytes.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-v7fc"
+  ]
+}

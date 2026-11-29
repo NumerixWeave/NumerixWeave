@@ -1,0 +1,53 @@
+# Swift-Voce isotropic hardening law — authoritative expression source.
+#
+# mechdsl-lawgen example law spec — Swift-Voce (isotropic hardening).
+#
+# PROVENANCE (R4 backfill): This YAML is a hand-authored in-tree copy of the
+# MechDSL authoritative source (MechDSL/laws/plasticity/swift_voce.yaml). Cycle 2
+# runs in R4 hand-author mode: the `mechdsl-lawgen` CLI is NOT driven cross-repo;
+# the generated `.py` carrier (P2-2) is hand-authored to match this source. The
+# five sibling laws in this directory are net-new Cycle-2 sources with no MechDSL
+# upstream yet (backfill debt logged on Project #3).
+#
+# Schema (isotropic kind)
+# -----------------------
+#   name         identifier; drives the generated class + registry key.
+#   kind         schema selector for the P2-2 lawgen: `isotropic`.
+#   parameters   material-parameter NAMES (symbolic; values live in material cards).
+#   variables    free-variable axes: p (accumulated plastic strain), edot (plastic
+#                strain rate), T (temperature).
+#   expressions  the three isotropic role expressions, keyed R / H / Q.
+#
+# Canonical formula + source_hash
+# --------------------------------
+# The `R` expression string below is spelled VERBATIM to reproduce Cycle 0's
+# published source_hash — the SHA-256 of the canonical generator-input formula
+# string "R = sigma0 + Q*(1-exp(-b*p)) + K*((p+p0)**n - p0**n)"
+# (= 7b5af3a8bb79c2e44e0055a7076dd2c9de2ce8c75eb2e262b80bb4e0232d557f). The
+# compiler prepends "R = " to this raw string and hashes it verbatim (no
+# whitespace normalisation), so the spacing here (`1-exp` and `**n - p0**n`) is
+# load-bearing — do not reformat it.
+#
+# H and Q factors
+# ---------------
+# H (strain-rate factor) and Q (thermal factor) are the two multiplicative
+# factors of the flow stress — NOT dR/dp. This authoritative SwiftVoce law is
+# rate-independent and isothermal, so both factors are the neutral `1`.
+
+name: SwiftVoce
+kind: isotropic
+
+# Voce base (sigma0, Q, b) followed by the Swift power-law term (K, n, p0). Q is
+# the saturation magnitude (the carrier stores it as `Qsat` / accepts `Q_inf`).
+parameters: [sigma0, Q, b, K, n, p0]
+
+variables: [p, edot, T]
+
+expressions:
+  # Isotropic-hardening flow stress: Voce saturation + Swift power-law.
+  # Spelled verbatim for source_hash fidelity (see the header note).
+  R: "sigma0 + Q*(1-exp(-b*p)) + K*((p+p0)**n - p0**n)"
+  # Rate factor (neutral: rate-independent).
+  H: "1"
+  # Thermal factor (neutral: isothermal).
+  Q: "1"

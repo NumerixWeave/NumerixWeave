@@ -1,0 +1,32 @@
+{
+  "id": "L508",
+  "date_found": "2026-11-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "PhiSolverConfig._validate_lipschitz_policy / _omit_non_fista_lipschitz_policy",
+    "line_hint": "the model_fields_set check on lipschitz_mode/lipschitz_value/lipschitz_safety and the wrap model_serializer above it"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "stable-prep local per-file tifft pass 2026-11-01: capabilities/test_documents.py::test_full_classified_tifft_corpus_round_trips_as_provider_owned_yaml failed on examples/fft/demos/02_constrained_damage/config.yaml with \"Lipschitz policy fields are supported only by type='fista'.\"; identical on main (test_t4_4_conformance.py)."
+  },
+  "symptom": "A valid non-FISTA tifft config parsed and evaluated, but its canonical render did not: normalize -> render -> parse -> evaluate rejected it.",
+  "root_cause": "The validator fails closed on any EXPLICITLY SET Lipschitz policy field for a non-FISTA solver (model_fields_set, so even the default value is refused), while the capability normalizer dumps the whole model with defaults. A full dump turns every defaulted field into an explicitly set one on re-parse, so the fail-closed rule rejected the model's own output.",
+  "fix": "A wrap model_serializer on PhiSolverConfig drops lipschitz_mode/lipschitz_value/lipschitz_safety from the dump when type != 'fista'; the validator and FISTA dumps are unchanged and the JSON schema hashes are identical. Regression tests round-trip every phi-solver type in python and json modes. Commit 97a1f795f.",
+  "prevention": "A validator that rejects a field because it was explicitly set (model_fields_set) must come with a serializer that omits that field in the same condition; otherwise model_dump -> model_validate is not an identity. Test the round trip for every branch of such a rule. The same pattern in three more tifft models was fixed in L509.",
+  "references": {
+    "commit": "97a1f795f",
+    "issue": "",
+    "pr": "",
+    "plan": "stable-prep promotion, local member suite pass 2026-11-01"
+  },
+  "related": [
+    "L509"
+  ]
+}

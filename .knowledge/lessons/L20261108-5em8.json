@@ -1,0 +1,30 @@
+{
+  "id": "L20261108-5em8",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators._plastic_heat_source / tifem.Sim_managers.strategies.staggered",
+    "file": "apps/tifem/src/tifem/FE_integrators/_plastic_heat_source.py and apps/tifem/src/tifem/Sim_managers/strategies/staggered.py",
+    "symbol": "PlasticHeatSourceMixin._publish_plastic_heat (fix) and StaggeredMultiPhysicsStrategy._sync_gp_temperature",
+    "line_hint": "Sim.Heat_Source[element, GPi] = rho_cp * (temp_new - temp_in) / dt"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-08, owner decision D35 re-run of examples/fem/demos/11_impdyn_tl_evp_thermorad: the nodal temperature stayed at 293.15 K while the Gauss-point El_Temp rose 8.81 K (adiabatic estimate 8.74 K); with thermal on, El_Temp started at 0 K."
+  },
+  "symptom": "On every coupled thermo-mechanical route the plastic (Taylor-Quinney) heat never reached the nodal temperature: El_Temp rose adiabatically per Gauss point while the heat equation saw no source, and El_Temp began at 0 K instead of the initial nodal temperature.",
+  "root_cause": "Nothing in apps/ or libs/ wrote Sim.Heat_Source; only the thermal integrator read it. The return maps kept their heating in El_Temp, which was never initialised from (or re-synchronised to) the nodal temperature.",
+  "fix": "PlasticHeatSourceMixin publishes Q = rho c_p (T_new - T_in)/dt per Gauss point (rho c_p the return map's own) from the Plastic, PF_Plastic, VPF and GTN integrators; StaggeredMultiPhysicsStrategy sets El_Temp to the nodal T interpolated to the Gauss points at initialisation and before each accepted step's archive, so each step's increment enters the nodal T once. Commit 491323621.",
+  "prevention": "A field that one component reads must have a named writer: when adding a coupled source, test the end-to-end balance through the real manager. apps/tifem/tests/integration/thermal/test_plastic_heat_source.py checks the adiabatic nodal rise against sum chi VM dp/(rho c_p) to 1e-8 and El_Temp = nodal T (TL implicit dynamic, quasi-static TL and small strain), plus heat conservation in a partly loaded bar.",
+  "references": {
+    "commit": "491323621",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D41 (demo-11 thermal coupling); branch d41-heat-source"
+  },
+  "related": []
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L259",
+  "date_found": "2026-09-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.wiring.coupled_newton_trial",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/coupled_newton_trial.py",
+    "symbol": "CoupledNewtonTrial",
+    "line_hint": "Injected linear solver workspace initialization"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Real coupled residual integration test with an explicitly injected Fused V2 GMRES solver."
+  },
+  "symptom": "Evaluating physics before the first Newton solve raised TaichiRuntimeError: Field builder is not finalized.",
+  "root_cause": "NewtonKrylov finalizes its parent builder during construction only when creating its own linear solver. The application injected a solver and evaluated the residual before solve finalized the workspaces.",
+  "fix": "Explicitly finalize the Newton and injected linear solver workspaces before installing or evaluating the application residual.",
+  "prevention": "The production coupled trial test parametrizes Fused V2 and BiCGSTAB, evaluating and replaying the residual before the first solve.",
+  "references": {
+    "commit": "pending (base 46859bcec0d276dc79769e180e9b4ab4668faeb9)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

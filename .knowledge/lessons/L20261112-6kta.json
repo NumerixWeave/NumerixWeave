@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-6kta",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Thermal",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Thermal.py",
+    "symbol": "ThermalIntegrator.assemble_residual",
+    "line_hint": "Gauss-point heat-source finite check before residual projection"
+  },
+  "found_by": {
+    "type": "integration regression",
+    "trigger": "Place NaN at an active Gauss point of an isolated compact HEX8 element whose eight nodes are held by prescribed temperature."
+  },
+  "symptom": "The prescribed compact route accepted the attempted step even with a nonfinite active heat source. The independently verified finite trajectory passed before the fault.",
+  "root_cause": "The inherited compact staging path checked candidate nodal temperature only. Dirichlet projection erased all residual contributions from the faulty element before the candidate check, so the existing scalar return looked finite.",
+  "fix": "Allocate one FieldSet-owned i32 source status for the guarded compact prescribed path, flag active Gauss-point input before residual assembly arithmetic, and consume the flag in the existing explicit-update scalar. Preserve the existing compact trial increment.",
+  "prevention": "Inject NaN and both infinities into a fully constrained active element. Require exact rollback and same-time retry with one existing scalar result, no indexed or array host observations, and stable storage identity.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus red prototype 81e64e228ad41416ee69d96d7d2de9cc5770c0aa20d9236aed70fd780c5c80b9 and fixed prototype 6b102de7136313796b93a736f16df25c09942c41870600c1cd0a38d54b8f4c9e",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-rqyr",
+    "L20261111-yccf"
+  ]
+}

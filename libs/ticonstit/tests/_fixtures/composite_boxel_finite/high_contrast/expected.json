@@ -1,0 +1,134 @@
+{
+  "admissibility_samples": [
+    {
+      "J_minus_det": 1.048584,
+      "J_minus_lemma": 1.048584,
+      "J_plus_det": 1.048584,
+      "J_plus_lemma": 1.048584,
+      "a_xyz": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.0,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 1.572876,
+      "J_minus_lemma": 1.572876,
+      "J_plus_det": 0.524292,
+      "J_plus_lemma": 0.5242920000000001,
+      "a_xyz": [
+        -0.11759133889574483,
+        -0.26831258685195264,
+        -0.04732279474184402
+      ],
+      "admissible": true,
+      "beta": -0.25445849966248857,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 0.524292,
+      "J_minus_lemma": 0.524292,
+      "J_plus_det": 1.5728760000000004,
+      "J_plus_lemma": 1.572876,
+      "a_xyz": [
+        0.21791903827233822,
+        0.11688222863785291,
+        0.16403856722053842
+      ],
+      "admissible": true,
+      "beta": 0.25445849966248857,
+      "volume_average_residual": 0.0
+    }
+  ],
+  "derived": {
+    "F_bar_asymmetry": 0.07615773105863909,
+    "J_bar": 1.048584,
+    "beta_hi": 0.5089169993249774,
+    "beta_lo": -0.5089169993249774,
+    "c_minus": 0.5,
+    "eta": 0.9824784801120718,
+    "m_beta_xyz": [
+      0.30686264025886867,
+      0.7001800437791986,
+      0.644657448810386
+    ],
+    "macro_J_valid": true,
+    "normal_unit_xyz": [
+      0.3333333333333333,
+      0.6666666666666666,
+      0.6666666666666666
+    ],
+    "q_xyz": [
+      0.3014859404047108,
+      0.687911825216991,
+      0.6333620705001538
+    ],
+    "sigma0_pair": 7586.206896551726
+  },
+  "fixture": "high_contrast",
+  "inputs": {
+    "F_bar": [
+      [
+        1.06,
+        0.04,
+        0.0
+      ],
+      [
+        0.02,
+        0.97,
+        0.03
+      ],
+      [
+        0.0,
+        -0.02,
+        1.02
+      ]
+    ],
+    "a_seed_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "c_plus": 0.5,
+    "material_minus": {
+      "E": 20.0,
+      "lam": 5.555555555555555,
+      "model": "neo_hookean_logj",
+      "mu": 8.333333333333334,
+      "nu": 0.2,
+      "parameterization": "E_nu",
+      "sigma0": 22.22222222222222
+    },
+    "material_plus": {
+      "E": 2000.0,
+      "lam": 6206.8965517241395,
+      "model": "neo_hookean_logj",
+      "mu": 689.6551724137931,
+      "nu": 0.45,
+      "parameterization": "E_nu",
+      "sigma0": 7586.206896551726
+    },
+    "normal_raw_xyz": [
+      1.0,
+      2.0,
+      2.0
+    ]
+  },
+  "intentional_degeneracy": "c\u207a = 1/2 \u21d2 1/c\u207a = 1/c\u207b exactly, so swapping the two weights in F^\u00b1 or K_lam is invisible. thin_plus/thick_plus carry that separation. 100\u00d7 contrast in E makes the condensation term dominant.",
+  "local_solver_options": {
+    "abs_tol": 0.0,
+    "max_iter": 20,
+    "rel_tol": 1e-10,
+    "selective_backprojection": true,
+    "warm_start": true
+  },
+  "may_certify": [
+    "condensation_magnitude",
+    "residual_jacobian_fd",
+    "stiff_soft_separation"
+  ],
+  "plan_section": "F0.3"
+}

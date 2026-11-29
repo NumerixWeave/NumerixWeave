@@ -1,0 +1,30 @@
+{
+  "id": "L055",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.pf_czm",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/pf_czm.py",
+    "symbol": "__all__ / __getattr__",
+    "line_hint": "deprecated PFCZMSeedingResult star-import alias"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #691 review M-6"
+  },
+  "symptom": "Star imports omitted the deprecated PFCZMSeedingResult alias and exposed unrelated module globals.",
+  "root_cause": "The compatibility alias existed only through module __getattr__, which star import does not discover without an explicit export list.",
+  "fix": "Declared a curated __all__ containing PFCZMSeederFFT and the deprecated result alias.",
+  "prevention": "libs/tiprpo/tests/plan_tests/test_P1-4.py executes the star import, checks its warning, and asserts the exact export set.",
+  "references": {
+    "commit": "9dcb9b65",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": []
+}

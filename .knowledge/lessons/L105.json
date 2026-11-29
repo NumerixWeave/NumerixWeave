@@ -1,0 +1,32 @@
+{
+  "id": "L105",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.behaviour_factory",
+    "file": "libs/ticonstit/src/ticonstit/bricks/behaviour_factory.py",
+    "symbol": "build_evp_behaviour",
+    "line_hint": "actual criterion component compatibility validation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Selected anisotropic-plasticity review finding"
+  },
+  "symptom": "A material could claim J2 in its configuration while passing a Hill criterion component, allowing J2RadialReturn to be constructed and silently ignore the actual Hill surface.",
+  "root_cause": "The factory validated behaviour compatibility against Criterion.model from the material mapping instead of the criterion object supplied to the constructor.",
+  "fix": "Resolve the compatibility name from the actual criterion component and reject mismatches before construction.",
+  "prevention": "test_build_evp_validates_actual_criterion_component_not_material_claim supplies conflicting configured and actual criteria and requires a host-side failure.",
+  "references": {
+    "commit": "040fea9d",
+    "issue": "#733",
+    "pr": "#744",
+    "plan": ""
+  },
+  "related": [
+    "L106"
+  ]
+}

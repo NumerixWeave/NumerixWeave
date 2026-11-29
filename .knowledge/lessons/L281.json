@@ -1,0 +1,34 @@
+{
+  "id": "L281",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.check_coefficients / select_support",
+    "line_hint": "coefficient_snapshots are registered per SELECTED cohesive domain"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Reviewing check_coefficients for voxels admitted by residual support."
+  },
+  "symptom": "None observed; found before the feature was enabled. Residual-driven support would have admitted composite smeared-cohesive voxels that sit in neither the coefficient guards nor the cohesive tangent.",
+  "root_cause": "Every entry in coefficient_snapshots is registered inside `for d in self.domains` or `for domain in self.yarn_domains` -- the SELECTED cohesive domains. A voxel in a cohesive domain that this instance did not select is therefore doubly exposed: its live a1 / gc_scale / contact_state can drift with no guard firing, and `local_tangent` never runs on it, so L280's `admitted_tangent` would hand it a plain raw-floored term and silently drop its a1 chain. Pure-matrix voxels are NOT exposed this way: at fixed strain they carry no damage-dependent coefficient at all, so the absence of a guard is correct rather than missing. The exposure is specific to unselected cohesive populations, and with include_composites=False the 146117 baseline carries 134,996 of them -- half the grid.",
+  "fix": "An `admissible` mask, built once: a voxel may be admitted by residual selection only if it is already guarded, or if it carries no cohesive record at all. select_support requires it for both the enter and the stay branch; the cohesive base is unconditional as before.",
+  "prevention": "When a reduced solver widens its unknown set, ask of each admitted population two separate questions -- is its tangent computed, and is its coefficient drift guarded. They have different answers and different owners. A guard registered by iterating the selected domains silently scopes itself to the old support.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "rescue plan section 3.C",
+    "pr": ""
+  },
+  "related": [
+    "L280",
+    "L278"
+  ],
+  "notes": "CONSEQUENCE FOR THE CAMPAIGN, and it is the useful part. The voxel counts identify the limiting population exactly: materials 4, 5, 7 and 10 sum to 134,996 = n_composite_voxels, and materials 0, 1 and 2 sum to 135,340 = n_pure_voxels. So material 4, which carries the limiting residual in every baseline capture, IS composite smeared-cohesive. With include_composites=False it is unguarded, untangented and now inadmissible -- residual-driven support alone cannot reach it. Reaching it means selecting the composites properly, include_composites=True, so they gain both their guards and their tangent; residual selection then chooses WHICH of them to free. The rescue plan warned against flipping that flag on assumption. This is not assumption: it is an exact voxel-count identity plus a fieldwise localisation from an audit that passes its own 2e-9 consistency gate.\n\nCluster jobs: athena 146117."
+}

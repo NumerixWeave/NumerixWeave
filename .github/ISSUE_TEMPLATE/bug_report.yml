@@ -1,0 +1,87 @@
+name: Bug report
+description: Something does not work as documented or gives a wrong result.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For questions about how to use a package, please use Discussions instead.
+        Known limitations are listed in `ISSUES.md`; if yours matches one, give its number below.
+        Do not report security problems here; see `SECURITY.md`.
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - ticonstit
+        - tisolvers
+        - tiprpo
+        - tifem
+        - tifft
+        - tipf
+        - nw-capabilities
+        - documentation or examples
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Package version or commit
+      description: For example the output of `pip show nw-tifem`, or the commit you built from.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, Python version, Taichi version.
+      placeholder: "macOS 15 arm64, Python 3.12, taichi 1.7.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Taichi backend and precision
+      options:
+        - cpu, f64
+        - cpu, f32
+        - cuda, f64
+        - cuda, f32
+        - vulkan
+        - metal (f32)
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened?
+      description: Include the full traceback or the relevant solver output.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal config or script
+      description: The smallest YAML config or script that still shows the problem, ideally a trimmed copy of a demo from `examples/`. Paste it inline.
+      render: yaml
+    validations:
+      required: true
+  - type: dropdown
+    id: other-backend
+    attributes:
+      label: Does it also happen on the CPU backend?
+      options:
+        - "Yes"
+        - "No"
+        - "Not tried"
+    validations:
+      required: false
+  - type: input
+    id: known-issue
+    attributes:
+      label: Matching entry in ISSUES.md
+      description: The number, if one matches (for example `#533`).
+    validations:
+      required: false

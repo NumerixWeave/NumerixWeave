@@ -1,0 +1,11 @@
+package: tipf
+kind: app
+source_roots:
+  - apps/tipf/src/tipf
+  - apps/tipf/tests
+docs_updated: 2026-09-30
+primary_contracts:
+  - tipf.Sim_managers.config.schema.SimConfig
+  - tipf.Sim_managers.unified_manager.UnifiedSimManager
+  - tipf.Models.registry
+  - tipf.debug

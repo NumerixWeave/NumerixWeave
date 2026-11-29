@@ -1,0 +1,30 @@
+{
+  "id": "L211",
+  "location": {
+    "area": "repo",
+    "package": "workspace",
+    "module": "",
+    "file": "pyproject.toml",
+    "symbol": "tool.ruff.lint.per-file-ignores",
+    "line_hint": "SIM102/SIM108 ignored for Taichi member src+tests"
+  },
+  "found_by": {
+    "type": "lint",
+    "trigger": "ruff --fix SIM102 on libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py; 10 tests in libs/ticonstit/tests/unit/constitutive_harness then failed with TaichiCompilationError"
+  },
+  "symptom": "AttributeError: 'J2Criterion' object has no attribute 'peeq_segment_ceiling', raised while Taichi built the kernel AST for a criterion that never reaches that branch at runtime.",
+  "root_cause": "ruff's SIM102 (collapsible-if) rewrote `if ti.static(self.frozen_segment_criterion): if active_peeq < 0.0: ...` into a single `if ti.static(...) and active_peeq < 0.0:`. `ti.static()` is a compile-time branch: Taichi only compiles the body when it holds. Merging it with a runtime condition makes the whole test runtime, so the body is compiled unconditionally and every attribute it touches must exist on every criterion. The rewrite is semantically identical in Python and wrong in a Taichi kernel.",
+  "fix": "Reverted the SIM102/SIM108 rewrites in every file containing `ti.static`, and ignored SIM102/SIM108 for `src/**` and `tests/**` in the four Taichi members (ticonstit, tifem, tifft, tipf) so the rewrite cannot be re-applied there.",
+  "prevention": "The ignore is member-wide rather than per-file: a new Taichi module must not have to rediscover this. When running `ruff --fix` across the workspace, treat any rewrite inside a file that mentions `ti.static` as suspect and re-run that member's tests before committing.",
+  "date_found": "2026-08-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-17",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

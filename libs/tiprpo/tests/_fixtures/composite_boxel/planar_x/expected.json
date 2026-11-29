@@ -1,0 +1,290 @@
+{
+  "fixture": "planar_x",
+  "kind_codes": {
+    "multiphase": 2,
+    "pair": 1,
+    "pure": 0
+  },
+  "kind_counts": {
+    "multiphase": 0,
+    "pair": 4,
+    "pure": 8
+  },
+  "kind_xyz": [
+    [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  ],
+  "normal_plus_to_minus_xyz": [
+    1.0,
+    0.0,
+    0.0
+  ],
+  "note": "runtime_material_id and kind are stored in xyz order (nx_c, ny_c, nz_c). Pair HDF5 fields are zyx.",
+  "pair_boxels": [
+    {
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        1,
+        0,
+        0
+      ],
+      "counts": {
+        "0": 8,
+        "1": 8
+      },
+      "normal_xyz": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "runtime_material_id": 4,
+      "vol_frac_file": 0.5
+    },
+    {
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        1,
+        0,
+        1
+      ],
+      "counts": {
+        "0": 8,
+        "1": 8
+      },
+      "normal_xyz": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "runtime_material_id": 4,
+      "vol_frac_file": 0.5
+    },
+    {
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        1,
+        1,
+        0
+      ],
+      "counts": {
+        "0": 8,
+        "1": 8
+      },
+      "normal_xyz": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "runtime_material_id": 4,
+      "vol_frac_file": 0.5
+    },
+    {
+      "c_plus_exact": 0.5,
+      "coarse_xyz": [
+        1,
+        1,
+        1
+      ],
+      "counts": {
+        "0": 8,
+        "1": 8
+      },
+      "normal_xyz": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "runtime_material_id": 4,
+      "vol_frac_file": 0.5
+    }
+  ],
+  "pair_code_xyz": [
+    [
+      [
+        255,
+        255
+      ],
+      [
+        255,
+        255
+      ]
+    ],
+    [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        255,
+        255
+      ],
+      [
+        255,
+        255
+      ]
+    ]
+  ],
+  "phase_counts_xyz": [
+    [
+      [
+        [
+          16,
+          0,
+          0,
+          0
+        ],
+        [
+          16,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          16,
+          0,
+          0,
+          0
+        ],
+        [
+          16,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    [
+      [
+        [
+          8,
+          8,
+          0,
+          0
+        ],
+        [
+          8,
+          8,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          8,
+          8,
+          0,
+          0
+        ],
+        [
+          8,
+          8,
+          0,
+          0
+        ]
+      ]
+    ],
+    [
+      [
+        [
+          0,
+          16,
+          0,
+          0
+        ],
+        [
+          0,
+          16,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          16,
+          0,
+          0
+        ],
+        [
+          0,
+          16,
+          0,
+          0
+        ]
+      ]
+    ]
+  ],
+  "plus_minus": {
+    "minus_phase": 1,
+    "plus_phase": 0
+  },
+  "runtime_material_id_sha256": "9de81c9139afb850b2a0c424364e6eda04b42dfc3124ba7c9bf4c95bbc9aea81",
+  "runtime_material_id_xyz": [
+    [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    [
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        4
+      ]
+    ],
+    [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ]
+  ]
+}

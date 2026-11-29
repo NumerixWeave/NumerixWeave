@@ -1,0 +1,33 @@
+{
+  "id": "L286",
+  "date_found": "2026-09-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.local_tangent",
+    "line_hint": "the `coh: ti.template()` parameter added for the a1 chain"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "Athena job 146392, the first execution of the T4-wired composite tangent. Failed at 7m17s -- the early-death signature, not a substep floor."
+  },
+  "symptom": "TypeError: unhashable type: 'dict', raised from taichi kernel_impl.lookup while keying the compiled kernel instance, with a generated __hash__ in the frame below it. The kernel never compiled, so no warp attempt ran and the trajectory log recorded no correction outcome at all.",
+  "root_cause": "L285 passed the whole composite cohesive record as `coh: ti.template()`, mirroring how `yarn_tangent` takes its record. Taichi hashes EVERY ti.template() argument to key the compiled instance, and the composite record's generated __hash__ walks its `params` dict. The yarn record happens not to hash that way, which is exactly why copying the yarn's signature looked safe and was not.",
+  "fix": "Pass the four per-boxel fields individually (B_hist, H_env, a1_accepted, a1_locked_accepted) and the params as scalars -- sigma_n, sigma_s, gc_ic as ti.f64, and the G_Ic == G_IIc predicate as a bool ti.template(), which is hashable and still compile-time for the ti.static gate. No record crosses the kernel boundary.",
+  "prevention": "Every ti.template() argument must be hashable, and 'the sibling kernel does it' is not evidence that a given record is. Prefer passing fields and scalars over records: the boundary is then obviously hashable and the kernel's dependencies are explicit. Note what did NOT catch this -- 172 unit and integration tests pass, because none of them constructs a composite cohesive domain, so none compiles this kernel. A kernel no test compiles is only validated by the run.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "",
+    "pr": ""
+  },
+  "related": [
+    "L285"
+  ],
+  "notes": "Cost: one A100 task, about 7 minutes. Cheap for a compile error, and it is the class of defect the isolating single-arm submission was chosen to surface -- with admission off, the failure was unambiguously the tangent.\n\nCluster jobs: athena 146392."
+}

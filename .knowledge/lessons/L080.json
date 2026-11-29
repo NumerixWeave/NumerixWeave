@@ -1,0 +1,32 @@
+{
+  "id": "L080",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Models.kks",
+    "file": "apps/tipf/src/tipf/Models/kks.py",
+    "symbol": "KKSModel._phis_map / KKSModel._c_map / KKSModel.compute_c",
+    "line_hint": "phis-map vs c-map strict separation between phase and species stencil call sites"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "P6-4 Gate A/B review of the per-field BoundaryPlan integration (KKS 3D transport) and P6-5 KKS conservation verification"
+  },
+  "symptom": "If a phase-derived term (phi gradients, Laplacians, anisotropy, or the antitrapping current assembly) or the species-transport divergence in compute_c read the other field's compiled boundary neighbor map, a face where phis and c carry different policies (e.g. phis:dirichlet / c:neumann) would silently transport through the wrong topology instead of raising.",
+  "root_cause": "phis and c became two independently BoundaryPlan-compiled fields with independent per-face policies once P6-4 removed KKS's single legacy all-Neumann map; nothing in the Python call surface prevents a stencil call site from being handed self._c_map where self._phis_map belongs (or vice versa), so a mis-wired call site is a silent wrong-answer, not a crash.",
+  "fix": "KKSModel binds self._phis_map and self._c_map as two named, non-interchangeable attributes at construction; phase-derived stencil call sites (gradients, Laplacians, anisotropy, antitrapping current) pass self._phis_map exclusively, and both compute_c branches (2D and 3D) pass self._c_map exclusively for the diffusion and antitrapping-current divergence -- the antitrapping current itself is computed off the phis map but its divergence in compute_c is taken on the c map.",
+  "prevention": "apps/tipf/tests/plan_tests/tipf_boundary_conditions/test_P6_4.py exercises mixed phis/c face policies and asserts species transport respects c's own topology, not phis's; any new KKS stencil call site must state which map it reads in review.",
+  "references": {
+    "commit": "b1bbc62c",
+    "issue": "#715",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L081"
+  ]
+}

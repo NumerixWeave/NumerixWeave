@@ -1,0 +1,30 @@
+{
+  "id": "L032",
+  "date_found": "2026-04-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-04-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories._bc_kernels",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/_bc_kernels.py",
+    "symbol": "write_dirichlet_pairs",
+    "line_hint": "Taichi vector-field Dirichlet pair writes"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Dirichlet BC updater review"
+  },
+  "symptom": "A suggested numpy-indexing rewrite would have updated a detached copy instead of the live Taichi Vector.field.",
+  "root_cause": "Converting xD through numpy breaks the field ownership boundary; np.ix_ operates on host arrays, not the live device field.",
+  "fix": "Use a Taichi kernel that writes each (node, component) pair directly into the Vector.field.",
+  "prevention": "BC factory tests exercise component-wise Dirichlet writes through the Taichi field.",
+  "references": {
+    "commit": "7a1fb7f3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

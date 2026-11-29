@@ -1,0 +1,32 @@
+{
+  "id": "L442",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_coupled_return_state",
+    "line_hint": "zero = q_trial - q_trial (now exact_zero_like(q_trial)); same idiom at 80 sites in bricks/, criteria/, GTN/generalized_stress_return.py"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "P9-6 backend-portability certification on CUDA (athena jobs 171001/171199, A100, Taichi 1.7.4, fast_math on): cell nixon-f32-cuda failed the 1e-5 state gate on dlam/edot while CPU and Metal passed"
+  },
+  "symptom": "An ELASTIC f32 Nixon step on CUDA returned dlam = -9.379073162563145e-07 (edot = dlam/dt) instead of exactly 0; scaled error 1.8e-4 against the 1e-5 gate. Stress, peeq, Newton iteration and substep counts were identical to CPU; CPU and Metal returned an exact 0.",
+  "root_cause": "Device code built dtype-generic zeros as x - x. Nixon's f32 yield value ends in a multiply (q = stress_norm * q, criteria/nixon_j2j3.py), and CUDA's FP contraction rewrote fl(s*q0) - fl(s*q0) into fma(s, q0, -fl(s*q0)), which is the exact rounding error of the product, not 0. The nonzero 'zero' seeded the elastic branch's dlam. Matched to 16 digits from the CPU-f32 trial state.",
+  "fix": "libs/ticonstit/src/ticonstit/utils/exact_zero.py adds exact_zero_like(x), a trace-time exact +0 of x's dtype and shape (integer 0 cast to the dtype, so default_fp does not matter, cf. L441). 80 x - x zero sites in bricks/{anisotropic_plasticity, anisotropic_substepping, dense7, hencky_anisotropic}, criteria/{j2, hill48, numerical, yld_common, yld2004, yld2011} and GTN/generalized_stress_return use it. CPU trajectories bitwise unchanged. Side effect: Yld2004 non-finite trial input now returns dlam = 0 (converged False) per the documented refusal contract.",
+  "prevention": "Never derive a zero (or a zero vector/matrix) from x - x in Taichi device code; use exact_zero_like or ti.cast(0, dtype) / Matrix.zero. Under FMA contraction x - x is the rounding error of x's last multiply. test_exact_zero_carriers.py guards the audited modules structurally because CPU does not reproduce the contraction; only a CUDA run proves the behaviour.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L441"
+  ]
+}

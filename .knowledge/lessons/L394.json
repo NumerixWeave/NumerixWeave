@@ -1,0 +1,30 @@
+{
+  "id": "L394",
+  "date_found": "2026-10-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "tisolvers",
+    "module": "eigen qualification",
+    "file": "tools/eigen/run_diagnostics.sh",
+    "symbol": "NW_EIG_NSYS profiler deployment",
+    "line_hint": "Profiler executable selection and postprocessing in docs/libs/tisolvers/eigen-qualification.md"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Athena eigen qualification job 169408 failed during container creation after a successful login-node Nsight version probe."
+  },
+  "symptom": "Apptainer rejected the bind source /opt/nvidia/nsight-systems/2024.6.2 on compute node n306 before any qualification code ran. A subsequent CLI-only shared copy captured native.qdstrm but could not automatically import it because host-side importer dependencies were absent.",
+  "root_cause": "Login-node software paths are not necessarily present on compute nodes. The Nsight target CLI and full host importer are separate deployment components; finding a working login-node executable proves neither compute-container availability nor postprocessing completeness.",
+  "fix": "Preserve the normal project mounts and copy the installed versioned Nsight CLI and license to the already-shared project filesystem. Select it through NW_EIG_NSYS and verify executable hashes/version. Job 169409 captured the native warm interval successfully. Import its preserved qdstrm using the matching full login-host QdstrmImporter and generate statistics/SQLite after the GPU allocation, without another GPU run.",
+  "prevention": "Verify profiler availability in the actual allocation, retain raw captures, record compute and login provenance separately, and qualify capture plus importer/export capabilities independently. A zero capture-process exit without a report/SQLite is not complete profiler evidence. Do not bind a login-only path into a compute container without checking node availability.",
+  "references": {
+    "commit": "368e7c0ed; 0c197146f (job ledger evidence)",
+    "issue": "",
+    "pr": "",
+    "plan": "docs/libs/tisolvers/eigen-qualification-report.md; Athena jobs 169408 and 169409"
+  },
+  "related": []
+}

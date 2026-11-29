@@ -1,0 +1,30 @@
+{
+  "id": "L459",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "experiments.outer_original",
+    "file": "tools/eigen/experiments/outer_original.py",
+    "symbol": "source_provenance",
+    "line_hint": "gitless cluster source authority"
+  },
+  "found_by": {
+    "type": "independent integration review and regression test",
+    "trigger": "Athena sync excludes .git; direct git rev-parse HEAD in the new optional runner therefore fails on exported source"
+  },
+  "symptom": "The external eigen diagnostic exits before solving when launched from the gitless cluster export; a supplied commit cannot be checked against local Git without distinguishing the export case.",
+  "root_cause": "The runner assumed its copied source tree retained a .git repository, despite the cluster synchronization contract excluding it.",
+  "fix": "Accept exact explicit 40-character lowercase commit authority through --source-sha or NW_EIG_SOURCE_SHA for gitless exports, refuse a mismatch when Git is available, and record SHA-256 of executable runner/adapter/certificate source bytes.",
+  "prevention": "tools/eigen/backends/outer/tests/test_outer_integration.py tests missing Git with and without explicit authority, malformed SHA refusal, local HEAD mismatch refusal, and exact source hashes.",
+  "references": {
+    "commit": "99dabc299",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

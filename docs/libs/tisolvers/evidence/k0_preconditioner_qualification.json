@@ -1,0 +1,4257 @@
+{
+ "schema": "k0_preconditioner_qualification/1",
+ "adr": "CFP-1 generalized pencil design record (rev 2), sections 4.3, 7, 8",
+ "generated": "2026-10-06T12:32:23+00:00",
+ "git_head": "4267764640d02ad1cd695fb97e63f0373a35139f",
+ "host": {
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "processor": "arm",
+  "python": "3.13.11",
+  "taichi": "1.7.4",
+  "arch": "ti.cpu",
+  "dtype": "f64"
+ },
+ "fixtures": {
+  "plate_metadata_sha256": "3a1e406f91b881ac144ca9b7b7fe2e8da381993867266db52933fd3d4cc08ca7",
+  "artifact_sha256": {
+   "K0_p2o_off0.npz": "f8ea2745549c9bb8381e3bad91237b243cf220ac579e0aa48d383b5e0a24cef5",
+   "K0_p2o_offx01y03.npz": "9708095df14c901427a9c418358be9e4d2c227de543de4a2da88447261983aab",
+   "K0_p2o_offx02.npz": "ba606d7781327c893c4332552cc1dde646e6ce5c1503cf4f7601228c66c691be",
+   "K0_p2o_offy02.npz": "0c8c96702cf2c8025e59b2d026066ba0f98a135c632fe9250e6e229d7a4fc9e2",
+   "K0_ply2off.npz": "9a0969a48ea3419dafa4b97bee404f718537821aab0ef19be99e7fefba16df58",
+   "geometry.npz": "66fecd91877c97329da12440c7337c112ded61ea7e9d19678e5e63eb1f0f09cb"
+  }
+ },
+ "settings": {
+  "pcg_tol": 1e-10,
+  "pcg_maxiter": 20000,
+  "pcg_rhs_seeds": [
+   1000,
+   1001,
+   1002
+  ],
+  "symmetry_pairs": 5,
+  "rayleigh_samples": 20,
+  "lanczos_T_steps": 30,
+  "symmetry_tol": 1e-12,
+  "additivity_tol": 1e-12,
+  "kappa_target": 50.0,
+  "kappa_route": "CG-Lanczos: Ritz values of T K0 from the PCG(K0, T) coefficients at 1e-10 (tridiagonal 1/alpha_j + beta_{j-1}/alpha_{j-1}, sqrt(beta_j)/alpha_j); LOBPCG cross-check (both ends) on the pencil (K0 T K0, K0) for kappa <= 1e3",
+  "near_null_space": "u = a + omega x x on all 14,664 nodes (coordinates centred), zeroed on the clamped DOF (x = 0) and restricted to the 43,662 free DOF; mg-3 keeps the translations only",
+  "chebyshev": "P4 ChebyshevPreconditioner, inner Jacobi, lam_hi = 1.1 x 40-step power estimate, lam_lo = lam_hi / (10 d^2)"
+ },
+ "near_null_space_free_layout": {
+  "free_nodes": 14554,
+  "clamped_nodes": 110,
+  "clamped_x_max": 0.0
+ },
+ "cells": {
+  "p2o_off0": {
+   "n": 43662,
+   "nnz": 2313900,
+   "plate_checks": {
+    "unclamped_null_residual_six_modes": 3.6669399434426695e-17,
+    "assembled_free_block_vs_K0_max_rel": 3.8531902547107884e-16,
+    "clamped_K0_residual_of_restricted_modes": 0.0021878524460310802
+   },
+   "device_K0_matvec_s": 0.00029956252546980977,
+   "candidates": {
+    "mgsn-6-t0.12": {
+     "candidate": "mgsn-6-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5256,
+      1200,
+      330
+     ],
+     "level_nnz": [
+      2313900,
+      447192,
+      187128,
+      71604
+     ],
+     "operator_complexity": 1.305079735511474,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.919253208868145,
+     "memory_bytes": 70660480,
+     "setup_s": 1.6342375830281526,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.3886285057590317e-06,
+      "ritz_max": 35.92741731837869
+     },
+     "symmetry": 6.347837743185485e-20,
+     "rayleigh_min": 2.8428284197787407e-05,
+     "rayleigh_max": 0.0016845997485453298,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.666723089351797e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 8.228303453340172e-11,
+       "true_relres": 1.0470779520548856e-10,
+       "ritz_min": 0.07672827954255687,
+       "ritz_max": 0.9996228922960738,
+       "wall_s": 0.9827570830238983
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 5.791797978299439e-11,
+       "true_relres": 6.524425799661496e-11,
+       "ritz_min": 0.07674584877270643,
+       "ritz_max": 0.9996108101915414,
+       "wall_s": 0.975031666981522
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 8.251509051634744e-11,
+       "true_relres": 9.154191522317947e-11,
+       "ritz_min": 0.076728317840926,
+       "ritz_max": 0.9996147009600258,
+       "wall_s": 0.9827327919774689
+      }
+     ],
+     "pcg_iterations": [
+      41,
+      41,
+      41
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 13.028089490024849,
+     "ritz_min_TK0": 0.07672827954255687,
+     "ritz_max_TK0": 0.9996228922960738,
+     "lobpcg_TK0": {
+      "theta_max": 0.9999875029034613,
+      "theta_max_iterations": 153,
+      "theta_max_residual": 0.0950724316429729,
+      "theta_min": 0.07671939473606476,
+      "theta_min_iterations": 150,
+      "theta_min_residual": 1.954699121536071e-07
+     },
+     "apply_s": 0.031012729014037177,
+     "matvec_equivalents_measured": 103.52673107358575,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 39.412438274656154
+    },
+    "mgsn-3-t0.12": {
+     "candidate": "mgsn-3-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2628,
+      582,
+      126
+     ],
+     "level_nnz": [
+      2313900,
+      111798,
+      44388,
+      10728
+     ],
+     "operator_complexity": 1.0721353558926487,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.9002722676001556,
+     "memory_bytes": 48177688,
+     "setup_s": 1.68202350003412,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.523199679736295e-06,
+      "ritz_max": 0.04359320554105662
+     },
+     "symmetry": 3.3011754644621127e-20,
+     "rayleigh_min": 5.188790750503165e-06,
+     "rayleigh_max": 1.2259924076136285e-05,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.5193900836815277e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 348,
+       "relres": 8.878897815652858e-11,
+       "true_relres": 1.8314442640825216e-10,
+       "ritz_min": 6.129926766448371e-05,
+       "ritz_max": 0.999997161742629,
+       "wall_s": 12.215199625003152
+      },
+      {
+       "status": "converged",
+       "iterations": 347,
+       "relres": 9.764462798110091e-11,
+       "true_relres": 1.229231015681495e-10,
+       "ritz_min": 6.129926766302029e-05,
+       "ritz_max": 0.9999964789542045,
+       "wall_s": 11.754138916963711
+      },
+      {
+       "status": "converged",
+       "iterations": 348,
+       "relres": 9.227132166229449e-11,
+       "true_relres": 1.3476401847608604e-10,
+       "ritz_min": 6.129926766419805e-05,
+       "ritz_max": 0.9999972200492513,
+       "wall_s": 10.888383208948653
+      }
+     ],
+     "pcg_iterations": [
+      348,
+      347,
+      348
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16313.363245161814,
+     "ritz_min_TK0": 6.129926766302029e-05,
+     "ritz_max_TK0": 0.9999972200492513,
+     "apply_s": 0.026368457998614758,
+     "matvec_equivalents_measured": 88.02321971768862,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1136.7763915314308
+    },
+    "mgsn-6": {
+     "candidate": "mgsn-6",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5076,
+      828,
+      96
+     ],
+     "level_nnz": [
+      2313900,
+      418032,
+      105336,
+      7704
+     ],
+     "operator_complexity": 1.229513807856865,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.450346168805913,
+     "memory_bytes": 65168920,
+     "setup_s": 1.8183498329599388,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.013983656058953e-06,
+      "ritz_max": 14.742258157155216
+     },
+     "symmetry": 8.822373572204388e-20,
+     "rayleigh_min": 2.4822283639982338e-05,
+     "rayleigh_max": 0.001781863135320898,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 6.432411059822639e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 62,
+       "relres": 7.303520603321779e-11,
+       "true_relres": 1.0674718490303267e-10,
+       "ritz_min": 0.01820576426784034,
+       "ritz_max": 0.999768193433099,
+       "wall_s": 2.285390582983382
+      },
+      {
+       "status": "converged",
+       "iterations": 61,
+       "relres": 8.233323838753781e-11,
+       "true_relres": 8.912953551212731e-11,
+       "ritz_min": 0.018205764267828512,
+       "ritz_max": 0.9997613154103201,
+       "wall_s": 2.2377844589645974
+      },
+      {
+       "status": "converged",
+       "iterations": 61,
+       "relres": 9.221958989381671e-11,
+       "true_relres": 1.0282385112202678e-10,
+       "ritz_min": 0.018205764268034618,
+       "ritz_max": 0.9997665968880761,
+       "wall_s": 2.421678416954819
+      }
+     ],
+     "pcg_iterations": [
+      62,
+      61,
+      61
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 54.91492577434905,
+     "ritz_min_TK0": 0.018205764267828512,
+     "ritz_max_TK0": 0.999768193433099,
+     "lobpcg_TK0": {
+      "theta_max": 0.999984525726894,
+      "theta_max_iterations": 153,
+      "theta_max_residual": 0.10817708411798951,
+      "theta_min": 0.01820576426804014,
+      "theta_min_iterations": 151,
+      "theta_min_residual": 1.4670307429913095e-07
+     },
+     "apply_s": 0.01944512498448603,
+     "matvec_equivalents_measured": 64.91174072587971,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 77.44187816672876
+    },
+    "mgsn-3": {
+     "candidate": "mgsn-3",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2538,
+      405
+     ],
+     "level_nnz": [
+      2313900,
+      104508,
+      25605
+     ],
+     "operator_complexity": 1.0562310385064178,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.778844807467911,
+     "memory_bytes": 48025580,
+     "setup_s": 1.0803447499638423,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.5161325605523272e-06,
+      "ritz_max": 0.03856798378647597
+     },
+     "symmetry": 4.9409071659583164e-20,
+     "rayleigh_min": 5.373311924420269e-06,
+     "rayleigh_max": 1.1673946877554473e-05,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 7.881065502367864e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 353,
+       "relres": 8.359287199166468e-11,
+       "true_relres": 1.747000442704013e-10,
+       "ritz_min": 6.0584779138556707e-05,
+       "ritz_max": 0.999998147661,
+       "wall_s": 5.764073708036449
+      },
+      {
+       "status": "converged",
+       "iterations": 354,
+       "relres": 7.928178901903967e-11,
+       "true_relres": 1.0921468023459552e-10,
+       "ritz_min": 6.05847791398607e-05,
+       "ritz_max": 0.9999981674286832,
+       "wall_s": 5.758649833034724
+      },
+      {
+       "status": "converged",
+       "iterations": 355,
+       "relres": 9.270610356531334e-11,
+       "true_relres": 1.3432909169212525e-10,
+       "ritz_min": 6.0584779138903766e-05,
+       "ritz_max": 0.9999981645106024,
+       "wall_s": 5.919764375023078
+      }
+     ],
+     "pcg_iterations": [
+      353,
+      354,
+      355
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16505.765666681702,
+     "ritz_min_TK0": 6.0584779138556707e-05,
+     "ritz_max_TK0": 0.9999981674286832,
+     "apply_s": 0.013263791013741866,
+     "matvec_equivalents_measured": 44.27720387568506,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1127.860038127086
+    },
+    "mg-6": {
+     "candidate": "mg-6",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      5076,
+      3494,
+      2369,
+      1909,
+      1676,
+      1502
+     ],
+     "level_nnz": [
+      2313900,
+      414288,
+      872414,
+      1209129,
+      1456157,
+      1689180,
+      1657354
+     ],
+     "operator_complexity": 4.154208047020182,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 25.80975409481827,
+     "memory_bytes": 163082060,
+     "setup_s": 18.309991083981004,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.6107038008788711e-06,
+      "ritz_max": 0.014997664813348379
+     },
+     "symmetry": 9.046578523558821e-20,
+     "rayleigh_min": 5.892883390761619e-06,
+     "rayleigh_max": 9.021995500386283e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.0372838986456263e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 168,
+       "relres": 9.040904617054428e-11,
+       "true_relres": 1.4471201402234364e-10,
+       "ritz_min": 0.00010025706977080254,
+       "ritz_max": 0.9999949242340012,
+       "wall_s": 12.560562000027858
+      },
+      {
+       "status": "converged",
+       "iterations": 166,
+       "relres": 9.462659221384743e-11,
+       "true_relres": 1.0670331764191861e-10,
+       "ritz_min": 0.00010025706977335808,
+       "ritz_max": 0.9999949118147886,
+       "wall_s": 13.142341541999485
+      },
+      {
+       "status": "converged",
+       "iterations": 169,
+       "relres": 7.59119039880229e-11,
+       "true_relres": 9.65244535652506e-11,
+       "ritz_min": 0.00010025706977042541,
+       "ritz_max": 0.9999951620010105,
+       "wall_s": 12.542199500021525
+      }
+     ],
+     "pcg_iterations": [
+      168,
+      166,
+      169
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 9974.310682437246,
+     "ritz_min_TK0": 0.00010025706977042541,
+     "ritz_max_TK0": 0.9999951620010105,
+     "apply_s": 0.06843435400514863,
+     "matvec_equivalents_measured": 228.44764677364665,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 2677.529573595804
+    },
+    "mg-3": {
+     "candidate": "mg-3",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      2538,
+      1397,
+      424,
+      310,
+      234,
+      193,
+      172
+     ],
+     "level_nnz": [
+      2313900,
+      103572,
+      134151,
+      48836,
+      50630,
+      32764,
+      21985,
+      17144
+     ],
+     "operator_complexity": 1.1767932927092788,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 8.551336704265525,
+     "memory_bytes": 49584912,
+     "setup_s": 19.71306779095903,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.138835177799862e-06,
+      "ritz_max": 0.00560417217658757
+     },
+     "symmetry": 3.2094039343948376e-20,
+     "rayleigh_min": 4.9164330108985005e-06,
+     "rayleigh_max": 6.784651261698761e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.4546713317656085e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 398,
+       "relres": 8.698328183122774e-11,
+       "true_relres": 1.9025653097538284e-10,
+       "ritz_min": 2.481752330199447e-05,
+       "ritz_max": 0.9999985313360823,
+       "wall_s": 26.264338583976496
+      },
+      {
+       "status": "converged",
+       "iterations": 400,
+       "relres": 8.540502834353043e-11,
+       "true_relres": 1.1371568217861153e-10,
+       "ritz_min": 2.481752330310428e-05,
+       "ritz_max": 0.9999984450986549,
+       "wall_s": 13.758237832982559
+      },
+      {
+       "status": "converged",
+       "iterations": 398,
+       "relres": 7.604479261137873e-11,
+       "true_relres": 1.2002275030489902e-10,
+       "ritz_min": 2.481752330349813e-05,
+       "ritz_max": 0.9999984000723714,
+       "wall_s": 21.348696332948748
+      }
+     ],
+     "pcg_iterations": [
+      398,
+      400,
+      398
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 40294.050263094425,
+     "ritz_min_TK0": 2.481752330199447e-05,
+     "ritz_max_TK0": 0.9999985313360823,
+     "apply_s": 0.05768647950026207,
+     "matvec_equivalents_measured": 192.56907855811147,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1917.275916655625
+    },
+    "cheb-J9": {
+     "candidate": "cheb-J9",
+     "degree": 9,
+     "lam_lo": 0.006119355658025076,
+     "lam_hi": 4.956678083000312,
+     "power_rayleigh": 4.506070984545738,
+     "power_steps": 40,
+     "power_relative_change": 0.0001735204767358479,
+     "exact_lambda_max": 4.525987887109726,
+     "gershgorin": 5.09159508297199,
+     "estimate_over_exact": 0.9955994352921905,
+     "lam_hi_over_exact": 1.0951593788214096,
+     "gershgorin_over_exact": 1.1249687825000916,
+     "gershgorin_over_lam_hi": 1.0272192379074196,
+     "estimate_setup_s": 1.4456458750064485,
+     "nominal_matvec_equivalents": 8.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.03341149998595938,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 4.3625087510489074e-07,
+      "ritz_max": 7.492701340485521e-05
+     },
+     "symmetry": 6.688813976838158e-19,
+     "rayleigh_min": 5.843817106447942e-06,
+     "rayleigh_max": 6.043276075904061e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 3.396514595128164e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 617,
+       "relres": 9.445539444132565e-11,
+       "true_relres": 1.805362262340916e-10,
+       "ritz_min": 4.7190773750276847e-07,
+       "ritz_max": 1.207416410059293,
+       "wall_s": 5.876589083985891
+      },
+      {
+       "status": "converged",
+       "iterations": 606,
+       "relres": 9.679786447770824e-11,
+       "true_relres": 1.115892466675632e-10,
+       "ritz_min": 4.719077370278428e-07,
+       "ritz_max": 1.2074164016166558,
+       "wall_s": 4.8966545420116745
+      },
+      {
+       "status": "converged",
+       "iterations": 615,
+       "relres": 8.02390093380375e-11,
+       "true_relres": 1.0486437811219346e-10,
+       "ritz_min": 4.7190773693371733e-07,
+       "ritz_max": 1.2074167591055198,
+       "wall_s": 5.0002994170063175
+      }
+     ],
+     "pcg_iterations": [
+      617,
+      606,
+      615
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 2558586.4875851986,
+     "ritz_min_TK0": 4.7190773693371733e-07,
+     "ritz_max_TK0": 1.2074167591055198,
+     "apply_s": 0.005228895490290597,
+     "matvec_equivalents_measured": 17.45510551458337,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14396.023947409962
+    },
+    "cheb-J17": {
+     "candidate": "cheb-J17",
+     "degree": 17,
+     "lam_lo": 0.0017151135235295195,
+     "lam_hi": 4.956678083000312,
+     "power_rayleigh": 4.506070984545738,
+     "power_steps": 40,
+     "power_relative_change": 0.0001735204767358479,
+     "exact_lambda_max": 4.525987887109726,
+     "gershgorin": 5.09159508297199,
+     "estimate_over_exact": 0.9955994352921905,
+     "lam_hi_over_exact": 1.0951593788214096,
+     "gershgorin_over_exact": 1.1249687825000916,
+     "gershgorin_over_lam_hi": 1.0272192379074196,
+     "estimate_setup_s": 1.4456458750064485,
+     "nominal_matvec_equivalents": 16.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.025663791049737483,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 7.013937434382578e-07,
+      "ritz_max": 0.00023258675480653833
+     },
+     "symmetry": 1.3213245997832463e-18,
+     "rayleigh_min": 6.737488221193107e-06,
+     "rayleigh_max": 7.052981492659342e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 3.4300351294026077e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 353,
+       "relres": 8.387429511164887e-11,
+       "true_relres": 1.4858401497974676e-10,
+       "ritz_min": 1.543997403415536e-06,
+       "ritz_max": 1.2039568123192201,
+       "wall_s": 4.940091666998342
+      },
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 7.164779005050373e-11,
+       "true_relres": 8.574285339267445e-11,
+       "ritz_min": 1.5439974033637259e-06,
+       "ritz_max": 1.2039570640913506,
+       "wall_s": 4.845386624976527
+      },
+      {
+       "status": "converged",
+       "iterations": 352,
+       "relres": 8.550034483387732e-11,
+       "true_relres": 1.0180852728482092e-10,
+       "ritz_min": 1.5439974032773025e-06,
+       "ritz_max": 1.203959313729713,
+       "wall_s": 4.731949791021179
+      }
+     ],
+     "pcg_iterations": [
+      353,
+      346,
+      352
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 779767.7063278594,
+     "ritz_min_TK0": 1.5439974032773025e-06,
+     "ritz_max_TK0": 1.203959313729713,
+     "apply_s": 0.011265833512879908,
+     "matvec_equivalents_measured": 37.60761962869515,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15011.757629563283
+    },
+    "cheb-J33": {
+     "candidate": "cheb-J33",
+     "degree": 33,
+     "lam_lo": 0.0004551586853076503,
+     "lam_hi": 4.956678083000312,
+     "power_rayleigh": 4.506070984545738,
+     "power_steps": 40,
+     "power_relative_change": 0.0001735204767358479,
+     "exact_lambda_max": 4.525987887109726,
+     "gershgorin": 5.09159508297199,
+     "estimate_over_exact": 0.9955994352921905,
+     "lam_hi_over_exact": 1.0951593788214096,
+     "gershgorin_over_exact": 1.1249687825000916,
+     "gershgorin_over_lam_hi": 1.0272192379074196,
+     "estimate_setup_s": 1.4456458750064485,
+     "nominal_matvec_equivalents": 32.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.030355666996911168,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.2611251252348967e-06,
+      "ritz_max": 0.0008153437859115082
+     },
+     "symmetry": 2.9236571428662823e-19,
+     "rayleigh_min": 7.828873837950037e-06,
+     "rayleigh_max": 8.65201728220599e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.682697235909442e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 183,
+       "relres": 6.644981568627248e-11,
+       "true_relres": 1.1097971531439203e-10,
+       "ritz_min": 5.529353891166971e-06,
+       "ritz_max": 1.2031824149619386,
+       "wall_s": 4.512398916995153
+      },
+      {
+       "status": "converged",
+       "iterations": 183,
+       "relres": 7.668234334033407e-11,
+       "true_relres": 8.402041647519821e-11,
+       "ritz_min": 5.529353891437621e-06,
+       "ritz_max": 1.2031839323801163,
+       "wall_s": 4.741951624979265
+      },
+      {
+       "status": "converged",
+       "iterations": 183,
+       "relres": 4.8702118085315026e-11,
+       "true_relres": 6.466825528669394e-11,
+       "ritz_min": 5.5293538912972345e-06,
+       "ritz_max": 1.2031856898972086,
+       "wall_s": 4.587257000035606
+      }
+     ],
+     "pcg_iterations": [
+      183,
+      183,
+      183
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 217599.68950789585,
+     "ritz_min_TK0": 5.529353891166971e-06,
+     "ritz_max_TK0": 1.2031856898972086,
+     "apply_s": 0.021250812511425465,
+     "matvec_equivalents_measured": 70.93948910364338,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15393.702019790384
+    },
+    "mg-6-t0.2": {
+     "candidate": "mg-6-t0.2",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.2,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      14868
+     ],
+     "level_nnz": [
+      2313900,
+      946080
+     ],
+     "operator_complexity": 1.4088681446907818,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 102.94072345390899,
+     "memory_bytes": 1825623840,
+     "setup_s": 31.142121125012636,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 4.170102765531927e-06,
+      "ritz_max": 16.88436080514164
+     },
+     "symmetry": 3.594439401051424e-20,
+     "rayleigh_min": 8.508657726573695e-05,
+     "rayleigh_max": 0.001422340550590069,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.806885188470721e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 35,
+       "relres": 8.917759962632787e-11,
+       "true_relres": 1.0713942090720825e-10,
+       "ritz_min": 0.05551940692939601,
+       "ritz_max": 0.9999954594611985,
+       "wall_s": 1.1320970419910736
+      },
+      {
+       "status": "converged",
+       "iterations": 36,
+       "relres": 5.892494102698388e-11,
+       "true_relres": 6.497825064533778e-11,
+       "ritz_min": 0.055519406928405735,
+       "ritz_max": 0.9999913359900614,
+       "wall_s": 1.8987225830205716
+      },
+      {
+       "status": "converged",
+       "iterations": 36,
+       "relres": 6.199829431419941e-11,
+       "true_relres": 7.154634627193789e-11,
+       "ritz_min": 0.05551940692795901,
+       "ritz_max": 0.9999980018136436,
+       "wall_s": 1.7988443750073202
+      }
+     ],
+     "pcg_iterations": [
+      35,
+      36,
+      36
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 18.011683790340612,
+     "ritz_min_TK0": 0.05551940692795901,
+     "ritz_max_TK0": 0.9999980018136436,
+     "lobpcg_TK0": {
+      "theta_max": 0.9999999542415584,
+      "theta_max_iterations": 153,
+      "theta_max_residual": 0.008353218644467222,
+      "theta_min": 0.055519406931160115,
+      "theta_min_iterations": 106,
+      "theta_min_residual": 0.06033390385572857
+     },
+     "apply_s": 0.02762743752100505,
+     "matvec_equivalents_measured": 92.22594674576334,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 441.12624011730253
+    },
+    "mgsn-6-L2": {
+     "candidate": "mgsn-6-L2",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5076
+     ],
+     "level_nnz": [
+      2313900,
+      418032
+     ],
+     "operator_complexity": 1.1806612213146634,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 18.859416569428237,
+     "memory_bytes": 265354176,
+     "setup_s": 2.534660500008613,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.803514968277086e-06,
+      "ritz_max": 44.0892006501008
+     },
+     "symmetry": 6.64572878309381e-20,
+     "rayleigh_min": 6.378350221823019e-05,
+     "rayleigh_max": 0.007440898059742594,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 7.357239418856918e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 6.729996276237782e-11,
+       "true_relres": 9.376448914297146e-11,
+       "ritz_min": 0.07072299369245218,
+       "ritz_max": 0.9999919037295036,
+       "wall_s": 0.7131047089933418
+      },
+      {
+       "status": "converged",
+       "iterations": 40,
+       "relres": 6.808098318564962e-11,
+       "true_relres": 7.48984401962313e-11,
+       "ritz_min": 0.07071555010148801,
+       "ritz_max": 0.9999913930186468,
+       "wall_s": 0.5441191669669934
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 8.005587900445169e-11,
+       "true_relres": 8.977491869329843e-11,
+       "ritz_min": 0.0707236193494426,
+       "ritz_max": 0.9999833543599942,
+       "wall_s": 0.5292862079804763
+      }
+     ],
+     "pcg_iterations": [
+      41,
+      40,
+      41
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 14.14104680362886,
+     "ritz_min_TK0": 0.07071555010148801,
+     "ritz_max_TK0": 0.9999919037295036,
+     "lobpcg_TK0": {
+      "theta_max": 0.9999997960045931,
+      "theta_max_iterations": 153,
+      "theta_max_residual": 0.02218423328725674,
+      "theta_min": 0.07071109155724263,
+      "theta_min_iterations": 153,
+      "theta_min_residual": 1.1443287749875474e-07
+     },
+     "apply_s": 0.021790229016914964,
+     "matvec_equivalents_measured": 72.74016996198347,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 74.68050834060055
+    },
+    "mgsn-6-g": {
+     "candidate": "mgsn-6-g",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      5076,
+      858,
+      108
+     ],
+     "level_nnz": [
+      2313900,
+      418032,
+      111348,
+      9648
+     ],
+     "operator_complexity": 1.2329521586931156,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.474788020225592,
+     "memory_bytes": 65433232,
+     "setup_s": 2.1544899579603225,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.8662281686917692e-06,
+      "ritz_max": 10.04678433711214
+     },
+     "symmetry": 7.21354564311587e-20,
+     "rayleigh_min": 1.0462183990438363e-05,
+     "rayleigh_max": 0.0013661595116664902,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.0172716154945854e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 113,
+       "relres": 7.334831880263808e-11,
+       "true_relres": 1.2530895018262548e-10,
+       "ritz_min": 0.006606170086120448,
+       "ritz_max": 0.9999103287559221,
+       "wall_s": 3.9793614170048386
+      },
+      {
+       "status": "converged",
+       "iterations": 113,
+       "relres": 7.608371300818476e-11,
+       "true_relres": 8.824705019778737e-11,
+       "ritz_min": 0.006606170086037857,
+       "ritz_max": 0.999920078241966,
+       "wall_s": 4.4825245419633575
+      },
+      {
+       "status": "converged",
+       "iterations": 112,
+       "relres": 9.692295274041524e-11,
+       "true_relres": 1.1254647673404903e-10,
+       "ritz_min": 0.0066061700861940135,
+       "ritz_max": 0.999928839642052,
+       "wall_s": 4.073898750008084
+      }
+     ],
+     "pcg_iterations": [
+      113,
+      113,
+      112
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 151.36286632331826,
+     "ritz_min_TK0": 0.006606170086037857,
+     "ritz_max_TK0": 0.999928839642052,
+     "lobpcg_TK0": {
+      "theta_max": 0.9999845396848693,
+      "theta_max_iterations": 153,
+      "theta_max_residual": 0.1069909626034902,
+      "theta_min": 0.0066061700863526565,
+      "theta_min_iterations": 153,
+      "theta_min_residual": 2.7247542266332994e-05
+     },
+     "apply_s": 0.02773704199353233,
+     "matvec_equivalents_measured": 92.59182853406575,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 128.87091571421777
+    },
+    "jacobi": {
+     "candidate": "jacobi",
+     "nominal_matvec_equivalents": 0.0,
+     "memory_bytes": 349296,
+     "setup_s": 0.0350628339801915,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.1090053030427063e-06,
+      "ritz_max": 1.1499923894365376e-05
+     },
+     "symmetry": 6.4424858333312865e-19,
+     "rayleigh_min": 3.189016720002296e-06,
+     "rayleigh_max": 3.227511383749577e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.840594519000827e-17,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 4261,
+       "relres": 9.994957396982917e-11,
+       "true_relres": 4.2054397020109245e-10,
+       "ritz_min": 3.658925607416402e-08,
+       "ritz_max": 4.525987887109745,
+       "wall_s": 14.060593708010856
+      },
+      {
+       "status": "converged",
+       "iterations": 4269,
+       "relres": 9.952110963661897e-11,
+       "true_relres": 1.8660889944070772e-10,
+       "ritz_min": 3.6589256192922116e-08,
+       "ritz_max": 4.525987887109824,
+       "wall_s": 14.185822166968137
+      },
+      {
+       "status": "converged",
+       "iterations": 4347,
+       "relres": 9.86147075058365e-11,
+       "true_relres": 2.150885890357544e-10,
+       "ritz_min": 3.6589254197032806e-08,
+       "ritz_max": 4.525987887109802,
+       "wall_s": 13.928957041993272
+      }
+     ],
+     "pcg_iterations": [
+      4261,
+      4269,
+      4347
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 123697188.8723782,
+     "ritz_min_TK0": 3.6589254197032806e-08,
+     "ritz_max_TK0": 4.525987887109824,
+     "apply_s": 0.00023037500795908272,
+     "matvec_equivalents_measured": 0.7690381418629754,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 11121.92379367788
+    }
+   }
+  },
+  "p2o_offx01y03": {
+   "n": 43662,
+   "nnz": 2313900,
+   "plate_checks": {
+    "unclamped_null_residual_six_modes": 3.628010188837635e-17,
+    "assembled_free_block_vs_K0_max_rel": 3.145329858530654e-16,
+    "clamped_K0_residual_of_restricted_modes": 0.0021855332476239837
+   },
+   "device_K0_matvec_s": 0.000353833514964208,
+   "candidates": {
+    "jacobi": {
+     "candidate": "jacobi",
+     "nominal_matvec_equivalents": 0.0,
+     "memory_bytes": 349296,
+     "setup_s": 0.030574042000807822,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.0853533164526818e-06,
+      "ritz_max": 1.144274064760745e-05
+     },
+     "symmetry": 5.441749240799274e-19,
+     "rayleigh_min": 3.1436560511501438e-06,
+     "rayleigh_max": 3.1749100951226713e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 9.024784625753402e-17,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 4187,
+       "relres": 9.571347916508916e-11,
+       "true_relres": 4.022314158646955e-10,
+       "ritz_min": 3.702201843242036e-08,
+       "ritz_max": 4.55120420125077,
+       "wall_s": 14.155175291991327
+      },
+      {
+       "status": "converged",
+       "iterations": 4120,
+       "relres": 9.861850404581085e-11,
+       "true_relres": 1.7611653154798095e-10,
+       "ritz_min": 3.702202057752238e-08,
+       "ritz_max": 4.551204201250872,
+       "wall_s": 14.705681457999162
+      },
+      {
+       "status": "converged",
+       "iterations": 4105,
+       "relres": 9.607575578144395e-11,
+       "true_relres": 1.9439575419756546e-10,
+       "ritz_min": 3.7022019200625506e-08,
+       "ritz_max": 4.551204201250693,
+       "wall_s": 14.777993249997962
+      }
+     ],
+     "pcg_iterations": [
+      4187,
+      4120,
+      4105
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 122932362.79266071,
+     "ritz_min_TK0": 3.702201843242036e-08,
+     "ritz_max_TK0": 4.551204201250872,
+     "apply_s": 0.00025420798920094967,
+     "matvec_equivalents_measured": 0.7184395441643341,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 11087.486766290218
+    },
+    "cheb-J9": {
+     "candidate": "cheb-J9",
+     "degree": 9,
+     "lam_lo": 0.006153583103032769,
+     "lam_hi": 4.984402313456543,
+     "power_rayleigh": 4.531274830415039,
+     "power_steps": 40,
+     "power_relative_change": 0.00016103474075209394,
+     "exact_lambda_max": 4.5512042012506795,
+     "gershgorin": 5.101675716608657,
+     "estimate_over_exact": 0.9956210774216274,
+     "lam_hi_over_exact": 1.09518318516379,
+     "gershgorin_over_exact": 1.1209507398518193,
+     "gershgorin_over_lam_hi": 1.023528077345504,
+     "estimate_setup_s": 1.2271358749712817,
+     "nominal_matvec_equivalents": 8.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.026489084004424512,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 4.424556754571894e-07,
+      "ritz_max": 7.380308033624483e-05
+     },
+     "symmetry": 8.126205944481176e-19,
+     "rayleigh_min": 5.797055814672688e-06,
+     "rayleigh_max": 5.95579417735322e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 2.725762815605534e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 616,
+       "relres": 9.923868550668576e-11,
+       "true_relres": 1.8769453318728915e-10,
+       "ritz_min": 4.748333773501486e-07,
+       "ritz_max": 1.2074163284404535,
+       "wall_s": 7.5213070409954526
+      },
+      {
+       "status": "converged",
+       "iterations": 603,
+       "relres": 7.685484951273117e-11,
+       "true_relres": 9.522789885184716e-11,
+       "ritz_min": 4.748333776696636e-07,
+       "ritz_max": 1.207416299931137,
+       "wall_s": 6.128044749959372
+      },
+      {
+       "status": "converged",
+       "iterations": 615,
+       "relres": 8.996687192871977e-11,
+       "true_relres": 1.130730442929309e-10,
+       "ritz_min": 4.7483337694335255e-07,
+       "ritz_max": 1.207415941686679,
+       "wall_s": 5.074057125020772
+      }
+     ],
+     "pcg_iterations": [
+      616,
+      603,
+      615
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 2542821.0969771356,
+     "ritz_min_TK0": 4.7483337694335255e-07,
+     "ritz_max_TK0": 1.2074163284404535,
+     "apply_s": 0.005293645488563925,
+     "matvec_equivalents_measured": 14.960836847519667,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14351.60300646405
+    },
+    "cheb-J17": {
+     "candidate": "cheb-J17",
+     "degree": 17,
+     "lam_lo": 0.0017247066828569352,
+     "lam_hi": 4.984402313456543,
+     "power_rayleigh": 4.531274830415039,
+     "power_steps": 40,
+     "power_relative_change": 0.00016103474075209394,
+     "exact_lambda_max": 4.5512042012506795,
+     "gershgorin": 5.101675716608657,
+     "estimate_over_exact": 0.9956210774216274,
+     "lam_hi_over_exact": 1.09518318516379,
+     "gershgorin_over_exact": 1.1209507398518193,
+     "gershgorin_over_lam_hi": 1.023528077345504,
+     "estimate_setup_s": 1.2271358749712817,
+     "nominal_matvec_equivalents": 16.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.027084041968919337,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 6.867483415910804e-07,
+      "ritz_max": 0.00022906263668719947
+     },
+     "symmetry": 4.988467189011748e-19,
+     "rayleigh_min": 6.5286869447826075e-06,
+     "rayleigh_max": 6.906939505445044e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 3.233323213764071e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 345,
+       "relres": 6.564023905777029e-11,
+       "true_relres": 1.3329588838374684e-10,
+       "ritz_min": 1.5535695684292346e-06,
+       "ritz_max": 1.2039605219714382,
+       "wall_s": 4.88998520799214
+      },
+      {
+       "status": "converged",
+       "iterations": 333,
+       "relres": 8.787344090264845e-11,
+       "true_relres": 9.705092811445214e-11,
+       "ritz_min": 1.5535695689562667e-06,
+       "ritz_max": 1.203958835185734,
+       "wall_s": 4.717930708953645
+      },
+      {
+       "status": "converged",
+       "iterations": 338,
+       "relres": 8.942316195447379e-11,
+       "true_relres": 1.0330318879969215e-10,
+       "ritz_min": 1.5535695677703234e-06,
+       "ritz_max": 1.203959187531068,
+       "wall_s": 4.798959500039928
+      }
+     ],
+     "pcg_iterations": [
+      345,
+      333,
+      338
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 774964.0228209139,
+     "ritz_min_TK0": 1.5535695677703234e-06,
+     "ritz_max_TK0": 1.2039605219714382,
+     "apply_s": 0.009879145509330556,
+     "matvec_equivalents_measured": 27.920321539721527,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14965.44695608
+    },
+    "cheb-J33": {
+     "candidate": "cheb-J33",
+     "degree": 33,
+     "lam_lo": 0.0004577045283247514,
+     "lam_hi": 4.984402313456543,
+     "power_rayleigh": 4.531274830415039,
+     "power_steps": 40,
+     "power_relative_change": 0.00016103474075209394,
+     "exact_lambda_max": 4.5512042012506795,
+     "gershgorin": 5.101675716608657,
+     "estimate_over_exact": 0.9956210774216274,
+     "lam_hi_over_exact": 1.09518318516379,
+     "gershgorin_over_exact": 1.1209507398518193,
+     "gershgorin_over_lam_hi": 1.023528077345504,
+     "estimate_setup_s": 1.2271358749712817,
+     "nominal_matvec_equivalents": 32.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.032965124992188066,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.247101740318321e-06,
+      "ritz_max": 0.0008030876202440311
+     },
+     "symmetry": 6.337895959641639e-19,
+     "rayleigh_min": 7.3909905557614485e-06,
+     "rayleigh_max": 8.36003625012254e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.535672936606595e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 183,
+       "relres": 9.603092565369491e-11,
+       "true_relres": 1.3137191218432683e-10,
+       "ritz_min": 5.563633627283403e-06,
+       "ritz_max": 1.2031839991509192,
+       "wall_s": 4.758711500035133
+      },
+      {
+       "status": "converged",
+       "iterations": 179,
+       "relres": 8.101022854952796e-11,
+       "true_relres": 8.75159266598427e-11,
+       "ritz_min": 5.563633628009556e-06,
+       "ritz_max": 1.2031814948789554,
+       "wall_s": 4.588048334000632
+      },
+      {
+       "status": "converged",
+       "iterations": 178,
+       "relres": 8.245130988253754e-11,
+       "true_relres": 9.130839895410136e-11,
+       "ritz_min": 5.56363362792443e-06,
+       "ritz_max": 1.2031876955214256,
+       "wall_s": 4.450779334001709
+      }
+     ],
+     "pcg_iterations": [
+      183,
+      179,
+      178
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 216259.33268163723,
+     "ritz_min_TK0": 5.563633627283403e-06,
+     "ritz_max_TK0": 1.2031876955214256,
+     "apply_s": 0.020034458488225937,
+     "matvec_equivalents_measured": 56.621144241388556,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15346.218208089671
+    },
+    "mg-6": {
+     "candidate": "mg-6",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      5076,
+      3508,
+      2348,
+      1982
+     ],
+     "level_nnz": [
+      2313900,
+      415512,
+      879978,
+      1183890,
+      1543858
+     ],
+     "operator_complexity": 2.7387259604995893,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 16.952328104066726,
+     "memory_bytes": 136226652,
+     "setup_s": 11.318898959027138,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 2.068293487404708e-06,
+      "ritz_max": 0.019195451207825957
+     },
+     "symmetry": 9.108952873277479e-20,
+     "rayleigh_min": 6.220030341203547e-06,
+     "rayleigh_max": 8.864376043854049e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.0058965614277582e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 122,
+       "relres": 9.148101209538532e-11,
+       "true_relres": 1.261817672199182e-10,
+       "ritz_min": 9.33491166904355e-05,
+       "ritz_max": 0.9999905107923385,
+       "wall_s": 4.141057499975432
+      },
+      {
+       "status": "converged",
+       "iterations": 123,
+       "relres": 6.803541458995973e-11,
+       "true_relres": 7.997221045604395e-11,
+       "ritz_min": 9.33491166884534e-05,
+       "ritz_max": 0.9999910675326179,
+       "wall_s": 4.158683834015392
+      },
+      {
+       "status": "converged",
+       "iterations": 122,
+       "relres": 9.108821205022791e-11,
+       "true_relres": 1.0416002091202263e-10,
+       "ritz_min": 9.334911669179889e-05,
+       "ritz_max": 0.9999913109825063,
+       "wall_s": 3.9505613329820335
+      }
+     ],
+     "pcg_iterations": [
+      122,
+      123,
+      122
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 10712.381075012334,
+     "ritz_min_TK0": 9.33491166884534e-05,
+     "ritz_max_TK0": 0.9999913109825063,
+     "apply_s": 0.028818979510106146,
+     "matvec_equivalents_measured": 81.44785129532268,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1858.0773263768463
+    },
+    "mg-3": {
+     "candidate": "mg-3",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      2538,
+      1406,
+      429,
+      308,
+      238,
+      206,
+      178
+     ],
+     "level_nnz": [
+      2313900,
+      103878,
+      135358,
+      50495,
+      51728,
+      35866,
+      27946,
+      20006
+     ],
+     "operator_complexity": 1.1837922987164526,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 8.593007908725529,
+     "memory_bytes": 49812512,
+     "setup_s": 15.9043154999963,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.1126914523372297e-06,
+      "ritz_max": 0.004484047793041083
+     },
+     "symmetry": 5.777503516443439e-20,
+     "rayleigh_min": 4.879534777485582e-06,
+     "rayleigh_max": 5.261660753603646e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.2268994739803152e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 399,
+       "relres": 9.028067071453541e-11,
+       "true_relres": 1.907443636953036e-10,
+       "ritz_min": 2.1732397285859844e-05,
+       "ritz_max": 0.999998502691823,
+       "wall_s": 14.935149541997816
+      },
+      {
+       "status": "converged",
+       "iterations": 400,
+       "relres": 9.421456762662361e-11,
+       "true_relres": 1.2081551660647347e-10,
+       "ritz_min": 2.173239728513415e-05,
+       "ritz_max": 0.9999984109123525,
+       "wall_s": 22.424850249954034
+      },
+      {
+       "status": "converged",
+       "iterations": 398,
+       "relres": 8.242052446191673e-11,
+       "true_relres": 1.2554991474767892e-10,
+       "ritz_min": 2.1732397284716163e-05,
+       "ritz_max": 0.9999984594903158,
+       "wall_s": 20.434243874973617
+      }
+     ],
+     "pcg_iterations": [
+      399,
+      400,
+      398
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 46014.18286215006,
+     "ritz_min_TK0": 2.1732397284716163e-05,
+     "ritz_max_TK0": 0.999998502691823,
+     "apply_s": 0.05169814598048106,
+     "matvec_equivalents_measured": 146.10867482609888,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 2057.7881385463725
+    },
+    "mgsn-6": {
+     "candidate": "mgsn-6",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5076,
+      816,
+      96
+     ],
+     "level_nnz": [
+      2313900,
+      419256,
+      103680,
+      7776
+     ],
+     "operator_complexity": 1.2293582263710618,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.448603656164916,
+     "memory_bytes": 65150728,
+     "setup_s": 1.881298375024926,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 2.963730418148015e-06,
+      "ritz_max": 14.540078727778091
+     },
+     "symmetry": 8.102932143270389e-20,
+     "rayleigh_min": 1.593406113475773e-05,
+     "rayleigh_max": 0.001992849344830636,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 6.531503207311382e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 59,
+       "relres": 9.365775379619026e-11,
+       "true_relres": 1.181485565866102e-10,
+       "ritz_min": 0.018374969101553423,
+       "ritz_max": 0.9997366396442642,
+       "wall_s": 2.0051064169965684
+      },
+      {
+       "status": "converged",
+       "iterations": 59,
+       "relres": 7.641048875529369e-11,
+       "true_relres": 8.38996949411214e-11,
+       "ritz_min": 0.018374969101490814,
+       "ritz_max": 0.9997373569251514,
+       "wall_s": 1.4421025000046939
+      },
+      {
+       "status": "converged",
+       "iterations": 59,
+       "relres": 7.399401499078567e-11,
+       "true_relres": 8.685524298641423e-11,
+       "ritz_min": 0.01837496910175157,
+       "ritz_max": 0.9997445590285499,
+       "wall_s": 1.5015127079677768
+      }
+     ],
+     "pcg_iterations": [
+      59,
+      59,
+      59
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 54.407958647801905,
+     "ritz_min_TK0": 0.018374969101490814,
+     "ritz_max_TK0": 0.9997445590285499,
+     "apply_s": 0.02029039600165561,
+     "matvec_equivalents_measured": 57.34447174600767,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 77.07072979394515
+    },
+    "mgsn-3": {
+     "candidate": "mgsn-3",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2538,
+      405
+     ],
+     "level_nnz": [
+      2313900,
+      104814,
+      25749
+     ],
+     "operator_complexity": 1.0564255153636717,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.780206145468689,
+     "memory_bytes": 48043076,
+     "setup_s": 1.0785626670112833,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.487029186871503e-06,
+      "ritz_max": 0.03841202426905688
+     },
+     "symmetry": 4.141066225812713e-20,
+     "rayleigh_min": 5.281565494037112e-06,
+     "rayleigh_max": 1.6223841158674358e-05,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.0534154774633508e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 352,
+       "relres": 9.965869757720607e-11,
+       "true_relres": 1.944473587521713e-10,
+       "ritz_min": 6.013300232803395e-05,
+       "ritz_max": 0.9999981044277265,
+       "wall_s": 9.148050791991409
+      },
+      {
+       "status": "converged",
+       "iterations": 349,
+       "relres": 9.224555217020943e-11,
+       "true_relres": 1.1837363382764903e-10,
+       "ritz_min": 6.013300232720908e-05,
+       "ritz_max": 0.9999980099856093,
+       "wall_s": 9.06507758400403
+      },
+      {
+       "status": "converged",
+       "iterations": 353,
+       "relres": 9.965252446532934e-11,
+       "true_relres": 1.3641310456669483e-10,
+       "ritz_min": 6.013300232741475e-05,
+       "ritz_max": 0.9999980452307693,
+       "wall_s": 9.18604704196332
+      }
+     ],
+     "pcg_iterations": [
+      352,
+      349,
+      353
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16629.77176802705,
+     "ritz_min_TK0": 6.013300232720908e-05,
+     "ritz_max_TK0": 0.9999981044277265,
+     "apply_s": 0.019964854494901374,
+     "matvec_equivalents_measured": 56.424430277388836,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1132.2644112661442
+    },
+    "mgsn-6-t0.12": {
+     "candidate": "mgsn-6-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5256,
+      1212,
+      366
+     ],
+     "level_nnz": [
+      2313900,
+      441720,
+      189288,
+      85428
+     ],
+     "operator_complexity": 1.3096227148969273,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.920466744457409,
+     "memory_bytes": 71001664,
+     "setup_s": 2.138979749986902,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.4524339496606205e-06,
+      "ritz_max": 36.80790444945036
+     },
+     "symmetry": 1.417864524405858e-19,
+     "rayleigh_min": 2.4199626367487378e-05,
+     "rayleigh_max": 0.007990212012857992,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 9.210242452785055e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 8.392529106143718e-11,
+       "true_relres": 1.0574974643740198e-10,
+       "ritz_min": 0.07707397628044711,
+       "ritz_max": 0.9996652075169014,
+       "wall_s": 1.3887675000005402
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 5.6737344077546574e-11,
+       "true_relres": 6.421213958153849e-11,
+       "ritz_min": 0.0771139116680501,
+       "ritz_max": 0.9996488503667537,
+       "wall_s": 1.4124860410229303
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 8.42388097422895e-11,
+       "true_relres": 9.299848826297343e-11,
+       "ritz_min": 0.07709240868742079,
+       "ritz_max": 0.9996575496047109,
+       "wall_s": 1.4216537500033155
+      }
+     ],
+     "pcg_iterations": [
+      41,
+      41,
+      41
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 12.97020415658127,
+     "ritz_min_TK0": 0.07707397628044711,
+     "ritz_max_TK0": 0.9996652075169014,
+     "apply_s": 0.027085874986369163,
+     "matvec_equivalents_measured": 76.54977225407556,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 39.32915420040719
+    },
+    "mgsn-3-t0.12": {
+     "candidate": "mgsn-3-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2628,
+      582,
+      132
+     ],
+     "level_nnz": [
+      2313900,
+      110430,
+      43470,
+      11358
+     ],
+     "operator_complexity": 1.0714196810579542,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.891139634383509,
+     "memory_bytes": 48090328,
+     "setup_s": 1.5844653339590877,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.524252361975072e-06,
+      "ritz_max": 0.04331298299187029
+     },
+     "symmetry": 6.56489139092565e-20,
+     "rayleigh_min": 5.401523605575053e-06,
+     "rayleigh_max": 8.265544943413441e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 6.754301556031307e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 347,
+       "relres": 8.945691646904391e-11,
+       "true_relres": 1.8072932410969576e-10,
+       "ritz_min": 6.102567900937199e-05,
+       "ritz_max": 0.9999970536278228,
+       "wall_s": 9.82011174998479
+      },
+      {
+       "status": "converged",
+       "iterations": 348,
+       "relres": 8.625586980569349e-11,
+       "true_relres": 1.1297139062816689e-10,
+       "ritz_min": 6.1025679009117195e-05,
+       "ritz_max": 0.9999964660048637,
+       "wall_s": 11.334089124982711
+      },
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 9.185052122167118e-11,
+       "true_relres": 1.297229932967532e-10,
+       "ritz_min": 6.102567900909264e-05,
+       "ritz_max": 0.9999971776503016,
+       "wall_s": 11.83365662500728
+      }
+     ],
+     "pcg_iterations": [
+      347,
+      348,
+      346
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16386.498174011387,
+     "ritz_min_TK0": 6.102567900909264e-05,
+     "ritz_max_TK0": 0.9999971776503016,
+     "apply_s": 0.025279604538809508,
+     "matvec_equivalents_measured": 71.44491256394032,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1138.152634011026
+    }
+   }
+  },
+  "p2o_offx02": {
+   "n": 43662,
+   "nnz": 2313900,
+   "plate_checks": {
+    "unclamped_null_residual_six_modes": 3.7896751100437226e-17,
+    "assembled_free_block_vs_K0_max_rel": 3.7613748040373555e-16,
+    "clamped_K0_residual_of_restricted_modes": 0.0021844330298707794
+   },
+   "device_K0_matvec_s": 0.0003556875162757933,
+   "candidates": {
+    "jacobi": {
+     "candidate": "jacobi",
+     "nominal_matvec_equivalents": 0.0,
+     "memory_bytes": 349296,
+     "setup_s": 0.02462999999988824,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.08146882404896e-06,
+      "ritz_max": 1.1629090625587792e-05
+     },
+     "symmetry": 5.341619345906008e-19,
+     "rayleigh_min": 3.145182534702667e-06,
+     "rayleigh_max": 3.1764894691368774e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 9.11017301448774e-17,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 4238,
+       "relres": 9.627724862836583e-11,
+       "true_relres": 4.1376706274055374e-10,
+       "ritz_min": 3.747456294395611e-08,
+       "ritz_max": 4.5471555259563665,
+       "wall_s": 13.704849791014567
+      },
+      {
+       "status": "converged",
+       "iterations": 4254,
+       "relres": 9.601120853397002e-11,
+       "true_relres": 1.76321243910655e-10,
+       "ritz_min": 3.747456135235004e-08,
+       "ritz_max": 4.54715552595628,
+       "wall_s": 13.421986249973997
+      },
+      {
+       "status": "converged",
+       "iterations": 4152,
+       "relres": 9.784471829298991e-11,
+       "true_relres": 1.9496343556684251e-10,
+       "ritz_min": 3.747456102484798e-08,
+       "ritz_max": 4.547155525956022,
+       "wall_s": 12.579088750004303
+      }
+     ],
+     "pcg_iterations": [
+      4238,
+      4254,
+      4152
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 121339794.29248865,
+     "ritz_min_TK0": 3.747456102484798e-08,
+     "ritz_max_TK0": 4.5471555259563665,
+     "apply_s": 0.0002186665078625083,
+     "matvec_equivalents_measured": 0.5808199311673413,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 11015.43436694571
+    },
+    "cheb-J9": {
+     "candidate": "cheb-J9",
+     "degree": 9,
+     "lam_lo": 0.006149143032759276,
+     "lam_hi": 4.980805856535014,
+     "power_rayleigh": 4.52800532412274,
+     "power_steps": 40,
+     "power_relative_change": 0.000155494402591966,
+     "exact_lambda_max": 4.547155525955988,
+     "gershgorin": 5.093871956692746,
+     "estimate_over_exact": 0.9957885315943262,
+     "lam_hi_over_exact": 1.0953673847537588,
+     "gershgorin_over_exact": 1.120232621826107,
+     "gershgorin_over_lam_hi": 1.0227003628357418,
+     "estimate_setup_s": 1.4199355830205604,
+     "nominal_matvec_equivalents": 8.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.030602624989114702,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 4.4183916403901167e-07,
+      "ritz_max": 7.395215080122994e-05
+     },
+     "symmetry": 1.8187364034990053e-18,
+     "rayleigh_min": 5.78460731030081e-06,
+     "rayleigh_max": 5.94426486151763e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 2.7417221171367673e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 613,
+       "relres": 9.944207433354616e-11,
+       "true_relres": 1.7940125330185999e-10,
+       "ritz_min": 4.809846178310161e-07,
+       "ritz_max": 1.2074160819158903,
+       "wall_s": 7.039705875038635
+      },
+      {
+       "status": "converged",
+       "iterations": 615,
+       "relres": 9.574759251788713e-11,
+       "true_relres": 1.113507492719257e-10,
+       "ritz_min": 4.809846183807437e-07,
+       "ritz_max": 1.2074156756203769,
+       "wall_s": 7.03783091699006
+      },
+      {
+       "status": "converged",
+       "iterations": 600,
+       "relres": 9.512237763174309e-11,
+       "true_relres": 1.1450504512983509e-10,
+       "ritz_min": 4.80984618084849e-07,
+       "ritz_max": 1.2074163966325537,
+       "wall_s": 6.694891417049803
+      }
+     ],
+     "pcg_iterations": [
+      613,
+      615,
+      600
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 2510301.477160241,
+     "ritz_min_TK0": 4.809846178310161e-07,
+     "ritz_max_TK0": 1.2074163966325537,
+     "apply_s": 0.007035624497802928,
+     "matvec_equivalents_measured": 18.687959928013285,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14259.537848400962
+    },
+    "cheb-J17": {
+     "candidate": "cheb-J17",
+     "degree": 17,
+     "lam_lo": 0.0017234622340951604,
+     "lam_hi": 4.980805856535014,
+     "power_rayleigh": 4.52800532412274,
+     "power_steps": 40,
+     "power_relative_change": 0.000155494402591966,
+     "exact_lambda_max": 4.547155525955988,
+     "gershgorin": 5.093871956692746,
+     "estimate_over_exact": 0.9957885315943262,
+     "lam_hi_over_exact": 1.0953673847537588,
+     "gershgorin_over_exact": 1.120232621826107,
+     "gershgorin_over_lam_hi": 1.0227003628357418,
+     "estimate_setup_s": 1.4199355830205604,
+     "nominal_matvec_equivalents": 16.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.033333249972201884,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 6.863822976260421e-07,
+      "ritz_max": 0.00022955292893549783
+     },
+     "symmetry": 3.105554428463634e-19,
+     "rayleigh_min": 6.51913126709611e-06,
+     "rayleigh_max": 6.8971529038731e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 3.177790856903042e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 350,
+       "relres": 9.921937026237174e-11,
+       "true_relres": 1.5856442528318888e-10,
+       "ritz_min": 1.5736953191876025e-06,
+       "ritz_max": 1.2039619927283864,
+       "wall_s": 6.658373082987964
+      },
+      {
+       "status": "converged",
+       "iterations": 338,
+       "relres": 8.033417717660356e-11,
+       "true_relres": 9.075879061039858e-11,
+       "ritz_min": 1.5736953185338694e-06,
+       "ritz_max": 1.2039570052962698,
+       "wall_s": 6.180670749978162
+      },
+      {
+       "status": "converged",
+       "iterations": 337,
+       "relres": 8.847445148251621e-11,
+       "true_relres": 1.0173556760966173e-10,
+       "ritz_min": 1.5736953196188579e-06,
+       "ritz_max": 1.2039595533731056,
+       "wall_s": 6.2762046250281855
+      }
+     ],
+     "pcg_iterations": [
+      350,
+      338,
+      337
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 765054.0600515071,
+     "ritz_min_TK0": 1.5736953185338694e-06,
+     "ritz_max_TK0": 1.2039619927283864,
+     "apply_s": 0.010522375028813258,
+     "matvec_equivalents_measured": 27.949434047737583,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14869.452691840595
+    },
+    "cheb-J33": {
+     "candidate": "cheb-J33",
+     "degree": 33,
+     "lam_lo": 0.0004573742751639131,
+     "lam_hi": 4.980805856535014,
+     "power_rayleigh": 4.52800532412274,
+     "power_steps": 40,
+     "power_relative_change": 0.000155494402591966,
+     "exact_lambda_max": 4.547155525955988,
+     "gershgorin": 5.093871956692746,
+     "estimate_over_exact": 0.9957885315943262,
+     "lam_hi_over_exact": 1.0953673847537588,
+     "gershgorin_over_exact": 1.120232621826107,
+     "gershgorin_over_lam_hi": 1.0227003628357418,
+     "estimate_setup_s": 1.4199355830205604,
+     "nominal_matvec_equivalents": 32.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.025947124988306314,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.246198214671125e-06,
+      "ritz_max": 0.000805053506054134
+     },
+     "symmetry": 5.676779197915711e-19,
+     "rayleigh_min": 7.380949772105453e-06,
+     "rayleigh_max": 8.35490789275738e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.525452840727353e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 188,
+       "relres": 3.049288336471974e-11,
+       "true_relres": 9.74275176430986e-11,
+       "ritz_min": 5.635707749908302e-06,
+       "ritz_max": 1.2031753726371979,
+       "wall_s": 6.728145583998412
+      },
+      {
+       "status": "converged",
+       "iterations": 178,
+       "relres": 9.436871495646563e-11,
+       "true_relres": 9.932165414735241e-11,
+       "ritz_min": 5.635707750353946e-06,
+       "ritz_max": 1.2031803410115314,
+       "wall_s": 6.155428417026997
+      },
+      {
+       "status": "converged",
+       "iterations": 178,
+       "relres": 7.369663458299689e-11,
+       "true_relres": 8.366793518687826e-11,
+       "ritz_min": 5.6357077505710066e-06,
+       "ritz_max": 1.2031719633237643,
+       "wall_s": 6.221015083021484
+      }
+     ],
+     "pcg_iterations": [
+      188,
+      178,
+      178
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 213492.32330777054,
+     "ritz_min_TK0": 5.635707749908302e-06,
+     "ritz_max_TK0": 1.2031803410115314,
+     "apply_s": 0.03696579148527235,
+     "matvec_equivalents_measured": 98.18818929290369,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15247.725734750155
+    },
+    "mg-6": {
+     "candidate": "mg-6",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      5076,
+      3479,
+      2301,
+      1899,
+      1684,
+      1485
+     ],
+     "level_nnz": [
+      2313900,
+      415512,
+      866075,
+      1154089,
+      1536397,
+      1808268,
+      1734205
+     ],
+     "operator_complexity": 4.247567310601149,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 26.210154284973424,
+     "memory_bytes": 165291436,
+     "setup_s": 18.52810966700781,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.7321194489700286e-06,
+      "ritz_max": 0.01898184819341181
+     },
+     "symmetry": 1.1193602863840278e-19,
+     "rayleigh_min": 5.812313332661777e-06,
+     "rayleigh_max": 8.340512257762482e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 7.920612837510891e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 148,
+       "relres": 7.322446690704131e-11,
+       "true_relres": 1.2555935261994436e-10,
+       "ritz_min": 0.00012349848197670926,
+       "ritz_max": 0.9999932255776018,
+       "wall_s": 10.014955708989874
+      },
+      {
+       "status": "converged",
+       "iterations": 147,
+       "relres": 8.901650829632364e-11,
+       "true_relres": 1.0066593670031448e-10,
+       "ritz_min": 0.00012349848198163423,
+       "ritz_max": 0.9999935218965323,
+       "wall_s": 10.533121625019703
+      },
+      {
+       "status": "converged",
+       "iterations": 148,
+       "relres": 7.453233095078617e-11,
+       "true_relres": 9.342971488556092e-11,
+       "ritz_min": 0.0001234984819766277,
+       "ritz_max": 0.9999938973507336,
+       "wall_s": 9.76544416701654
+      }
+     ],
+     "pcg_iterations": [
+      148,
+      147,
+      148
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 8097.2161061865045,
+     "ritz_min_TK0": 0.0001234984819766277,
+     "ritz_max_TK0": 0.9999938973507336,
+     "apply_s": 0.04678493752726354,
+     "matvec_equivalents_measured": 124.2697130890279,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 2448.4930151478693
+    },
+    "mg-3": {
+     "candidate": "mg-3",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      2538,
+      1389,
+      420,
+      310,
+      246,
+      193,
+      163
+     ],
+     "level_nnz": [
+      2313900,
+      103878,
+      134523,
+      48052,
+      52228,
+      38524,
+      24195,
+      16309
+     ],
+     "operator_complexity": 1.1805216301482346,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 8.57895976489909,
+     "memory_bytes": 49672296,
+     "setup_s": 18.927878458984196,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.1032294836440593e-06,
+      "ritz_max": 0.004574233568628759
+     },
+     "symmetry": 7.390288596224759e-20,
+     "rayleigh_min": 4.873493959237446e-06,
+     "rayleigh_max": 5.266765805660004e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.0372277034456229e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 398,
+       "relres": 9.678608210294275e-11,
+       "true_relres": 1.8614855783649706e-10,
+       "ritz_min": 2.2675848218093273e-05,
+       "ritz_max": 0.9999984043480517,
+       "wall_s": 20.438638458028436
+      },
+      {
+       "status": "converged",
+       "iterations": 400,
+       "relres": 8.645959770026326e-11,
+       "true_relres": 1.127294499377916e-10,
+       "ritz_min": 2.2675848219262117e-05,
+       "ritz_max": 0.9999985046493338,
+       "wall_s": 22.659198333974928
+      },
+      {
+       "status": "converged",
+       "iterations": 398,
+       "relres": 9.175654908116414e-11,
+       "true_relres": 1.2866825423093522e-10,
+       "ritz_min": 2.2675848219583597e-05,
+       "ritz_max": 0.9999984779117934,
+       "wall_s": 23.235651375027373
+      }
+     ],
+     "pcg_iterations": [
+      398,
+      400,
+      398
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 44099.71768339081,
+     "ritz_min_TK0": 2.2675848218093273e-05,
+     "ritz_max_TK0": 0.9999985046493338,
+     "apply_s": 0.057564833492506295,
+     "matvec_equivalents_measured": 152.90317183736198,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 2011.5751118103124
+    },
+    "mgsn-6": {
+     "candidate": "mgsn-6",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5076,
+      810,
+      90
+     ],
+     "level_nnz": [
+      2313900,
+      419256,
+      102564,
+      6876
+     ],
+     "operator_complexity": 1.228486970050564,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.444216258265266,
+     "memory_bytes": 65101768,
+     "setup_s": 1.8615294999908656,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 2.8422737104638814e-06,
+      "ritz_max": 14.431430927800765
+     },
+     "symmetry": 3.949273966195265e-20,
+     "rayleigh_min": 2.5432888501561048e-05,
+     "rayleigh_max": 0.0008681666818704813,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 7.443621227818776e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 64,
+       "relres": 8.165502409533044e-11,
+       "true_relres": 1.0931674146521729e-10,
+       "ritz_min": 0.018150619843724188,
+       "ritz_max": 0.9997734074365179,
+       "wall_s": 1.9763575830147602
+      },
+      {
+       "status": "converged",
+       "iterations": 64,
+       "relres": 7.441451192419399e-11,
+       "true_relres": 8.282681912470943e-11,
+       "ritz_min": 0.01815061984396103,
+       "ritz_max": 0.9997743734383456,
+       "wall_s": 1.8713551659602672
+      },
+      {
+       "status": "converged",
+       "iterations": 64,
+       "relres": 7.730538256817056e-11,
+       "true_relres": 8.896990673487297e-11,
+       "ritz_min": 0.01815061984348904,
+       "ritz_max": 0.999781212150535,
+       "wall_s": 1.9002013339777477
+      }
+     ],
+     "pcg_iterations": [
+      64,
+      64,
+      64
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 55.08248317531563,
+     "ritz_min_TK0": 0.01815061984348904,
+     "ritz_max_TK0": 0.999781212150535,
+     "apply_s": 0.025375291996169835,
+     "matvec_equivalents_measured": 71.34153107722318,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 77.51443949256408
+    },
+    "mgsn-3": {
+     "candidate": "mgsn-3",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2538,
+      405
+     ],
+     "level_nnz": [
+      2313900,
+      104814,
+      25749
+     ],
+     "operator_complexity": 1.0564255153636717,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.780206145468689,
+     "memory_bytes": 48043076,
+     "setup_s": 1.270633333013393,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.4854581109219529e-06,
+      "ritz_max": 0.038211880469281305
+     },
+     "symmetry": 5.440965686547052e-20,
+     "rayleigh_min": 5.1013461799937015e-06,
+     "rayleigh_max": 1.1206062147755167e-05,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.833875956334628e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 352,
+       "relres": 8.36925866916957e-11,
+       "true_relres": 1.824309000839307e-10,
+       "ritz_min": 6.034665611656084e-05,
+       "ritz_max": 0.9999980775491094,
+       "wall_s": 7.786304417008068
+      },
+      {
+       "status": "converged",
+       "iterations": 347,
+       "relres": 8.971157163870237e-11,
+       "true_relres": 1.1487265987602864e-10,
+       "ritz_min": 6.0346656116415845e-05,
+       "ritz_max": 0.9999979648964433,
+       "wall_s": 7.319354249979369
+      },
+      {
+       "status": "converged",
+       "iterations": 352,
+       "relres": 9.3840096990935e-11,
+       "true_relres": 1.2976624744877145e-10,
+       "ritz_min": 6.0346656115866114e-05,
+       "ritz_max": 0.999998129926377,
+       "wall_s": 10.110653083014768
+      }
+     ],
+     "pcg_iterations": [
+      352,
+      347,
+      352
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16570.895461156484,
+     "ritz_min_TK0": 6.0346656115866114e-05,
+     "ritz_max_TK0": 0.999998129926377,
+     "apply_s": 0.016605729528237134,
+     "matvec_equivalents_measured": 46.68628717169081,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1130.258290655553
+    },
+    "mgsn-6-t0.12": {
+     "candidate": "mgsn-6-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5256,
+      1212,
+      378
+     ],
+     "level_nnz": [
+      2313900,
+      441720,
+      189288,
+      90468
+     ],
+     "operator_complexity": 1.311800855698172,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.926192143134967,
+     "memory_bytes": 71185936,
+     "setup_s": 1.737610667012632,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.369289104212283e-06,
+      "ritz_max": 36.827413854284444
+     },
+     "symmetry": 3.3652862321059814e-20,
+     "rayleigh_min": 9.438593700982449e-05,
+     "rayleigh_max": 0.002848206099407928,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.8261174976119435e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 42,
+       "relres": 6.932035941185127e-11,
+       "true_relres": 9.406342903310142e-11,
+       "ritz_min": 0.07734925656164439,
+       "ritz_max": 0.9996919624707992,
+       "wall_s": 1.2579586670035496
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 6.865222088745779e-11,
+       "true_relres": 7.483093995877406e-11,
+       "ritz_min": 0.0773971719249792,
+       "ritz_max": 0.9996759657098713,
+       "wall_s": 1.3283278750022873
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 8.809976879505862e-11,
+       "true_relres": 9.601139014809055e-11,
+       "ritz_min": 0.07738659887427808,
+       "ritz_max": 0.9996741639059727,
+       "wall_s": 0.9119413340231404
+      }
+     ],
+     "pcg_iterations": [
+      42,
+      41,
+      41
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 12.924390057635305,
+     "ritz_min_TK0": 0.07734925656164439,
+     "ritz_max_TK0": 0.9996919624707992,
+     "apply_s": 0.03388564600027166,
+     "matvec_equivalents_measured": 95.26802164739844,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 39.28021550584983
+    },
+    "mgsn-3-t0.12": {
+     "candidate": "mgsn-3-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2628,
+      582,
+      132
+     ],
+     "level_nnz": [
+      2313900,
+      110430,
+      43470,
+      11358
+     ],
+     "operator_complexity": 1.0714196810579542,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.891139634383509,
+     "memory_bytes": 48090328,
+     "setup_s": 1.717844916973263,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.5007010102086525e-06,
+      "ritz_max": 0.042962476372896664
+     },
+     "symmetry": 1.7244925794472613e-19,
+     "rayleigh_min": 5.362760671787187e-06,
+     "rayleigh_max": 8.834047891538729e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.63791013481212e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 9.879118360157768e-11,
+       "true_relres": 1.888354762446285e-10,
+       "ritz_min": 6.119131124084854e-05,
+       "ritz_max": 0.9999970744506816,
+       "wall_s": 10.692732958996203
+      },
+      {
+       "status": "converged",
+       "iterations": 347,
+       "relres": 8.52335795295699e-11,
+       "true_relres": 1.133150256873398e-10,
+       "ritz_min": 6.119131124096812e-05,
+       "ritz_max": 0.9999965378151228,
+       "wall_s": 10.132284833001904
+      },
+      {
+       "status": "converged",
+       "iterations": 345,
+       "relres": 9.915550781544584e-11,
+       "true_relres": 1.3566483021875216e-10,
+       "ritz_min": 6.119131123967789e-05,
+       "ritz_max": 0.999997218054508,
+       "wall_s": 10.593384334002621
+      }
+     ],
+     "pcg_iterations": [
+      346,
+      347,
+      345
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16342.14397102323,
+     "ritz_min_TK0": 6.119131123967789e-05,
+     "ritz_max_TK0": 0.999997218054508,
+     "apply_s": 0.03159800000139512,
+     "matvec_equivalents_measured": 88.83640430296866,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1136.611241237201
+    }
+   }
+  },
+  "p2o_offy02": {
+   "n": 43662,
+   "nnz": 2313900,
+   "plate_checks": {
+    "unclamped_null_residual_six_modes": 3.597906162774866e-17,
+    "assembled_free_block_vs_K0_max_rel": 3.76835994294523e-16,
+    "clamped_K0_residual_of_restricted_modes": 0.0021894188718338337
+   },
+   "device_K0_matvec_s": 0.00033156201243400574,
+   "candidates": {
+    "jacobi": {
+     "candidate": "jacobi",
+     "nominal_matvec_equivalents": 0.0,
+     "memory_bytes": 349296,
+     "setup_s": 0.024281332967802882,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.0834373927985983e-06,
+      "ritz_max": 1.1257609530530908e-05
+     },
+     "symmetry": 1.1017017164010886e-18,
+     "rayleigh_min": 3.131565655206511e-06,
+     "rayleigh_max": 3.1628851424426598e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 9.067527410354066e-17,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 4247,
+       "relres": 9.7711427264191e-11,
+       "true_relres": 4.246485757044726e-10,
+       "ritz_min": 3.677753321518266e-08,
+       "ritz_max": 4.5471555263521415,
+       "wall_s": 12.56502104201354
+      },
+      {
+       "status": "converged",
+       "iterations": 4109,
+       "relres": 9.797910145779622e-11,
+       "true_relres": 1.7087601090706725e-10,
+       "ritz_min": 3.677753580128612e-08,
+       "ritz_max": 4.54715552635207,
+       "wall_s": 11.523193792032544
+      },
+      {
+       "status": "converged",
+       "iterations": 4108,
+       "relres": 9.958280266270514e-11,
+       "true_relres": 1.9501845591418948e-10,
+       "ritz_min": 3.67775358615892e-08,
+       "ritz_max": 4.547155526352072,
+       "wall_s": 11.79018312500557
+      }
+     ],
+     "pcg_iterations": [
+      4247,
+      4109,
+      4108
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 123639492.0710714,
+     "ritz_min_TK0": 3.677753321518266e-08,
+     "ritz_max_TK0": 4.5471555263521415,
+     "apply_s": 0.0002478534879628569,
+     "matvec_equivalents_measured": 0.7475328254384683,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 11119.32965924976
+    },
+    "cheb-J9": {
+     "candidate": "cheb-J9",
+     "degree": 9,
+     "lam_lo": 0.0061494940412861205,
+     "lam_hi": 4.981090173441758,
+     "power_rayleigh": 4.5282637940379615,
+     "power_steps": 40,
+     "power_relative_change": 0.00015337728693532381,
+     "exact_lambda_max": 4.5471555263520385,
+     "gershgorin": 5.105879933517304,
+     "estimate_over_exact": 0.9958453736177278,
+     "lam_hi_over_exact": 1.0954299109795007,
+     "gershgorin_over_exact": 1.1228733884133282,
+     "gershgorin_over_lam_hi": 1.0250527004592092,
+     "estimate_setup_s": 1.1611138749867678,
+     "nominal_matvec_equivalents": 8.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.028325832972768694,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 4.4186063550183673e-07,
+      "ritz_max": 7.377918750689806e-05
+     },
+     "symmetry": 1.823000134918399e-18,
+     "rayleigh_min": 5.784999269002588e-06,
+     "rayleigh_max": 5.942462488345129e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 2.7496104193851804e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 616,
+       "relres": 8.597580874589571e-11,
+       "true_relres": 1.7657047882874235e-10,
+       "ritz_min": 4.7201133391250803e-07,
+       "ritz_max": 1.2074161189678936,
+       "wall_s": 6.693331541959196
+      },
+      {
+       "status": "converged",
+       "iterations": 618,
+       "relres": 9.334814919573699e-11,
+       "true_relres": 1.098496846272694e-10,
+       "ritz_min": 4.720113347926525e-07,
+       "ritz_max": 1.2074164929790934,
+       "wall_s": 6.739627666014712
+      },
+      {
+       "status": "converged",
+       "iterations": 614,
+       "relres": 8.806605356290327e-11,
+       "true_relres": 1.1286542558979056e-10,
+       "ritz_min": 4.7201133548333376e-07,
+       "ritz_max": 1.2074171498212365,
+       "wall_s": 6.162724875030108
+      }
+     ],
+     "pcg_iterations": [
+      616,
+      618,
+      614
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 2558025.757163372,
+     "ritz_min_TK0": 4.7201133391250803e-07,
+     "ritz_max_TK0": 1.2074171498212365,
+     "apply_s": 0.009392521023983136,
+     "matvec_equivalents_measured": 28.32809752550476,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14394.446371091635
+    },
+    "cheb-J17": {
+     "candidate": "cheb-J17",
+     "degree": 17,
+     "lam_lo": 0.001723560613647667,
+     "lam_hi": 4.981090173441758,
+     "power_rayleigh": 4.5282637940379615,
+     "power_steps": 40,
+     "power_relative_change": 0.00015337728693532381,
+     "exact_lambda_max": 4.5471555263520385,
+     "gershgorin": 5.105879933517304,
+     "estimate_over_exact": 0.9958453736177278,
+     "lam_hi_over_exact": 1.0954299109795007,
+     "gershgorin_over_exact": 1.1228733884133282,
+     "gershgorin_over_lam_hi": 1.0250527004592092,
+     "estimate_setup_s": 1.1611138749867678,
+     "nominal_matvec_equivalents": 16.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.03307737497380003,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 6.858592655027203e-07,
+      "ritz_max": 0.00022893297432770329
+     },
+     "symmetry": 7.378432453151552e-19,
+     "rayleigh_min": 6.511540633639379e-06,
+     "rayleigh_max": 6.889661681721155e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 3.1593014806035173e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 345,
+       "relres": 8.591622851837486e-11,
+       "true_relres": 1.469487300189713e-10,
+       "ritz_min": 1.5443363554264955e-06,
+       "ritz_max": 1.2039592253926432,
+       "wall_s": 7.271533791965339
+      },
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 8.644962382259892e-11,
+       "true_relres": 9.874348902443699e-11,
+       "ritz_min": 1.5443363558960343e-06,
+       "ritz_max": 1.2039586170846244,
+       "wall_s": 6.003814084047917
+      },
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 7.951216872329109e-11,
+       "true_relres": 9.812790045213393e-11,
+       "ritz_min": 1.544336356285316e-06,
+       "ritz_max": 1.2039592659498264,
+       "wall_s": 6.604014709009789
+      }
+     ],
+     "pcg_iterations": [
+      345,
+      346,
+      346
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 779596.5313640059,
+     "ritz_min_TK0": 1.5443363554264955e-06,
+     "ritz_max_TK0": 1.2039592659498264,
+     "apply_s": 0.014772624999750406,
+     "matvec_equivalents_measured": 44.5546366765727,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15010.109845174275
+    },
+    "cheb-J33": {
+     "candidate": "cheb-J33",
+     "degree": 33,
+     "lam_lo": 0.00045740038323615777,
+     "lam_hi": 4.981090173441758,
+     "power_rayleigh": 4.5282637940379615,
+     "power_steps": 40,
+     "power_relative_change": 0.00015337728693532381,
+     "exact_lambda_max": 4.5471555263520385,
+     "gershgorin": 5.105879933517304,
+     "estimate_over_exact": 0.9958453736177278,
+     "lam_hi_over_exact": 1.0954299109795007,
+     "gershgorin_over_exact": 1.1228733884133282,
+     "gershgorin_over_lam_hi": 1.0250527004592092,
+     "estimate_setup_s": 1.1611138749867678,
+     "nominal_matvec_equivalents": 32.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.0334007500205189,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.2437332628103738e-06,
+      "ritz_max": 0.0008023326479904653
+     },
+     "symmetry": 4.457762768121751e-19,
+     "rayleigh_min": 7.371458544414408e-06,
+     "rayleigh_max": 8.335206733422167e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.626228814988745e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 186,
+       "relres": 6.811082217767044e-11,
+       "true_relres": 1.117437819429087e-10,
+       "ritz_min": 5.530567745261729e-06,
+       "ritz_max": 1.2031760420197704,
+       "wall_s": 6.2925387500436045
+      },
+      {
+       "status": "converged",
+       "iterations": 179,
+       "relres": 9.856637982252604e-11,
+       "true_relres": 1.0368735064467228e-10,
+       "ritz_min": 5.530567745919826e-06,
+       "ritz_max": 1.203175460438326,
+       "wall_s": 5.855540209042374
+      },
+      {
+       "status": "converged",
+       "iterations": 179,
+       "relres": 7.671683863750333e-11,
+       "true_relres": 8.683580963113414e-11,
+       "ritz_min": 5.530567745080117e-06,
+       "ritz_max": 1.2031828063082908,
+       "wall_s": 5.9032330000191
+      }
+     ],
+     "pcg_iterations": [
+      186,
+      179,
+      179
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 217551.40914395603,
+     "ritz_min_TK0": 5.530567745080117e-06,
+     "ritz_max_TK0": 1.2031828063082908,
+     "apply_s": 0.03520231251604855,
+     "matvec_equivalents_measured": 106.17112695639473,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15391.994170924314
+    },
+    "mg-6": {
+     "candidate": "mg-6",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      5076,
+      3503,
+      2294,
+      1939,
+      1710
+     ],
+     "level_nnz": [
+      2313900,
+      417672,
+      875073,
+      1113132,
+      1482761,
+      1662336
+     ],
+     "operator_complexity": 3.39896884048576,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 20.787757465750467,
+     "memory_bytes": 146962600,
+     "setup_s": 15.76490837498568,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.8633154816360292e-06,
+      "ritz_max": 0.017793355113892084
+     },
+     "symmetry": 6.261732568859131e-20,
+     "rayleigh_min": 5.896699864227681e-06,
+     "rayleigh_max": 8.733473696897951e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.920386083781342e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 141,
+       "relres": 9.970937747793916e-11,
+       "true_relres": 1.4376736839207337e-10,
+       "ritz_min": 0.00010133488412726676,
+       "ritz_max": 0.9999929295438756,
+       "wall_s": 7.840926291013602
+      },
+      {
+       "status": "converged",
+       "iterations": 142,
+       "relres": 8.481089203916792e-11,
+       "true_relres": 9.646434573112869e-11,
+       "ritz_min": 0.00010133488412657485,
+       "ritz_max": 0.9999930638507297,
+       "wall_s": 7.711810583015904
+      },
+      {
+       "status": "converged",
+       "iterations": 143,
+       "relres": 6.547200611859561e-11,
+       "true_relres": 8.701449798845143e-11,
+       "ritz_min": 0.00010133488412623723,
+       "ritz_max": 0.9999936282335331,
+       "wall_s": 8.408101417007856
+      }
+     ],
+     "pcg_iterations": [
+      141,
+      142,
+      143
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 9868.207151525412,
+     "ritz_min_TK0": 0.00010133488412623723,
+     "ritz_max_TK0": 0.9999936282335331,
+     "apply_s": 0.05151041701901704,
+     "matvec_equivalents_measured": 155.35681135748234,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 2164.3707742580605
+    },
+    "mg-3": {
+     "candidate": "mg-3",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      2538,
+      1402,
+      419,
+      309,
+      240,
+      212
+     ],
+     "level_nnz": [
+      2313900,
+      104418,
+      136142,
+      48283,
+      52323,
+      35824,
+      29862
+     ],
+     "operator_complexity": 1.1758295518388868,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 8.513073166515406,
+     "memory_bytes": 49663804,
+     "setup_s": 16.349438291043043,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.0974229803921305e-06,
+      "ritz_max": 0.0062152962872566685
+     },
+     "symmetry": 4.4791645021316156e-20,
+     "rayleigh_min": 4.878737921835795e-06,
+     "rayleigh_max": 5.344351630104826e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 9.758755953987712e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 397,
+       "relres": 9.517809407158572e-11,
+       "true_relres": 1.902460957125217e-10,
+       "ritz_min": 2.397828847599878e-05,
+       "ritz_max": 0.9999982532416541,
+       "wall_s": 21.14751066698227
+      },
+      {
+       "status": "converged",
+       "iterations": 399,
+       "relres": 9.65936792830154e-11,
+       "true_relres": 1.2344377777847779e-10,
+       "ritz_min": 2.397828847587039e-05,
+       "ritz_max": 0.9999984430159876,
+       "wall_s": 22.329610124987084
+      },
+      {
+       "status": "converged",
+       "iterations": 398,
+       "relres": 7.97380007664826e-11,
+       "true_relres": 1.2496623480161051e-10,
+       "ritz_min": 2.397828847610528e-05,
+       "ritz_max": 0.9999984240677041,
+       "wall_s": 22.765546082984656
+      }
+     ],
+     "pcg_iterations": [
+      397,
+      399,
+      398
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 41704.32948216037,
+     "ritz_min_TK0": 2.397828847587039e-05,
+     "ritz_max_TK0": 0.9999984430159876,
+     "apply_s": 0.0551233955193311,
+     "matvec_equivalents_measured": 166.25365226453042,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1942.7253559333149
+    },
+    "mgsn-6": {
+     "candidate": "mgsn-6",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5076,
+      822,
+      96
+     ],
+     "level_nnz": [
+      2313900,
+      421416,
+      104652,
+      7776
+     ],
+     "operator_complexity": 1.2307117852975495,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.460038895371452,
+     "memory_bytes": 65243632,
+     "setup_s": 2.0031704159919173,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 2.9505176224079655e-06,
+      "ritz_max": 14.494681247971343
+     },
+     "symmetry": 1.451980270281137e-19,
+     "rayleigh_min": 1.5867210872818348e-05,
+     "rayleigh_max": 0.0019870823496089805,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 2.4090026056016656e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 59,
+       "relres": 9.953720385375319e-11,
+       "true_relres": 1.2387266335246823e-10,
+       "ritz_min": 0.01842829288093839,
+       "ritz_max": 0.9997371330293107,
+       "wall_s": 2.266763083054684
+      },
+      {
+       "status": "converged",
+       "iterations": 59,
+       "relres": 8.417332135033545e-11,
+       "true_relres": 9.097880372288268e-11,
+       "ritz_min": 0.018428292880737534,
+       "ritz_max": 0.9997375000664919,
+       "wall_s": 2.174598917015828
+      },
+      {
+       "status": "converged",
+       "iterations": 59,
+       "relres": 7.573679524940425e-11,
+       "true_relres": 8.748238662675346e-11,
+       "ritz_min": 0.01842829288048138,
+       "ritz_max": 0.9997449660795599,
+       "wall_s": 2.1626262920326553
+      }
+     ],
+     "pcg_iterations": [
+      59,
+      59,
+      59
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 54.25054683922761,
+     "ritz_min_TK0": 0.01842829288048138,
+     "ritz_max_TK0": 0.9997449660795599,
+     "apply_s": 0.0316416455025319,
+     "matvec_equivalents_measured": 95.43205890882892,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 77.04338565917182
+    },
+    "mgsn-3": {
+     "candidate": "mgsn-3",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2538,
+      405
+     ],
+     "level_nnz": [
+      2313900,
+      105354,
+      25677
+     ],
+     "operator_complexity": 1.056627771295216,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.782407623492805,
+     "memory_bytes": 48064460,
+     "setup_s": 1.4811572920298204,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.4844142916880919e-06,
+      "ritz_max": 0.03892867734030704
+     },
+     "symmetry": 5.692547651170848e-20,
+     "rayleigh_min": 5.273089488666113e-06,
+     "rayleigh_max": 1.631648618733118e-05,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 7.928903409835579e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 353,
+       "relres": 8.308757794282423e-11,
+       "true_relres": 1.7942137523368924e-10,
+       "ritz_min": 6.006658295067774e-05,
+       "ritz_max": 0.9999978309227358,
+       "wall_s": 6.019909500028007
+      },
+      {
+       "status": "converged",
+       "iterations": 353,
+       "relres": 9.365302573107818e-11,
+       "true_relres": 1.2077588792801593e-10,
+       "ritz_min": 6.006658295036632e-05,
+       "ritz_max": 0.9999980190579693,
+       "wall_s": 5.8391769580193795
+      },
+      {
+       "status": "converged",
+       "iterations": 354,
+       "relres": 9.327344447375161e-11,
+       "true_relres": 1.3307414851364483e-10,
+       "ritz_min": 6.0066582951538716e-05,
+       "ritz_max": 0.9999981741529977,
+       "wall_s": 5.757000083976891
+      }
+     ],
+     "pcg_iterations": [
+      353,
+      353,
+      354
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16648.161507361045,
+     "ritz_min_TK0": 6.006658295036632e-05,
+     "ritz_max_TK0": 0.9999981741529977,
+     "apply_s": 0.013701041985768825,
+     "matvec_equivalents_measured": 41.322713314438836,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1133.1743373511274
+    },
+    "mgsn-6-t0.12": {
+     "candidate": "mgsn-6-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5256,
+      1212,
+      366
+     ],
+     "level_nnz": [
+      2313900,
+      441792,
+      189648,
+      85788
+     ],
+     "operator_complexity": 1.3099649941656943,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.922831583041619,
+     "memory_bytes": 71040544,
+     "setup_s": 1.928047334018629,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.45518729357418e-06,
+      "ritz_max": 36.429795369834004
+     },
+     "symmetry": 6.267540584696091e-20,
+     "rayleigh_min": 2.4046899598073897e-05,
+     "rayleigh_max": 0.0079480627664764,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.3763334190237665e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 9.745558889817624e-11,
+       "true_relres": 1.1633181966980614e-10,
+       "ritz_min": 0.07704411806238481,
+       "ritz_max": 0.9996656299227655,
+       "wall_s": 1.4172804579720832
+      },
+      {
+       "status": "converged",
+       "iterations": 41,
+       "relres": 6.910600967758109e-11,
+       "true_relres": 7.561601510515181e-11,
+       "ritz_min": 0.07706742649072786,
+       "ritz_max": 0.9996492920560713,
+       "wall_s": 1.3733589169569314
+      },
+      {
+       "status": "converged",
+       "iterations": 42,
+       "relres": 6.288535009885719e-11,
+       "true_relres": 7.485745017232863e-11,
+       "ritz_min": 0.07705181228550798,
+       "ritz_max": 0.9996638273269058,
+       "wall_s": 1.4102381669799797
+      }
+     ],
+     "pcg_iterations": [
+      41,
+      41,
+      42
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 12.975236203149315,
+     "ritz_min_TK0": 0.07704411806238481,
+     "ritz_max_TK0": 0.9996656299227655,
+     "apply_s": 0.036454020999372005,
+     "matvec_equivalents_measured": 109.9463136074065,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 39.34530114294389
+    },
+    "mgsn-3-t0.12": {
+     "candidate": "mgsn-3-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2628,
+      582,
+      132
+     ],
+     "level_nnz": [
+      2313900,
+      110448,
+      43470,
+      11466
+     ],
+     "operator_complexity": 1.0714741345779852,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.891575262543758,
+     "memory_bytes": 48102424,
+     "setup_s": 1.7167080829967745,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.5175376008836797e-06,
+      "ritz_max": 0.04374261933354644
+     },
+     "symmetry": 3.963420683562261e-20,
+     "rayleigh_min": 5.385179109284424e-06,
+     "rayleigh_max": 8.243052397563182e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.385847945592959e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 9.057553328547356e-11,
+       "true_relres": 1.855877207564094e-10,
+       "ritz_min": 6.093221369455291e-05,
+       "ritz_max": 0.9999968149899648,
+       "wall_s": 10.863738459011074
+      },
+      {
+       "status": "converged",
+       "iterations": 348,
+       "relres": 8.629530083373226e-11,
+       "true_relres": 1.1398424305161278e-10,
+       "ritz_min": 6.0932213693083796e-05,
+       "ritz_max": 0.9999963727824124,
+       "wall_s": 11.098312042013276
+      },
+      {
+       "status": "converged",
+       "iterations": 346,
+       "relres": 8.132560318146875e-11,
+       "true_relres": 1.2565744434975934e-10,
+       "ritz_min": 6.0932213694354196e-05,
+       "ritz_max": 0.99999719993385,
+       "wall_s": 11.147388208017219
+      }
+     ],
+     "pcg_iterations": [
+      346,
+      348,
+      346
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16411.634164004714,
+     "ritz_min_TK0": 6.0932213693083796e-05,
+     "ritz_max_TK0": 0.99999719993385,
+     "apply_s": 0.027876104519236833,
+     "matvec_equivalents_measured": 84.07508542549128,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1139.0810387961867
+    }
+   }
+  },
+  "ply2off": {
+   "n": 43662,
+   "nnz": 2313900,
+   "plate_checks": {
+    "unclamped_null_residual_six_modes": 3.5126725225269155e-17,
+    "assembled_free_block_vs_K0_max_rel": 3.1388795200589976e-16,
+    "clamped_K0_residual_of_restricted_modes": 0.002184299140777649
+   },
+   "device_K0_matvec_s": 0.00036039549740962684,
+   "candidates": {
+    "jacobi": {
+     "candidate": "jacobi",
+     "nominal_matvec_equivalents": 0.0,
+     "memory_bytes": 349296,
+     "setup_s": 0.04006858298089355,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.0830240872822628e-06,
+      "ritz_max": 1.132139285682163e-05
+     },
+     "symmetry": 6.543608673491761e-19,
+     "rayleigh_min": 3.1065087094665826e-06,
+     "rayleigh_max": 3.1372548250577684e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.98644782783188e-17,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 4173,
+       "relres": 9.694045062409802e-11,
+       "true_relres": 4.2303081595091577e-10,
+       "ritz_min": 3.6633658449235126e-08,
+       "ritz_max": 4.575018043468882,
+       "wall_s": 11.464433667017147
+      },
+      {
+       "status": "converged",
+       "iterations": 4107,
+       "relres": 9.9678653247493e-11,
+       "true_relres": 1.7797756135289805e-10,
+       "ritz_min": 3.663365843986459e-08,
+       "ritz_max": 4.575018043468925,
+       "wall_s": 11.680094707990065
+      },
+      {
+       "status": "converged",
+       "iterations": 4080,
+       "relres": 9.745152818144079e-11,
+       "true_relres": 1.9169519427551326e-10,
+       "ritz_min": 3.663366053446062e-08,
+       "ritz_max": 4.575018043468885,
+       "wall_s": 11.863677375018597
+      }
+     ],
+     "pcg_iterations": [
+      4173,
+      4107,
+      4080
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 124885644.4676137,
+     "ritz_min_TK0": 3.663365843986459e-08,
+     "ritz_max_TK0": 4.575018043468925,
+     "apply_s": 0.0002830205194186419,
+     "matvec_equivalents_measured": 0.7853053699418441,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 11175.224582424002
+    },
+    "cheb-J9": {
+     "candidate": "cheb-J9",
+     "degree": 9,
+     "lam_lo": 0.006187751104708103,
+     "lam_hi": 5.012078394813564,
+     "power_rayleigh": 4.556434904375966,
+     "power_steps": 40,
+     "power_relative_change": 0.00013606554269719566,
+     "exact_lambda_max": 4.575018043468837,
+     "gershgorin": 5.113404885311881,
+     "estimate_over_exact": 0.9959381276934199,
+     "lam_hi_over_exact": 1.0955319404627621,
+     "gershgorin_over_exact": 1.1176797198891115,
+     "gershgorin_over_lam_hi": 1.0202164616186307,
+     "estimate_setup_s": 1.646231541002635,
+     "nominal_matvec_equivalents": 8.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.028832832991611212,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 4.3876833564234087e-07,
+      "ritz_max": 7.255284948896262e-05
+     },
+     "symmetry": 1.6386790521002193e-18,
+     "rayleigh_min": 5.739291936085988e-06,
+     "rayleigh_max": 5.896114939572938e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 2.693131894192059e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 636,
+       "relres": 8.62474539328714e-11,
+       "true_relres": 1.8040576019739997e-10,
+       "ritz_min": 4.6725792434964753e-07,
+       "ritz_max": 1.2074165022929688,
+       "wall_s": 6.913623458007351
+      },
+      {
+       "status": "converged",
+       "iterations": 613,
+       "relres": 9.235336001117558e-11,
+       "true_relres": 1.09497708001686e-10,
+       "ritz_min": 4.6725792384685094e-07,
+       "ritz_max": 1.2074164607409261,
+       "wall_s": 6.525266291981097
+      },
+      {
+       "status": "converged",
+       "iterations": 610,
+       "relres": 9.54843654262626e-11,
+       "true_relres": 1.1622910874188485e-10,
+       "ritz_min": 4.672579239468269e-07,
+       "ritz_max": 1.2074157800773566,
+       "wall_s": 6.5784966250066645
+      }
+     ],
+     "pcg_iterations": [
+      636,
+      613,
+      610
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 2584047.141143214,
+     "ritz_min_TK0": 4.6725792384685094e-07,
+     "ritz_max_TK0": 1.2074165022929688,
+     "apply_s": 0.007404500007396564,
+     "matvec_equivalents_measured": 20.545484226681616,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 14467.474500845
+    },
+    "cheb-J17": {
+     "candidate": "cheb-J17",
+     "degree": 17,
+     "lam_lo": 0.0017342831815963888,
+     "lam_hi": 5.012078394813564,
+     "power_rayleigh": 4.556434904375966,
+     "power_steps": 40,
+     "power_relative_change": 0.00013606554269719566,
+     "exact_lambda_max": 4.575018043468837,
+     "gershgorin": 5.113404885311881,
+     "estimate_over_exact": 0.9959381276934199,
+     "lam_hi_over_exact": 1.0955319404627621,
+     "gershgorin_over_exact": 1.1176797198891115,
+     "gershgorin_over_lam_hi": 1.0202164616186307,
+     "estimate_setup_s": 1.646231541002635,
+     "nominal_matvec_equivalents": 16.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.03652870800578967,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 6.824485977316964e-07,
+      "ritz_max": 0.00022517475338748857
+     },
+     "symmetry": 5.951698461350822e-19,
+     "rayleigh_min": 6.457761728116007e-06,
+     "rayleigh_max": 6.8329130282426145e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 3.172380710892026e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 338,
+       "relres": 9.20370593714984e-11,
+       "true_relres": 1.459722993067987e-10,
+       "ritz_min": 1.528784053636973e-06,
+       "ritz_max": 1.2039618987464586,
+       "wall_s": 6.446220999991056
+      },
+      {
+       "status": "converged",
+       "iterations": 332,
+       "relres": 8.081530681411928e-11,
+       "true_relres": 9.20070799922878e-11,
+       "ritz_min": 1.5287840536516078e-06,
+       "ritz_max": 1.2039623082415203,
+       "wall_s": 6.087466249999125
+      },
+      {
+       "status": "converged",
+       "iterations": 336,
+       "relres": 7.835506084509866e-11,
+       "true_relres": 9.39478493204733e-11,
+       "ritz_min": 1.5287840536491929e-06,
+       "ritz_max": 1.2039575501670283,
+       "wall_s": 6.2067872090265155
+      }
+     ],
+     "pcg_iterations": [
+      338,
+      332,
+      336
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 787529.3475081045,
+     "ritz_min_TK0": 1.528784053636973e-06,
+     "ritz_max_TK0": 1.2039623082415203,
+     "apply_s": 0.016475916490890086,
+     "matvec_equivalents_measured": 45.71621068884637,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15086.284546893652
+    },
+    "cheb-J33": {
+     "candidate": "cheb-J33",
+     "degree": 33,
+     "lam_lo": 0.0004602459499369664,
+     "lam_hi": 5.012078394813564,
+     "power_rayleigh": 4.556434904375966,
+     "power_steps": 40,
+     "power_relative_change": 0.00013606554269719566,
+     "exact_lambda_max": 4.575018043468837,
+     "gershgorin": 5.113404885311881,
+     "estimate_over_exact": 0.9959381276934199,
+     "lam_hi_over_exact": 1.0955319404627621,
+     "gershgorin_over_exact": 1.1176797198891115,
+     "gershgorin_over_lam_hi": 1.0202164616186307,
+     "estimate_setup_s": 1.646231541002635,
+     "nominal_matvec_equivalents": 32.0,
+     "memory_bytes": 1746480,
+     "setup_s": 0.03287104202900082,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.2336003020110156e-06,
+      "ritz_max": 0.0007894892108496762
+     },
+     "symmetry": 3.265921085006554e-19,
+     "rayleigh_min": 7.311549354064928e-06,
+     "rayleigh_max": 8.265171205556249e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 4.449904452066656e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 188,
+       "relres": 5.919394395216958e-11,
+       "true_relres": 1.1093963130266981e-10,
+       "ritz_min": 5.4748720033084285e-06,
+       "ritz_max": 1.2031731626492523,
+       "wall_s": 6.270317334041465
+      },
+      {
+       "status": "converged",
+       "iterations": 179,
+       "relres": 5.075772353573671e-11,
+       "true_relres": 6.108539265405632e-11,
+       "ritz_min": 5.474872003833475e-06,
+       "ritz_max": 1.2031831388010215,
+       "wall_s": 5.980649291013833
+      },
+      {
+       "status": "converged",
+       "iterations": 185,
+       "relres": 5.393720123289981e-11,
+       "true_relres": 6.76348637496812e-11,
+       "ritz_min": 5.474872003599794e-06,
+       "ritz_max": 1.2031781504082406,
+       "wall_s": 6.027811750012916
+      }
+     ],
+     "pcg_iterations": [
+      188,
+      179,
+      185
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 219764.61514971417,
+     "ritz_min_TK0": 5.4748720033084285e-06,
+     "ritz_max_TK0": 1.2031831388010215,
+     "apply_s": 0.01956072897883132,
+     "matvec_equivalents_measured": 54.27573074421217,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 15470.089395282714
+    },
+    "mg-6": {
+     "candidate": "mg-6",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      5076,
+      3526,
+      2248,
+      1876
+     ],
+     "level_nnz": [
+      2313900,
+      416736,
+      888886,
+      1073490,
+      1408608
+     ],
+     "operator_complexity": 2.6369419594623795,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 16.47116729331432,
+     "memory_bytes": 130081644,
+     "setup_s": 12.796628542011604,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 2.0325799746137247e-06,
+      "ritz_max": 0.01422121020376091
+     },
+     "symmetry": 7.845714336171887e-20,
+     "rayleigh_min": 6.110769056350301e-06,
+     "rayleigh_max": 8.455528113006346e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 9.977275053314385e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 125,
+       "relres": 6.779037111261555e-11,
+       "true_relres": 1.137298944316206e-10,
+       "ritz_min": 7.545645552879286e-05,
+       "ritz_max": 0.9999907032224525,
+       "wall_s": 5.463489500049036
+      },
+      {
+       "status": "converged",
+       "iterations": 126,
+       "relres": 7.290271430588346e-11,
+       "true_relres": 8.413966851089304e-11,
+       "ritz_min": 7.545645552750979e-05,
+       "ritz_max": 0.9999911637446932,
+       "wall_s": 5.652579416986555
+      },
+      {
+       "status": "converged",
+       "iterations": 125,
+       "relres": 7.399845683080756e-11,
+       "true_relres": 9.058422667750294e-11,
+       "ritz_min": 7.545645552827774e-05,
+       "ritz_max": 0.9999916951100906,
+       "wall_s": 5.484106999996584
+      }
+     ],
+     "pcg_iterations": [
+      125,
+      126,
+      125
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 13252.566505002547,
+     "ritz_min_TK0": 7.545645552750979e-05,
+     "ritz_max_TK0": 0.9999916951100906,
+     "apply_s": 0.03701962498598732,
+     "matvec_equivalents_measured": 102.7194436447431,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 2011.2771444149744
+    },
+    "mg-3": {
+     "candidate": "mg-3",
+     "hierarchy": "library build_hierarchy (block 3 fine level, scalar coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "gershgorin",
+     "levels": [
+      43662,
+      2538,
+      1400,
+      430,
+      331,
+      272,
+      239
+     ],
+     "level_nnz": [
+      2313900,
+      104184,
+      136384,
+      50574,
+      57099,
+      48888,
+      40239
+     ],
+     "operator_complexity": 1.1890176757854705,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 8.579409654695537,
+     "memory_bytes": 50142076,
+     "setup_s": 15.977440792019479,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.1013036646606257e-06,
+      "ritz_max": 0.007373115712359277
+     },
+     "symmetry": 5.238912631670615e-20,
+     "rayleigh_min": 4.840502942729566e-06,
+     "rayleigh_max": 5.342962092262756e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 7.700389810630113e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 397,
+       "relres": 8.889079893597443e-11,
+       "true_relres": 1.8628487171414613e-10,
+       "ritz_min": 2.8380208035762824e-05,
+       "ritz_max": 0.9999984022111247,
+       "wall_s": 21.853096958016977
+      },
+      {
+       "status": "converged",
+       "iterations": 399,
+       "relres": 7.602763348176413e-11,
+       "true_relres": 1.0847765898327055e-10,
+       "ritz_min": 2.8380208037567543e-05,
+       "ritz_max": 0.9999983281809325,
+       "wall_s": 19.59248770796694
+      },
+      {
+       "status": "converged",
+       "iterations": 397,
+       "relres": 9.331659154032666e-11,
+       "true_relres": 1.3320548552646093e-10,
+       "ritz_min": 2.8380208037127302e-05,
+       "ritz_max": 0.9999984274287215,
+       "wall_s": 18.51332937501138
+      }
+     ],
+     "pcg_iterations": [
+      397,
+      399,
+      397
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 35235.768045413584,
+     "ritz_min_TK0": 2.8380208035762824e-05,
+     "ritz_max_TK0": 0.9999984274287215,
+     "apply_s": 0.04701706249034032,
+     "matvec_equivalents_measured": 130.45962790400947,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1798.1694587512359
+    },
+    "mgsn-6": {
+     "candidate": "mgsn-6",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5076,
+      816,
+      102
+     ],
+     "level_nnz": [
+      2313900,
+      420480,
+      104328,
+      8388
+     ],
+     "operator_complexity": 1.2304317386231038,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.457269544924154,
+     "memory_bytes": 65259424,
+     "setup_s": 1.9903629589825869,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 2.918004075484537e-06,
+      "ritz_max": 14.801251297356382
+     },
+     "symmetry": 7.619784496576826e-20,
+     "rayleigh_min": 1.6112894300499185e-05,
+     "rayleigh_max": 0.00200005570400049,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.4141754473290807e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 57,
+       "relres": 6.072290007708035e-11,
+       "true_relres": 9.832288424961863e-11,
+       "ritz_min": 0.0335534136843047,
+       "ritz_max": 0.9997197562994994,
+       "wall_s": 1.7396761249983683
+      },
+      {
+       "status": "converged",
+       "iterations": 56,
+       "relres": 6.889820980248456e-11,
+       "true_relres": 7.655141387828929e-11,
+       "ritz_min": 0.03355341368441906,
+       "ritz_max": 0.9997122237566931,
+       "wall_s": 1.6973484169575386
+      },
+      {
+       "status": "converged",
+       "iterations": 56,
+       "relres": 7.872874974517089e-11,
+       "true_relres": 8.974254867675551e-11,
+       "ritz_min": 0.03355341368391357,
+       "ritz_max": 0.9997177927969771,
+       "wall_s": 1.753433000005316
+      }
+     ],
+     "pcg_iterations": [
+      57,
+      56,
+      56
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 29.79487469493432,
+     "ritz_min_TK0": 0.03355341368391357,
+     "ritz_max_TK0": 0.9997197562994994,
+     "apply_s": 0.03166404101648368,
+     "matvec_equivalents_measured": 87.8591470872185,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 57.08067289097193
+    },
+    "mgsn-3": {
+     "candidate": "mgsn-3",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.08,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2538,
+      402
+     ],
+     "level_nnz": [
+      2313900,
+      105120,
+      25272
+     ],
+     "operator_complexity": 1.0563516141579152,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.780303383897316,
+     "memory_bytes": 48027572,
+     "setup_s": 1.275818000023719,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.4697117981164582e-06,
+      "ritz_max": 0.03809924681710556
+     },
+     "symmetry": 2.285044101889703e-20,
+     "rayleigh_min": 5.217258071420181e-06,
+     "rayleigh_max": 1.605738756020023e-05,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 8.06672542142317e-16,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 353,
+       "relres": 9.306430016094235e-11,
+       "true_relres": 1.8345482369011104e-10,
+       "ritz_min": 5.92040575084598e-05,
+       "ritz_max": 0.999998019129128,
+       "wall_s": 8.205816917004995
+      },
+      {
+       "status": "converged",
+       "iterations": 349,
+       "relres": 8.139925486221218e-11,
+       "true_relres": 1.1214431867310447e-10,
+       "ritz_min": 5.920405750686096e-05,
+       "ritz_max": 0.9999979870973845,
+       "wall_s": 8.782838959014043
+      },
+      {
+       "status": "converged",
+       "iterations": 354,
+       "relres": 9.766930990839564e-11,
+       "true_relres": 1.3227638363616343e-10,
+       "ritz_min": 5.920405750851765e-05,
+       "ritz_max": 0.9999980636441803,
+       "wall_s": 8.612723917001858
+      }
+     ],
+     "pcg_iterations": [
+      353,
+      349,
+      354
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16890.701511941035,
+     "ritz_min_TK0": 5.920405750686096e-05,
+     "ritz_max_TK0": 0.9999980636441803,
+     "apply_s": 0.019555792008759454,
+     "matvec_equivalents_measured": 54.262031987964235,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1141.125383062574
+    },
+    "mgsn-6-t0.12": {
+     "candidate": "mgsn-6-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 6,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      5232,
+      1200,
+      384
+     ],
+     "level_nnz": [
+      2313900,
+      439488,
+      185976,
+      96768
+     ],
+     "operator_complexity": 1.3121275768183587,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 9.911458576429405,
+     "memory_bytes": 71228248,
+     "setup_s": 2.146578458021395,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 3.4711869422677185e-06,
+      "ritz_max": 39.39019475899445
+     },
+     "symmetry": 4.1236008809770795e-20,
+     "rayleigh_min": 2.471331152951151e-05,
+     "rayleigh_max": 0.00848536301767237,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.828653895975289e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 45,
+       "relres": 6.470553244478818e-11,
+       "true_relres": 9.53305094511477e-11,
+       "ritz_min": 0.06439948071408738,
+       "ritz_max": 0.9997276138392694,
+       "wall_s": 1.4255960829905234
+      },
+      {
+       "status": "converged",
+       "iterations": 44,
+       "relres": 6.122099970657461e-11,
+       "true_relres": 6.906480367794691e-11,
+       "ritz_min": 0.06439037903001538,
+       "ritz_max": 0.9997171516163395,
+       "wall_s": 1.5601420000311919
+      },
+      {
+       "status": "converged",
+       "iterations": 44,
+       "relres": 9.543018524094767e-11,
+       "true_relres": 1.0347864354379182e-10,
+       "ritz_min": 0.06438072334184097,
+       "ritz_max": 0.9997076605671764,
+       "wall_s": 1.5919837090186775
+      }
+     ],
+     "pcg_iterations": [
+      45,
+      44,
+      44
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 15.528368771674664,
+     "ritz_min_TK0": 0.06438072334184097,
+     "ritz_max_TK0": 0.9997276138392694,
+     "apply_s": 0.031104624998988584,
+     "matvec_equivalents_measured": 86.30691898915417,
+     "admissible": true,
+     "spectrally_equivalent": true,
+     "work_per_digit_matvecs": 42.99774961588275
+    },
+    "mgsn-3-t0.12": {
+     "candidate": "mgsn-3-t0.12",
+     "hierarchy": "tools supernode SA (block structure kept on coarse levels)",
+     "near_null_modes": 3,
+     "theta": 0.12,
+     "prolongator_rho": "lanczos x1.01",
+     "levels": [
+      43662,
+      2616,
+      582,
+      138
+     ],
+     "level_nnz": [
+      2313900,
+      109872,
+      43830,
+      12744
+     ],
+     "operator_complexity": 1.0719330999611045,
+     "smoother": "chebyshev-jacobi degree 3, Gershgorin beta (x1.1), rho 0.1",
+     "num_pre": 1,
+     "num_post": 1,
+     "coarse_solve": "dense symmetric inverse (library _CoarseDirectSolve)",
+     "nominal_matvec_equivalents": 7.892586542201478,
+     "memory_bytes": 48153400,
+     "setup_s": 1.6636274580378085,
+     "lanczos_T": {
+      "steps": 30,
+      "ritz_min": 1.5055556315130353e-06,
+      "ritz_max": 0.042746497300460345
+     },
+     "symmetry": 7.021440215635513e-20,
+     "rayleigh_min": 5.313862554776355e-06,
+     "rayleigh_max": 8.128797443246267e-06,
+     "repeat_max_abs_diff": 0.0,
+     "additivity": 1.0417258437665125e-15,
+     "pcg": [
+      {
+       "status": "converged",
+       "iterations": 348,
+       "relres": 9.016497861286268e-11,
+       "true_relres": 1.8190793372796982e-10,
+       "ritz_min": 5.913323717401153e-05,
+       "ritz_max": 0.9999968158792847,
+       "wall_s": 9.650511874991935
+      },
+      {
+       "status": "converged",
+       "iterations": 349,
+       "relres": 9.299911881285985e-11,
+       "true_relres": 1.1902868452041406e-10,
+       "ritz_min": 5.913323717394139e-05,
+       "ritz_max": 0.9999965219934253,
+       "wall_s": 11.613698500033934
+      },
+      {
+       "status": "converged",
+       "iterations": 347,
+       "relres": 8.554826958153685e-11,
+       "true_relres": 1.2772554968501118e-10,
+       "ritz_min": 5.913323717429465e-05,
+       "ritz_max": 0.9999967492558414,
+       "wall_s": 11.22064470796613
+      }
+     ],
+     "pcg_iterations": [
+      348,
+      349,
+      347
+     ],
+     "pcg_all_converged": true,
+     "kappa_TK0": 16910.909391579182,
+     "ritz_min_TK0": 5.913323717394139e-05,
+     "ritz_max_TK0": 0.9999968158792847,
+     "apply_s": 0.032108270534081385,
+     "matvec_equivalents_measured": 89.09176381187417,
+     "admissible": true,
+     "spectrally_equivalent": false,
+     "work_per_digit_matvecs": 1156.4093160928546
+    }
+   }
+  }
+ },
+ "dense_L": {
+  "K0_lu_factor_s": 2.2898068749927916,
+  "K0_solve_per_rhs_s_batch256": 0.010442589355534437,
+  "cpu_dense_cholesky_gflops_n4000": 148.14617597045856,
+  "cpu_gemv_GBps_n4000": 52.93781612291454,
+  "strips": [
+   {
+    "geometry": "strip_w2.5",
+    "n_b": 12312,
+    "n_b_file": 12312,
+    "L_bytes": 1212682752,
+    "L_GB": 1.212682752,
+    "G_build_solves": 12312,
+    "G_build_cpu_s_estimate": 130.85896702033278,
+    "G_build_intermediate_bytes_unblocked": 4300532352,
+    "cholesky_TFLOP": 0.622106251776,
+    "cholesky_cpu_s_estimate": 4.199273101048876,
+    "per_field_two_matvecs_bytes": 2425365504,
+    "per_field_two_matvecs_cpu_s_estimate": 0.045815367569539044,
+    "per_field_two_matvecs_a100_ms_at_1p5TBps": 1.6169103360000001
+   },
+   {
+    "geometry": "strip_w5.0",
+    "n_b": 16932,
+    "n_b_file": 16932,
+    "L_bytes": 2293540992,
+    "L_GB": 2.293540992,
+    "G_build_solves": 16932,
+    "G_build_cpu_s_estimate": 179.10372984290188,
+    "G_build_intermediate_bytes_unblocked": 5914279872,
+    "cholesky_TFLOP": 1.618093169856,
+    "cholesky_cpu_s_estimate": 10.922274296021381,
+    "per_field_two_matvecs_bytes": 4587081984,
+    "per_field_two_matvecs_cpu_s_estimate": 0.08665038189995235,
+    "per_field_two_matvecs_a100_ms_at_1p5TBps": 3.058054656
+   },
+   {
+    "geometry": "strip_w10.0",
+    "n_b": 23532,
+    "n_b_file": 23532,
+    "L_bytes": 4430040192,
+    "L_GB": 4.430040192,
+    "G_build_solves": 23532,
+    "G_build_cpu_s_estimate": 248.02481958942917,
+    "G_build_intermediate_bytes_unblocked": 8219633472,
+    "cholesky_TFLOP": 4.343654408256,
+    "cholesky_cpu_s_estimate": 29.320057570180932,
+    "per_field_two_matvecs_bytes": 8860080384,
+    "per_field_two_matvecs_cpu_s_estimate": 0.16736769728898668,
+    "per_field_two_matvecs_a100_ms_at_1p5TBps": 5.906720256
+   }
+  ],
+  "cell": "p2o_off0"
+ }
+}

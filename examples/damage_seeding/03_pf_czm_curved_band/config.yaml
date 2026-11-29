@@ -1,0 +1,48 @@
+# PF-CZM curved-band demo — explicit FFT equilibrium (default engine).
+#
+# `seeding` round-trips through tiprpo.pre.damage_seeding.schema.DamageSeedingConfig
+# (Task P3-1); `run` is this demo's own loader convention (grid/voxel-query
+# geometry the schema does not own — see run.py). Compare against
+# config_implicit.yaml for the injected-tisolvers swap.
+version: "1.0"
+name: demo03_pf_czm_curved_band_explicit
+
+seeding:
+  pattern:
+    type: curved_band
+    center: [8.0e-3, 8.0e-3, 5.333333333333333e-3] # grid centre: grid_size * (ell0/spacing_divisor) / 2
+    normal: [0.0, 0.0, 1.0]
+    radius: 5.0e-3 # 10 * ell0
+    tx: 0.75e-3 # 1.5 * ell0, in-plane radial thickness
+    ty: 0.5 # 1e3 * ell0, tangential thickness -> full ring
+    tz: 0.5e-3 # ell0, out-of-plane thickness
+    ell0: 0.5e-3
+    profile: gaussian
+  law:
+    name: czm_linear
+    Gf: 100.0
+    ell0: 0.5e-3
+    ft: 3.0e6
+    E0: 30.0e9
+  equilibrium:
+    method: explicit_fft
+    # See 02_pf_czm_penny_crack/config.yaml's matching comment: at these
+    # real material scales the CZM history H is strongly saturated near the
+    # ring, so a few small, damped passes are used rather than chasing full
+    # convergence.
+    explicit_fft:
+      max_iterations: 5
+      tolerance: 1.0e2
+      step: 0.01
+      edge_taper_factor: 5.0
+      constraint_mode: seed_limited
+      keep_core: true
+      core_threshold: 0.9
+
+run:
+  d0: 0.99
+  grid_size: [96, 96, 64]
+  spacing_divisor: 3.0 # spacing = ell0 / spacing_divisor
+  residual_tol: 1.0e-4
+  use_laplacian_history: true
+  output: damage.vti

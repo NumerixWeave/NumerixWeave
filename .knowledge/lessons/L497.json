@@ -1,0 +1,34 @@
+{
+  "id": "L497",
+  "date_found": "2026-10-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit (test kernels; tifem test probe)",
+    "module": "tests.unit.bricks.test_hill48_cancellation_and_entry_parity and the eight other single-point Hencky test files",
+    "file": "libs/ticonstit/tests/unit/bricks/test_hill48_cancellation_and_entry_parity.py and libs/ticonstit/tests/integration/constitutive_harness/test_finite_strain_anisotropic.py and libs/ticonstit/tests/integration/constitutive_harness/test_finite_strain_yld.py and libs/ticonstit/tests/integration/constitutive_harness/test_finite_strain_nixon.py and libs/ticonstit/tests/integration/finite_strain/test_hencky_associative_block.py and libs/ticonstit/tests/integration/finite_strain/test_log_strain_wrappers.py and libs/ticonstit/tests/integration/finite_strain/test_yld_hencky_composition.py and libs/ticonstit/tests/unit/plasticity/test_log_strain_hill_finite_strain.py and apps/tifem/tests/integration/elements/test_tl_finite_strain_behaviour_assembly.py",
+    "symbol": "diagnostics_kernel (HenckyAssociativePlasticityBlock.eval_pk1_state_diagnostics called at kernel top level)",
+    "line_hint": "any @ti.kernel whose body calls a finite-strain block / LogStrain entry outside an enclosing for loop"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 270107 (2026-10-25): `CUDA_ERROR_MISALIGNED_ADDRESS` on 8 Hencky files on CUDA with every x64 twin green (#934), plus test_log_strain_hill_finite_strain.py 5/6 wrong on CUDA with no trap. Proven 2026-10-25 by compiling the real hill48 diagnostics_kernel and stress_kernel on macOS CPU with print_ir (owner-approved; scratchpad ir_hill48_real.py, parse_ir_layout2.py, parse_ir_tasks.py) and reading taichi v1.7.4 taichi/transforms/offload.cpp."
+  },
+  "symptom": "On CUDA the first launch of a single-point test kernel that calls `eval_pk1_state_diagnostics` (or `eval_pk2_state`, `eval_pk2_diagnostics`, ...) at the kernel's top level fails at the next `cuStreamSynchronize` with `CUDA_ERROR_MISALIGNED_ADDRESS`; the error is sticky for the process (every later kernel and `cuMemFree` fail, `terminate called`), so a whole file loses its verdict. The same entry nested in an element loop passes on CUDA (tifem `_fs_store_kernel` ran clean right before the top-level `_BehaviourProbe._run` faulted in the same file). x64 tolerates the access. A variant without the trap: wrong Hill–Hencky tangents on CUDA only.",
+  "root_cause": "A `@ti.func` entry called at kernel top level has its inner non-static `for` loops (ndrange / range(81) in the R4 assembly, the read-back loops) offloaded as SEPARATE tasks (17 for the hill48 diagnostics_kernel: 9 serial + 8 range_for(0, 81)); every local that crosses tasks goes to the global-temporary buffer. Taichi 1.7.4 `IdentifyValuesUsedInOtherOffloads::allocate_global` aligns primitive temporaries to their size but places `TensorType` temporaries at the running offset with NO alignment: in the real kernel two `Tensor (3, 3) f64` temporaries land at offsets 15556 and 15628 (≡ 4 mod 8) right after an `i32` at 15552, stored by task 0 and loaded by task 14 (Taichi task names kernel_0_serial / kernel_14_serial, as compute-sanitizer reported in job 271125; the 2026-10-25 notes counted 1-based); their scalarized 8-byte accesses at 4-mod-8 addresses trap on CUDA and are tolerated on x64. The CUDA-passing stress_kernel twin compiles to one serial task with zero temporaries. The same top-level shape makes the `sum = 0.0` accumulators that `R4_rotate` / `R4_contract_R2` / `R4_ijkl_R4_ijpq` (ticonstit/utils/math_utils.py) declare OUTSIDE a non-static ndrange shared by a parallel task on CUDA (data race, serial on x64), the no-trap variant.",
+  "fix": "Every single-point test kernel that calls such an entry at top level (39 kernels in 9 files) now runs its body inside `for _ in range(1):` with a two-line comment naming #934/L497, so the entry is one offloaded task and nothing crosses tasks; the wrapped hill48 diagnostics_kernel compiles to 2 tasks with 0 global temporaries and the same ep (0.063058125261893). Stable-prep 61f0cff5e. Production element loops already nest the entries. Confirmation: compute-sanitizer memcheck on the unwrapped reproducer (athena job 271125) and the next R32 lane on the wrapped files.",
+  "prevention": "A test kernel that drives a finite-strain block / LogStrain entry on ONE material point wraps the call in `for _ in range(1):` (or loops over the points) — never at the kernel's top level; when a CUDA-only misaligned-address fault appears, `print_ir` the kernel and look for `global tmp var (offset = N B)` with a tensor type at N % 8 != 0 (scratchpad parse_ir_layout2.py pattern); accumulators of device helpers belong INSIDE the loop that owns them. Durable fix is upstream: Taichi's allocate_global must align TensorType to its element size (issue to file with this IR).",
+  "references": {
+    "commit": "61f0cff5e",
+    "issue": "#934",
+    "pr": "",
+    "plan": "R32 compile-bound lane (jobs 270107, 271125)"
+  },
+  "related": [
+    "L126",
+    "L494",
+    "L496"
+  ]
+}

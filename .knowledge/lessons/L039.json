@@ -1,0 +1,32 @@
+{
+  "id": "L039",
+  "date_found": "2026-04-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-04-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies._pf_helper",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_pf_helper.py",
+    "symbol": "solve_phase_field",
+    "line_hint": "single canonical PF solve helper"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "leftovers1 P4-2 PF helper consolidation"
+  },
+  "symptom": "Quasi-static and staggered strategies could drift because they carried copy-pasted FISTA solve bodies; fixes landed in one path had to be manually back-ported to the other.",
+  "root_cause": "The duplicated PF solve included Phi seeding, operator/RHS setup, solve calls, and ZeroDivisionError handling in two independent strategy implementations.",
+  "fix": "Move the PF solve into solve_phase_field and have all strategies call the shared helper.",
+  "prevention": "Strategy PF solve tests cover both quasi-static and staggered callers through the shared helper.",
+  "references": {
+    "commit": "7a1fb7f3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L021"
+  ]
+}

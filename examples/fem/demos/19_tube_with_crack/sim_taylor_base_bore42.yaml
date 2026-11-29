@@ -1,0 +1,115 @@
+# ===========================================================================
+# sim_taylor_base_bore42  [BASELINE]
+# ===========================================================================
+# bore = 4.2 mm  (wall = 0.90 mm, w/OD = 0.15)
+# EXPECT: bore-radial spall expected to lead (mechanism control).
+# Defect seeding is config-only (initial_damage); the suite shares ONE
+# mesh per wall thickness. Material & defect SIZE (300um) are identical
+# across every case -- only orientation/location (sub-study A) or wall
+# thickness (sub-study B) change.
+# ===========================================================================
+name: sim_taylor_base_bore42
+mesh:
+  file: meshes/taylor_tube_bore42.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 0.001
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall
+    solver_approach: damage_solver
+    pf_viscosity: 0.0
+    initial_damage: []
+materials:
+- id: 0
+  regions:
+  - 0
+  type: JohnsonCook
+  Elastic:
+    E: 210000000000.0
+    nu: 0.3
+    rho: 7850.0
+  Plastic:
+    A: 792000000.0
+    B: 510000000.0
+    n: 0.26
+    C: 0.014
+    m: 1.03
+    edot0: 100.0
+    T_ref: 293.0
+    T_melt: 1793.0
+  Thermal:
+    thermal_expansion: 1.2e-05
+    specific_heat: 450.0
+    QT_factor: 0.6
+    conductivity: 50.0
+  PF_model:
+    pf_type: spall
+    params:
+      model: zhang_spall_pfczm
+      Gf: 2700.0
+      ft: 850000000.0
+      b: 0.0005
+      volumetric_tangent: elastic_bulk
+      kappa: 1.0e-08
+      eta_d: 1.0e-06
+boundary_conditions:
+  initial_velocity:
+  - region: all
+    components:
+    - z
+    value: -250.0
+  dirichlet:
+  - field: velocity
+    region: impact_face
+    components:
+    - z
+    value:
+      type: cosine_ramp
+      start: -250.0
+      end: 0.0
+      t_start: 0.0
+      t_end: 5.0e-06
+solver:
+  time:
+    total: 0.0002
+    dt: auto
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+  damage:
+    type: staggered_iteration
+    max_stagger: 1
+    stagger_tol: 0.0001
+    phi_solver:
+      type: fista
+      rtol: 1.0e-05
+      maxiter: 500
+      preconditioner: diagonal
+output:
+  directory: results/taylor_base_bore42
+  mode: time_interval
+  time_interval: 1.0e-06
+  frequency: 50
+  format: vtu
+  fields:
+  - displacement
+  - velocity
+  - stress
+  - strain
+  - phase_field
+  - peeq
+  - temperature
+debug:
+  step_diagnostics_csv: results/taylor_base_bore42/step_diagnostics.csv
+optimization:
+  ti_type: f64

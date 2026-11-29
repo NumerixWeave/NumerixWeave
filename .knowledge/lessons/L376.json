@@ -1,0 +1,30 @@
+{
+  "id": "L376",
+  "date_found": "2026-09-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "demo subprocess regression wiring",
+    "package": "tifft",
+    "module": "tests.regression",
+    "file": "apps/tifft/tests/regression/pff/test_seeded_demo_pff_convergence.py and apps/tifft/tests/regression/conftest.py",
+    "symbol": "DRIVER and run_demo_trajectory",
+    "line_hint": "relocated seeded-demo driver path"
+  },
+  "found_by": {
+    "type": "issue reconciliation",
+    "trigger": "Rechecked issue #798 and found the same stale driver path in the shared golden-trajectory fixture."
+  },
+  "symptom": "Seeded PFF regressions launch a deleted path to the private Goose e2e driver (run_demo_e2e.py) instead of reaching the simulation driver.",
+  "root_cause": "The driver moved to another private reference folder without updating these direct subprocess callers.",
+  "fix": "Point both regression callers and their documentation at the existing driver. Preserve the fresh-process isolation, CLI arguments and numerical acceptance checks.",
+  "prevention": "Verify driver resolution and bounded actual subprocess launch separately from numerical convergence; do not treat path repair as certification of an entire demo trajectory.",
+  "references": {
+    "commit": "",
+    "issue": "#798",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L20261110-xj72",
+  "date_found": "2026-11-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "test_tl_integrator_routes",
+    "file": "apps/tifem/tests/unit/elements/test_tl_integrator_routes.py",
+    "symbol": "TestImplicitPlasticCorotationalRoute.test_stress_terms_toggle_adds_geometric_and_pullback_contributions",
+    "line_hint": "Corotational stress-term toggle reference test"
+  },
+  "found_by": {
+    "type": "code review and numerical verification",
+    "trigger": "Demo 11 geometric-tangent audit on cfl_mods, base 5097b99f732445dc5d57598fc69224369d98bf9a."
+  },
+  "symptom": "The plastic TL test named the difference between geometric_stiffness on and off K_geo, although that switch also changes the PK2 stress pull-back modulus. A nonzero symmetric difference was treated as geometric-stiffness verification.",
+  "root_cause": "The corotational route gates two independent contributions on one flag. The test asserted symmetry without an independent numerical reference for either contribution.",
+  "fix": "Replace the misleading test with explicit NumPy initial-stress and symmetric pull-back reference matrices, and verify their sum against the production toggle difference. Clarify the flag and exact-tangent limitations in configuration descriptions and documentation.",
+  "prevention": "Run the TL integrator route suite; use the Demo 11 fixed-history constrained Newmark directional-derivative diagnostic before attributing convergence failures to geometric stiffness.",
+  "references": {
+    "commit": "base 5097b99f732445dc5d57598fc69224369d98bf9a",
+    "issue": "#333",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "This corrects verification and documentation; it does not establish a production geometric-stiffness defect or explain the historical Demo 11 failures."
+}

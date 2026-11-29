@@ -1,0 +1,57 @@
+# Demos retired from the current release.
+#
+# A retired demo stays in the tree but is not validated for this release:
+# tools/run_all_demos.py skips it unless --include-retired is given, and its
+# README says so. Each entry is tracked by an issue; remove the entry when the
+# demo passes verification and validation again and the issue closes.
+# Retired in the pre-beta demo V&V of 2026-11-02.
+
+[[retired]]
+id = "fem/03_notched_bar_pff"
+issue = 942
+reason = "mesh has no notch and the 1 % strain ramp does not nucleate a crack"
+
+[[retired]]
+id = "fem/05_quench_block"
+issue = 943
+reason = "thermal_expansion is never applied, so there is no thermo-mechanical response"
+
+[[retired]]
+id = "fem/13_qs_tl_powerlaw_volumetric_pff"
+issue = 945
+reason = "crack onset threshold is ~100x the loading, so it never cracks"
+
+[[retired]]
+id = "fem/14_expdyn_jc_pff_seeded_penny"
+issue = 946
+reason = "fracture never activates"
+
+[[retired]]
+id = "fem/15_qs_two_ring_cracks_shear_tension"
+issue = 947
+reason = "seed redesigned 2026-11-07 (full rings, ell0/h = 1.28, nodal Phi 0.99; before: arcs at ell0/h = 0.24, Phi 6e-5); the full load ramp is not verified yet"
+
+[[retired]]
+id = "fem/16_qs_tl_powerlaw_volumetric_pff"
+issue = 948
+reason = "crack onset threshold is ~100x the loading, so it never cracks"
+
+[[retired]]
+id = "fem/17_expdyn_jc_pff_seeded_penny"
+issue = 949
+reason = "damage is not confined to the seeded penny: ~70 % of nodes reach Phi > 0.9"
+
+[[retired]]
+id = "fem/18_qs_two_ring_cracks_shear_tension"
+issue = 950
+reason = "seed redesigned 2026-11-07 (full rings, ell0/h = 1.28, nodal Phi 0.99; before: arcs at ell0/h = 0.24, Phi 6e-5); the full load ramp is not verified yet"
+
+[[retired]]
+id = "pf/05_binary_allen_cahn_mixed_bc_3d"
+issue = 951
+reason = "mobility x dt is ~1e-21, so the field never changes"
+
+[[retired]]
+id = "pf/01a_three_phase_liquid_layer_gb_2d_binary_ac"
+issue = 952
+reason = "config_binary_ac.yaml: mobility x dt is ~1e-21, so the field never changes"

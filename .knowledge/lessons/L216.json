@@ -1,0 +1,32 @@
+{
+  "id": "L216",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "nw-capabilities",
+    "module": "nw_capabilities.openapi",
+    "file": "libs/nw-capabilities/src/nw_capabilities/openapi-v1.json",
+    "symbol": "packaged OpenAPI artifact",
+    "line_hint": "Template and TemplateValidationStatus component schemas"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Second RW4-A remediation review ran test_openapi_artifact_matches_authoritative_generation in isolation and reproduced deterministic packaged-artifact drift"
+  },
+  "symptom": "The installed OpenAPI artifact omitted Template.validation_status, Template.runnable, Template.diagnostics, their required-field entries, and the TemplateValidationStatus schema even though runtime validation required all three fields.",
+  "root_cause": "The shared Template contract was changed without rerunning the authoritative nw_capabilities.openapi generator, leaving the committed package data behind the Python contract by a 46-line generated diff.",
+  "fix": "Regenerated libs/nw-capabilities/src/nw_capabilities/openapi-v1.json with `uv run --frozen python -m nw_capabilities.openapi`, capturing the three Template properties, required entries, and validation-status enum.",
+  "prevention": "libs/nw-capabilities/tests/server/test_openapi.py::test_openapi_artifact_matches_authoritative_generation must pass in isolation whenever a shared wire contract changes; regeneration uses the frozen authoritative module command before commit.",
+  "references": {
+    "commit": "8baca180",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L214"
+  ]
+}

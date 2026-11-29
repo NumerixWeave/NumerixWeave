@@ -1,0 +1,32 @@
+{
+  "id": "L024",
+  "date_found": "2026-05-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "DamageSolverConfig",
+    "line_hint": "monolithic damage solver fail-closed"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "tifft UX review audit, finding #4"
+  },
+  "symptom": "A config could request monolithic damage coupling, receive only a warning, and silently run the staggered implementation.",
+  "root_cause": "The schema accepted a future enum value without an implemented runtime route and then rerouted it to the available strategy.",
+  "fix": "Narrow DamageSolverConfig.type to staggered_iteration so unsupported coupling modes fail validation.",
+  "prevention": "tifft schema tests and no-legacy-placeholder checks assert unsupported solver modes fail loudly.",
+  "references": {
+    "commit": "b86a8804",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L020"
+  ]
+}

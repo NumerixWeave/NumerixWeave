@@ -1,0 +1,33 @@
+{
+  "id": "L118",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.__init__",
+    "line_hint": "nonzero baked-parameter normality guard"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 final Gate B domain review"
+  },
+  "symptom": "A positive f32-subnormal baked parameter such as edot0=1e-40 could pass construction, be flushed to zero by Taichi, and poison the rate response; other nonzero card constants could likewise silently change value on device.",
+  "root_cause": "Selected-dtype validation checked finiteness and derived ratios but did not require each nonzero host material constant to remain a normal nonzero value after device-dtype conversion.",
+  "fix": "For every nonzero sigma0, eps0, n, m, and edot0, require the selected-dtype magnitude to be at least np.finfo(dtype).tiny while preserving legal exact zeros and smallest-normal equality.",
+  "prevention": "tests/plan_tests/test_P5-4.py parametrizes all five baked constants at f32 subnormal magnitude, confirms rejection before ti.init, and preserves exact-normal, legal-zero, and f64 cards.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L117",
+    "L119"
+  ]
+}

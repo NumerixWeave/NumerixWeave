@@ -1,0 +1,31 @@
+{
+  "id": "L351",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "NW-ENERGY-01 Waves 1-3 audit repair",
+    "package": "tifft",
+    "module": "energy_certificates",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/energy_certificates.py",
+    "symbol": "evaluate_common_certificate",
+    "line_hint": "independent audit repair"
+  },
+  "found_by": {
+    "type": "Independent Waves 1-3 audit",
+    "trigger": "Nonfinite optional legacy/cap diagnostics vetoed valid V0/V1 acceptance."
+  },
+  "symptom": "Nonfinite optional legacy/cap diagnostics vetoed valid V0/V1 acceptance.",
+  "root_cause": "Comparison-only scalar values were included in governing raw_finite.",
+  "fix": "Validate governing values alone; report comparison availability and finiteness separately without changing any physical gate.",
+  "prevention": "None, NaN, both infinities and large finite comparisons preserve gates, while NaN governing damage still fails.",
+  "references": {
+    "commit": "",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Manual append-only fallback authorized for this repair. Pinned akms-failure-memory package unavailable; launcher check and ci-check report identity_pin. JSON syntax validated; no package validation claimed."
+}

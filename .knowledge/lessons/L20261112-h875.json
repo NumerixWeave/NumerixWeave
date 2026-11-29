@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-h875",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "Observed in isolated source 10ba8e38a1a7098ed214ec6718d16101c198c45e42e1f56e77bcbb1061cab653; corrected in 5a744149d994f6bec496e8f56bbb2b68124775be471af0b8e2315ac1e1d4189b",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies._erosion_checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_erosion_checkpoint.py",
+    "symbol": "GroupedErosionCheckpoint._prepare_wall",
+    "line_hint": "Restore the fixed plane and retained original seed offsets"
+  },
+  "found_by": {
+    "type": "Cold NumPy activation and checkpoint control",
+    "trigger": "A zero-height planar seed spanned 1e-4 m transversely and had a 1e-19 m normal offset."
+  },
+  "symptom": "The existing activation guard accepted the seed. The checkpoint validator refused its unchanged wall offsets at the zero plane.",
+  "root_cause": "Activation uses local three-dimensional geometric spread for the planar tolerance. Restart inferred a smaller tolerance from normal coordinates alone.",
+  "fix": "Store the activation tolerance with the accepted wall and in its rollback and checkpoint records. Validate retained seed offsets against that tolerance and require added nodes to keep exact fixed-plane offsets.",
+  "prevention": "Run test_grouped_erosion_restart_preserves_activation_seed_tolerance with an admitted nonzero seed offset at a zero plane and an invalid offset twice the admitted tolerance.",
+  "related": [
+    "L20261112-qvbh"
+  ]
+}

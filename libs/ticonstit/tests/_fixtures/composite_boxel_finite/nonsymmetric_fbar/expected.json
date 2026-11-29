@@ -1,0 +1,133 @@
+{
+  "admissibility_samples": [
+    {
+      "J_minus_det": 1.0743730000000002,
+      "J_minus_lemma": 1.0743730000000002,
+      "J_plus_det": 1.0743730000000002,
+      "J_plus_lemma": 1.0743730000000002,
+      "a_xyz": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.0,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 1.3636272692307692,
+      "J_minus_lemma": 1.3636272692307694,
+      "J_plus_det": 0.5371864999999998,
+      "J_plus_lemma": 0.5371865000000001,
+      "a_xyz": [
+        -0.16419212943841682,
+        -0.13918512227145213,
+        -0.017164960946052618
+      ],
+      "admissible": true,
+      "beta": -0.18515929055561628,
+      "volume_average_residual": -2.220446049250313e-16
+    },
+    {
+      "J_minus_det": 0.7851187307692307,
+      "J_minus_lemma": 0.7851187307692309,
+      "J_plus_det": 1.6115594999999998,
+      "J_plus_lemma": 1.6115595000000003,
+      "a_xyz": [
+        0.18679043863720324,
+        0.012700901222035751,
+        0.10758349621289372
+      ],
+      "admissible": true,
+      "beta": 0.18515929055561628,
+      "volume_average_residual": -2.220446049250313e-16
+    }
+  ],
+  "derived": {
+    "F_bar_asymmetry": 0.46238512086787575,
+    "J_bar": 1.0743730000000002,
+    "beta_hi": 0.6877345077780033,
+    "beta_lo": -0.3703185811112325,
+    "c_minus": 0.65,
+    "eta": 0.9451321587745838,
+    "m_beta_xyz": [
+      0.6208327411864978,
+      0.526277850757599,
+      0.5810321258526258
+    ],
+    "macro_J_valid": true,
+    "normal_unit_xyz": [
+      0.5773502691896258,
+      0.5773502691896258,
+      0.5773502691896258
+    ],
+    "q_xyz": [
+      0.5867689889155371,
+      0.4974021212017778,
+      0.5491521474244778
+    ],
+    "sigma0_pair": 191.76136363636365
+  },
+  "fixture": "nonsymmetric_fbar",
+  "inputs": {
+    "F_bar": [
+      [
+        1.05,
+        0.2,
+        -0.03
+      ],
+      [
+        -0.1,
+        0.98,
+        0.07
+      ],
+      [
+        0.02,
+        -0.05,
+        1.02
+      ]
+    ],
+    "a_seed_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "c_plus": 0.35,
+    "material_minus": {
+      "E": 90.0,
+      "lam": 65.67890314020346,
+      "model": "neo_hookean_logj",
+      "mu": 33.83458646616541,
+      "nu": 0.33,
+      "parameterization": "E_nu",
+      "sigma0": 133.3480760725343
+    },
+    "material_plus": {
+      "E": 150.0,
+      "lam": 74.57386363636365,
+      "model": "neo_hookean_logj",
+      "mu": 58.59375,
+      "nu": 0.28,
+      "parameterization": "E_nu",
+      "sigma0": 191.76136363636365
+    },
+    "normal_raw_xyz": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "intentional_degeneracy": "F\u0304 \u2260 F\u0304\u1d40 with a non-trivial polar rotation, so a symmetrized or transposed F\u0304 is loud. But n = (1,1,1)/\u221a3 has three equal components, so a permutation of n's components is INVISIBLE \u2014 every other fixture has distinct normal components.",
+  "local_solver_options": {
+    "abs_tol": 0.0,
+    "max_iter": 20,
+    "rel_tol": 1e-10,
+    "selective_backprojection": true,
+    "warm_start": true
+  },
+  "may_certify": [
+    "no_symmetrization",
+    "transposed_fbar"
+  ],
+  "plan_section": "F0.3"
+}

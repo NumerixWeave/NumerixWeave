@@ -1,0 +1,30 @@
+{
+  "id": "L003",
+  "date_found": "2026-06-11",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Elements.CohesiveInterface",
+    "file": "apps/tifem/src/tifem/Elements/CohesiveInterface.py",
+    "symbol": "CohesiveInterface.Calc_Element_Stiffness_Cohesive",
+    "line_hint": "pure mode-I zero-shear tangent"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/test_cohesive_interface.py::test_zero_shear_tangent_keeps_in_plane_stiffness"
+  },
+  "symptom": "Pure mode-I cohesive openings produced an in-plane shear tangent that collapsed in sliding DOFs.",
+  "root_cause": "The shear direction m=(delta_s1,delta_s2)/delta_s is undefined at exactly delta_s=0; projecting through it zeroed the shear block.",
+  "fix": "At zero shear, fall back to isotropic elastic in-plane shear stiffness instead of using the degenerate direction.",
+  "prevention": "apps/tifem/tests/test_cohesive_interface.py keeps an issue #424 regression for pure mode-I tangent rank.",
+  "references": {
+    "commit": "98db5d90",
+    "issue": "#424",
+    "pr": "#447",
+    "plan": ""
+  },
+  "related": []
+}

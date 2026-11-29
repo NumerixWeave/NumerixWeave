@@ -1,0 +1,32 @@
+{
+  "id": "L20261108-qrbv",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-09",
+  "date_fixed_precision": "exact",
+  "related": [
+    "L20261107-vzjs"
+  ],
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._refresh_deformed_cfl via _characteristic_lengths (fix: _min_current_dilatational_length + min_dilatational_length_kernel in apps/tifem/src/tifem/Sim_managers/strategies/_cfl_kernels.py; progress line _log_progress in apps/tifem/src/tifem/Sim_managers/strategies/base.py)",
+    "line_hint": "_refresh_deformed_cfl / _min_current_dilatational_length; examples/fem/demos/26_zhang2023_expanding_shell/run.py logging setup"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "2026-11-08, athena job 299752 (fetched 2026-11-08 20:20 IST), examples/fem/demos/26_zhang2023_expanding_shell 3-D shell (2,947,500 HEX8): run.log ended after mesh validation for 11 h 45 min and the GPU was at 0 % in 615 of 718 one-minute samples; the staged frames' meta.json showed the run was stepping (0.6 us by step 18,173, 1.77 s/step)."
+  },
+  "symptom": "A 2.95 M-element explicit TL run on an A100 looked hung: run.log stopped after mesh validation for 11 h 45 min and the GPU sat at 0 % in 615 of 718 one-minute samples, while the staged frames showed it was stepping at 1.77 s/step.",
+  "root_cause": "(1) Every 10 steps the total-Lagrangian deformed-mesh CFL refresh (_refresh_deformed_cfl via _characteristic_lengths) copied position, Displacement and ICON to the host and ran numpy over all elements (~3.4 us/element, ~10 s per refresh at 2.95 M elements), leaving the GPU idle. (2) The demo run.py configured no logging handler, so every tifem logger.info progress line was dropped and the run gave no sign of life.",
+  "fix": "The refresh reduces the smallest element dilatational length on the device and returns one scalar (min_dilatational_length_kernel through _min_current_dilatational_length; refresh ~1 ms; commit 80bd44917). The run loop logs a progress line once a minute from host scalars (step, t, dt, wall; commit c3178c3b9). fem/26 run.py turns on tifem INFO logging and probes only the probe nodes (commit ca459c8ba).",
+  "prevention": "Periodic diagnostics inside an explicit loop must be device reductions returning a scalar, never a full-array host copy; check the staged frames' meta.json before calling a run hung. Pinned by test_tl_refresh_on_device_fields_reads_no_array_back and test_device_min_length_matches_the_numpy_form in apps/tifem/tests/unit/time_integration/test_explicit_dynamic_cfl_dt.py and test_progress_line_logs_the_first_step_then_on_the_wall_clock in apps/tifem/tests/unit/manager/test_strategy_base.py.",
+  "references": {
+    "commit": "80bd44917, c3178c3b9, ca459c8ba",
+    "issue": "",
+    "pr": "",
+    "plan": "branch fem26-host-bound; athena job 299752"
+  }
+}

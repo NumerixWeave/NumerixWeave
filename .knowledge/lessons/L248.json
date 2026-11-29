@@ -1,0 +1,30 @@
+{
+  "id": "L248",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge",
+    "line_hint": "Metal f32 small-strain cohesive path"
+  },
+  "found_by": {
+    "type": "native Metal simulation",
+    "trigger": "Run the same anisotropic P0 cohesive fixture with TI_BACKEND=metal and ti.f32."
+  },
+  "symptom": "The advertised Metal backend fails with Type f64 not supported during setup and progressively in mechanics, fiber and phase-field convergence kernels.",
+  "root_cause": "The POC driver, host uploads, cohesive matrix temporaries, Voigt conversions, scratch reductions and scalar kernel signatures retained explicit f64 assumptions. CPU tests accept these operations and mask the missing backend support.",
+  "fix": "Thread the selected precision into Taichi and FFT setup; preserve input precision in constitutive algebra; match uploads and scratch fields to their dtype; use backend-aware reductions and compare registered parameters after storage rounding. Keep the finite-strain f64 gate.",
+  "prevention": "Native Metal f32 algebra tests cover host-reference jump and condensation through contact and softening, tensor roundtrips, and full POC execution; a hostile-default CPU test preserves f64 Voigt components bit-for-bit. Numerical convergence is qualified separately from compilation portability.",
+  "references": {
+    "commit": "0b0236c8 (base); poc_lit anisotropic cohesive extension",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

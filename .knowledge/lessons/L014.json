@@ -1,0 +1,30 @@
+{
+  "id": "L014",
+  "date_found": "2026-06-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "tools",
+    "module": "tools.refine_hex_inp",
+    "file": "tools/refine_hex_inp.py",
+    "symbol": "_is_keyword",
+    "line_hint": "Abaqus keyword vs comment parsing"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #378 parser robustness review"
+  },
+  "symptom": "Abaqus data blocks could be truncated when a comment line appeared inside the block.",
+  "root_cause": "The parser treated any line starting with '*' as a keyword terminator, conflating '*KEYWORD' with '**comment'.",
+  "fix": "Make _is_keyword return true only for single-asterisk Abaqus keyword lines.",
+  "prevention": "tools tests for refine_hex_inp parser robustness and review checks around comments in data blocks.",
+  "references": {
+    "commit": "0c9d6e05",
+    "issue": "",
+    "pr": "#378",
+    "plan": ""
+  },
+  "related": []
+}

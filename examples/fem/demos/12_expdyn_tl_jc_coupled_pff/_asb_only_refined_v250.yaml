@@ -1,0 +1,148 @@
+# =============================================================================
+# Demo 12 — ASB-ONLY variant (refined mesh, v0 = -250 m/s)
+# -----------------------------------------------------------------------------
+# Derived from refined_config.yaml. Switches pf_type from "coupled" to "asb"
+# and trims the PF_model to a flat PFParams using the canonical preset for the
+# deviatoric / shear driver. Initial impact velocity is -250 m/s, matching the
+# spall-only variant so the two runs share an identical mechanical drive.
+#
+# Physics activated:
+#   * Total-Lagrangian + Johnson-Cook viscoplasticity (locally adiabatic).
+#   * ASB phase-field fracture: driver is psi_drive_asb (sigma':sigma'/(4*mu^2)),
+#     governing adiabatic shear localization. Spall / volumetric PF is OFF.
+# =============================================================================
+
+name: sim12_asb_only_refined_v250
+
+mesh:
+  # 52 x 52 x 520 cubes, h = 5/52 mm = 0.096 mm, so the seed's ell0/h = 1.30 (the
+  # seed guard needs >= 1). Not committed (~200 MB): run.py builds it on first use.
+  file: meshes/impact_bar_n52.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: asb                       # asb-only: deviatoric (shear) driver
+    initial_damage:
+      - type: pattern
+        pattern: penny
+        family: at1                      # the material's family (canonical, xi = 1)
+        # Axial midspan penny (d0=0.1) — normal aligned with impact axis.
+        # A 45-deg slanted variant was tried first (max-shear alignment) but
+        # diverged: the slanted plane is loaded in shear from t=0 by the
+        # compressive impact wave, which the ASB driver amplifies into
+        # runaway damage. Axial seed stays passive during impact compression
+        # and lets ASB localize from the post-yield deviatoric energy
+        # accumulated during the bar's plastic deceleration.
+        center: [0.0, 0.0, 25.0e-3]
+        normal: [0.0, 0.0, 1.0]
+        radius: 1.50e-3
+        d0: 0.1                          # mild seed
+        profile: gaussian
+        ell0: 1.250e-04                  # match PF length ell
+        Gf: 2.0e3                        # match ASB PF Gc above
+        ft: 1.0e9                        # AT1 ignores ft; schema requires
+        E0: 210.0e9
+        grid_size: [128, 128, 128]
+        spacing: 3.750e-05
+        residual_tol: 1.0e-5
+        use_laplacian_history: true
+    solver_approach: history           # history-variable PFF — proven stable on refined v=-250 (demo 17)
+    pf_viscosity: 0.0                  # axial seed: viscosity unnecessary (no t=0 shear concentration)
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 210.0e9                       # AISI 4340 steel
+      nu: 0.30
+      rho: 7850.0
+    Plastic:
+      A: 792.0e6                       # initial yield [Pa]
+      B: 510.0e6                       # hardening modulus [Pa]
+      n: 0.26
+      C: 0.014
+      m: 1.03
+      edot0: 1.0
+      T_ref: 293.0
+      T_melt: 1793.0
+    Thermal:
+      thermal_expansion: 12.0e-6
+      specific_heat: 450.0
+      QT_factor: 0.9
+      conductivity: 50.0
+    PF_model:
+      pf_type: asb                     # flat PFParams below (no spall sub-section)
+      params:
+        # Canonical UniPF_Frac argpack — same numbers as the coupled config's
+        # `asb` sub-block, kept identical so this variant is a clean "ablate
+        # spall" comparison.
+        #   tau_y = A/sqrt(3) ~ 457 MPa, G = E/(2(1+nu)) = 80.77 GPa.
+        #   psi_dev at yield ~ tau_y^2/(2G) ~ 1.29 MJ/m^3.
+        #   threshold ~ Gc/(c_alpha*ell) with c_alpha=pi -> Gc=1e3, ell=1.25e-4
+        #   gives ~ 2.55 MJ/m^3 (refined ell), keeping ASB activation well
+        #   into the plastic regime.
+        model: canonical
+        Gc: 2.0e3                      # ASB fracture energy [J/m^2] (doubled — keep threshold near peak psi_drive_asb)
+        ell: 1.250e-04                 # PF length scale [m] (refined mesh)
+        # xi, m, kappa, eta_d, c_alpha take PFParams defaults (xi=1, m=2,
+        # kappa=1e-8, eta_d=1e-6, c_alpha=0 -> auto from UniPF_Frac).
+
+boundary_conditions:
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: &impact_speed -250.0      # match spall-only variant
+  dirichlet:
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: cosine_ramp
+        start: *impact_speed
+        end: 0.0                       # rigid-wall state after the brake window
+        t_start: 0.0
+        t_end: 5.0e-6
+
+solver:
+  time:
+    total: 100.0e-6
+    dt: auto
+    cfl_factor: 0.4                    # matches v_neg200_ft085_cfl04_DONE; cfl=0.6 diverges near damage localization
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+  damage:
+    type: staggered_iteration
+    max_stagger: 1                     # history approach: single linear PF solve per step
+    stagger_tol: 1.0e-4
+    phi_solver:
+      type: fista                     # tisolvers box solve on [d_old, 1] with the history drive
+      rtol: 1.0e-5
+      maxiter: 500
+      preconditioner: diagonal
+
+output:
+  directory: results/asb_only_refined_v250
+  mode: time_interval
+  time_interval: 2.0e-7                # write every 0.2 us
+  frequency: 50
+  format: vtu
+  fields: [displacement, velocity, stress, strain, phase_field, peeq, temperature]
+
+debug:
+  step_diagnostics_csv: results/asb_only_refined_v250/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

@@ -1,0 +1,34 @@
+{
+  "id": "L504",
+  "date_found": "2026-10-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.tests.unit.bricks.test_anisotropic_plasticity, ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/tests/unit/bricks/test_anisotropic_plasticity.py and libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "test_state_only_return_matches_the_factor_carrying_path, _assert_state_only_matches_factor_path; _coupled_return_state vs _coupled_return (the fork in _bounded_newton_attempt); external: Taichi 1.7.4 taichi/runtime/cuda/jit_cuda.cpp",
+    "line_hint": "bitwise state-only vs factor-carrying parity check, CPU-only since 591a005e4; off CPU the _assert_within_ulps three-ulp budget"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 275987 (A100, f64, stable-prep 39f816dbe, fetched 2026-10-28 16:41 IST): first CUDA run to reach the test after the G1 misaligned-fault fix; the bitwise parity assertion failed on case 'hill48 interior' with sigma[1] off by 2 raw ulps and sigma[2] by 18 raw ulps (0.22 and 0.12 ulp of max|sigma| = 36.4). x64 and arm64 are bitwise."
+  },
+  "symptom": "A test demanding bitwise equality between two inlined specializations of the same Newton return (state-only vs factor-carrying) passes on CPU and misses by under one ulp of max|sigma| on CUDA, although it calls ti.init(fast_math=False).",
+  "root_cause": "Wrong conception: 'fast_math=False gives strict, unfused IEEE arithmetic on every backend' is false for Taichi 1.7.4 on CUDA. jit_cuda.cpp sets AllowFPOpFusion=Strict when fast_math is off, but then adds fn.addFnAttr(\"unsafe-fp-math\", \"true\") to every function (for sqrt.approx); LLVM 15's NVPTXTargetLowering::allowFMA reads that attribute, so fmul+fadd fuse into fma.rn.f64 by a context-dependent heuristic (use count, IR-order distance) and the remaining mul/add are emitted as plain contractible mul.f64/add.f64, not .rn. Diagnostic job 278119 (a CUDA state-only parity script in the private cluster kit) proved it: an a*b+c control returns the fused result -2^-60 under fast_math off; the drive kernels' PTX carries ~1200-1350 fma.rn.f64 and zero .rn mul/add under every ti.init config; iterations, flags and dlam are identical between the slots (same Newton path, rounded differently). With advanced_optimization=False or cfg_optimization=False the two bodies are bitwise again on CUDA at about the same FMA counts: Taichi's IR optimizer makes the two inlined bodies differ and NVPTX then fuses them differently. Under fast_math=True the miss grows to 3.47 ulps of max|sigma|. No ti.init flag disables the contraction; only Taichi's -nvptx-fma-level LLVM option or a patched Taichi would.",
+  "fix": "591a005e4: the bitwise check stays on x64/arm64; off CPU sigma and dlam carry the three-ulp-of-max budget (_assert_within_ulps, L503) while iterations, converged and plastic stay exact. 0608f75a0: the CUDA diagnostic script cuda_state_only_parity.py in the private cluster kit. Ledger entries for 275987 and 278119 in the cluster run log.",
+  "prevention": "Never demand bitwise parity across two differently compiled kernels or inlined bodies on CUDA under Taichi 1.7.4, whatever fast_math says. On CUDA pin the discrete outcome (iterations, converged/plastic flags) exactly and give the floats an ulps-of-scale budget. When CUDA misses bitwise with equal iteration counts, this NVPTX FMA contraction is the explanation; unequal iteration counts would be a real divergence.",
+  "references": {
+    "commit": "591a005e4, 0608f75a0",
+    "issue": "",
+    "pr": "",
+    "plan": "stable-prep promotion, compile-bound lane run 5 follow-ups (jobs 275987, 278119)"
+  },
+  "related": [
+    "L442",
+    "L499",
+    "L503"
+  ]
+}

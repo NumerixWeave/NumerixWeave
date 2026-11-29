@@ -1,0 +1,213 @@
+# =============================================================================
+# Sim 3 — 3D Explicit Dynamic, Total-Lagrangian,
+#          Small-Strain / Large-Rotation,
+#          Linear Elastic + Viscoplastic Johnson-Cook,
+#          Locally-adiabatic heating (Taylor-Quinney at the Gauss point),
+#          Coupled Phase-Field Fracture with BOTH spall and ASB drivers
+# =============================================================================
+# Flow stress:   sigma_y = (A + B*eps_p^n)(1 + C*ln(edot/edot0))(1 - T*^m)
+#                          (JohnsonCook)
+# Time step:     Central difference, dt = cfl * h_min / c_max (dt: auto).
+# Adiabatic:     physics.thermal is DISABLED (no global heat PDE); temperature
+#                is updated locally at each Gauss point inside the constitutive
+#                update via El_Temp += QT * Wp_inc / (rho * Cp), which feeds
+#                the thermal-softening factor of the JC flow stress. This is
+#                the standard "locally adiabatic" explicit-dynamic setup used
+#                by demo 01_taylor_impact.
+# PFF:           pf_type = "coupled" activates UniPF_Frac with the COUPLED
+#                decomposition adapter, which runs BOTH drivers in parallel:
+#                  - psi_drive_spall (volumetric-tensile, K*<tr(eps)>+^2)
+#                  - psi_drive_asb   (deviatoric stress, sigma':sigma'/(4 mu^2))
+#                The params block must be a CoupledPFParams with both `spall`
+#                and `asb` sub-sections (src/tifem/Sim_managers/config/schema.py
+#                L287-293).
+# =============================================================================
+
+name: sim03_expdyn_tl_jc_coupled_pff
+
+mesh:
+  # Replace with your own mesh. Physical volume tag 0 for material 0,
+  # point_sets named {impact_face, free_face} (or whatever your loaded
+  # mesh exposes) for the BCs below.
+  file: meshes/refined_impact_bar.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+  # F-bar (fully integrated HEX8, one element dilatation J_bar = det F at the centroid): the
+  # standard HEX8 locks under the isochoric JC flow and checkerboards the per-GP pressure that
+  # drives spall (docs/apps/tifem/workflows/fbar-hex8.md).
+  integration: full
+  volumetric: fbar
+  fbar_jbar: centroid
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: coupled                   # COUPLED (P6-1): both volumetric-tensile (spall) AND deviatoric (ASB/shear) drivers active
+    solver_approach: damage_solver     # box-constrained (FISTA) phase-field solve
+    pf_viscosity: 0.0
+    # Element erosion (docs/apps/tifem/workflows/element-erosion.md). Without it the run
+    # diverges once the impact-face elements carry both damages (F-bar: 16-17 us at the Gc
+    # below, 23.5 us at 5e4). A residual stiffness is no substitute: kappa = 1e-5 or 1e-3 on
+    # both fields diverges at the same time, since a fully sheared point keeps only
+    # kappa * sigma_y of deviator (15 kPa at 1e-5) and the element shears through.
+    erosion:
+      enabled: true
+      field: combined                 # 1 - (1 - d_t)(1 - d_s)
+      phi_threshold: 0.99
+      require: all_gp
+      min_jacobian: 0.1               # distortion safety trigger
+      # delete, not compression_only: here the eroded elements are crushed against the
+      # wall, and compression_only's inversion guard deletes 1208 of its 1455 by 100 us
+      # (more stagger failures: 144 vs 98 steps; 27 % slower). See README "Expected results".
+      mode: delete
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 210.0e9                       # AISI 4340 steel
+      nu: 0.30
+      rho: 7850.0
+    Plastic:
+      A: 792.0e6                       # initial yield [Pa]
+      B: 510.0e6                       # hardening modulus [Pa]
+      n: 0.26                          # hardening exponent
+      C: 0.014                         # rate sensitivity
+      m: 1.03                          # thermal softening exponent
+      edot0: 1.0                       # reference strain rate [1/s]
+      T_ref: 293.0                     # [K]
+      T_melt: 1793.0                   # [K]
+    Thermal:
+      thermal_expansion: 12.0e-6
+      specific_heat: 450.0             # Cp [J/(kg*K)]  - feeds local El_Temp
+      QT_factor: 0.9                   # Taylor-Quinney fraction
+      conductivity: 50.0               # [W/(m*K)]  (not used without thermal PDE,
+                                       # but Constit_Thermal reads it)
+    PF_model:
+      pf_type: coupled                  # COUPLED (P6-1): TWO PF drivers run side-by-side
+      # Schema: CoupledPFParams{asb, spall} — apps/tifem/src/tifem/Sim_managers/
+      # config/schema.py L565-571. Each sub-section is a PFParams object;
+      # ticonstit.Mat_Obj_builder builds two UniPF_Frac objects with
+      # COUPLED decomposition adapters (drive_mode='dev' for ASB,
+      # 'vol+' for spall). Phi (sim.Phi) tracks spall, Phi_shear
+      # (sim.Phi_shear) tracks shear/ASB — they evolve independently.
+      params:
+        asb:
+          # ASB / shear damage driver. 'canonical' preset: direct UniPF_Frac
+          # argpack (AT1 crack function: xi=1, c_alpha=8/3; UniPF_Frac rational
+          # degradation omega = (1-d)^2 / ((1-d)^2 + a1 d) with m=2, a1=1, so
+          # omega'(0) = -1; schema defaults kappa=1e-8, eta_d=1e-6).
+          # Drive (per-driver default with plasticity): the STORED plastic
+          # work H = (1 - taylor_quinney) W_p = 0.1 W_p, W_p = int s_eff:d eps_p.
+          #
+          # Target: ASB onset at eps_p ~ 0.31 (gamma ~ 0.54; literature 0.3-1 at
+          #   1e3-1e5 /s), just before the adiabatic flow-stress peak of this JC card
+          #   (eps_p = 0.40 at 1e4 /s, TQ 0.9, rho cp = 3.53 MJ/m^3/K). There
+          #   W_p = 375 MJ/m^3, so the stored drive is H = 37.5 MJ/m^3.
+          #   * Homogeneous onset: -omega'(0) H = Gc / (c_alpha ell) -> H_c = 3 Gc / (8 ell).
+          #     H_c = 37.5 MJ/m^3 gives Gc = 5e4 J/m^2 at ell = 5e-4 m.
+          #   * On the mesh the band nucleates in the one-element plastic layer at the
+          #     impact face (h_z = 1 mm, ell = 0.5 mm). The gradient term holds damage
+          #     back there until H = 2.3-3.6 H_c, so Gc = 5e4 starts the band only at
+          #     eps_p = 0.65 (F-bar), twice the target.
+          #   * Measured on F-bar HEX8 with erosion (2026-11-06; v = -200 m/s, 5 us
+          #     ramp, after_ramp: contact). Onset = first element whose corner-mean
+          #     d_s exceeds 0.9, always in layer 1 near the axis:
+          #       Gc [J/m^2]      1e4   1.5e4  1.6e4  1.75e4  2e4   5e4    1e5
+          #       t_onset [us]    5.45  6.55   6.65   6.95    7.45  13.25  none (60 us)
+          #       eps_p element   0.22  0.29   0.32   0.34    0.36  0.65   -
+          #       H element [MJ]  27    36     40     43      46    86     -
+          #     Gc = 1.6e4 puts onset at eps_p = 0.32, with H = 40 MJ/m^3 (3.3 H_c).
+          #     Onset scales with Gc/ell. One-point+HG gives 0.29 at the same Gc.
+          model: canonical
+          Gc: 4.0e3                     # ASB fracture energy [J/m^2]: same H_c = 12 MJ/m^3 at ell = 1.25e-4; band at eps_p ~ 0.29 (F-bar, checked to 14 us)
+          ell: 1.250e-04                  # PF length scale [m] — matches spall b  # refined: was 0.0005
+        spall:
+          # Spall / tensile-hydrostatic driver — unchanged from the
+          # prior spall-only config, routed through the Zhang 2023
+          # PF-CZM normalization preset.
+          # Routed through the PF normalization layer
+          # (ticonstit.PFF.normalize_pf_params) using the Zhang 2023
+          # spall-driven PF-CZM preset. The layer computes the canonical
+          # UniPF_Frac argpack {Gc, ell, xi=2, m=2.5, a1=a_t, a2=0.1748,
+          # c_alpha=pi} from the physics-oriented {Gf, ft, b} below, where
+          # l_ch = K_vol * Gf / ft^2 and a_t = 4 l_ch / (pi b).
+          model: zhang_spall_pfczm
+          Gf: 2.7e3                      # spall fracture energy [J/m^2]
+          ft: 0.85e9                     # spall tensile strength [Pa] (lowered 15% from 1.0e9 to exercise spall)
+          b: 1.250e-04                  # phase-field length scale [m]  # refined: was 0.0005
+          volumetric_tangent: elastic_bulk # no EOS here -> use K = E/(3(1-2nu))
+          kappa: 1.0e-8                  # residual stiffness
+          eta_d: 1.0e-6                  # viscous regularization
+
+boundary_conditions:
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: &impact_speed -200.0      # specimen launch speed toward the wall [m/s]
+  dirichlet:
+    - field: velocity
+      region: impact_face               # start comoving with the bar, then brake to the wall state
+      components: [z]
+      value:
+        type: cosine_ramp
+        start: *impact_speed
+        end: 0.0                        # rigid-wall state after the short stop window
+        t_start: 0.0
+        t_end: 5.0e-6
+      after_ramp: contact               # release the face when it pulls off the wall
+    # - field: displacement
+    #   region: free_face
+    #   components: [x, y]
+    #   value: 0.0
+
+solver:
+  time:
+    total: 100.0e-6                     # 100 microseconds
+    dt: auto                           # CFL-based sizing
+    # dt is auto-sized from the true min element edge (0.5 mm here)
+    # via the corrected CFL characteristic length, so 0.6 is safe.
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff        # required when analysis_type=explicit_dynamic
+  damage:
+    type: staggered_iteration
+    max_stagger: 3                     # 3 PF solve per mechanical step
+    stagger_tol: 1.0e-4
+    # The stagger does not converge while a band nucleates or elements erode (98 of 2002
+    # steps; damage flips between iterates): keep the iterate with the smallest max|dphi|.
+    on_stagger_failure: accept_best
+    phi_solver:
+      type: fista                      # box-constrained accelerated projected gradient
+      rtol: 1.0e-5
+      maxiter: 500
+      preconditioner: diagonal
+
+output:
+  directory: results/v_negative_200
+  mode: time_interval
+  time_interval: 2.0e-7              # write every 1 microseconds
+  frequency: 50                      # ignored in time_interval mode; kept for compatibility
+  format: vtu
+  # Raw dump fields only. Derived converter fields such as `von_mises` and
+  # `green_lagrange` are generated afterward by
+  # `postprocess_derived_fields.py` (with and without SPR variants).
+  # pf_type: coupled emits two damage fields, phi_spall and phi_shear; the
+  # single-field alias phase_field exists only for single-driver runs.
+  fields: [displacement, velocity, stress, strain, phi_spall, phi_shear, peeq, temperature]
+
+debug:
+  step_diagnostics_csv: results/v_negative_200/step_diagnostics.csv
+
+optimization:
+  ti_type: f64                         # f64 reference precision for this TL explicit run

@@ -1,0 +1,31 @@
+{
+  "id": "L207",
+  "date_found": "2026-08-19",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-19",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.composite_boxel.test_f0_contracts",
+    "file": "libs/ticonstit/tests/composite_boxel/test_f0_contracts.py and libs/ticonstit/tests/_helpers/combo_finite_contract.py",
+    "symbol": "test_contract_ledger_has_no_silent_holes",
+    "line_hint": "CONTRACT_LEDGER freeze test vs the ledger documented row lifecycle"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Phase F2 implementation followed local_solver_contract.md par.8 (close a row with the production-equals-registry test name) and found that flipping any F2-owned CONTRACT_LEDGER row to closed necessarily fails the frozen F0 ledger-shape test."
+  },
+  "symptom": "The F0 ledger-shape test asserted three snapshot facts as permanent invariants: closed implies owner == 'F0', the uncovered id-set pinned by equality, and open_ledger_rows() non-empty forever. Each is guaranteed false by the ledger own documented lifecycle (later phases close their rows, F3 shrinks the uncovered set, F7 empties the open set), so the enforcement code made the documented mechanism unexecutable.",
+  "root_cause": "The freeze test encoded the F0-time state of the ledger instead of the ledger rules: who has closed rows so far, which rows are uncovered today, and whether any rows remain open were written as permanent assertions.",
+  "fix": "Re-encode the lifecycle: closed rows may be closed by their owning phase but must name a real resolvable def test_* checker (companion test test_closed_ledger_checkers_resolve_to_defined_tests unchanged); owners must be known phases F0-F7; unclosed rows must name the owing phase (never F0); the uncovered set may only shrink from the three F0-recorded holes. The two F2 rows (F0-options-defaults, F0-local-api-signature) were then flipped to closed with their real F2 checker test names.",
+  "prevention": "When freezing a contract with an explicit lifecycle, the enforcement test must assert the transition rules (monotonicity, who may change what, evidence required per state), never the current state itself; before declaring a registry test frozen, dry-run the documented next-phase transition against it.",
+  "references": {
+    "commit": "0c205c38",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Contract lifecycle: paragraph 8 of the composite-boxel finite-strain local-solver contract. F2 implementation commits 3ec8e9c3/a08ea8e0 on branch Task/ComoFinite_F2 hit the wall; fix commit 0c205c38 on the same branch."
+}

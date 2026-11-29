@@ -1,0 +1,30 @@
+{
+  "id": "L022",
+  "date_found": "2026-05-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.bcs.neighbor_builder",
+    "file": "apps/tipf/src/tipf/bcs/neighbor_builder.py",
+    "symbol": "build_neighbor_map",
+    "line_hint": "per-face periodic/Neumann dispatch"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tipf/tests/test_bcs_apply.py mixed Neumann/periodic neighbor-map case"
+  },
+  "symptom": "Mixed 2-D boundary configurations such as Neumann on x and periodic on y produced the wrong neighbor map.",
+  "root_cause": "The old dispatch selected a single kernel for all faces: all-Neumann used Neumann mirroring and every other combination fell through to periodic wrapping.",
+  "fix": "Use a parameterized per-face kernel that chooses periodic-wrap or Neumann-mirror independently for each face at compile time.",
+  "prevention": "apps/tipf/tests/test_bcs_apply.py checks mixed per-face BC maps and 3-D loud-fail behavior for unsupported Neumann faces.",
+  "references": {
+    "commit": "6e2eb8dc",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

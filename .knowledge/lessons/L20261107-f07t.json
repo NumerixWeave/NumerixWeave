@@ -1,0 +1,31 @@
+{
+  "id": "L20261107-f07t",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.initial_damage; tiprpo.pre.damage_seeding.resolution",
+    "file": "apps/tifem/src/tifem/Sim_managers/initial_damage.py and libs/tiprpo/src/tiprpo/pre/damage_seeding/resolution.py",
+    "symbol": "apply_initial_damage; check_pattern_seeds; check_seed_resolution; check_seed_family; MIN_SEED_ELL_OVER_H",
+    "line_hint": "check_pattern_seeds called from apply_initial_damage before seeding; MIN_SEED_ELL_OVER_H = 1.0 in resolution.py; InitialDamagePatternConfig.allow_family_mismatch in apps/tifem/src/tifem/Sim_managers/config/schema.py; tests apps/tifem/tests/regression/test_demo15_18_ring_seed.py, apps/tifem/tests/unit/manager/test_initial_damage_patterns.py, libs/tiprpo/tests/unit/test_damage_seeding_resolution.py"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "V&V of the retired demos examples/fem/demos/15_qs_two_ring_cracks_shear_tension and examples/fem/demos/18_qs_two_ring_cracks_shear_tension (quasi-static two-ring cracks), 2026-11-07: the seeded nodal damage peaked at ~6e-5 instead of d0, while earlier reports had cited ~11.7."
+  },
+  "symptom": "The seeded ring cracks were effectively absent: nodal Phi peaked at ~6e-5 instead of d0, so demos 15 and 18 ran uncracked, and nothing warned.",
+  "root_cause": "The seed length ell0 = 0.5 mm sat on h = 2.08 mm elements (ell0/h = 0.24). A Gaussian seed exp(-(d/ell0)^2) narrower than one element is never sampled near its peak by the nodes (nodal maximum 0.013 at ell0/h = 0.24 when the plane falls between node layers), and nothing compared ell0 with the node spacing. Compounding it: the rings were short arcs through the anisotropic metric, family at2 was seeded onto an AT1 material, and the refined ring lay outside its seed grid. The seeder's own grid spacing also caps the sampled peak (ell/3 gives ~0.95).",
+  "fix": "78d9cf7bb: tiprpo check_seed_resolution refuses ell0/h < MIN_SEED_ELL_OVER_H = 1.0 (worst-case nodal peak exp(-1/4) = 0.78), check_seed_family refuses a seed family that is not the material's law; tifem apply_initial_damage runs check_pattern_seeds first (h = median nearest-node distance inside the seed grid box; fewer than 2 nodes is refused), with InitialDamagePatternConfig.allow_family_mismatch as the opt-out. a528a5479: demos 15/18 redesigned with full at1 rings on a 32^3 cube, ell 1 mm, ell/h = 1.28, seed grid ell/5; Phi max 0.988 d0.",
+  "prevention": "A pattern seed must be resolved by the mesh (ell0/h >= 1) and match the material's PF family; the guard refuses it at seeding. Regression test apps/tifem/tests/regression/test_demo15_18_ring_seed.py asserts Phi max >= 0.95 d0 on each ring plane. Check the seeded nodal maximum against d0 before trusting any seeded-crack run.",
+  "references": {
+    "commit": "78d9cf7bb, a528a5479",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decisions D25/D30, branch d30-seed-guard"
+  },
+  "related": [],
+  "notes": "The guard refuses at seeding several existing configs (fem/19 sim_taylor*, fem/14 and fem/17 config + refined, fem/12 _*_refined_v250, fem/01 --seeded)."
+}

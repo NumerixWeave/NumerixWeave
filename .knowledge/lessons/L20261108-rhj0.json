@@ -1,0 +1,31 @@
+{
+  "id": "L20261108-rhj0",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.pf_czm; tiprpo.pre.damage_seeding.patterns",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/pf_czm.py and libs/tiprpo/src/tiprpo/pre/damage_seeding/patterns.py",
+    "symbol": "PFCZMSeederFFT.gen_dspread; damage_profile; _damage_profile_derivative; PF_PatternSeeder.run_pattern",
+    "line_hint": "gen_dspread method='callable' branch now multiplies d_func by d0 and refuses d0 outside [0, 1]; damage_profile kind 'tanh' is 1 - tanh(|dist|/ell0); golden libs/tiprpo/tests/_golden/demo02_seeds.npz re-recorded; tests TestPatternAmplitude in libs/tiprpo/tests/unit/test_damage_seeding_seeders.py"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Owner decision D37 (found under D34, 2026-11-07): demo 12's mild seed d0 = 0.1 (examples/fem/demos/12_expdyn_tl_jc_coupled_pff/_asb_only_refined_v250.yaml) planted nodal Phi ~0.98."
+  },
+  "symptom": "Every PF_PatternSeeder pattern seeded a peak near 1 whatever d0 was set to: demo 12's d0 = 0.1 'mild seed' planted Phi ~0.98, while a tanh profile peaked at 0.5.",
+  "root_cause": "PFCZMSeederFFT.gen_dspread's method='callable' path returned d_func(x) unscaled, so d0 never reached the field; only the taylor path used d0. The pattern shapes were not uniformly unit-peak either: the tanh profile was 0.5 * (1 - tanh(|dist|/ell0)), peaking at 0.5.",
+  "fix": "cc490541e: the callable path returns d0 * d_func(x) and raises ValueError for d0 outside [0, 1] (or non-finite); every pattern profile peaks at 1 (tanh = 1 - tanh(|dist|/ell0), derivative rescaled), so the seeded peak is d0. Golden libs/tiprpo/tests/_golden/demo02_seeds.npz re-recorded.",
+  "prevention": "Assert seeded peak == d0 for every pattern family and every profile through PF_PatternSeeder.run_pattern (TestPatternAmplitude.test_seeded_peak_is_d0, test_every_profile_peaks_at_d0, test_callable_rejects_d0_outside_unit_interval in libs/tiprpo/tests/unit/test_damage_seeding_seeders.py). Any amplitude parameter must be checked by a test that varies it and reads the output peak.",
+  "references": {
+    "commit": "cc490541e",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decisions D37 (found under D34), branch d37-seeding"
+  },
+  "related": [],
+  "notes": "Seeded runs recorded before cc490541e with d0 < 1 actually carried a ~1 peak; their seeds were stronger than their configs state."
+}

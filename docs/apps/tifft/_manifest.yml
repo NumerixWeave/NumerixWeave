@@ -1,0 +1,40 @@
+generation_date: "2026-08-20"
+repo: NumerixWeave
+base_revision: "6947cf61"
+package: "apps/tifft"
+output_mode: markdown
+profiles:
+  - scientific-compute
+  - structured-grid
+generated_scope:
+  - docs/apps/tifft/document.md
+  - docs/apps/tifft/index.md
+  - docs/apps/tifft/_profiles.md
+  - docs/apps/tifft/_manifest.yml
+  - docs/apps/tifft/api/public-api.md
+  - docs/apps/tifft/api/stability.md
+  - docs/apps/tifft/architecture/overview.md
+  - docs/apps/tifft/workflows/entrypoints.md
+  - docs/apps/tifft/workflows/four_phase_composite_boxels.md
+  - docs/apps/tifft/workflows/four_phase_composite_boxels_finite_strain.md
+  - docs/apps/tifft/conventions/units-and-frames.md
+  - docs/apps/tifft/glossary/data-types-and-symbols.md
+  - docs/apps/tifft/glossary/artifacts.md
+  - docs/apps/tifft/validation/verification-map.md
+  - apps/tifft/README.md
+authored_scope:
+  - docs/apps/tifft/anisotropic-plasticity.md
+source_methods:
+  - Python AST signature inventory
+  - direct source reads
+  - tests-to-module mapping from source tree
+quality_gates:
+  - git diff --check on touched documentation paths
+  - python3 tools/check_dependency_graph.py
+known_unknowns:
+  - "Detailed FFT-Galerkin residual derivations are not restated unless explicit in source."
+  - "Macro stress/displacement/mixed controls are documented as stub/unsupported unless implemented in source."
+inference_policy:
+  - "No invented modules/classes/functions."
+  - "Algorithm boxes only describe source-visible control flow."
+  - "Existing docs are secondary to source and tests."

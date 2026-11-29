@@ -1,0 +1,200 @@
+# =============================================================================
+# Demo 20 — 3D Explicit Dynamic, Total-Lagrangian,
+#            OFHC Copper, Johnson-Cook (elastic bulk, no EOS),
+#            Single-field Spall Phase-Field Fracture (explicit forward-Euler)
+# =============================================================================
+#
+# Physics:
+#   * Linear elastic bulk response (K = E/(3(1-2nu)) ~ 125 GPa); no EOS. The
+#     Mie-Gruneisen EOS version of this verification is demo fem/25
+#     (Zhang 2023 Fig. 6, OFHC A3 plate impact).
+#   * Johnson-Cook flow rule for deviatoric plasticity.
+#   * Locally adiabatic (no global thermal PDE; El_Temp updated via
+#     Taylor-Quinney at Gauss point, feeds JC thermal-softening factor).
+#   * Phase-field spall (Zhang 2021 PF-CZM, pf_type="spall", xi=2, cα=π):
+#     - drive_mode = "vol+" (volumetric-tensile energy H_t = max psi_vol+).
+#     - solver_approach = "explicit" → ExplicitForwardEulerPFFStrategy.
+#     - Single forward-Euler nodal damage sweep per time step (no inner
+#       CG/FISTA solve). Damage evolution:
+#           d_{i+1} = d_i + dt * R^d_i / M^d_i
+#       with M^d = ∫ η_t·Gc/(cα·b) N dΩ (lumped), R^d = PF residual.
+#     - Irreversibility (d = max(d, d0)) + [0,1] clamp after every sweep.
+#
+# Stability:
+#   * dt = min(dt_mech, dt_damage), both computed by
+#     ExplicitForwardEulerPFFStrategy. η_t carries time units (the cα·b/Gc-
+#     scaled viscosity), so the damage equation is η_t ḋ = 2b²∇²d + ... and the
+#     forward-Euler limit on lumped HEX8 cubes is dt ≤ η_t·h²/(12·b²)
+#     (_DAMAGE_CFL_C = 6 in dt_damage = cfl·η_t·h²/(C·2b²)).
+#
+# Meshes:
+#   * Quick-run mesh meshes/ofhc_plate_10mm.inp: 2×2×50 HEX8, 0.4 mm × 0.4 mm
+#     × 10 mm, 200 µm cubes (h < b/2 = 250 µm). run.py builds it on first run
+#     with reproduction/gen_mesh.py (deterministic; gitignored). Lateral
+#     roller BCs make it a 1-D uniaxial-strain plate column.
+#     dt: auto takes min(dt_mech, dt_damage); the viscous-damage limit
+#     cfl·η·h²/(12 b²) = 0.8 ns governs (dt_mech ≈ 25 ns).
+#   * CI: the regression test monkeypatches a 1×1×40 column (h = 250 µm =
+#     b/2) carrying the same node sets.
+#   * Quantitative spall needs the fine-mesh reproduction recipe
+#     (h = 5/2/1 µm, Zhang 2021 Fig.5-7), see README.
+#
+# Material parameters (OFHC Copper):
+#   Elastic:      E=120 GPa, nu=0.34 → K=125 GPa, G≈44.8 GPa. K is the
+#                 volumetric response AND the spall PF-CZM calibration modulus
+#                 (volumetric_tangent: elastic_bulk); c_bulk = sqrt(K/rho) ≈ 3.74 km/s.
+#   Johnson-Cook: A=90 MPa, B=292 MPa, n=0.31, C=0.025, m=1.09
+#                 T_ref=300 K, T_melt=1356 K, edot0=1.0 s⁻¹
+#   PF spall:     f_t=1.0 GPa (spall strength), Gf=5000 J/m², b=500 µm,
+#                 model=zhang_spall_pfczm, volumetric_tangent=elastic_bulk
+#   PF viscosity: η_t=1e-7  (rate regularizer, must be >0 for explicit)
+#
+# References:
+#   Zhang W., Peng J., Qian L., 2021. "Phase-field model for predicting
+#   spall failure under dynamic loadings". Int. J. Mech. Sci. 205, 106568.
+# =============================================================================
+
+name: demo20_ofhc_spall_explicit
+
+mesh:
+  # Generated on first run by run.py (reproduction/gen_mesh.py, SI metres).
+  # The regression test monkeypatches in its own column mesh, so the path
+  # below is never read during testing.
+  file: meshes/ofhc_plate_10mm.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0          # mesh is already in SI (m)
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall              # single-field spall (vol+/tensile driver)
+    solver_approach: explicit   # → ExplicitForwardEulerPFFStrategy (P1-4/P1-5)
+    pf_viscosity: 1.0e-7        # η_t [Pa·s] MUST be > 0 (forward-Euler stability)
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    # Physical owns density; Elastic.rho is a write-only mirror re-filled by
+    # MaterialConfig reconciliation.
+    Physical:
+      rho: 8930.0               # density [kg/m³] — OFHC Cu; seeds Elastic.rho
+    Elastic:
+      E: 120.0e9                # OFHC Cu: E ≈ 120 GPa
+      nu: 0.34                  # Poisson's ratio → K ≈ 125 GPa, G ≈ 44.8 GPa
+    Plastic:
+      A: 90.0e6                 # initial yield [Pa]  — Copper JC (Johnson 1983)
+      B: 292.0e6                # hardening modulus [Pa]
+      n: 0.31                   # hardening exponent
+      C: 0.025                  # rate sensitivity
+      m: 1.09                   # thermal softening exponent
+      edot0: 1.0                # reference strain rate [1/s]
+      T_ref: 300.0              # reference temperature [K]
+      T_melt: 1356.0            # melting temperature [K] (OFHC Cu)
+    Thermal:
+      thermal_expansion: 17.0e-6
+      specific_heat: 385.0      # Cp [J/(kg·K)]
+      QT_factor: 0.9            # Taylor-Quinney fraction
+      conductivity: 400.0       # [W/(m·K)]  (not used: no global thermal PDE)
+    PF_model:
+      pf_type: spall            # single-driver spall
+      # Zhang 2021 PF-CZM normalization (volumetric tangent = elastic bulk):
+      #   alpha(d) = 2d - d²  (xi=2, cohesive), c_alpha = pi
+      #   drive_mode = "vol+" (volumetric-tensile), psi+ = K/2 <ln J>+²
+      #   K     = E/(3(1-2nu)) = 120e9/(3*0.32) = 125 GPa
+      #   l_ch  = K * Gf / ft² = 125e9 * 5000 / (1e9)² = 0.625 mm
+      #   a_t   = 4 l_ch / (π b) = 4*6.25e-4 / (π * 5e-4) ≈ 1.59
+      #   Gc    = derived internally by normalize_pf_params
+      params:
+        model: zhang_spall_pfczm
+        Gf: 5000.0                    # fracture energy [J/m²]
+        ft: 1.0e9                     # spall tensile strength [Pa]
+        b: 5.0e-4                     # PF length scale [m] = 500 µm
+        volumetric_tangent: elastic_bulk  # K = E/(3(1-2nu)) for l_ch (no EOS)
+        kappa: 1.0e-8                 # residual stiffness
+        eta_d: 1.0e-6                 # (PF spatial regularizer — do NOT confuse with pf_viscosity η_t)
+
+boundary_conditions:
+  # Symmetric plate impact, V = 200 m/s (same-material flyer of thickness
+  # t_f = L/2 = 5 mm). The specimen starts at rest. The flyer is a velocity
+  # PULSE on the impact face (z = 0): particle velocity u_p = V/2 = 100 m/s
+  # (+z = into the specimen) held for the flyer round trip
+  #   t_pulse = 2 t_f / C0 = 2 * 5e-3 / 3940 = 2.54 µs,
+  # then released (as in reproduction/). Hugoniot: U_s = C0 + S1 u_p = 4089 m/s,
+  # P = rho0 U_s u_p = 3.65 GPa > ft = 1 GPa, so the plate spalls (Hugoniot of
+  # the copper EOS, quoted for the loading level; the run itself is elastic-bulk).
+  # The compressive pulse (length ≈ L) reflects at the free face (z = L) as
+  # tension; the head of the reflected tension meets the pulse tail at a depth
+  # of half the pulse length, so the spall plane is near the mid-plane z ≈ L/2,
+  # reached at t ≈ 1.5 L / c ≈ 3.7 µs. The free-surface velocity jumps to
+  # 2 u_p = 200 m/s at L/U_s ≈ 2.45 µs, then shows the spall pullback.
+  # The impact face is held at v_z = 0 after the release; that rigid face only
+  # matters once waves return to it (≈ 5 µs), after the spall has formed.
+  dirichlet:
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: tabular                # piecewise-linear v_z(t): rise -> hold -> release
+        table:
+          - [0.0,       0.0]
+          - [5.0e-9,    100.0]       # ~5 ns rise to u_p = V/2
+          - [2.538e-6,  100.0]       # hold for t_pulse
+          - [2.543e-6,  0.0]         # release (flyer back-surface unloading)
+          - [1.0,       0.0]         # unloaded to the end of the run
+    # Lateral rollers: u_x = 0 on x faces, u_y = 0 on y faces => uniaxial strain,
+    # the stress state at the centre of a wide plate (as in reproduction/).
+    - field: displacement
+      region: x_min
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: x_max
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: y_min
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: y_max
+      components: [y]
+      value: 0.0
+
+solver:
+  time:
+    total: 7.0e-6                   # 7 µs: spall (~3.7 µs) + free-surface pullback (~5-6 µs)
+    dt: auto                        # min(dt_mech, dt_damage): dt_damage = cfl*eta*h^2/(12 b^2)
+                                    # = 0.6*1e-7*(2e-4)^2/(12*(5e-4)^2) = 8e-10 s governs here
+                                    # (dt_mech ~ 0.6*h/c ~ 25 ns), ~8,750 steps. See README.
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff     # required for analysis_type=explicit_dynamic
+
+# NOTE: solver.damage is intentionally ABSENT.
+# solver_approach="explicit" performs a single forward-Euler pass per step —
+# there is no inner stagger-to-tolerance loop and no FISTA/CG solve.
+# Including a solver.damage block would cause a UserWarning (schema validator
+# P1-1) because stagger_tol/max_stagger/phi_solver are silently ignored.
+
+output:
+  directory: results/demo20_spall_explicit
+  mode: step_count
+  frequency: 50                    # write every 50 steps for the CI run
+  format: vtu
+  fields: [displacement, velocity, stress, strain, phase_field, peeq, temperature]
+
+debug:
+  step_diagnostics_csv: results/demo20_spall_explicit/step_diagnostics.csv
+
+optimization:
+  ti_type: f64                     # f64 reference precision

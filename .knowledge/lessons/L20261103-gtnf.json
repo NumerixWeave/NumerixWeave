@@ -1,0 +1,33 @@
+{
+  "id": "L20261103-gtnf",
+  "date_found": "2026-11-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-03",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN_Uni; tifem.FE_integrators.FE_integrator_Disp_GTN; tifem.Sim_managers.unified_manager",
+    "file": "libs/ticonstit/src/ticonstit/GTN_Uni.py",
+    "symbol": "constitutive_model._Implicit_impl / _Rate_Tangent_impl (root admissibility); MechanicalIntegrator.Update; UnifiedSimManager._initialize_primary_fields_from_config",
+    "line_hint": "after the Newton loop, before the ff cap"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "demo-04 output-name check on the tiny dynamic column (branch demo-quick-fixes): volfrc reached -1.3e-2 and started at 0 instead of f0; issue #958."
+  },
+  "symptom": "Explicit GTN porosity started at 0 instead of initial_void_fraction, then went negative (-1.3e-2) on GPs behind the first loading wave, with PEEQ decreasing and the deviatoric stress flipped; Newton reported convergence and no failure flag was raised.",
+  "root_cause": "Two faults. (1) The porosity seed was gated on VolFrc0, which is implicit-only, so explicit dynamics started at f = 0. (2) The Aravas return map accepted any root of R1 = R2 = 0. Phi is even in q and R1 = dEp dPhi/dq - dEq dPhi/dp fixes (dEp, dEq) only up to the sign of the multiplier, so at high triaxiality (p/sigma_bar ~ 4-5) and small f the damped Newton converged onto a mirror root with q = q_tr - 3 mu dEq < 0 or dEq < 0, where dEp has the opposite sign to p: the void shrinks under tension, deM < 0 and f < 0. On the demo column the zero start exposed (2): with f0 = 1e-3 seeded the old map gives the same trajectory as the fixed one; at a material point the old maps also return f < 0 from f0 > 0 (Implicit, f0 = 1e-4, 1 % uniaxial tension; Rate_Tangent overshoot under compression). The growth term (1 - f) dEp is correct.",
+  "fix": "GTN_Uni marks an inadmissible root converged = 0 without the failure flag (Implicit: f < -tol_inc, dEq < -tol_inc or q < 0; Rate_Tangent: f < -tol_inc) and bounds the returned f to [0, ff]. The explicit GTN integrator calls Stress_Update_substepped_elem (64 sub-steps, cut 2) so a rejected increment is integrated in sub-steps; VolFrc is seeded on every GTN path. Regression: libs/ticonstit/tests/integration/gtn/test_porosity_admissibility.py and the demo-04 tiny-column bounds/seed tests.",
+  "prevention": "A Newton residual that eliminates the plastic multiplier (R1-type normality written as a cross product) admits the negative-multiplier and mirror (q < 0) branches; check the admissibility of the converged root (dlambda >= 0, 0 <= q <= q_tr, state variables inside their physical range), not only |R| < tol, and give the caller a way to cut the increment. Test a return map with a high-triaxiality uniaxial-strain increment from a small f0, not just triaxiality 1/3.",
+  "references": {
+    "commit": "f9af30bbb",
+    "issue": "#958",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L006"
+  ],
+  "notes": "With f0 = 0 the column still has one GP that exhausts 64 sub-steps on two steps: near the cavitation limit Phi has a local minimum above 0 at small dlambda and the admissible root is far away, so the backtracking Newton stagnates at any sub-step size (traced at 64 and 1024). That GP keeps its start-of-step state for those steps. A bracketed 1-D solve in dlambda would remove it; not done here."
+}

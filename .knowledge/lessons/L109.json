@@ -1,0 +1,30 @@
+{
+  "id": "L109",
+  "date_found": "2026-07-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.criteria.yld_common",
+    "file": "libs/ticonstit/src/ticonstit/criteria/yld_common.py",
+    "symbol": "symmetric_eigenvalues_3x3 / transformed_spectral_state",
+    "line_hint": "scaled fixed-sweep cyclic Jacobi symmetric eigvalsh"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P4-2 Yld2004 scalar parity against the committed near-repeated source golden"
+  },
+  "symptom": "The common Taichi spectral core preserved matrix trace but returned an incorrect eigenvalue pair for a finite near-repeated transformed stress, shifting Yld2004 equivalent stress from 292.004972 to 254.544996.",
+  "root_cause": "Taichi ti.sym_eig was numerically unreliable for the source-derived symmetric 3-by-3 matrix, while the first Cardano replacement lost square-root-order precision at exact repeated-root acos endpoints; P4-1 tests initially covered neither case exactly.",
+  "fix": "Replace ti.sym_eig with a scaled fixed-sweep cyclic Jacobi symmetric eigvalsh implementation using overflow-safe plane rotations, deterministic sorting, and dtype-aware machine-scale repeated-gap classification.",
+  "prevention": "Independent regressions hard-code the source-derived near-repeated matrix and sweep exact rotated repeated spectra across orientations, binary scales, and f32/f64 while verifying eigenvalues, degeneracy classification, and downstream Yld2004 scalar parity.",
+  "references": {
+    "commit": "pending",
+    "issue": "#734",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

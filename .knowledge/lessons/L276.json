@@ -1,0 +1,33 @@
+{
+  "id": "L276",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge._candidate_state_fields",
+    "line_hint": "the _coupled_shadows loop inside the candidate inventory"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "Athena array 145936 (nw-primary-tail): both arms died in minutes rather than reaching a substep floor. The baseline traceback rises from the production path, ReducedCohesiveCorrection.attempt -> allocate_candidate_checkpoint, so the diagnostic launcher only surfaced it."
+  },
+  "symptom": "ValueError: too many values to unpack (expected 5) from allocate_candidate_checkpoint, on every run that both allocates coupled-state shadows and takes a candidate checkpoint. Baseline 145936_0 failed after 6m43s and wu 145936_1 after 13m32s.",
+  "root_cause": "_ensure_coupled_state_shadows appends a 7-tuple (family, rec, sc, sa, sg, sb, branch) since d798b677 added the axial branch shadow for the penalty-free Wu-Nguyen route. mark_coupled_state was widened with it; _candidate_state_fields, added separately by 38e8050e, kept its five-wide unpack. The two sites consume the same tuple and drifted apart. Nothing caught it because the `if shadows:` guard skips the loop whenever shadows were never allocated, so every earlier arm that ran with reduced corrections off, or on a source predating d798b677 (492534/492535/145609 at be11834c), passed straight over the defect.",
+  "fix": "Unpack all seven at the inventory site and carry the axial shadow into the inventory alongside contact/a1/gc_scale, skipping it when the record has no axial_active (sb is None). A candidate rollback that does not restore the mark would leave the next coupled_state_changes comparing against a mark belonging to a discarded candidate.",
+  "prevention": "apps/tifft/tests/unit/wiring/test_candidate_shadow_inventory.py exercises _candidate_state_fields unbound against a stub, so the unpack width is pinned without a Taichi runtime or a built bridge, and a future widening fails in a sub-second unit test instead of minutes into a cluster job. When a shadow tuple gains a member, update every consumer: the builder, mark_coupled_state and the candidate inventory.",
+  "references": {
+    "commit": "d798b677, 38e8050e",
+    "issue": "",
+    "plan": "",
+    "pr": ""
+  },
+  "related": [
+    "L275"
+  ],
+  "notes": "A latent defect in a lazily-allocated diagnostic path: the guard that makes it skippable is exactly what kept it hidden. The cost was one array of two A100 tasks, about 20 GPU-minutes.\n\nCluster jobs: athena 145936."
+}

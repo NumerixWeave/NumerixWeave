@@ -1,0 +1,34 @@
+{
+  "id": "L071",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "workflow shell dotted-path store writer",
+    "file": "gui/src/workflows/constraint_engine.ts",
+    "symbol": "writeDottedPath",
+    "line_hint": "descend branch; numeric segment now indexes an existing array in place"
+  },
+  "found_by": {
+    "type": "E2E live telemetry",
+    "trigger": "Instrumented GUI session (numerixweave-gui.jsonl): selecting a BC region node-set turned boundary_conditions.dirichlet from an array into {\"0\": {...}} and Validate returned 6-7 blocking errors."
+  },
+  "symptom": "In the Regions/BCs step, choosing a node-set for a boundary condition's region rewrote the whole BC array (dirichlet/loads) into an object keyed \"0\" and wiped the row's other fields (field, value, components, type). Subsequent Add reverted to a fresh empty array, losing the region; the submitted config was malformed and validation failed with blocking errors — surfacing as 'GUI state is resetting'.",
+  "root_cause": "The mesh-bound region select routes through the shell's setFormValue, which dot-joins the slash path (boundary_conditions/dirichlet/0/region -> boundary_conditions.dirichlet.0.region) and calls writeDottedPath. writeDottedPath only understood object keys and the foo[] wildcard; a numeric segment was treated as an object key, and its descend guard (next && typeof==='object' && !Array.isArray(next)) explicitly REPLACED an existing array with a fresh {} before the numeric index was even applied.",
+  "fix": "writeDottedPath now treats a purely-numeric segment as an array index: it indexes the current array in place, chooses the container type (array vs object) to create by looking at whether the NEXT segment is numeric, and descends into an existing array instead of clobbering it. Object paths and the foo[] wildcard are unchanged.",
+  "prevention": "gui/tests/constraint_engine.test.ts adds a 'writeDottedPath array indexing' block: indexing an existing array preserves the row's sibling fields, a numeric next-segment creates an array (not an object keyed '0'), a second row appends without disturbing the first, and plain object paths are unchanged.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L067",
+    "L069",
+    "L070"
+  ]
+}

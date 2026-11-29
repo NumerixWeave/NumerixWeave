@@ -1,0 +1,23 @@
+{
+  "case_id": "optimizer_n16",
+  "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+  "source_files": {
+    "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+    "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+    "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+    "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+  },
+  "seed": 1729,
+  "description": "quadratic Hessian contrast10, method tags deduplicated",
+  "n": 16,
+  "kind": "optimizer",
+  "symmetric": true,
+  "project_free_required": false,
+  "oracle": "scipy.linalg.eigh_tridiagonal",
+  "oracle_max_residual": 7.61555799427288e-15,
+  "effective_n": 16,
+  "artifact_sha256": {
+    "matrix.npz": "2b64f59225e23906a04a2c5472708848928a67b26c9f825719573414a9d302b4",
+    "oracle.npz": "9d6560cc6ba6f4004dc1b757fa208fa252454ca7b95928601610c8b0247f0480"
+  }
+}

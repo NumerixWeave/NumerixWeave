@@ -1,0 +1,30 @@
+{
+  "id": "L267",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending (poc_lit working tree)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge.update_history_for_domain",
+    "line_hint": "accepted-anchor cohesive history reconstruction"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "The first-package incremental-history audit evaluated damage A directly and after an unaccepted B excursion from the same load-step anchor."
+  },
+  "symptom": "The same endpoint produced different History, mode-mix, Wu coefficients, and condensed composite operators depending on an earlier rejected trial.",
+  "root_cause": "Cohesive history read mutable trial B/H, a1/latch/contact and rebuilt composite-fiber stiffness from those trial coefficients before evaluating the endpoint.",
+  "fix": "Add explicit accepted anchors for coefficient, latch, and contact state; evaluate primary, yarn, composite, and fiber history from accepted fields; rebuild accepted composite operators before history and candidate operators after it; promote anchors only at accepted physical-substep commit.",
+  "prevention": "The POC tests test_accepted_history_contract.py and test_incremental_history.py exercise A versus B-then-A endpoint equality, single promotion, and exact rollback on the production stack."
+}

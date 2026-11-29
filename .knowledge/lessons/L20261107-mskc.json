@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-mskc",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.allocation.field_registry",
+    "file": "apps/tifem/src/tifem/Sim_managers/allocation/field_registry.py",
+    "symbol": "FIELD_REGISTRY[\"mesh\"]; compute_required_fields; SolverFactory.create (solver_factory.py); StaggeredMultiPhysicsStrategy.initialize (staggered.py)",
+    "line_hint": "the \"mesh\" category of FIELD_REGISTRY and its allocation in compute_required_fields; the explicit_mechanics guard in apps/tifem/src/tifem/Sim_managers/factories/solver_factory.py; the owner_op sim fallback in apps/tifem/src/tifem/Sim_managers/strategies/staggered.py"
+  },
+  "found_by": {
+    "type": "agent investigation",
+    "trigger": "2026-11-07, D24 agent: a run with physics.mechanics.enabled: false raised \"FieldSet has no field 'ICON'\"; fixed under owner decision D35."
+  },
+  "symptom": "Thermal-only runs (physics.mechanics.enabled: false) crashed at setup with \"FieldSet has no field 'ICON'\".",
+  "root_cause": "The mesh fields position, ICON, orient_id, material and Vol0 lived in the mechanics_core category, allocated only when mechanics is enabled. Behind that, the solver factory still built mechanical solvers/preconditioners that demanded a GlobalDiag, and the staggered strategy took its sim from the mechanical operator, so it had none without mechanics.",
+  "fix": "A \"mesh\" category is allocated whenever mechanics, thermal or damage is on; SolverFactory.create builds no mechanical solver or preconditioner when mechanics is disabled; StaggeredMultiPhysicsStrategy falls back to the thermal operator's sim and takes one ThermalSubSolver step per time step (explicit or implicit). Commit 5183d1328 on branch d35-thermal.",
+  "prevention": "Each physics subset gets a real-manager test: thermal-only cosine decay in apps/tifem/tests/integration/thermal/test_implicit_thermal_backward_euler.py, explicit and implicit, plus registry tests for the mesh category in apps/tifem/tests/unit/manager/test_field_registry.py. Fields needed by every physics belong to a shared category, not to one physics.",
+  "references": {
+    "commit": "5183d1328",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decisions D24 (found) and D35 (fixed), branch d35-thermal"
+  },
+  "related": []
+}

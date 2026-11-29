@@ -1,0 +1,34 @@
+{
+  "id": "L491",
+  "date_found": "2026-10-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py",
+    "symbol": "QuasiStaticStrategy._newton_solve_with_nonlinear.assemble_tangent",
+    "line_hint": "update_operator call inside assemble_tangent"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "A load / unload / reload cycle on a hourglass-stabilised small-strain J2 HEX8 block did not converge in 50 Newton iterations although the integrator's force / tangent pair passed a finite-difference check to 8e-11; a host Newton on the same force and tangent converged quadratically in 6 iterations."
+  },
+  "symptom": "Small-strain plastic quasi-static steps through QuasiStaticStrategy converged linearly (residual ratio ~0.7 per iteration, 30-45 iterations to rtol 1e-5) or not at all at rtol 1e-9; without line search Newton diverged. Fully integrated and one-point elements alike; elastic steps took one iteration.",
+  "root_cause": "MechanicalOperatorPartial.update_operator skips re-assembly for small-strain operators once a tangent exists unless policy={'force': True} (correct for linear elasticity). MechanicalSubSolver forces it when the config has plasticity, but QuasiStaticStrategy's assemble_tangent called update_operator(state=None) with no policy, so every Newton iterate of every step reused the first (elastic) tangent: the initial-stiffness method.",
+  "fix": "assemble_tangent passes policy={'force': True} when has_plasticity(config), matching MechanicalSubSolver.",
+  "prevention": "tests/integration/manager/test_quasi_static_plastic_tangent_refresh.py::test_yielding_step_converges_quadratically (fails without the fix: 50 iterations, not converged; passes in <= 8). A skip-if-unchanged cache on an operator must be keyed on what the tangent depends on, and every caller of a state-dependent route must be checked, not only the sub-solver that motivated the cache.",
+  "references": {
+    "commit": "73ea67917",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L011",
+    "L387",
+    "L490"
+  ]
+}

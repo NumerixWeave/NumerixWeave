@@ -1,0 +1,31 @@
+{
+  "id": "L210",
+  "date_found": "2026-08-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Operators.DisplacementElastic",
+    "file": "apps/tifft/src/tifft/Operators/DisplacementElastic.py",
+    "symbol": "_torch_dtype_from_ti",
+    "line_hint": "module import and Taichi type annotation boundary"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "apps/tifft/tests/unit/operators/test_displacement_elastic_jfft.py collection under Taichi 1.7.4"
+  },
+  "symptom": "Importing tifft failed during pytest collection with AttributeError: module 'taichi' has no attribute 'DataType', so the supplied J-FFT operator made every tifft import fail before tests could run.",
+  "root_cause": "The ordinary Python helper annotated its dtype argument as ti.DataType. Taichi 1.7.4 does not expose DataType on the public taichi module, and without postponed annotations Python evaluated that attribute at module import. Enabling postponed annotations globally is not a valid workaround because Taichi kernel decorators require their ti.types annotations as live objects rather than strings.",
+  "fix": "Changed only the ordinary helper annotation to typing.Any, preserving eager Taichi kernel annotations and all runtime dtype dispatch behavior.",
+  "prevention": "apps/tifft/tests/unit/operators/test_displacement_elastic_jfft.py imports the public tifft package and exercises the operator under the workspace-pinned Taichi runtime; the focused configuration and solver-factory tests import the same package boundary during collection.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Discovered while integrating the three supplied J-FFT files on branch Task/J-FFT. No GPU execution was involved."
+}

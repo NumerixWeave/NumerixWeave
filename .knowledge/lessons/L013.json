@@ -1,0 +1,30 @@
+{
+  "id": "L013",
+  "date_found": "2026-05-31",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-31",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "tools",
+    "module": "tools.aggregate_taichi_profile",
+    "file": "tools/aggregate_taichi_profile.py",
+    "symbol": "_to_ms",
+    "line_hint": "raw-trace unit normalization"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #372 review feedback"
+  },
+  "symptom": "Profiler aggregation could sum mixed seconds, milliseconds, and microseconds as if all values were milliseconds.",
+  "root_cause": "Taichi raw trace picks a display unit per row; aggregation parsed the numeric value without normalizing the unit.",
+  "fix": "Capture the unit in the raw-trace regex and normalize every value to milliseconds through _to_ms.",
+  "prevention": "tools/tests/test_profile_aggregator.py::TestRawTraceUnitNormalization covers all three units and mixed-unit summation.",
+  "references": {
+    "commit": "f930a711",
+    "issue": "",
+    "pr": "#372",
+    "plan": ""
+  },
+  "related": []
+}

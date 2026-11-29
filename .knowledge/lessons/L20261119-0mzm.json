@@ -1,0 +1,33 @@
+{
+  "id": "L20261119-0mzm",
+  "date_found": "2026-11-19",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-19",
+  "date_fixed_precision": "exact",
+  "related": [
+    "L20261107-vzjs",
+    "L20261108-ywf2"
+  ],
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py and apps/tifem/src/tifem/Sim_managers/strategies/explicit_forward_euler_pff.py and apps/tifem/src/tifem/FE_integrators/_pf_base.py",
+    "symbol": "ExplicitDynamicStrategy._refresh_deformed_cfl / _regrow_deformed_cfl / _deformed_cfl_limits; explicit_forward_euler_pff _reaction_limited_dt / _stability_number; _pf_base PF_R / PF_K / _lumped_damage_mass_kernel",
+    "line_hint": "_deformed_cfl_limits, called from _refresh_deformed_cfl and _regrow_deformed_cfl"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "2026-11-19, cluster job 317333 (demo 26, 3-D expanding shell, 2.95 M HEX8): from 2.27 us the deformed-mesh rule cut dt seven times, each by the squared length ratio, down to 2.4 % of the initial step by 3.2 us; 194k of 254k steps and 5.7 of 7.65 hours went to 2.2-3.24 us."
+  },
+  "symptom": "A stability limit was scaled with the deformed element length although its operator is assembled on the reference mesh: the explicit TL damage diffusion limit was multiplied by (h/h0)^2 and over-restricted dt.",
+  "root_cause": "_refresh_deformed_cfl scaled the P-wave limit by h/h0 and the viscous-damage forward-Euler limit by (h/h0)^2 (the rule lesson L20261107-vzjs recorded). The phase-field residual and tangent (PF_R, PF_K) gather reference positions (get_el_pos), reference gradients and Vol0, and the lumped damage mass (_lumped_damage_mass_kernel) is built on the reference mesh, so lambda_max(M^-1 K) of the damage diffusion operator does not change with deformation; only the P-wave limit follows the deformed mesh.",
+  "fix": "dt_limit = min(dt_mech0 * h/h0, dt_damage0); _damage_dt_scale removed (a checkpoint carrying it loads and ignores it) (commit 755bc4d01). Stability test added in commit 10b72c1ba.",
+  "prevention": "Before scaling a stability limit with the current element length, check which configuration the operator is assembled on, and pin it with an eigenvalue comparison of the operator on a reference and a strongly deformed mesh. Pinned by apps/tifem/tests/integration/pff/test_forward_euler_deformed_mesh_stability.py (K, M and lambda_max equal on the reference mesh and at h/h0 = 0.25 to rtol 1e-10). A dt-bounds diagnostic line now names the governing bound in the progress log. Partly supersedes L20261107-vzjs: its (h/h0)^2 damage-limit rule is wrong, its P-wave part stands.",
+  "references": {
+    "commit": "755bc4d01, 10b72c1ba",
+    "issue": "#1037 (subcycling, context)",
+    "pr": "",
+    "plan": "branch pf_diffusion_cfl; cluster job 317333"
+  }
+}

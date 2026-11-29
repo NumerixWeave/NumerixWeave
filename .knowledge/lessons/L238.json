@@ -1,0 +1,33 @@
+{
+  "id": "L238",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge and tifft.Sim_managers.wiring.damage_channels",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py and apps/tifft/src/tifft/Sim_managers/wiring/damage_channels.py",
+    "symbol": "SimDataBridge.set_viscous_load_step; SimDataBridge._refresh_auto_tau_primary; FiberDamageChannel.set_viscous_dt; FiberDamageChannel._apply_mu",
+    "line_hint": "Duvaut-Lions proximal coefficient mu of every damage channel, computed once per load (sub)step from the dimensionless knob tau (sim_data_bridge.py ~L4383-4448; damage_channels.py ~L215-235)"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "First valid post-#862 viscosity sweep on the GPU cluster (array 491343, tau in {0.3, 1, 3, 10} plus relaxation and ref30 arms): every arm linear-elastic through step 6, syy(9) = 772-788 MPa against the converged unregularised 535.2 (+44-47 %), nearly tau-independent across a 33x tau range, zero floor hits even at tau = 0.3 where the ADR predicted hits, relax-to-stationary exhausting its 5-cycle cap at 780 MPa. Reported by the poc_analysis session (study solver_study_diag_probe2.md section 12.2)."
+  },
+  "symptom": "With --phi-viscosity on, damage was suppressed instead of regularised: the stress trajectory was linear-elastic where the unregularised deck softens, 44-47 % too stiff at the last step, and insensitive to tau; the inner FISTA solves collapsed to tens of iterations with zero floor hits at every tau; the pseudo-transient relaxation never approached stationarity.",
+  "root_cause": "The knob tau is defined as mu / a0 (ADR eq. 1.4; the same unit tau_conv, floor_hits and the auto rule use), but SimDataBridge.set_viscous_load_step and FiberDamageChannel._apply_mu computed mu = tau * a0 / dt with dt = |dE|_F / L_path the arc-length FRACTION of the step and no reference pseudo-time to cancel it. ADR eq. 1.5 pairs the 1/dt with eta = tau * a0 * dt_nominal so that mu = tau * a0 at the nominal step; the implementation dropped dt_nominal. On the 10-step uniaxial_y deck L_path = 0.06 is the whole 31-step canonical file (run_poc_case integrates the file, not the run) and |dE| = 3.75e-4 to 5.4e-4, so mu was 111-160x tau * a0: 33-1600 a0 across the arms, all far above tau_conv ~ 10.5, hence a mu-dominated well-conditioned QP, a negligible viscous increment -R/mu per step, and an answer ('no damage') independent of tau. A deck-local L_path would still have left mu = 10 tau a0.",
+  "fix": "mu_c = tau * a0_c * dt_ref / dt with dt_ref the pseudo-time of the REFERENCE step at which tau = mu / a0 holds: unit_step -> 1; path_arclength -> |dE_ref| / L_path with dE_ref the load step's own nominal increment (dE / h, h from set_viscous_substep_fraction) or the new ViscosityConfig.reference_increment (POC --phi-viscosity-ref-increment) for eta-fixed refinement studies. Without substepping and without a reference mu = tau * a0 on every load step; a substep at h gets mu / h; L_path cancels so --steps truncation no longer changes mu. Diagnostics gain dt_ref (CSV visc_dt_ref), the manifest phi_viscosity_ref_increment. Alongside, the relax_to_stationary cycles now certify stationarity on the rate-independent KKT residual mu * max|d - d_n| / a0 (third value of SimDataBridge.relaxation_increment, tolerance ViscosityConfig.relax_kkt_tol, default stagger_phi_tol) instead of on the increment |d - d_n| < tol, which only certified the damped map to a residual of mu * tol. Bridge, fiber-channel, manager-wiring, strategy and POC e2e tests re-pinned; ADR section 2.3 and study section 12.4 record the derivation and the rerun protocol. Branch claude/tau-arm-elastic-damage-ok2m5x.",
+  "prevention": "A dimensionless solver knob must be pinned by a test that asserts its DEFINING identity on the production driver path (here: mu / a0 == tau on an unsubstepped load step of a real load-path file), not only the formula the implementer typed (the old test asserted mu == tau * a0 / dt and passed). Review rule for any pseudo-time or scaling factor: write down the reference at which the knob equals 1 and check that the formula returns exactly that value there. Sweep protocol rule: a pre-registered diagnostic that fails to move (floor_hits = 0 at tau = 0.3 where hits were predicted) is evidence the knob is not what it claims, to be resolved before reading the physics.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "branch claude/tau-arm-elastic-damage-ok2m5x (number pending); defect introduced by PR #859 (poc-phi-viscosity)",
+    "plan": ""
+  },
+  "related": [
+    "L237"
+  ],
+  "notes": "The 491343 arms are the infinite-viscosity bracket of the method (mu / a0 in [33, 1600]), not a tau sweep; V1-V8 must be rerun. The suspected 'deck-local L_path' understated the factor: the missing quantity is the reference step, not the arc-length choice."
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L20261111-0ebd",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.staggered",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/staggered.py",
+    "symbol": "StaggeredMultiPhysicsStrategy._checkpoint_load",
+    "line_hint": "Checked standalone Fourier Gauss temperature reconstruction"
+  },
+  "found_by": {
+    "type": "integration fault injection and restart comparison",
+    "trigger": "Run standalone insulated full-support Fourier with unequal regional initial temperatures. Compare saved Gauss temperature with independent interpolation and inject an active NaN source or exhaust real backward-Euler CG after accepted steps."
+  },
+  "symptom": "Legacy forward Euler reported convergence after writing NaN to eight nodal temperatures and had previously archived a zero increment. Legacy backward Euler reported convergence with CG info=1 and published a nonzero increment. Their version 2 archives contained Gauss temperatures 4.19 K and 4.06 K from interpolation of the accepted nodal temperature.",
+  "root_cause": "Full-support natural insulation did not bind the checked Fourier staging workspace. The legacy explicit update published state before checking validity and the backward-Euler wrapper discarded the CG status. Standalone thermal steps also lacked the coupled mechanics hook that refreshes derived Gauss temperature.",
+  "fix": "Reuse the checked increment and residual-status workspace for the supported full-support insulated Fourier route. After the normal restart loader validates and restores the complete archive, regenerate only the derived Gauss temperature from restored nodal temperature. Preserve the archived increment and require the original Gauss field to be present in the wire schema.",
+  "prevention": "Exercise the normal manager with invalid sources, exhausted CG, invalid candidates and same-time retries. Compare accepted nodal temperatures, increments and Gauss interpolation independently. Resume actual older archives and verify exact archived increment, corrected derived Gauss temperature and missing-field rejection before any upload.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus exact pre-fix thermal source snapshot 4c9e8acc5df94510d0c64edecad60dd87d99b094b3249d7bb68a8f6813a6606f and isolated checked source a513133637703ae5630fd7f5680e0eaf28233c5f3ed6d8130700fb3efcacaaa1",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-wehq",
+    "L20261111-vap2",
+    "L20261111-rqyr"
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+  "source_files": {
+    "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+    "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+    "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+    "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+  },
+  "seed": 1729,
+  "cases": [
+    {
+      "case_id": "diffusion_n16",
+      "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+      "source_files": {
+        "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+        "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+        "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+        "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+      },
+      "seed": 1729,
+      "description": "variable diffusion contrast100",
+      "n": 16,
+      "kind": "diffusion",
+      "symmetric": true,
+      "project_free_required": false,
+      "oracle": "scipy.linalg.eigh_tridiagonal",
+      "oracle_max_residual": 6.35839287175981e-14,
+      "effective_n": 16,
+      "artifact_sha256": {
+        "matrix.npz": "ffb75de522fd306706d2a0fdd2b0eee7530977df4e1c1a823024c95e02b1aacb",
+        "oracle.npz": "5571220ec6cffe85d6482e39a2c66e5cea24c1539442af16079a8ee27cba4e19"
+      }
+    },
+    {
+      "case_id": "indefinite_n16",
+      "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+      "source_files": {
+        "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+        "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+        "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+        "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+      },
+      "seed": 1729,
+      "description": "periodic Laplacian minus2.2I",
+      "n": 16,
+      "kind": "indefinite",
+      "symmetric": true,
+      "project_free_required": false,
+      "oracle": "analytic periodic Fourier basis",
+      "oracle_max_residual": 3.1378551316268913e-15,
+      "effective_n": 16,
+      "artifact_sha256": {
+        "matrix.npz": "6e0193e1926fea1facb0564380bf890f2be96ccaaab9aa2b944491ff0d73e629",
+        "oracle.npz": "1134801c5d199c0179dfad45c0369b807a35eb479ab4dec74a37926f8cfbc0b7"
+      }
+    },
+    {
+      "case_id": "tangent_n16",
+      "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+      "source_files": {
+        "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+        "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+        "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+        "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+      },
+      "seed": 1729,
+      "description": "frozen cubic tangent at manufactured x_star",
+      "n": 16,
+      "kind": "tangent",
+      "symmetric": true,
+      "project_free_required": false,
+      "oracle": "scipy.linalg.eigh_tridiagonal",
+      "oracle_max_residual": 1.6401321599933042e-14,
+      "effective_n": 16,
+      "artifact_sha256": {
+        "matrix.npz": "d63210a2b52c3a1d37d6510a620cacc2d6e83dcc4f858de363230b4d84aedb45",
+        "oracle.npz": "e951c2cf4931800309ffad109523f1e4ab4736a2698a487b24d552c8c4638f4f"
+      }
+    },
+    {
+      "case_id": "damage_free_n16",
+      "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+      "source_files": {
+        "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+        "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+        "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+        "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+      },
+      "seed": 1729,
+      "description": "mixed-active damage Hessian restricted to free coordinates",
+      "n": 16,
+      "kind": "damage_free",
+      "symmetric": true,
+      "project_free_required": true,
+      "oracle": "scipy.linalg.eigh_tridiagonal",
+      "oracle_max_residual": 2.1334777765716796e-14,
+      "effective_n": 10,
+      "artifact_sha256": {
+        "arrays.npz": "4aa5a823e209fc60307f31f1d8a0cdb50be03085f9206e0cc4b8d5591abbd26c",
+        "matrix.npz": "1c4b25ca76933a4127c6042260df8e082c333e101b034a82c073b96949ecf579",
+        "oracle.npz": "f40459b548d7672dfc3db0ffb9a1995a6d6b721f4e0b9dd619105f000716ec8a"
+      }
+    },
+    {
+      "case_id": "optimizer_n16",
+      "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+      "source_files": {
+        "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+        "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+        "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+        "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+      },
+      "seed": 1729,
+      "description": "quadratic Hessian contrast10, method tags deduplicated",
+      "n": 16,
+      "kind": "optimizer",
+      "symmetric": true,
+      "project_free_required": false,
+      "oracle": "scipy.linalg.eigh_tridiagonal",
+      "oracle_max_residual": 7.61555799427288e-15,
+      "effective_n": 16,
+      "artifact_sha256": {
+        "matrix.npz": "2b64f59225e23906a04a2c5472708848928a67b26c9f825719573414a9d302b4",
+        "oracle.npz": "9d6560cc6ba6f4004dc1b757fa208fa252454ca7b95928601610c8b0247f0480"
+      }
+    },
+    {
+      "case_id": "nonsymmetric_n16",
+      "source_sha": "8adb675bdda2da8af637fd108436698826a3acc0",
+      "source_files": {
+        "src/tisolvers_bench/problems/linear.py": "ca00f0431e1e4d8158dae5a88fcde888d245c75e535648acc9a477a899a8e915",
+        "src/tisolvers_bench/problems/nonlinear.py": "636da5561c067b20c74da988b478c45e13549a2d983a16878c9f7c0334b47722",
+        "src/tisolvers_bench/problems/damage.py": "6380e09cd08eadcb7f718a20f409fcc87a57a193802e80fb0ba1c93ab4a3c96a",
+        "src/tisolvers_bench/problems/optimizer.py": "40bdba9558f20aef9a8d1c04ebaaf34ab9ba45ff9375cbc88ec4625fa9506c2c"
+      },
+      "seed": 1729,
+      "description": "unsupported advection-diffusion, negative symmetry gate",
+      "n": 16,
+      "kind": "nonsymmetric",
+      "symmetric": false,
+      "project_free_required": false,
+      "artifact_sha256": {
+        "matrix.npz": "eb74b0e35778493a2ce6cbbaad50fce543a4ade5bcfd544070edd45f70ad8e5f"
+      }
+    }
+  ]
+}

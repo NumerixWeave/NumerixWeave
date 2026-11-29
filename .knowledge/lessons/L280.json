@@ -1,0 +1,33 @@
+{
+  "id": "L280",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.assemble / finish_jvp",
+    "line_hint": "mass_delta is filled 0 and written only by the per-domain cohesive tangent kernels"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Qualifying the residual-driven support of L278 before enabling it, as the rescue plan requires: support expansion without a qualified derivative is not progress."
+  },
+  "symptom": "None observed -- the defect was found before the feature was ever enabled. Had it run, the reduced Newton would have used a WRONG Jacobian on exactly the voxels residual-driven support admits, which are the ones that matter.",
+  "root_cause": "`finish_jvp` forms the action as `(output + mass_delta * input)`, where `output` is the FROZEN operator. Anything the frozen action does not carry has to arrive through `mass_delta` -- and `assemble` fills mass_delta with 0 and then writes it only inside the per-domain cohesive kernels (`local_tangent`, `yarn_tangent`). A voxel admitted by residual support carries no cohesive record, so it kept mass_delta = 0. That is harmless only if the omitted term is zero, and it is not: mass_delta's first term is `raw - floored`, the difference between the unfloored and floored local phase tangent, which is a TANGENT-FLOOR correction and not a cohesive quantity. Both 146117 arms ran with `--phi-tangent-floor 1` active, so the term is generally non-zero.",
+  "fix": "`admitted_tangent` fills `raw - floored` for voxels with mask set and base_mask clear, looping the phase-field domains that `assemble`'s cohesive loops skip. The `domega_a1` chain term is deliberately absent: off the cohesive support a1 is a material constant, so `domega_a1 * da1/dd` vanishes, and gc_scale is 1 for the same reason.",
+  "prevention": "The pre-existing finite-difference test filled mass_delta with 0, so the term was never exercised -- a JVP test that zeroes one of the two contributions qualifies only half the derivative. The new test uses an operator that is nonlinear in d, gives the frozen action only its linear part, and asserts BOTH directions: with mass_delta zero the error is enormous, and with it supplied the action matches central differences. When a reduced solver freezes an operator, every term the freeze drops must be enumerated, and each one asked whether it is specific to the population it was written for.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "rescue plan section 3.C",
+    "pr": ""
+  },
+  "related": [
+    "L278"
+  ],
+  "notes": "STILL NOT QUALIFIED END TO END. The correction term is unit-tested but has never run on hardware: residual-driven support remains default-off and no cluster job has used it. The guards (`check_coefficients`) were also written around cohesive records and have not been reviewed for admitted voxels. Qualify both before trusting any result produced with the support enabled.\n\nCluster jobs: athena 146117."
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L209",
+  "date_found": "2026-08-20",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.utils.partials",
+    "file": "libs/tisolvers/src/tisolvers/utils/partials.py",
+    "symbol": "TwoPhasePartialsMixin._dot_partials (replacing _dot_kahan_parallel_phase)",
+    "line_hint": "phase-1 loop structure: parallel scatter into P slots vs P work-items each summing a chunk serially"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "L4 CUDA campaign on Task/Tisolvers_TwoPhase_Reduction after the two-phase reduction was made the default: 64^3 and 128x128x64 ComBo CG ran 7-8% SLOWER than the legacy single-scalar-atomic path, and the profiler put _dot_kahan_parallel_phase at the top of the kernel list (1.17 ms/call at 64^3 against 1.78 ms for the whole operator apply)."
+  },
+  "symptom": "A reduction rewritten to be both faster and more accurate on CPU makes the same solve slower on GPU, with the reduction kernel dominating the profile.",
+  "root_cause": "The two-phase reduction's PHASE-1 LOOP STRUCTURE was CPU-shaped: P=256 work-items, each serially summing a contiguous chunk of n/P elements with Kahan compensation. On a CPU, P work-items are P threads and the serial inner loop is a cache-friendly stream. On a GPU, 256 work-items leave all but a handful of lanes idle and the inner loop serializes what the hardware wants to do in parallel. The arch-dependent choice had been put in the loop structure, where it cannot be tuned per backend, instead of in the atomic's target.",
+  "fix": "dot() now uses the same shape as the fused per-iteration kernels: ONE fully parallel pass over the grid, scattering each element into a bank of P padded partial accumulators, then a compensated serialized fold. Only the SLOT MAPPING is arch-dependent and it is compile-time static: contiguous chunk-mapping with cache-line padding on CPU (a thread hammers one slot, no false sharing), modulo unpadded on GPU (a warp's lanes hit distinct addresses). Same treatment for GMRES's _dot_V. The CPU got ~2x faster as well (1.064 -> 0.531 ms/call at 6 threads, 0.933 -> 0.478 load-corrected at 24).",
+  "prevention": "libs/tisolvers/tests/unit/linear/test_two_phase_reduction.py::test_dot_uses_the_shared_partials_bank asserts dot() goes through the shared bank (no private partition workspace, lane 0 carries the partials, padding columns stay untouched), so a CPU-shaped reduction cannot be reintroduced silently. Review rule: an arch-dependent reduction choice belongs in the atomic's target, never in the loop structure -- one parallel shape must serve both architectures.",
+  "references": {
+    "commit": "371a668a",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

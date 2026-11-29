@@ -1,0 +1,163 @@
+# =============================================================================
+# demo_RMT — Maxwell-Cattaneo-Vernotte (hyperbolic) thermal variant
+# -----------------------------------------------------------------------------
+# Identical mechanical + thermal setup to config_thermal.yaml, but the thermal
+# sub-step uses the MCV damped-wave heat equation
+#       τ·ρc_p·T̈ + ρc_p·Ṫ = ∇·(k∇T) + s
+# (solver.thermal.type=implicit_mcv) instead of classical Fourier conduction.
+# The finite relaxation time τ gives heat a finite signal speed
+# c_T = sqrt(k/(ρ c_p τ)) instead of the infinite speed of the parabolic
+# Fourier model — the regime that matters on the µs / mm scales of a
+# localizing shear band.
+#
+# EXPLORATORY — not a pass/fail regression. Expectation: the σ_vM heterogeneity should sit *between* the
+# pure-Fourier run (config_thermal.yaml — heat over-smeared, infinite speed)
+# and the adiabatic run (config_adiabatic.yaml — no conduction at all),
+# because MCV lets heat leave the band but only at finite speed.
+#
+# τ choice. The staggered thermal sub-step inherits the mechanical-CFL step
+# dt = 3.687 ns. To time-resolve the relaxation we need τ ≳ dt, so τ = 20 ns
+# is used here (≈ 5 sub-steps per relaxation). That gives
+#   c_T = sqrt(173 / (14250·285·2e-8)) ≈ 46 m/s,
+# a deliberately slow thermal front (heat barely outruns the band over 80 µs:
+# c_T·t ≈ 3.7 mm) — a strongly non-Fourier, near-adiabatic-but-leaky regime.
+# A faster (physically "metal at impact") wave would need τ ~ ps, which the
+# ns-scale staggered step cannot resolve; that is a monolithic / sub-cycled
+# thermal follow-up, not this staggered demo. (Note: the c_T ≈ 6.5 km/s figure
+# in plan §1 used τ = 1 ns but is a unit slip — 1 ns actually gives ≈ 206 m/s.)
+#
+# The Newmark integrator is average-acceleration (β=1/4, γ=1/2):
+# unconditionally stable, no algorithmic damping. The MCV solve self-builds a
+# diagonal (Jacobi) preconditioner from diag(M_τ + γ·dt·M_c + β·dt²·K), so the
+# solver.thermal.preconditioner field below is unused on this path.
+# =============================================================================
+
+name: demo_RMT_thermal_mcv_75k
+# solver.thermal.type: implicit_mcv is experimental and needs the run-level opt-in.
+allow_experimental: true
+
+# Demo-side metadata block — consumed by run.py, popped before SimConfig.
+demo_RMT:
+  epsdot: 7500.0                       # [1/s] -- same drive as adiabatic/thermal
+  bar_length_m: 12.0e-3                # [m]
+  bar_center_m: 6.0e-3                 # [m]
+
+mesh:
+  file: meshes/bar_12x4x0p05.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+  integration: full                    # 2x2x2 = 8 GP
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+    geometric_stiffness: false
+  thermal:
+    enabled: true                      # routes via StaggeredMultiPhysicsStrategy
+    coupling: staggered
+    initial_temperature: 298.0         # match JC T_ref so eps_thermal = 0 at t=0
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 320.0e9
+      nu: 0.29
+      rho: 14250.0
+    Plastic:
+      A: 670.0e6
+      B: 1129.0e6
+      n: 0.427
+      C: 0.0167
+      m: 0.85
+      edot0: 550.0
+      T_ref: 298.0
+      T_melt: 1700.0
+    Thermal:
+      thermal_expansion: 5.0e-6
+      specific_heat: 285.0
+      QT_factor: 0.9                   # same Taylor-Quinney beta as adiabatic
+      conductivity: 173.0              # ACTIVE -- drives the MCV heat PDE
+      tau_relaxation: 2.0e-8           # [s] MCV relaxation time (c_T ≈ 46 m/s)
+
+boundary_conditions:
+  # See config_adiabatic.yaml header -- same BC story; initial v_x(x) linear
+  # ramp is set in run.py post-construction at epsdot=7500/s (-> +/- 45 m/s).
+  dirichlet:
+    - field: velocity
+      region: end_x_neg
+      components: [x]
+      value: -45.0
+    - field: velocity
+      region: end_x_pos
+      components: [x]
+      value: 45.0
+    - field: velocity
+      region: thickness_low
+      components: [z]
+      value: 0.0
+    - field: velocity
+      region: thickness_high
+      components: [z]
+      value: 0.0
+    # Thermal BC: no prescribed temperature anywhere -- the bar floats
+    # thermally with adiabatic outer surfaces (default zero Neumann).
+
+solver:
+  time:
+    total: 80.0e-6
+    # Hardcoded to the adiabatic auto-CFL pick (see config_thermal.yaml note)
+    # so the dump-steps list below stays valid byte-for-byte.
+    dt: 3.687e-9
+    cfl_factor: 0.4
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+  thermal:
+    type: implicit_mcv                 # Maxwell-Cattaneo-Vernotte damped wave
+    mcv_time_scheme: newmark_avg_accel
+    mcv_beta: 0.25                     # average-acceleration Newmark
+    mcv_gamma: 0.5
+    linear_solver: cg
+    preconditioner: none               # MCV self-builds a diagonal preconditioner
+    rtol: 1.0e-7
+    maxiter: 500
+
+output:
+  directory: results/thermal_mcv_75k_80us
+  mode: time_interval
+  time_interval: 5.0e-7                # 0.5 us cadence
+  frequency: 50
+  format: vtu
+  fields: [displacement, velocity, stress, strain, peeq, temperature]
+  element_dump:
+    enabled: true
+    tangent_kind: continuum
+    quantities: [F, PK2, C_PK2]
+    directory: element_dumps
+    steps:
+      [272, 543, 814, 1085, 1357, 1628, 1899, 2170, 2442, 2713,
+       2984, 3255, 3526, 3798, 4069, 4340, 4611, 4883, 5154, 5425,
+       5561, 5696, 5832, 5967, 6103, 6239, 6374, 6510, 6645, 6781,
+       6917, 7052, 7188, 7324, 7459, 7595, 7730, 7866, 8002, 8137,
+       8273, 8408, 8544, 8680, 8815, 8951, 9086, 9222, 9358, 9493,
+       9629, 9765, 9900, 10036, 10171, 10307, 10443, 10578, 10714, 10849,
+       10985, 11121, 11256, 11392, 11527, 11663, 11799, 11934, 12070, 12206,
+       12341, 12477, 12612, 12748, 12884, 13019, 13155, 13290, 13426, 13562,
+       13697, 13833, 13968, 14104, 14240, 14375, 14511, 14647, 14782, 14918,
+       15053, 15189, 15325, 15460, 15596, 15731, 15867, 16003, 16138, 16274,
+       16410, 16545, 16681, 16816, 16952, 17088, 17223, 17359, 17494, 17630,
+       17766, 17901, 18037, 18172, 18308, 18444, 18579, 18715, 18851, 18986,
+       19122, 19257, 19393, 19529, 19664, 19800, 19935, 20071, 20207, 20342,
+       20478, 20613, 20749, 20885, 21020, 21156, 21292, 21427, 21563, 21698]
+
+debug:
+  step_diagnostics_csv: results/thermal_mcv_75k_80us/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

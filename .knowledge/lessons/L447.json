@@ -1,0 +1,31 @@
+{
+  "id": "L447",
+  "date_found": "2026-10-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "NumerixWeave",
+    "module": "P10 CUDA qualification runner",
+    "file": "private/cuda-qualification-runner",
+    "symbol": "worker and controller",
+    "line_hint": "pytest arguments, serial child execution and failure aggregation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "User required continuing after failed tests, strict serial execution for Taichi JIT/cache isolation, and collection of every failing run with its output. Parent inspected the runner at 12572b1a4 and reproduced pytest -x skipping a following passing test in a host-only two-test witness."
+  },
+  "symptom": "The controller continued to later files, but pytest -x stopped the current file at its first failure. Existing acceptance tests checked missing receipts and final exit status without proving that later tests in a failing file executed. Full file logs existed but no consolidated failure inventory was produced.",
+  "root_cause": "Campaign-level continuation was mistaken for test-level continuation. The worker inherited a fail-fast pytest flag; implicit environment/plugin options were also not constrained to serial execution.",
+  "fix": "Remove -x, explicitly disable maxfail and xdist, clear inherited pytest execution options, and keep one blocking child process per file. Persist individual failure reports with captured output as pytest emits them. Incrementally aggregate failed or incomplete workers with full stdout/stderr, exit status and unexecuted node IDs; continue later files after a worker crash.",
+  "prevention": "Use host regression tests with intentional assertion, setup and teardown failures followed by successful tests. Verify serial order, hostile inherited pytest options, a real aborted child followed by a successful child, and complete failure output aggregation. Missing or incomplete receipts must never imply a passing campaign.",
+  "references": {
+    "commit": "12572b1a481cbb98e0ae97aefff44d59a80f5a39",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Found before cluster submission. Host-only runner verification is not CUDA numerical evidence. A native abort can leave nodes in its file unexecuted; those are recorded as incomplete while subsequent files continue. No per-test timeout is added. No global memory promotion."
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L268",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending (poc_lit working tree)",
+    "issue": "",
+    "pr": "",
+    "plan": "jobs 492187 and 492188 step-0 audit"
+  },
+  "related": [
+    "L267"
+  ],
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge._update_history_domain_yarn_cohesive",
+    "line_hint": "accepted a1 for seeded yarn endpoint"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Seeded unlocked yarn endpoint test perturbs only trial a1 at fixed strain and damage."
+  },
+  "symptom": "History changed in 48 of 64 entries when only stale trial a1 changed; zero-damage tests hid this dependency.",
+  "root_cause": "The yarn history kernel still read mutable coh.a1 when computing degradation, although its coefficient output was reconstructed from accepted anchors.",
+  "fix": "Use coh.a1_accepted for yarn endpoint degradation, matching the composite history contract.",
+  "prevention": "test_seeded_unlocked_yarn_history_is_independent_of_trial_coefficient reproduces failure before fix and checks identical fields after repeated endpoint reconstruction; the three accepted-history tests pass after fix."
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L494",
+  "date_found": "2026-10-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN_Uni",
+    "file": "libs/ticonstit/src/ticonstit/GTN_Uni.py",
+    "symbol": "constitutive_model._Implicit_impl",
+    "line_hint": "VM_final, _ = self._vm_and_normal(Sij_phys) after sigbar_tr, _ = self._matrix_flow_stress(...) (now _n_final; same rename in _Rate_Tangent_impl)"
+  },
+  "found_by": {
+    "type": "gpu_run",
+    "trigger": "aniso_blocks P10 CUDA campaign (athena job 173784, A100, Taichi 1.7.4): the P10-8 worker died with SIGABRT (return -6) on test_unchanged_optimized_j2_exact_discrete_subset[0.0-1.0], the first compile of a GTN_Uni Stress_Update kernel; the same node passed on macOS arm64 CPU."
+  },
+  "symptom": "Fatal Python error: Aborted inside taichi kernel_impl.py:969 (prog.compile_kernel) while compiling the test's optimized_kernel (GTN_Uni Implicit, cfg_optimization=False, advanced_optimization=False); no pytest result, the seven later nodes of the file never ran. The generalized-return kernel compiled and ran on CUDA just before it. Athena job 267993 (2026-10-22, A100, Taichi 1.7.4, one fresh process per node): the same node and the other seven P10-8 nodes PASSED on CUDA, and [0.0-1.0] on x64, with the pre-fix GTN_Uni.py (code unchanged since 2026-08-17) as well as with the fix. The abort was not reproduced.",
+  "root_cause": "Partly established. The type-changing throwaway name is a real Linux compile abort: a 6-line witness kernel ('a, _ = scalar pair' then 'b, _ = vector pair') aborts the process on the Linux Taichi 1.7.4 wheel on CUDA (SIGABRT at launch_kernel, 'Fatal Python error: Aborted', no assertion text on stderr; both arms of job 267993) and compiles on macOS arm64. GTN_Uni has that pattern: in _Implicit_impl '_' is first a scalar (sigbar_tr, _ = self._matrix_flow_stress(...)) and then the 6-vector normal (VM_final, _ = self._vm_and_normal(Sij_phys)); on macOS the CHI IR shows the 'local store' of a Tensor(6) f64 into an f64 alloca, a dead store that only the bounded compile lane keeps. But the GTN_Uni instance did not abort on Linux: the pre-fix source passed all eight P10-8 nodes on CUDA and x64 in job 267993. The typed-pointer / StoreInst::AssertOK reading was derived from the shipped binaries and is unverified; the retained 173784 log carries no LLVM assertion text either. Job 268634 then reran the 173784 file whole in one process (its exact condition) and both live GTN files sequentially, fix vs pre-fix control: all green in both arms. The 173784 abort is not reproducible on the current tree and venv; what made that worker abort (the Oct-9 remote venv or the tree of that day) is not established.",
+  "fix": "_Implicit_impl and _Rate_Tangent_impl bind the unused normal to its own name (_n_final), so every local store keeps its slot type. Kept as hygiene: CPU outputs of Stress_Update (Implicit, Implicit do_rate=1, Rate_Tangent picard and newton_sbar), Stress_Update_substepped_elem, get_Cep_implicit and get_Cep_rate_tangent(+continuum) are bitwise identical before and after, in the bounded and the default compile lanes, and the construct demonstrably aborts the Linux compile in isolation. It is not shown to be the P10-8 fix.",
+  "prevention": "tests/unit/gtn/test_gtn_uni_local_store_types.py compiles the GTN_Uni entry points in the bounded lane with print_ir and fails on any local store whose value type differs from its alloca (the three Implicit cases fail on the old source; a witness kernel shows the check sees the pattern). macOS only: on Linux the witness aborts the pytest process, and the Linux 1.7.4 wheel emits no print_ir output at all (job 268634 diagnostic: zero ir_printer lines and zero IR blocks on stdout and stderr, even with TI_LOG_LEVEL=trace), so the module is skipped there. In Taichi code never reuse a name, '_' included, for values of different shapes; a macOS CPU pass does not prove a kernel compiles on Linux x64 or CUDA; and a one-process-per-node confirmation does not reproduce a whole-file worker's state.",
+  "references": {
+    "commit": "c3f4412aa",
+    "issue": "#909",
+    "pr": "",
+    "plan": "aniso-blocks P10"
+  },
+  "related": [
+    "L126",
+    "L442",
+    "L492"
+  ]
+}

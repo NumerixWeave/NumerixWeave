@@ -1,0 +1,34 @@
+{
+  "id": "L20261105-nb94",
+  "date_found": "2026-11-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py",
+    "symbol": "QuasiStaticStrategy._step / _newton_solve_with_nonlinear: Newton started from the old interior with constraints.apply_state() writing the new Dirichlet values onto the boundary nodes only",
+    "line_hint": "_step(): self._update_bcs(t) then _newton_solve(); now _predict_load_step() in between (strategies/_load_predictor.py)"
+  },
+  "found_by": {
+    "type": "investigation",
+    "trigger": "Demo V&V of fem/02 (plate with hole, TL Neo-Hookean, 123k HEX8, 750k DOFs): 95-182 Newton iterations per step on arm64, a step-0 'did not converge, residual 2.67e3 after 95 iters' in one of two identical runs, CUDA full run failing steps 0, 2 and 3 (jobs 293344/294092). Per-iteration CSV (debug.solver_iteration_csv), FD check of the assembled tangent, and A/B runs with and without a predictor, block Jacobi and a larger Krylov cap."
+  },
+  "symptom": "First Newton iterate of every load step at von Mises 2.4e12 Pa (7e14 Pa with block Jacobi), CG breaking down on negative curvature (pAp <= 0, flag 2), Armijo steps of 1e-3, linear Newton convergence over 95-182 iterations; two identical runs diverging from iteration 3 (~1e-11) into states that differ by ~5e-7, and failed steps on CUDA.",
+  "root_cause": "Two causes. (1) The plain Dirichlet start: each 1 mm load-face increment was written onto the boundary nodes alone, so the ~0.2 mm load-face element layer absorbed it (hundreds of percent strain); the TL tangent at that state is indefinite, so CG broke down and the line search crawled. The tangent itself was consistent (central FD of the residual vs apply_A: 2.5e-11 at h=1e-6, symmetric to 4e-16). (2) The inner solve was capped at the 100-iteration default with point Jacobi on a 750k-DOF mesh with one HEX8 through the 2.5 mm thickness (edge aspect ~12): with the predictor alone, CG stayed at the cap and Newton still failed step 1 after 46 iterations.",
+  "fix": "Tangent load predictor (solver.mechanical.load_predictor='tangent', default): before Newton, solve K_ff du_f = -(R_f(u_n) + K_fd du_d) at the converged state with tisolvers NewtonKrylov.solve_linearized (same tangent, JVP and preconditioner as Newton), start from u_n + du_d + du_f, keep it only if it lowers ||R||; the Newton rtol reference stays ||R|| at the plain start. fem/02 config: block_jacobi, nk_krylov_maxiter 3000, rtol 1e-12. Result: 5 Newton iterations every step over the full 10-step run (16 min arm64), run-to-run spread <= 2e-10 on U and S. fem/04b rtol 1e-5 -> 1e-7 so the shorter Newton tail keeps its accuracy.",
+  "prevention": "Do not judge a quasi-static Newton by its tangent alone: check the first iterate of each step (vm_max in the iteration CSV) before blaming the tangent or the Krylov solver; an absurd first-iterate stress means the start, not the linearisation, is the problem. With a good predictor Newton may stop after one iteration under a loose rtol whose reference is the plain-start residual: tighten rtol when the run must reproduce across hosts, it costs about one iteration. A Krylov cap that every inner solve hits (linear_exit_flag 1 on every row) means the Newton direction is not a Newton direction.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": "fem/02 Newton conditioning (demo V&V follow-up, 2026-11-05)"
+  },
+  "related": [
+    "L491",
+    "L507"
+  ],
+  "notes": "SmoothedAggregation AMG (preconditioner: hp_multigrid) on the fem/02 mesh reached 46 GB RSS and segfaulted (exit 139) after 20 min on arm64, before finishing step 1; not investigated further."
+}

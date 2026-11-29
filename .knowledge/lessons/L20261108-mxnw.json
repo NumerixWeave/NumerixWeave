@@ -1,0 +1,30 @@
+{
+  "id": "L20261108-mxnw",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EVP_Uni / ticonstit.Stress_models.PlasticityModels (PowerLawModel); tisolvers.nonlinear.newton_krylov",
+    "file": "libs/ticonstit/src/ticonstit/EVP_Uni.py and libs/ticonstit/src/ticonstit/Stress_models/PlasticityModels.py and libs/tisolvers/src/tisolvers/nonlinear/newton_krylov.py and examples/fem/demos/11_impdyn_tl_evp_thermorad/config.yaml",
+    "symbol": "constitutive_model._Closest_Point_Projection_impl elastic check with PowerLawModel.eval_components; NewtonKrylov after PCG breakdown; demo 11 solver.newmark",
+    "line_hint": "f = VM_stress - Sy0 * Tsoft (no rate factor) vs g = (VM_stress - 3 mu dlambda) - Sy * Tsoft * rate"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-08, owner decision D41 run of examples/fem/demos/11_impdyn_tl_evp_thermorad: Newton plateaued from step 44 of 62 (residual down ~2000x then stuck at 500-900 N), 184/250 steps unconverged, PEEQ up to 1.4e7 through the unarchived continuation."
+  },
+  "symptom": "Implicit-dynamic demo 11 stopped converging from step ~44: NewtonKrylov repeated identical iterations at a 500-900 N residual plateau and the run continued on unconverged states with absurd PEEQ.",
+  "root_cause": "The return map's elastic check compares VM against R T_soft without the rate factor while the plastic branch includes it, so von Mises drops ~4.6 % at plastic onset (dt = 2 ms). Undamped average-acceleration Newmark ringing drives Gauss points back and forth across that discontinuity; a zero-direction PCG breakdown then makes NewtonKrylov repeat the same iteration.",
+  "fix": "Workaround: dissipative Newmark (beta 0.3025, gamma 0.6) in demo 11, which converges on all 250 steps (commit a4673bdb1). Open, owner decision pending: making the PowerLaw return map continuous at onset in ticonstit, a NewtonKrylov stop on PCG breakdown, and the unconverged-step policy.",
+  "prevention": "Sweep a return map's stress across plastic onset (strain increments bracketing first yield at the run's dt) and require continuity before using it in an implicit solve; treat a Newton plateau with repeated iterates as a solver-breakdown signal, not slow convergence.",
+  "references": {
+    "commit": "a4673bdb1",
+    "issue": "#944",
+    "pr": "",
+    "plan": "owner decision D41 (demo-11 thermal coupling); branch d41-heat-source"
+  },
+  "related": []
+}

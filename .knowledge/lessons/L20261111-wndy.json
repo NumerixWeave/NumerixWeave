@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-wndy",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.bc_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/bc_factory.py",
+    "symbol": "BCContextFactory.create_heat_flux",
+    "line_hint": "Exterior face selection and scalar thermal load setup"
+  },
+  "found_by": {
+    "type": "source audit and actual manager reproduction",
+    "trigger": "A fully active standalone HEX8 Fourier input requested inward heat_flux 20 W/m² on a unit-area external node set for 0.05 s."
+  },
+  "symptom": "The loader accepted heat_flux and the manager completed its step, but heat remained unchanged at 0 J instead of increasing by 1 J.",
+  "root_cause": "The generic mechanical load builder accepted only traction and body force. Its fallthrough returned None for the schema-accepted heat_flux, so no thermal operator assembled the load.",
+  "fix": "Route constant heat_flux through a scalar thermal context. Resolve original exterior HEX8 face owners, reject invalid or inactive targets, integrate and upload unique active-node loads during setup. Explicitly reject configurations outside the supported thermal boundary route.",
+  "prevention": "Run a nonzero inward and outward load through the production Fourier manager and check heat change independently on each disconnected component. Reject partial, interior, inactive and mixed face selections and verify no new host observations during loaded steps.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus unchanged pre-fix source, snapshot c9bfcac4b8f4ad77f31beb052fd683d964bf64258b1da0f91889f75a98fb496b",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-yccf"
+  ]
+}

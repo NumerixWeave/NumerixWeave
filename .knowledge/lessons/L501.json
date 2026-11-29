@@ -1,0 +1,34 @@
+{
+  "id": "L501",
+  "date_found": "2026-10-27",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit",
+    "module": "tests.unit.criteria.test_hill48",
+    "file": "libs/ticonstit/tests/unit/criteria/test_hill48.py",
+    "symbol": "_evaluate_isotropic_f64 (test kernel of test_isotropic_coefficients_reduce_to_j2_value_normal_and_hessian): `q_hill, n_hill, H_hill, _, _ = _HILL_ISO_F64.value_grad_hess(...)` and `q_j2, n_j2, H_j2, _, _ = _J2.value_grad_hess(...)`",
+    "line_hint": "lines ~118-120; value_grad_hess returns (q, normal, hessian, q_p, n_p), so the two `_` targets of ONE unpack take the f64 q_p and then the Tensor(6) n_p"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 272770 (fast lane TI_ADVANCED_OPTIMIZATION=0 TI_CFG_OPTIMIZATION=0, Taichi 1.7.4, sweep row G2): libs/ticonstit/tests/unit/criteria/test_hill48.py aborted rc=134 after 20 PASSED on both x64 and A100 CUDA (20 s) at test_hill48.py:277 launch_kernel with `llvm::StoreInst::AssertOK ... \"Ptr must be a pointer to Val type!\"`; the default-flag rows (job 272272, the 272770 canaries) pass 26/26. Located on macOS by `python -m tools.ti_diagnostics capture --cfg-off` of that one test plus `stores`: 2 local stores `[Tensor (6) f64]` into `*f64` slots in _evaluate_isotropic_f64_c84_0 (codegen-visible Scalarized block), present from the first printed stage."
+  },
+  "symptom": "On Linux the pytest process aborts at the first launch of _evaluate_isotropic_f64 in the cfg-off lane only; the default lane compiles and passes. macOS compiles both lanes and the test passes. No numerical effect: the stored n_p is never read.",
+  "root_cause": "The L494/L498 mechanism inside a single tuple unpack: `_` repeated as two targets of the same assignment is one typed local, so the first `_` (q_p, f64) fixes the slot type and the second `_` (n_p, Tensor(6) f64) is a local store of a 6-vector into an f64 slot. Two such unpacks in the kernel (Hill and J2) give the two mismatched stores. The default CFG pass deletes the dead store before codegen; with CFG off it reaches LLVM, whose assertion-enabled Linux build rejects `store <6 x double>, double*`.",
+  "fix": "Give every unused return its own name in the test kernel (`_q_p_hill, _n_p_hill`, `_q_p_j2, _n_p_j2`); no library change. Verified on macOS: the cfg-off dump of the test has 0 mismatched stores at every stage (2 before), the cfg-off dump of the whole file has 0 over all 7 kernels, and test_hill48.py passes 26/26 in the default env and with TI_CFG_OPTIMIZATION=0 TI_ADVANCED_OPTIMIZATION=0. Linux proof is the next fast-lane rerun.",
+  "prevention": "`a, b, _, _ = f()` is a #909 store whenever the two discarded returns differ in shape, even though `_` is never rebound by a later statement: repeated targets in one unpack are rebinding too. In a Taichi kernel or func never repeat `_` in a target list; name each unused member. Test kernels are in scope of the rule, not only library code. Check with `python -m tools.ti_diagnostics stores` on a `--cfg-off` capture.",
+  "references": {
+    "commit": "",
+    "issue": "#909",
+    "pr": "",
+    "plan": "R32 compile-bound lane follow-up (job 272770, G2)"
+  },
+  "related": [
+    "L494",
+    "L496",
+    "L498"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L496",
+  "date_found": "2026-10-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit and tifem",
+    "module": "tests.unit.bricks.test_anisotropic_plasticity and tests.integration.pff.test_finite_strain_pf_composition",
+    "file": "libs/ticonstit/tests/unit/bricks/test_anisotropic_plasticity.py and apps/tifem/tests/integration/pff/test_finite_strain_pf_composition.py and apps/tifem/tests/unit/elements/test_tl_integrator_routes.py",
+    "symbol": "drive() kernel line 617 (scalar_result[slot, 6]); the mock Sim's map_scalar_node_to_elem; ticonstit.bricks.damage_coupling.degradation_pair (ws/wt locals)",
+    "line_hint": "single-argument ti.max in the drive kernel; a (nverts, 1) ti.Matrix.rows gather where production gathers a ti.Vector"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 270107 (R32 compile-bound lane, one pytest process per file, 2026-10-25): `Fatal Python error: Aborted` at kernel_impl.py launch_kernel with `llvm::StoreInst::AssertOK ... \"Ptr must be a pointer to Val type!\"` (Instructions.cpp:1507) on BOTH backends, deterministic in a fresh process, in test_anisotropic_plasticity.py::test_alternate_seed_cannot_reclassify_tolerance_strip_plastic_trial (after 10 passes, ~1340 s) and test_finite_strain_pf_composition.py::test_split_applied_in_spatial_frame_before_pk2_pullback (60 s). Root cause established on macOS by compiling the two constructs in witness kernels with print_ir (scratchpad witness_909_stores.py) and the L494 IR store checker."
+  },
+  "symptom": "The Linux Taichi 1.7.4 wheel (LLVM assertions on) aborts the whole pytest process at the first launch of the kernel, so every later test in the file has no verdict; the same kernels compile and run on macOS. For W1 the macOS run is silently wrong: `ti.max(ti.abs(stress - sigma_trial))` stores component 0 of the vector (0.3 in the witness) where the test believes it stored the maximum (0.9). For W2 the module needed `TI_CFG_OPTIMIZATION=0` because the default lane fails the kernel with `control_flow_graph.cpp:store_to_load_forwarding@457 Assertion failure: load_src->is<MatrixPtrStmt>()`.",
+  "root_cause": "Both witnesses store a TENSOR value into a slot typed f64 (the L494 mechanism; the Python frontend does not check shapes on assignment, the C++ type check only casts primitives, codegen emits `store <N x double>, double*`). W1: single-argument `ti.max` returns its argument unchanged (taichi/lang/ops.py:1410-1412), so a Vector(6) was global-stored into `scalar_result[slot, 6]`; the store is in the kernel body, so the FIRST instantiation `drive(0, -1)` (line 619, the abort line) carried it. W2: the test's mock Sim gathered nodal Phi as a (nverts, 1) `ti.Matrix.rows([[field[...]] ...])` where `Sim_manager_base.map_scalar_node_to_elem` returns `ti.Vector([...])`; `Element_class_TL.val_at_GP` = `SFs @ nodal` then returns a Vector(1) instead of a scalar, and `degradation_pair` (`ws = 1.0; wt = 1.0` then `ws = pf_asb.degradation(d)`) local-stores a Tensor(1) into f64 slots; the same rebind pattern exists in `EVP_Uni._pf_degradation_pair`. The CFG-off pin masked the mock defect instead of fixing it.",
+  "fix": "W1: `scalar_result[slot, 6] = ti.abs(stress - sigma_trial).max()`. W2: the mock gathers `ti.Vector([field[self.ICON[element, i]] for i in range(NVERTS)])` in both tifem test files. The darwin-only IR checker `libs/ticonstit/tests/unit/gtn/test_gtn_uni_local_store_types.py` now matches `global store` as well as `local store`. Stable-prep 9103c7034. The two files are compile-bound (R32 lane); their Linux certification is the next lane run.",
+  "prevention": "Never call `ti.max`/`ti.min` with one argument (use `.max()` / `.min()` on the tensor); a mock of a Sim gather must return the production shape (Vector(nverts), not Matrix(nverts, 1)); treat a `TI_CFG_OPTIMIZATION=0` pin that is needed to COMPILE (not for a correct tangent, L126) as a symptom of a tensor-into-scalar store and run the L494 checker on the kernel; the checker covers global stores from this lesson on.",
+  "references": {
+    "commit": "9103c7034",
+    "issue": "#909",
+    "pr": "",
+    "plan": "R32 compile-bound lane (job 270107)"
+  },
+  "related": [
+    "L494",
+    "L126",
+    "L495"
+  ]
+}

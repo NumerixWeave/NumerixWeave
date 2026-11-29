@@ -1,0 +1,30 @@
+{
+  "id": "L101",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.__init__ / update / update_with_tangent",
+    "line_hint": "host boolean for compile-time substepping dispatch"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-5 focused anisotropic substepping kernel materialization"
+  },
+  "symptom": "The first ordinary anisotropic update kernel failed to compile with TaichiSyntaxError before executing any constitutive calculation.",
+  "root_cause": "The device method placed Python identity syntax `self.substep_policy is not None` inside ti.static, but Taichi 1.7.4 parses the identity operator before eliminating the compile-time branch and does not support it in Taichi scope.",
+  "fix": "Resolve policy presence once on the host as the boolean `use_substepping`, then branch only on that plain boolean inside ti.static in both public device update methods.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_substepping.py materializes both policy-disabled and policy-enabled plain/tangent kernels and exercises their complete return contracts.",
+  "references": {
+    "commit": "73d7ce5b",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-t1ah",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.sub_solvers.mechanical",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/mechanical.py",
+    "symbol": "MechanicalSubSolver.swap_state",
+    "line_hint": "Accepted mechanical field pairs"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "The accepted-state integration test forbids host transfers during a mechanical Taichi field copy and exercises an in-place archive."
+  },
+  "symptom": "An accepted mechanical substep synchronizes and transfers history through host NumPy even when the live and archived state are device fields with the same storage layout.",
+  "root_cause": "Mechanical acceptance performed its own per-field to_numpy and from_numpy calls instead of resolving the pair through the state registry. An in-place archive went through the same round trip.",
+  "fix": "Use the shared pair copy on the mechanical subset. It skips aliases of the same field and uses the device copy for distinct Taichi pairs.",
+  "prevention": "Test acceptance with distinct native GP rows, an in-place velocity archive, and a legacy full-state Swap. Forbid host copies during acceptance and check the thermal archive and element commit.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-6k72"
+  ]
+}

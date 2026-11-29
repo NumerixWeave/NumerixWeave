@@ -1,0 +1,30 @@
+{
+  "id": "L245",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "domains.yarn_cohesive_fields",
+    "file": "apps/tifft/src/tifft/domains/yarn_cohesive_fields.py",
+    "symbol": "build_fiber_families",
+    "line_hint": "isolated fiber snap-back diagnostic"
+  },
+  "found_by": {
+    "type": "parameter audit",
+    "trigger": "P0 audit compared the diagnostic instruction to eta=1/spacing or 1/(pi*ell)."
+  },
+  "symptom": "The warning recommended increasing crack spacing or regularization length to improve a violated isolated-fiber margin.",
+  "root_cause": "The margin is proportional to crack density and inversely proportional to spacing or ell; the stated direction was reversed.",
+  "fix": "Correct the diagnostic to decreasing spacing/ell, increasing effective toughness or lowering strength only if physically justified; call the condition a local snap-back possibility rather than a general no-equilibrium statement.",
+  "prevention": "Compare recommendations against M=2*eta*E*Gc/Xt^2 and retain independent material plausibility and mesh-resolution checks.",
+  "references": {
+    "commit": "528b4941 (base); poc_lit implementation",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

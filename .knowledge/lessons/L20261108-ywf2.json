@@ -1,0 +1,32 @@
+{
+  "id": "L20261108-ywf2",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-09",
+  "date_fixed_precision": "exact",
+  "related": [
+    "L20261107-vzjs"
+  ],
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._refresh_deformed_cfl (fix: _check_dt_floor, _regrow_deformed_cfl; ElementErosion._latch_collapsed in apps/tifem/src/tifem/Sim_managers/strategies/_erosion.py)",
+    "line_hint": "_refresh_deformed_cfl / _check_dt_floor; collapse trigger in _erosion.py; examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact/config.yaml"
+  },
+  "found_by": {
+    "type": "cluster run",
+    "trigger": "2026-11-08, athena job 299752 (fetched 2026-11-08 20:20 IST), HEX20 face-mass timing arm of examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact: dt decayed x0.62-0.66 every 50-100 steps from 7.2e-9 s at 7.63 us to 4.5e-23 s; 894,309 steps spun at t = 8.9959 us for ~11 h. Reproduced on CPU to 4 digits."
+  },
+  "symptom": "An explicit total-Lagrangian HEX20 contact run never advanced past t = 8.9959 us: dt shrank geometrically (x0.62-0.66 every 50-100 steps, 7.2e-9 s down to 4.5e-23 s) and the run spun 894,309 steps for ~11 h without an error.",
+  "root_cause": "A live HEX20 next to the eroded impact face, 98-99.8 % shear-damaged (all-GP damage just under phi_threshold 0.99 with require all_gp) and with GP det F 0.997-1.004 (above min_jacobian 0.1), was squeezed onto the wall at constant volume. Its corner-hex CFL length V/A_max closed linearly in time, so the deformed-mesh dt (proportional to h) shrank geometrically and t converged to a limit t* it never reached. Neither erosion trigger (damage, Jacobian) fires on such an element. The dt control itself does not compound. The corner-hex proxy is also very pessimistic for HEX20 once corners lift off wall-held midside nodes (0.013 vs the element eigen-dt 0.28 of reference), but a better length alone does not stop the decay.",
+  "fix": "solver.time.min_dt_ratio (default 1e-6) makes _check_dt_floor raise ExplicitDtCollapse naming the element and bound (or the driver, K2 and lambda for the forward-Euler reaction bound). Opt-in damage.erosion.min_cfl_ratio deletes a live element whose CFL length falls below that fraction of its reference (erosion reason 4), after which _regrow_deformed_cfl raises dt back (commit 0ab1b42a9). The hex20_contact variant sets min_cfl_ratio 0.1 and reaches 30 us (commit ee007cf46).",
+  "prevention": "A dt that follows a closing element length converges in time without reaching the collapse, so an explicit loop needs a hard dt floor that raises, plus an erosion trigger on the collapsing length itself. Pinned by apps/tifem/tests/unit/time_integration/test_explicit_dynamic_cfl_dt.py::test_dt_following_a_collapsing_element_stops_at_the_floor (before the fix: 20,000 steps to dt 1.3e-21 with no error) and apps/tifem/tests/integration/pff/test_element_erosion_collapse.py.",
+  "references": {
+    "commit": "0ab1b42a9, ee007cf46",
+    "issue": "",
+    "pr": "",
+    "plan": "branch dt-collapse; athena job 299752"
+  }
+}

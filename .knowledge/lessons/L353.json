@@ -1,0 +1,31 @@
+{
+  "id": "L353",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "NW-ENERGY-01 G3 repair",
+    "package": "ticonstit and tisolvers and tifft",
+    "module": "variational energy increments",
+    "file": "libs/ticonstit/src/ticonstit/CompositeLocalEnergy.py and libs/tisolvers/src/tisolvers/nonlinear/lbfgsb_reference.py",
+    "symbol": "minimize_local_energy and minimize_referenced_lbfgsb",
+    "line_hint": "G3 blocker repair"
+  },
+  "found_by": {
+    "type": "numerical investigation",
+    "trigger": "Owner-authorized Astra-high blocker investigation and CPU reproduction."
+  },
+  "symptom": "I-T target 8 rejects a stationary Newton correction: total energy 0.03657578076325983 rounds identically while interface residual remains 1.1093894e-7.",
+  "root_cause": "Local total subtraction and endpoint-strain subtraction lose a 2.549e-20 reduction; absolute SciPy objective values also plateau despite ftol=0.",
+  "fix": "Combine coordinate-increment linear work before analytic bulk/interface remainders; integrate the piecewise radial V1 derivative including direction/contact switches; assemble projected global linear work; expose an explicit fixed reference and bounded genuine-L-BFGS-B restarts.",
+  "prevention": "80-digit interface oracle, original failed voxel, exact target paths, and shared callback/certificate budget regressions.",
+  "references": {
+    "commit": "pending",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Manual append under explicit owner instruction; pinned akms_failure_memory package unavailable. Both launcher check and ci-check report identity_pin; JSON and append-only preservation validated, no package validation claimed."
+}

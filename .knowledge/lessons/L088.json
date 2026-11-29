@@ -1,0 +1,30 @@
+{
+  "id": "L088",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.criteria.hill48",
+    "file": "libs/ticonstit/src/ticonstit/criteria/hill48.py",
+    "symbol": "Hill48Criterion.value_grad_hess",
+    "line_hint": "inline metric-entry selection inside nested static Hessian loops"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "libs/ticonstit/tests/criteria/test_hill48.py focused Taichi CPU compilation"
+  },
+  "symptom": "The Hill48 Hessian kernel failed to compile when a helper called ti.static on loop indices forwarded from its caller.",
+  "root_cause": "Passing compile-time loop indices through a Taichi helper converted them to Expr arguments, so the callee could no longer use those values as ti.static conditions.",
+  "fix": "Inline the fixed 6-by-6 Hill metric-entry selection inside the nested ti.static loops so every index comparison remains a compile-time expression.",
+  "prevention": "libs/ticonstit/tests/criteria/test_hill48.py compiles and executes value_grad_hess for f64 and f32 and checks the analytical Hessian against independent formulas and finite differences.",
+  "references": {
+    "commit": "97802f06",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

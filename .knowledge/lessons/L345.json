@@ -1,0 +1,33 @@
+{
+  "id": "L345",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "mixed projected energy optimizer failure classification",
+    "package": "tisolvers and tifft",
+    "module": "nonlinear.lbfgs_mixed_box and strategies.energy_plbfgs",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/lbfgs_mixed_box.py and apps/tifft/src/tifft/Sim_managers/strategies/energy_plbfgs.py",
+    "symbol": "MixedProjectedLBFGS and TransactionalProjectedEnergyProblem",
+    "line_hint": "initial projection, projected line-search trials and energy-resolution validation"
+  },
+  "found_by": {
+    "type": "Wave 3 independent numerical review",
+    "trigger": "Terminal local failures, raw nonfinite states and invalid post-evaluation merit data were exercised outside the successful evaluator path."
+  },
+  "symptom": "An all-invalid line search could collapse a specific local status into line_search_failed, while a nonfinite initial or projected trial and invalid energy-resolution callback could escape as ValueError or be mislabeled non_descent.",
+  "root_cause": "Only the candidate objective callback was treated as a recoverable classified operation. Projection, slope and merit-resolution stages were outside the same failure taxonomy, and the line search discarded the status attached to invalid local trials.",
+  "fix": "The mixed solver now validates raw and projected states, distinguishes nonfinite slope from non-descent, retains a terminal local or nonfinite status when no admissible comparison exists, and returns a structured initial failure without certification. The app binding narrowly maps known local, branch, nonfinite and energy-resolution failures while preserving unrelated ValueError.",
+  "prevention": "test_terminal_invalid_trials_preserve_mandatory_failure_status, test_initial_invalid_evaluation_returns_classified_failure_without_certificate, test_raw_nonfinite_initial_state_fails_before_projection_or_evaluation, test_nonfinite_trial_projection_is_a_structured_failure, test_terminal_energy_resolution_failure_keeps_its_classification and the tifft binding taxonomy tests cover every repaired seam.",
+  "references": {
+    "commit": "",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L344"
+  ],
+  "notes": "Caught before the Wave 3 packet was committed; recorded manually because the pinned akms-failure-memory package was unavailable in this environment."
+}

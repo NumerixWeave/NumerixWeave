@@ -1,0 +1,34 @@
+{
+  "id": "L075",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "schema-driven form renderer, enum control",
+    "file": "gui/src/form_renderer.ts",
+    "symbol": "renderEnum",
+    "line_hint": "blank placeholder for a required enum with no default/value"
+  },
+  "found_by": {
+    "type": "E2E live telemetry",
+    "trigger": "Instrumented GUI Validate: boundary_conditions/dirichlet/0/field and loads/0/type and components/0 were 'Field required'/'Input should be ...' even though the selects visibly showed a first option."
+  },
+  "symptom": "Required enum fields with no schema default (a BC's field/type, a DOF component) rendered a select showing its first option (e.g. 'displacement'), but the value never reached formState unless the user explicitly changed the select — so the displayed value silently failed validation.",
+  "root_cause": "renderEnum set select.value only when an existing value or a field default was present; with neither, the browser displays the first <option> while state stays null, and onLeafChange fires only on 'change'. The rendered value therefore misrepresented the (empty) state.",
+  "fix": "For a required enum with no value and no default, renderEnum now prepends a disabled, selected blank '— select —' option so the unset state is honest and the user is forced to choose; picking a real option commits it via the existing change handler. Enums with a default are unchanged (schema fills the value).",
+  "prevention": "gui/tests/form_renderer.test.ts (required_enum_placeholder) asserts a no-default enum leads with a disabled blank option, commits nothing until an explicit change, and that a defaulted enum shows no placeholder; render_primitives updated for the leading blank.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L067",
+    "L069",
+    "L074"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L503",
+  "date_found": "2026-10-27",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit, tifem",
+    "module": "ticonstit.tests.unit.gtn.test_generalized_anisotropic_potential, ticonstit.tests.integration.constitutive_harness.test_anisotropic_block_parity, ticonstit.tests.unit.bricks.test_anisotropic_plasticity, ticonstit.tests.unit.bricks.test_hill48_cancellation_and_entry_parity, tifem.tests.integration.pff.test_finite_strain_pf_composition, tifem.tests.integration.orientation.test_eos_coupling_composition, tifem.tests.regression.fe_operators.test_oriented_history_transaction",
+    "file": "apps/tifem/tests/integration/orientation/test_eos_coupling_composition.py",
+    "symbol": "nine exact-equality or sub-ulp sites between two code paths (assert_array_equal, `==` on two inlined copies, approx() under one ulp, assert_allclose(rtol=1e-12) on a central-difference tangent)",
+    "line_hint": "commit 0bbe7ab75: _assert_within_ulps helpers, _trial_scaled_budget in test_finite_strain_pf_composition.py, the FD budget `3 eps |p| (1 + mu) / h` in test_eos_coupling_composition.py, three ulps of q_target at test_anisotropic_plasticity.py's tolerance-strip site"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 272770 (fast lane, TI_ADVANCED_OPTIMIZATION=0 TI_CFG_OPTIMIZATION=0, Linux x64 + A100 CUDA): nine file x stage rows in seven files failed where the default-flag runs 270107 / 272272 passed. Every site compared two code paths (two compiled kernels, two inlined copies of one expression with different live outputs, or a kernel against NumPy) with exact equality or with a budget under one ulp of the cancelling operand: differences of 1 to 3 ulps of the result, 12 to 17 ulps where a cancellation amplifies, 6e-11 relative on a central-difference tangent."
+  },
+  "symptom": "Bitwise or sub-ulp assertions that held under Taichi's default optimizer flip when the optimizer passes are off (or on another backend): assert_array_equal misses of 3.6e-15 on O(1) values, `==` on two in-launch copies of degradation(d) off by one ulp, approx(0.06, abs=3.0e-8) receiving 0.06000003218650818 (one ulp of q = 2.5e8), stress misses of 2.0e-6 and 2.9e-6 on |sigma| ~ 1e9 after an 8.5e9 trial cancels against the corrector, and a 10.8 absolute miss on a 1.8e11 tangent whose EOS block is a central difference with h = 1e-8.",
+  "root_cause": "Two inlined copies of one expression inside a single kernel launch are not bitwise-equal by construction: FMA contraction and dead-output elimination depend on how each copy's results are used, and with TI_ADVANCED_OPTIMIZATION=0 / TI_CFG_OPTIMIZATION=0 the two copies schedule differently (CUDA and x64 split them by an ulp; `pair_vs_direct`, `flow_terms` vs `phi_partials`, the EOS delegator vs the direct coupling). Where the compared quantity is a cancellation, an ulp of the operand is many ulps of the result: a plastic return `sigma = trial + corrector` with |trial| ~ 7 |sigma|, a central FD `(p(mu + h) - p(mu - h)) / 2h` with p = 5.06e9 cancelling to 3.5e3. Budgets written in ulps of the result, or under one ulp of the operand (3.0e-8 on a value whose ulp is 2.98e-8), cannot hold.",
+  "fix": "Three ulps of the largest entry (the L499 helper, dtype-aware for f32 parametrisations, per column where partials have different units) at the exact-equality sites; a non-strict xfail with the backend-dependent outcomes recorded on the hill48 entry-parity pair; budgets derived from the arithmetic where a cancellation sits between the routes: three ulps of the elastic trial carried to Stress and Force by trial / |sigma| (5.6e-6 on the pf-composition probe; PEEQ and Ktangent keep their floors), `3 eps |p| (1 + mu) / h` (347, observed 10.8) with |p| read back from the composed stress on the EOS seam tangent, three ulps of q_target at the tolerance-strip site. The EOS test's dummy stiffnesses were raised from 5 / 2 to 5e11 / 2e11 so a dropped or doubled wiring term stays nine orders above the budget. Linux proof: the next lane run.",
+  "prevention": "Never assert bitwise equality between two code paths, even inside one launch. Budget in ulps of the operand that is rounded, not of the result: for a return map budget the elastic trial and carry it by the amplification trial / |sigma|; for a central difference budget `ulps * eps * |f| * (scale) / h`. When widening an equality to a budget, check that the budget stays below the smallest wiring error the test exists to catch (a dropped term, a doubled block) and scale the inputs if it does not. Same-run invariants (rollback, idempotence of one kernel on one input) keep exact equality: they are one code path.",
+  "references": {
+    "commit": "0bbe7ab75",
+    "issue": "",
+    "pr": "",
+    "plan": "R32 compile-bound lane follow-up (job 272770, call 4)"
+  },
+  "related": [
+    "L499",
+    "L126",
+    "L501"
+  ]
+}

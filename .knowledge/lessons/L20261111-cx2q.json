@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-cx2q",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.checkpoint",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "CheckpointManager.load",
+    "line_hint": "Required state validation and transactional upload"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Material-domain restoration review traced checkpoint restore from metadata through state upload."
+  },
+  "symptom": "Restart could report success with a mixture of restored values and freshly initialized state after an incompatible or missing field.",
+  "root_cause": "Restore iterated the archive instead of the current required field schema and caught upload exceptions after earlier uploads had already modified live fields. The format did not identify element ownership or storage layout.",
+  "fix": "Require production layout and field identity, validate the complete archive before uploads, and roll back attempted uploads if a runtime copy fails. Restore legacy checkpoints only with compatible homogeneous-layout provenance.",
+  "prevention": "Checkpoint tests remove or corrupt a required field and force a partial device-upload failure. A production manager round trip checks unchanged original-order state across different traversal permutations and material-card ordering.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": "numerixweave-failure-memory-pin/v2",
+  "package": "akms-failure-memory",
+  "requires": ">=0.4,<0.5",
+  "akms_requires": ">=0.4,<0.5",
+  "akms_schema_version": "v2",
+  "registry_schema_version": 2,
+  "note": "A version range, not a commit (owner, 2026-11-01). Moved to the 0.4 release line on 2026-11-12 (owner decision): lessons are recorded and amended with an akms-failure-memory 0.4.x CLI, built from the AKMS v0.4.0 tag or a later 0.4 release. akms-failure-memory 0.4 requires akms >=0.4.0,<0.5."
+}

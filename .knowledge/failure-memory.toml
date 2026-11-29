@@ -1,0 +1,64 @@
+schema_version = "failure-memory-project/v1"
+repository_id = "NumerixWeave"
+node_namespace = "nw-failure"
+domain = "numerixweave"
+subdomain = "failure-memory"
+
+[paths]
+registry = ".knowledge/lessons"
+generated_nodes = ".knowledge/local-nodes/generated/failure-lessons"
+local_nodes = ".knowledge/local-nodes"
+routes = ".knowledge/generated/failure_routes.json"
+akms_repo_root = "."
+graph = ".knowledge/graph/graph.json"
+provider_outputs = ".knowledge/provider"
+lock = ".knowledge/.failure-memory.lock"
+
+[generated]
+lessons = "disposable"
+routes = "disposable"
+mirror = "disposable"
+graph = "committed"
+loadouts = "disposable"
+
+[validation]
+registry_schema_version = 2
+missing_path_policy = "warn"
+id_pattern = "^(?:L[0-9]{3}|L[0-9]{8}-[0-9a-hjkmnp-tv-z]{4})$"
+id_style = "dated"
+# "private" is not a folder: location.file = "private/<short-description>"
+# marks a lesson about a file that exists only outside the public tree, since
+# location.file must be a path and the public registry may not name private
+# paths. Such a path never resolves and is reported as missing.
+allowed_roots = ["apps", "libs", "bundles", "examples", "docs", "gui", "tools", "tests", ".github", "private"]
+root_files = ["AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "INVARIANTS.md", "MONOREPO_LAYOUT.md", "mkdocs.yml", "pyproject.toml", "uv.lock"]
+location_file_separator = " and "
+
+[taxonomy]
+area_prefix = "area"
+package_prefix = "package"
+module_prefix = "module"
+symbol_prefix = "symbol"
+found_by_prefix = "found-by"
+line_hint_prefix = "line-hint"
+max_tokens = 8
+max_tag_length = 80
+
+[compatibility]
+compiler_version = "failure-lesson-compiler/v1"
+route_contract_version = "failure-route-index/v1"
+route_adapter_version = "failure-route-index-to-akms-task-route/v1"
+generated_warning = "<!-- GENERATED FILE: DO NOT EDIT; edit .knowledge/lessons and rerun the compiler. -->"
+source_hash_prefix = "<!-- source_sha256: "
+source_hash_suffix = " -->"
+
+[toolchain]
+akms_version = ">=0.4,<0.5"
+akms_schema_version = "v2"
+mirror_provider = "builtin"
+mirror_selection = "full"
+timeout_seconds = 120
+
+[promotion]
+mode = "manual-human-approved"
+owner = "NumerixWeave maintainers"

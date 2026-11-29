@@ -1,0 +1,32 @@
+{
+  "id": "L485",
+  "date_found": "2026-10-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.gaussian",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/gaussian.py",
+    "symbol": "DamageSeeder.load_gaussians",
+    "line_hint": "zero-padded (max_K, 10) buffer before from_numpy"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/regression/fe_operators/test_hot_path_host_device_sync_guardrail.py::TestHotPathNoSync::test_accumulate_all_no_sync raised inside load_gaussians during the 2026-10-21 stable-prep test cut; verified to fail identically on HEAD before the fix"
+  },
+  "symptom": "Taichi from_numpy raised a shape mismatch whenever the number of Gaussian rows K was smaller than the seeder's max_K, which is the normal case because max_K is an upper bound. Only K == max_K worked, so seed_damage_with_gaussians (which constructs the seeder with max_K = K) never exposed it.",
+  "root_cause": "load_gaussians sliced params_np[:K] and called from_numpy on p0/cutoff/decay/steep fields allocated with shape max_K; Taichi's from_numpy requires the array shape to equal the field shape. The upload also hard-cast to float32 regardless of the field dtype. Latent since the tiprpo move in 2600f592c (monorepo scaffold).",
+  "fix": "Build a zero-padded (max_K, 10) numpy buffer in the field's dtype via ti.lang.util.to_numpy_type(self.p0.dtype), copy the K rows into it, and from_numpy the full buffer into each field. Rows >= K are never read because accumulate_all loops to K[None]. Commit f39725f29 on stable-prep.",
+  "prevention": "libs/tiprpo/tests/unit/test_damage_seeding_gaussian.py covers K < max_K in f32 and f64 plus truncation to max_K; the tifem hot-path sync guardrail test is green again. Rule: any Taichi field upload helper that accepts 'up to N' rows must pad to the field shape (or allocate the field to the exact row count), test both K < max_K and K == max_K, and derive the numpy dtype from the field instead of hard-coding float32.",
+  "references": {
+    "commit": "f39725f29",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L235"
+  ]
+}

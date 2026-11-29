@@ -1,0 +1,30 @@
+{
+  "id": "L270",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "PFFSubSolver._solve_newton_stagger",
+    "line_hint": "final certificate before small-update stall"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "CPU f64 initiating A/B trace at nominal step 5 reported kkt_stalled; explicit final nonlinear rebuild gave KKT 5.5e-8 below 1e-4."
+  },
+  "symptom": "A bounded damage update below newton_inner_tol was marked stalled even though its installed state satisfied the fresh nonlinear certificate.",
+  "root_cause": "The small-update branch stopped before rebuilding operator and RHS at the synchronized damage, leaving kkt_end at the preceding build. Small absolute damage motion need not imply an unchanged nonlinear residual.",
+  "fix": "Before classifying a small update as stalled, rebuild both operator and RHS and append a certificate-only evaluation. Require finite motion and the existing certificate policy; count the extra build without another bounded solve and preserve outer entry acceptance.",
+  "prevention": "test_phase_field_kkt_line_search.py covers final-budget small-step success, synchronized RHS changes that fail, nonfinite residuals/iterates, and observer RMS rejection.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

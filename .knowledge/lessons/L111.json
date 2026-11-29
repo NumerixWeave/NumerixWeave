@@ -1,0 +1,32 @@
+{
+  "id": "L111",
+  "date_found": "2026-07-19",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-20",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "bricks.dense7",
+    "file": "libs/ticonstit/src/ticonstit/bricks/dense7.py",
+    "symbol": "solve7 / solve7_multi6",
+    "line_hint": "absolute pivot tolerance in the 7x7 local Newton solve"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #744 finding F1, independently reproduced (SI J2, E=210e9, H=1e9, q_trial=400e6): seed dlam=6.165e-4, first stress-row scale 1.615e11"
+  },
+  "symptom": "The local 7x7 constitutive Newton solve mis-pivots or fails at SI (Pa) scale while succeeding identically at MPa/normalized scale; the convergence path and pivot acceptance depend on the user's unit system.",
+  "root_cause": "dense7 used an absolute (dimensional) pivot tolerance with no row/column equilibration. Pivot magnitudes scale with the matrix entries (stress rows ~1e11 at Pa), so a fixed absolute threshold rejects valid pivots at SI scale and accepts them at MPa scale: the gate is unit-dependent.",
+  "fix": "R-1/P1-1: internal row-and-column equilibration plus a dtype-aware relative pivot tolerance derived from the matrix itself, applied in both solve7 and solve7_multi6. No API change; scale factors come from the matrix, not the caller.",
+  "prevention": "Pivot and convergence tolerances must be dimensionless/relative and dtype-aware, never absolute-dimensional. Unit-invariance property test asserting identical convergence paths in Pa, MPa, and normalized units, plus SI-scale update+tangent tests in f32 and f64.",
+  "references": {
+    "commit": "a0b3fcfd",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L113"
+  ]
+}

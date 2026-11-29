@@ -1,0 +1,33 @@
+{
+  "id": "L119",
+  "date_found": "2026-07-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.NixonRateHardening",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/NixonRateHardening.py",
+    "symbol": "NixonRateHardening.get_dR / get_dH",
+    "line_hint": "response-scaled analytical derivative evaluation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "aniso-blocks P5-4 final Gate B domain review"
+  },
+  "symptom": "Accepted normal f32 cards could return exactly zero for source derivatives whose correct f32 results were representable and nonzero.",
+  "root_cause": "The direct analytical products formed tiny n*sigma0 or m/edot0 intermediates before compensating powers or divisions, so the intermediate underflowed even when the final derivative did not.",
+  "fix": "Evaluate dR as R times n/base and dH as H times m/rate_safe, using already computed finite response factors and logarithmic slopes.",
+  "prevention": "tests/plan_tests/test_P5-4.py::TestTaskP5_4::test_nixon_hardening_preserves_representable_f32_derivatives pins nonzero f32 dR, static-yield slope, and dH values that the direct products reduced to zero.",
+  "references": {
+    "commit": "pending",
+    "issue": "#737",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L118",
+    "L120"
+  ]
+}

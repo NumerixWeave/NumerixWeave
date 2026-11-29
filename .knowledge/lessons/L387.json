@@ -1,0 +1,30 @@
+{
+  "id": "L387",
+  "date_found": "2026-10-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.fe_operators.adapters",
+    "file": "apps/tifem/src/tifem/fe_operators/adapters.py",
+    "symbol": "MechanicalOperatorPartial.update_operator / MechanicalOperatorPartial._stiffness_revision",
+    "line_hint": "small-strain 'K is constant' fast-path skip in update_operator; related ticonstit.Stress_models.ElasticField n_fills fill counter (Elastic.model: field)"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "CFP-1 frozen-field re-solve work (2026-10-05): a small-strain re-solve after refilling an Elastic.model: field law with a damaged stiffness field did not converge."
+  },
+  "symptom": "Newton reached max iterations (10) and the displacement differed by 0.4 % from the direct sparse solve.",
+  "root_cause": "Under small strain the adapter treats the elastic tangent as constant: it assembles it once and then skips re-assembly based on a boolean _tangent_assembled flag. Refilling the ElasticField changed the material stiffness without invalidating the cached tangent, so the solve kept the previous field's matrix (and GlobalDiag / preconditioners built from it) while the residual used the new field.",
+  "fix": "MechanicalOperatorPartial records a material stiffness revision via _stiffness_revision(), which reads the bound field law's n_fills counter, and re-assembles when it differs from the revision stored at the last assembly (_assembled_stiffness_revision). The revision is None for every other law, so their behaviour is unchanged.",
+  "prevention": "apps/tifem/tests/integration/manager/test_elastic_field_tl.py::test_small_strain_refill_resolve_series_bar covers refill re-solves under small strain. Reusable lesson: any 'constant tangent, assemble once' fast path must key its cache on a material-state revision, not on a boolean.",
+  "references": {
+    "commit": "PocOp e847bb688 (also on feat/tifem-field-solve)",
+    "issue": "",
+    "pr": "",
+    "plan": "CFP-1"
+  },
+  "related": []
+}

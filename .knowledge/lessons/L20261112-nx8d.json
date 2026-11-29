@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-nx8d",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.mixed_element",
+    "file": "apps/tifem/src/tifem/Sim_managers/mixed_element.py",
+    "symbol": "validate_mesh_selected_route",
+    "line_hint": "Original displacement region node membership"
+  },
+  "found_by": {
+    "type": "Prototype review and preallocation regression",
+    "trigger": "Supply a held TET4 displacement condition whose named region is absent or present with zero nodes."
+  },
+  "symptom": "Both invalid inputs reached the field allocator on the earlier mixed prototype. The standard boundary factory deliberately skips an empty set, so it could omit the prescribed TET4 constraint. The original checkpoint identity resolver could also represent an unresolved set as a list containing None.",
+  "root_cause": "Mixed-route preflight checked the presence of authored displacement conditions without checking their actual node membership. Boundary construction and checkpoint identity resolved the names independently and accepted different representations of missing and empty sets.",
+  "fix": "Use the existing boundary region resolver during mixed mesh preflight, reject missing and empty sets, and reuse the canonical original node membership in checkpoint v2 identity.",
+  "prevention": "Require both missing and empty named displacement sets to fail before allocation. Replay a normal mixed checkpoint under changed domain permutation and verify the raw per-type archive rows, the live state restored before the next trial, and the original element IDs in output.",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "references": {
+    "commit": "3e1c747bc plus tested mixed prototype 3fee8292afd7361b638e093c9e67502339f227a0efbb24520860ba2613f9a085",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-vdh3"
+  ],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

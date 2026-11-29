@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-zg8g",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.allocation.mat_phys_id_builder",
+    "file": "apps/tifem/src/tifem/Sim_managers/allocation/mat_phys_id_builder.py",
+    "symbol": "_compute_phys_bitmask",
+    "line_hint": "Project active PDE channels onto the domain bitmask"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Compared one GTN-owned bulk element with a coupled auxiliary PF card and explicit GTN physics before and after resolving active channels."
+  },
+  "symptom": "The host ownership builder returned 0x7b, tagging the element as participating in both phase-field PDE channels during a GTN-only damage run.",
+  "root_cause": "The domain mask and binding separately inferred PDE support from card-block presence. Generalized GTN can consume auxiliary PF data without a phase-field PDE, so presence is not an activation test.",
+  "fix": "Resolve card traits and active physics with one host-side resolver, retaining declared auxiliary channels while emitting only active PDE channel bits. The GTN flag remains 0x40; the reproduced element's mask is 0x43.",
+  "prevention": "Material-trait unit tests check generalized-GTN auxiliary PF inputs and exact active masks across interleaved sparse owners and card reorder. Production construction refuses unsupported partial-channel routes before allocation.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-jy43"
+  ]
+}

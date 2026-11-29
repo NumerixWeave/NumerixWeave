@@ -1,0 +1,31 @@
+{
+  "id": "L301",
+  "date_found": "2026-09-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.newton_krylov",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/newton_krylov.py",
+    "symbol": "NewtonKrylov.step",
+    "line_hint": "adaptive Armijo c1 update after an accepted Newton step"
+  },
+  "found_by": {
+    "type": "forensic audit and local CPU reproduction",
+    "trigger": "The POC reproducer repro_nk_adaptive_c1.py failed a linear SPD modified-Newton solve at iteration 6 when the realized residual ratio stayed at 0.5."
+  },
+  "symptom": "A steadily descending modified-Newton direction was accepted once, then every line-search trial was rejected and NewtonKrylov returned status='failed'. With g=0.5 the adaptive controller raised c1 from 1e-4 to 0.5 even though the same full step continued to halve the residual.",
+  "root_cause": "The controller inferred curvature from the realized residual ratio alone and set c1 to 1.5*(1-r). For a direction whose residual varies as 1-alpha*(1-r), Armijo requires c1 <= 1-r for every positive alpha. The adapted value made the inequality impossible at every backtrack, so a valid linear contraction was classified as line-search failure.",
+  "fix": "The adaptive controller may now relax c1 after rapid convergence but never raises it above the constructor value. NewtonKrylov and tifft's production mechanical route default adaptation off; solver.mechanical.nk_armijo_c1_adapt preserves an explicit opt-in and is forwarded through SimDataBridge and SimManager.",
+  "prevention": "A tisolvers regression solves an SPD linear problem with a surrogate Jacobian producing a steady ratio of 0.5 and requires convergence with every line-search step accepted. Tifft schema and constructor-wiring tests pin the default-off setting and explicit opt-in forwarding.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The exact supplied 64-DOF reproducer changed from failed at iteration 6 with adaptive c1=0.5 to converged in 37 iterations with adaptive c1 remaining at 1e-4. The pinned failure-memory package was unavailable in the worktree interpreter, so this append used the skill's permitted manual path and was JSON-validated."
+}

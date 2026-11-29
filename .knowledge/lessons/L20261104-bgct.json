@@ -1,0 +1,31 @@
+{
+  "id": "L20261104-bgct",
+  "date_found": "2026-11-04",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-04",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic_pff",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic_pff.py",
+    "symbol": "ExplicitDynamicPFFStrategy._step",
+    "line_hint": "stagger loop around _mechanical_step"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "public-beta demo V&V on macOS arm64 CPU, 2026-11-04: examples/fem/demos/12_expdyn_tl_jc_coupled_pff diverged at step 341 (1843 NaN, max 1.3e202) in the first 20 us window."
+  },
+  "symptom": "With max_stagger: 3, demo 12 put 88 % of the nodes at phi_spall > 0.99 within 4 us of a compressive 200 m/s impact, heated about 6x faster than with max_stagger: 1, and blew up at step ~340. With max_stagger: 1 the same window ran to the end. The demo also diverged on trees before #964 and with mesh.integration: reduced.",
+  "root_cause": "Each stagger iteration called _mechanical_step again on the already-advanced state. The central-difference predictor and corrector read the live Velocity and Acceleration (u = u0 + dt v + dt^2 a / 2, v = v0 + dt ((1 - gamma) a_old + gamma a_new) with a_old = live Acceleration), and on the explicit path the plastic return maps read the live PEEQ / El_Temp (no PEEQ0 / El_Temp0 archive). So iterations 2 and 3 started from v^{n+1}, a^{n+1} and the end-of-pass plastic state: velocity, plastic strain and heating compounded within a step whenever the PF had not converged in one pass, which is exactly when damage grows.",
+  "fix": "The strategy captures the live start-of-step fields (Velocity, Acceleration, PEEQ, El_Temp, EPrate, Plastic_Strain, be_t, ep_t, History, History_shear, when the sim carries them) before the loop when max_stagger > 1 and restores them before every repeated pass. A step that converges in one pass is unchanged. Regression test: TestStaggerRestartsFromStepStart (three passes leave the same state as one).",
+  "prevention": "A loop that repeats an explicit update within one step must restore every field the update reads as start-of-step input and overwrites in place, not only the archived *0 pairs. Test a repeated-pass loop with a stub update that advances from the live state and assert that N passes equal one.",
+  "references": {
+    "commit": "4a196963d",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

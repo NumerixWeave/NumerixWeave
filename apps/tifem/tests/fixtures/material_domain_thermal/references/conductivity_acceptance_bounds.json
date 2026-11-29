@@ -1,0 +1,12 @@
+{
+  "purpose": "Independent CPU f64 bounds fixed before any authored tabulated conductivity prototype.",
+  "absolute_initial_and_accepted_temperature_K": 2e-09,
+  "absolute_accepted_gp_temperature_K": 2e-09,
+  "absolute_accepted_increment_K": 2e-09,
+  "absolute_active_sensible_heat_J": 1e-07,
+  "absolute_integrated_conductance_W_K": 1e-08,
+  "reasoning": "47 J/K total active capacity and a 2e-9 K temperature scale imply 9.4e-8 J. The largest conductivity slope in this fixture is 17/6 W/(m K) per kelvin, which bounds the expected integration sensitivity to temperature roundoff within the chosen conductance tolerance.",
+  "discriminators": "Two distinct authored tables at sparse owner IDs 7 and 101; query-region transitions across interpolation intervals and lower/upper clamps. Insulated total sensible heat uses constant volumetric heat capacity and is independent of k(T).",
+  "method": "Capacity projection at setup. At each accepted old temperature, use two-point axial Gauss interpolation and independent clamped linear interpolation of k. Solve [C_L + dt K(T_n)] T_next = C_L T_n. Compare against scalar configuration and the library manually bound with identical tables.",
+  "not_tuned_to_candidate": true
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L456",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L453",
+    "L454"
+  ],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.batched_lobpcg / batched_projected",
+    "file": "libs/tisolvers/src/tisolvers/eigen/batched_lobpcg.py and libs/tisolvers/src/tisolvers/eigen/batched_projected.py",
+    "symbol": "f64 stopping and projected configuration constants",
+    "line_hint": "decode exact host f64 bit patterns"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Ambient-f32 regression with a 1e-200 operator and representable tiny f64 absolute tolerance"
+  },
+  "symptom": "A representable f64 tolerance became zero under ambient f32 initialization even when the expression explicitly cast the Python float to ti.f64.",
+  "root_cause": "Taichi first materialized the Python float constant using the ambient default float precision; a later cast to f64 could not restore an underflowed or rounded value.",
+  "fix": "Encode finite constructor tolerances as host f64 uint64 bit patterns and decode them on device with a u64-to-f64 bit cast; use the same exact representation for tiny norm floors and projected gates.",
+  "prevention": "tools/tests/test_eigen_cfp1_batching.py::test_tiny_f64_tolerance_survives_ambient_f32 verifies tiny-scale acceptance with f32 ambient defaults; strict/fast projected and batch suites exercise configured gates."
+}

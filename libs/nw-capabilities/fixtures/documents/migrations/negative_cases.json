@@ -1,0 +1,113 @@
+{
+  "name": "migration-negative-cases",
+  "note": "Wire payloads that MigrationResult must refuse. Each one is a way a migration could quietly lie about what it did.",
+  "cases": [
+    {
+      "name": "silent-app-identity-change",
+      "reason": "the app id changed with no identity_change_reason",
+      "payload": {
+        "outcome": "migrated",
+        "from_app_id": "mockapp",
+        "to_app_id": "otherapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 2, "minor": 0, "patch": 0 },
+        "document": {
+          "app_id": "otherapp",
+          "schema_id": "https://numerixweave.invalid/schemas/otherapp/case",
+          "schema_version": { "major": 2, "minor": 0, "patch": 0 },
+          "authored": {}
+        }
+      }
+    },
+    {
+      "name": "unchanged-but-versions-differ",
+      "reason": "an unchanged migration cannot report two different versions",
+      "payload": {
+        "outcome": "unchanged",
+        "from_app_id": "mockapp",
+        "to_app_id": "mockapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 1, "minor": 1, "patch": 0 }
+      }
+    },
+    {
+      "name": "migrated-document-carries-the-old-version",
+      "reason": "the returned document must be stamped with to_version",
+      "payload": {
+        "outcome": "migrated",
+        "from_app_id": "mockapp",
+        "to_app_id": "mockapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 1, "minor": 1, "patch": 0 },
+        "document": {
+          "app_id": "mockapp",
+          "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+          "schema_version": { "major": 1, "minor": 0, "patch": 0 },
+          "authored": {}
+        }
+      }
+    },
+    {
+      "name": "migrated-without-a-document",
+      "reason": "a completed migration must return what it produced",
+      "payload": {
+        "outcome": "migrated",
+        "from_app_id": "mockapp",
+        "to_app_id": "mockapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 1, "minor": 1, "patch": 0 }
+      }
+    },
+    {
+      "name": "refused-but-returns-a-document",
+      "reason": "an unsupported migration must not hand back a mutated document",
+      "payload": {
+        "outcome": "unsupported",
+        "from_app_id": "mockapp",
+        "to_app_id": "mockapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 2, "minor": 0, "patch": 0 },
+        "error": {
+          "code": "incompatible_document_schema_major",
+          "message": "cannot cross major 1 -> 2",
+          "producer_version": { "major": 1, "minor": 0, "patch": 0 }
+        },
+        "document": {
+          "app_id": "mockapp",
+          "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+          "schema_version": { "major": 2, "minor": 0, "patch": 0 },
+          "authored": {}
+        }
+      }
+    },
+    {
+      "name": "refused-without-an-error",
+      "reason": "a refusal must say why",
+      "payload": {
+        "outcome": "unsupported",
+        "from_app_id": "mockapp",
+        "to_app_id": "mockapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 2, "minor": 0, "patch": 0 }
+      }
+    },
+    {
+      "name": "lossy-without-a-warning",
+      "reason": "dropping authored content silently is the failure mode this field exists to prevent",
+      "payload": {
+        "outcome": "migrated",
+        "from_app_id": "mockapp",
+        "to_app_id": "mockapp",
+        "from_version": { "major": 1, "minor": 0, "patch": 0 },
+        "to_version": { "major": 1, "minor": 1, "patch": 0 },
+        "lossless": false,
+        "document": {
+          "app_id": "mockapp",
+          "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+          "schema_version": { "major": 1, "minor": 1, "patch": 0 },
+          "authored": {}
+        }
+      }
+    }
+  ]
+}

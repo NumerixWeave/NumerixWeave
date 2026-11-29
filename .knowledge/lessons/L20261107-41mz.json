@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-41mz",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.thermal.test_mcv_thermal_full_pipeline",
+    "file": "apps/tifem/tests/integration/thermal/test_mcv_thermal_full_pipeline.py",
+    "symbol": "TestMCVPipeline.test_tau_zero_matches_fourier",
+    "line_hint": "the assert_allclose calls comparing the temperature rise with g t; covers the implicit thermal step of apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/thermal.py"
+  },
+  "found_by": {
+    "type": "owner decision",
+    "trigger": "2026-11-07, owner decision D35 (follow-up of D24, where the implicit thermal step was found to be a no-op on the coupled route): the MCV-vs-Fourier test had kept passing while the Fourier side did nothing."
+  },
+  "symptom": "test_tau_zero_matches_fourier (tau -> 0 MCV against implicit Fourier) passed while the Fourier (implicit thermal) step did nothing; with the step stubbed to a no-op it still passed.",
+  "root_cause": "The test compared absolute temperatures (~300 K) at rtol 5e-3, which admits 1.5 K of error, far above the ~2.8e-5 K rise the test produced; a dead thermal step was invisible. The same tolerance hid a 0.5 % MCV startup lag (its average-acceleration update starts from zero rate, so the first step gains g dt/2).",
+  "fix": "The test compares the temperature rise node by node with the analytic g t, g = Q/(rho c_p), at rtol 1e-6; the MCV side as g (t - dt/2). With the implicit step stubbed to a no-op the new test fails (0 vs 2.787e-5). Commit bfae70e20 on branch d35-thermal.",
+  "prevention": "Thermal tests compare temperature changes (or mode amplitudes) against an analytic or discrete reference, never absolute temperatures with a relative tolerance; each such test is shown to fail on a no-op stub of the step it covers.",
+  "references": {
+    "commit": "bfae70e20",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D35 (follow-up of D24), branch d35-thermal"
+  },
+  "related": []
+}

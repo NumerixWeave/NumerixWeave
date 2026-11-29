@@ -1,0 +1,36 @@
+{
+  "id": "L382",
+  "date_found": "2026-09-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.newton_krylov",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/newton_krylov.py",
+    "symbol": "NewtonKrylov.step restart escalation (_krylov_stalled)",
+    "line_hint": "escalation trigger after the inner Krylov solve / line search"
+  },
+  "found_by": {
+    "type": "red-test investigation",
+    "trigger": "libs/tisolvers/tests/regression/nonlinear/test_newton_krylov_gmres_stagnation_recovery.py::TestGMRESStagnationRecovery::test_escalation_recovers_convergence ended with status max_iters on main and in CI dispatch run 36696244378 (macOS and ubuntu); bisected to 4dc77e4c (L301)."
+  },
+  "symptom": "NewtonKrylov with an inner restarted GMRES that stalled (info=1, 300 Krylov iterations reducing the linear residual by ~15 percent) never widened its restart: 50 Newton steps and 15000 Krylov iterations ended at ||F|| = 2.8e-6 against tol 1e-8 with the effective restart still at its base value 10, although krylov_restart_max allowed 60.",
+  "root_cause": "Restart escalation fired only when the line search rejected the Newton direction. With an exact Jacobian-vector product a GMRES iterate started from zero is a descent direction whenever it lowers the linear residual at all (F^T J d <= ||F|| (||r|| - ||F||) < 0), so the Armijo test with c1=1e-4 accepts a stalled direction and Newton crawls. Between 2026-06-18 (ce8fcec2, escalation added) and 2026-09-15 the adaptive Armijo controller defaulted on and jumped c1 to 1.5 (1 - r) on slow steps, forcing line-search failures that fired escalation; L301 correctly removed that artefact, which left the escalation trigger practically unreachable. The poc_lit drivers never had their own trigger: they only configured GMRES(40, max_restart=80) headroom and relied on the same line-search-failure path.",
+  "fix": "Forward escalation: when the inner solve returns info == 1 and its final linear residual is above krylov_stall_ratio * ||F|| (constructor knob, default 0.5, None disables), keep the step and call escalate_restart() so the next Newton iteration of the same solve() uses the wider cycle. The retry escalation on line-search failure, the monotone per-solve ratchet with reset at the next solve(), and the L301 Armijo behaviour are unchanged. Per-step diagnostics and linear_work now report restart_escalations and effective_restart. tifft's mechanical GMRES/FGMRES solvers are allocated with max_restart = min(2 * restart, 100) so escalation has headroom there, and tifem's armijo_c1_adapt default now matches the library (False).",
+  "prevention": "test_escalation_recovers_convergence passes unmodified (18 Newton steps, 4958 Krylov iterations, restart 10 -> 20 -> 40 -> 60). libs/tisolvers/tests/unit/nonlinear/test_newton_krylov_restart_escalation.py pins the trigger with a scripted linear solver: it fires on a stalled budget-exhausted solve, not on a converged solve, a breakdown or a budget-exhausted solve below the ratio, stops at the ceiling, resets per solve(), and reports the escalation record. tifft and tifem factory tests pin the headroom and the adapt default. A recovery test must assert the mechanism it intends (stagnation detection), not a side effect of another controller.",
+  "references": {
+    "commit": "dd632fda d6753259 89efa3dc ab8df11a c2b9d8e0",
+    "issue": "",
+    "pr": "",
+    "plan": "scratchpad report tisolvers_reds.md (poc_lit escalation section); owner-approved forward escalation 2026-09-30"
+  },
+  "related": [
+    "L301",
+    "L315",
+    "L316",
+    "L261"
+  ],
+  "notes": "Known limitation: apps/tifft/src/tifft/Sim_managers/wiring/coupled_newton_trial.py calls NewtonKrylov.solve(..., max_iters=1) once per outer iteration, so the per-solve reset runs before every Newton iteration and escalation never carries over there (its GMRES variants are also built without max_restart headroom). Remedy options: a reset_restart=False option on solve(), or have that caller hold the effective restart itself. The companion test fix for test_maxiter_stopping (L261 fixture) landed in 68dc2fe6."
+}

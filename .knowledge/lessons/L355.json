@@ -1,0 +1,31 @@
+{
+  "id": "L355",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "NW-ENERGY-01 G3 repair",
+    "package": "tifft and POC drivers",
+    "module": "ComBo fraction provenance",
+    "file": "apps/tifft/src/tifft/domains/composite_bulk_pf.py",
+    "symbol": "CompositeBulkPFClosure and adapt_sve",
+    "line_hint": "G3 blocker repair"
+  },
+  "found_by": {
+    "type": "numerical investigation",
+    "trigger": "Owner-authorized Astra-high blocker investigation and CPU reproduction."
+  },
+  "symptom": "Decimal source FP32 fractions have 1.49011611938e-8 partition defect; adapter accepts them but strict FP64 closure rejects.",
+  "root_cause": "Casting FP32 fractions to FP64 preserves quantization error while losing representation context; archive serialization also determines the precision contract.",
+  "fix": "Keep strict default closure semantics. Opt in only using explicit source/storage dtype and independent-rounding provenance, exact FP32 roundtrip and row half-ULP plus FP64-sum bound. Preserve all values and carry provenance through archive loading.",
+  "prevention": "Original decimal source fixture and archive identity equivalence; strict unspecified/native-FP64 rejection; out-of-budget and mismatched-provenance rejection.",
+  "references": {
+    "commit": "pending",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Manual append under explicit owner instruction; pinned akms_failure_memory package unavailable. Both launcher check and ci-check report identity_pin; JSON and append-only preservation validated, no package validation claimed."
+}

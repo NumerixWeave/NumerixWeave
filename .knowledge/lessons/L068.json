@@ -1,0 +1,32 @@
+{
+  "id": "L068",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "workflow materials step",
+    "file": "gui/src/workflows/steps/materials_step.ts",
+    "symbol": "renderMaterialCard / renderModelBlock",
+    "line_hint": "material behavior and enabled blocks use schema-backed editors"
+  },
+  "found_by": {
+    "type": "user report",
+    "trigger": "Add Material existed but exposed neither material behavior nor parameters"
+  },
+  "symptom": "Add Material created an id and empty regions; toggling Elastic or Plastic only inserted an empty object, and the card rendered a read-only 'no parameters' message.",
+  "root_cause": "The curated card projected existing block keys and compatibility verdicts but never connected enabled blocks to the injected SimConfig form specification.",
+  "fix": "Render the MaterialConfig type field and each enabled block through the shared schema renderer, keep edits on the shared material object, and mark the shell dirty on user mutations.",
+  "prevention": "A materials-step regression selects a plastic union arm, edits its behavior and hardening parameter, and asserts the exact formState paths while also guarding against render-time mutation.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L067"
+  ]
+}

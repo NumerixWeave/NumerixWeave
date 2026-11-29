@@ -1,0 +1,30 @@
+{
+  "id": "L460",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "linear.block_multicycle",
+    "file": "libs/tisolvers/src/tisolvers/linear/block_multicycle.py",
+    "symbol": "BlockFixedMulticycle.__init__",
+    "line_hint": "reuse validated scalar control scratch"
+  },
+  "found_by": {
+    "type": "independent integration review and regression test",
+    "trigger": "Composing the existing CFP-1 scalar builder with the new block action created a second scalar workspace"
+  },
+  "symptom": "Constructing the block wrapper around a builder-owned scalar action allocated five extra one-dimensional Taichi fields; dropping the original action could leave allocated tree fields outside the reachable-field manifest.",
+  "root_cause": "BlockFixedMulticycle unconditionally created its scalar fallback even when the caller already owned a FixedMulticycle with the exact same hierarchy and cycle count.",
+  "fix": "Accept an optional exact FixedMulticycle scalar_control with matching cycle identity and count; validate before allocation and reuse its five scalar fields. Refuse later coefficient/control mutation.",
+  "prevention": "libs/tisolvers/tests/unit/linear/test_block_multicycle.py checks no additional one-dimensional allocations, preserved scalar/block parity, mismatched control refusal and postconstruction mutation refusal.",
+  "references": {
+    "commit": "937e4ca02",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,238 @@
+{
+  "name": "gtn_damage",
+  "description": "GTN ductile damage simulation for frontend-backend consistency testing",
+  "analysis_type": "evp_phase_field",
+  "materials": [
+    {
+      "kind": "gtn",
+      "name": "Steel_GTN",
+      "description": "AISI 1045 Steel with GTN ductile damage model",
+      "assigned_sets": [
+        {
+          "name": "damage_zone",
+          "kind": "element"
+        }
+      ],
+      "youngs_modulus": {
+        "raw": 200000000000.0,
+        "dimension": "pressure"
+      },
+      "poissons_ratio": 0.29,
+      "density": {
+        "raw": 7850.0,
+        "dimension": "density"
+      },
+      "yield_stress": {
+        "raw": 400000000.0,
+        "dimension": "pressure"
+      },
+      "hardening_exponent": 0.1,
+      "reference_strain": 0.005,
+      "q1": 1.5,
+      "q2": 1.0,
+      "fc": 0.15,
+      "ff": 0.25,
+      "f_N": 0.04,
+      "nucleation_strain": 0.3,
+      "gaussian_width": 0.1,
+      "initial_void_fraction": 0.001,
+      "thermal_expansion": {
+        "raw": 1.2e-5,
+        "dimension": "inverse_temperature"
+      },
+      "specific_heat": {
+        "raw": 500.0,
+        "dimension": "specific_heat"
+      },
+      "QT_factor": 0.9,
+      "T_ref": {
+        "raw": 293.0,
+        "dimension": "temperature"
+      },
+      "ref_strain_rate": {
+        "raw": 1.0,
+        "dimension": "strain_rate"
+      },
+      "rate_sensitivity": 0.02
+    },
+    {
+      "kind": "linear_elastic",
+      "name": "Steel_Elastic_Surround",
+      "description": "Elastic material for surrounding region",
+      "assigned_sets": [
+        {
+          "name": "elastic_zone",
+          "kind": "element"
+        }
+      ],
+      "youngs_modulus": {
+        "raw": 200000000000.0,
+        "dimension": "pressure"
+      },
+      "poissons_ratio": 0.29,
+      "density": {
+        "raw": 7850.0,
+        "dimension": "density"
+      }
+    }
+  ],
+  "solver": {
+    "nonlinear": {
+      "solver_type": "lbfgs",
+      "rtol": 1e-5,
+      "atol": 1e-9,
+      "max_iterations": 150,
+      "line_search": "strong_wolfe",
+      "armijo_c1": 1e-4,
+      "wolfe_c2": 0.9,
+      "max_ls_iterations": 25,
+      "initial_step_size": 1.0,
+      "lbfgs_history_size": 20,
+      "lbfgs_gamma_rule": "sTy/yTy",
+      "lbfgs_factr": 1e7,
+      "lbfgs_max_consecutive_failures": 5,
+      "verbose": false,
+      "reduction_mode": "pairwise"
+    },
+    "linear": {
+      "solver_type": "cg",
+      "rtol": 1e-8,
+      "atol": 1e-12,
+      "max_iterations": 1000,
+      "residual_replace_period": 50,
+      "preconditioner": "diagonal",
+      "preconditioner_eps": 1e-12,
+      "reduction_mode": "pairwise"
+    },
+    "staggered": {
+      "enabled": true,
+      "stagger_tol": 1e-5,
+      "max_stagger": 15,
+      "n_phi_skip": 1,
+      "n_T_skip": 5,
+      "check_residual": true,
+      "relaxation_factor": 0.9
+    },
+    "damage": {
+      "solver_type": "fista",
+      "max_iterations": 1000,
+      "tolerance": 1e-7,
+      "check_interval": 10,
+      "verbose": false,
+      "adaptive_restart": true,
+      "lipschitz_safety_factor": 1.2,
+      "ub_scalar": 1.0,
+      "reduction_mode": "kahan"
+    },
+    "strategy": "staggered"
+  },
+  "time_settings": {
+    "time_steps": 500,
+    "total_time": 0.005,
+    "integration": {
+      "integrator_type": "generalized_alpha",
+      "hht_alpha": 0.05,
+      "rho_infinity": 0.8,
+      "explicit_gamma": 0.5
+    },
+    "adaptive": {
+      "enabled": true,
+      "strategy": "hybrid",
+      "dt_initial": 1e-6,
+      "dt_min": 1e-10,
+      "dt_max": 1e-5,
+      "safety_factor": 0.85,
+      "growth_factor": 1.25,
+      "shrink_factor": 0.5,
+      "tolerance": 5e-5,
+      "kI": 0.35,
+      "kP": 0.2,
+      "order": 2,
+      "target_iterations": 5,
+      "max_iterations": 10,
+      "max_damage_increment": 0.02,
+      "max_plastic_strain_increment": 0.005
+    }
+  },
+  "boundary_conditions": [
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "bottom_face",
+        "kind": "node"
+      },
+      "description": "Fixed support at bottom",
+      "enabled": true,
+      "dofs": [0, 1, 2],
+      "values": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ]
+    },
+    {
+      "kind": "displacement",
+      "set_ref": {
+        "name": "top_face",
+        "kind": "node"
+      },
+      "description": "Tensile loading at top",
+      "enabled": true,
+      "displacement": [
+        {"raw": 0.0, "dimension": "length"},
+        {"raw": 0.002, "dimension": "length"},
+        {"raw": 0.0, "dimension": "length"}
+      ],
+      "constrained_dofs": [0, 1, 2]
+    },
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "symmetry_x",
+        "kind": "node"
+      },
+      "description": "Symmetry condition in X",
+      "enabled": true,
+      "dofs": [0],
+      "values": [
+        {"raw": 0.0, "dimension": "length"}
+      ]
+    },
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "symmetry_z",
+        "kind": "node"
+      },
+      "description": "Symmetry condition in Z",
+      "enabled": true,
+      "dofs": [2],
+      "values": [
+        {"raw": 0.0, "dimension": "length"}
+      ]
+    }
+  ],
+  "output_settings": {
+    "output_directory": "./output/gtn",
+    "output_frequency": 10,
+    "output_format": "vtu",
+    "fields_to_output": [
+      "displacement",
+      "velocity",
+      "stress",
+      "strain",
+      "peeq",
+      "void_fraction",
+      "nucleation_rate",
+      "damage",
+      "triaxiality",
+      "von_mises_stress"
+    ],
+    "simulation_name": "gtn_damage",
+    "delete_existing": true,
+    "homogenize": true,
+    "checkpoint_frequency": 50,
+    "output_frequency_mode": "step_count",
+    "checkpoint_frequency_mode": "step_count"
+  }
+}

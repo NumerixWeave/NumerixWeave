@@ -1,0 +1,30 @@
+{
+  "id": "L363",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "device energy branch identity",
+    "package": "tifft",
+    "module": "Sim_managers.strategies.energy_device_backend",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/energy_device_backend.py",
+    "symbol": "CompositeEnergyDeviceBackend._update_branch",
+    "line_hint": "retained snapshot exact branch comparison"
+  },
+  "found_by": {
+    "type": "bounded review and actual CPU reproduction",
+    "trigger": "A rejected contact-changing sibling trial was inserted between identical A candidates on the real V1 transaction seam."
+  },
+  "symptom": "A to B to A returned signatures :1, :2, :3 although both A candidates had identical device branch fields, incorrectly rejecting L-BFGS secant continuity and same-branch curvature confirmations.",
+  "root_cause": "A monotonic counter compared only the last globally evaluated branch template. Snapshot restoration did not restore that template; the label encoded evaluation order instead of retained branch equivalence.",
+  "fix": "Compare exact device branch fields against live valid retained snapshots from the same namespace, physical anchor/history and load target. Reuse a matching identity through one masked mismatch reduction and one scalar readback; allocate a new monotonic identity otherwise. Exclude invalid/NaN base snapshots and reclaimed slots; factor-only leases remain eligible. Enforce capacity 4..31 for the i32 mask.",
+  "prevention": "Actual V1 device regressions cover A-B-A with and without restore, retained factor-only handles, repeated slot reclamation, valid secant acceptance and different-branch reset, actual curvature confirmation after rejected siblings and different-branch rejection, plus physical commit invalidation and the explicit capacity bound.",
+  "references": {
+    "commit": "uncommitted correction on baseline aaef1c10",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

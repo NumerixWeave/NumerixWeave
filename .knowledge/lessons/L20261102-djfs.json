@@ -1,0 +1,30 @@
+{
+  "id": "L20261102-djfs",
+  "date_found": "2026-11-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-02",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.solver_factory; tifem.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/solver_factory.py",
+    "symbol": "phase-field solver construction for solver_approach='history'; PFFSubSolver",
+    "line_hint": "where the history route built its phase-field solver"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "#533 default change to full HEX8 integration: test_explicit_tl_demo17_steps_with_bounded_damage_on_cpu reached phi = 2.88 at step 1."
+  },
+  "symptom": "Seeded phase-field demos on the history route produced phi far above 1 (2.88 on demo 17, 4.91 in the new test) once the history was sampled at 2x2x2 Gauss points; with one point per element the history happened to stay small enough to hide it.",
+  "root_cause": "The history route always built plain CG, took one unconstrained linear step and enforced only d >= d_old. That is sound for AT2 only. PF-CZM (alpha'' = -2, non-convex: the assembled matrix had 221 negative eigenvalues on demo 17) and AT1 (unbounded increment below threshold) need the [d_old, 1] box; neither the consistent nor a lumped reaction term keeps them bounded. The config's phi_solver.type was ignored, so demos that asked for fista silently ran CG.",
+  "fix": "The history route honours phi_solver.type: fista/pdas_cg/pdas_vi/hybrid run the tisolvers box solve on [phi_old, 1] through solve_phase_field with the history drive; cg keeps the linear path. SimConfig warns on history + cg with a non-AT2 law. Seeded demos set fista. Commit 28ba7642e.",
+  "prevention": "A phase-field route that takes an unconstrained step must state which laws keep the iterate in [d_old, 1] and refuse or warn on the others; a configured solver type must never be silently replaced. Test seeded/damaged states under every integration rule, with a bounds assertion, for each supported law (AT1, AT2, PF-CZM).",
+  "references": {
+    "commit": "28ba7642e",
+    "issue": "533",
+    "pr": "",
+    "plan": "pre-beta demo V&V 2026-11-02 (branch hourglass-default)"
+  },
+  "related": []
+}

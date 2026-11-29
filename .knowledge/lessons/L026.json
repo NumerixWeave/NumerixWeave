@@ -1,0 +1,32 @@
+{
+  "id": "L026",
+  "date_found": "2026-05-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-05-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.integrators.forward_euler",
+    "file": "apps/tipf/src/tipf/integrators/forward_euler.py",
+    "symbol": "ForwardEulerIntegrator.apply_inline",
+    "line_hint": "legacy dt*rate addition order"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P4-5 bit-identical explicit-FD regression"
+  },
+  "symptom": "A mathematically equivalent forward-Euler expression could drift from the legacy trajectory at byte-level comparison tolerances.",
+  "root_cause": "Changing floating-point operation order changes rounding, and the legacy trajectory tests intentionally pin the old state += dt * rate order.",
+  "fix": "Return state_elem + dt * rate_elem, preserving multiply-before-add ordering.",
+  "prevention": "apps/tipf/tests/plan_tests/test_P4-5.py keeps the bit-identical trajectory seam live.",
+  "references": {
+    "commit": "3b233d2a",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L025"
+  ]
+}

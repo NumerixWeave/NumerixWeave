@@ -1,0 +1,33 @@
+{
+  "id": "L079",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tests.unit.bcs.test_bcs_apply",
+    "file": "apps/tipf/tests/unit/bcs/test_bcs_apply.py",
+    "symbol": "TestP35.test_field_count_regression_vs_periodic_baseline",
+    "line_hint": "co-placement asserted via field.snode._snode_tree_id equality"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-5 field-count regression broke once earlier tests started destroying SNode trees (L078 reclamation fixture) in the same pytest session."
+  },
+  "symptom": "The P3-5 test asserting 'exactly one new SNode tree after DirichletApplicator construction' failed once any earlier test destroyed a tree, because the measured tree-count delta was 0 instead of 1.",
+  "root_cause": "taichi Program.get_snode_tree_size() counts allocated tree SLOTS, not live trees; after any destroy, new trees reuse freed ids and the count stays flat, so a size delta is not a valid allocation proxy in a suite that recycles trees.",
+  "fix": "Assert co-placement directly via field.snode._snode_tree_id equality (g and free_mask share one tree id, differing from the pre-existing target's id) and allow the get_snode_tree_size delta to be 0 or 1.",
+  "prevention": "The rewritten P3-5 test encodes the id-equality form; registry rule from L078 bans get_snode_tree_size deltas as an allocation proxy in tipf tests.",
+  "references": {
+    "commit": "pending",
+    "issue": "#713",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L078"
+  ],
+  "notes": "Secondary trap fixed in the same P5-4 change as L078; only latent until tree destruction was introduced."
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L016",
+  "date_found": "2026-04-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-04-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.PFF.decomposition_adapter",
+    "file": "libs/ticonstit/src/ticonstit/PFF/decomposition_adapter.py",
+    "symbol": "SPALL.psi_drive",
+    "line_hint": "volumetric_energy_tensile shim signature"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "leftovers1 Phase 2 decomposition adapter tests"
+  },
+  "symptom": "The SPALL phase-field drive shim could fail compilation or compute the wrong drive because it called the underlying strain-energy routine with the wrong arguments.",
+  "root_cause": "The shim forwarded (mu,K,eps) to a method whose contract is (bulk_modulus,strain_voigt); the extra mu also shifted argument order.",
+  "fix": "Forward only (K,eps) while keeping mu on the shim signature for adapter symmetry.",
+  "prevention": "libs/ticonstit/tests/test_decomposition_adapter.py compares each shim to the direct strain-energy routine.",
+  "references": {
+    "commit": "cb5573ea",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

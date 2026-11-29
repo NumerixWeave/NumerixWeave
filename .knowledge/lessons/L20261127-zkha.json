@@ -1,0 +1,30 @@
+{
+  "id": "L20261127-zkha",
+  "date_found": "2026-11-27",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reference_green",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reference_green.py",
+    "symbol": "ReferenceGreenPreconditioner.assemble",
+    "line_hint": "the shear term of the isotropic reference acoustic tensor k_tensor"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Review of the reference Green preconditioner against the acoustic-tensor formula stated in its own comment, confirmed by an independent elasticity calculation on the FD scheme with nyquist='native'."
+  },
+  "symptom": "On the FD mechanical scheme (both Nyquist conventions) the assembled reference acoustic tensor differed from C_klmn conj(xi_l) xi_n by 3.3e-1 (relative, max over modes on a 6x5x4 grid), and the homogeneous identity Gamma0(C : (u x xi)) = u x xi failed by 5.9e-1 (component) and 4.8e-1 (native). Standard and Rotated were exact, and the existing homogeneous-cell test only ran those two schemes, so nothing failed.",
+  "root_cause": "The isotropic acoustic tensor is K_km = lam conj(xi_k) xi_m + mu |xi|^2 delta_km + mu conj(xi_m) xi_k, i.e. lam*outer + mu*outer^T + mu|xi|^2 I with outer = conj(xi) xi^T. The code wrote the shear term as mu * conj(swapaxes(outer)). outer is Hermitian, so its conjugate transpose is outer itself and K became (lam + mu) outer + mu |xi|^2 I. Under Standard (xi = i q) and Rotated every component of xi carries the same complex phase, so outer is real symmetric, outer^T = outer, and the error vanishes. Under FD each component (e^{i q_k h} - 1)/h has its own phase, outer has an imaginary antisymmetric part, and mixed modes got the wrong K.",
+  "fix": "The shear term is mu * swapaxes(outer, 1, 2), the plain transpose. After the fix K matches the stiffness contraction to roundoff on every scheme and the per-mode Gamma0 identity holds to roundoff; the owner's independent check matched to 3.3e-16.",
+  "prevention": "For a complex-valued Fourier symbol, a conjugate-transpose of a Hermitian outer product is a no-op: write index swaps and conjugations separately and check the result against a contraction of the full fourth-order tensor. Tests of Fourier-space operators must include a scheme whose symbol components have different phases (FD), on a grid with unequal axis lengths so mixed modes exist; Standard and Rotated cannot see phase errors. apps/tifft/tests/unit/wiring/test_reference_green_acoustic_tensor.py pins K and the Gamma0 identity on Standard, Rotated and FD with both Nyquist conventions.",
+  "references": {
+    "commit": "be4511f73",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-c7d8",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tests.conftest",
+    "file": "libs/tisolvers/tests/conftest.py",
+    "symbol": "_taichi_clean",
+    "line_hint": "Environment selection of the CPU backend"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "CPU-only validation started with TI_ARCH=cpu on Taichi1.7.4 arm64; a minimal ti.init probe reproduced the native abort."
+  },
+  "symptom": "The process aborts with Unknown architecture name: cpu before collecting numerical results.",
+  "root_cause": "TI_ARCH is parsed by the native arch_from_name implementation, which requires a concrete architecture name; the Python ti.cpu alias is not accepted as the environment value on this host.",
+  "fix": "Run CPU fixtures with TI_ARCH unset and explicit ti.init(arch=ti.cpu); the resolved architecture is Arch.arm64. Exclude backend-specific GPU modules for a separately labeled CPU-only subset.",
+  "prevention": "Probe environment backend selection before a broad run and keep CPU subset evidence separate from full member/backend gates.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L081",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Models.kks",
+    "file": "apps/tipf/src/tipf/Models/kks.py",
+    "symbol": "KKSModel.__init__",
+    "line_hint": "_phis_map/_c_map bound via try/except KeyError -> ValueError before any ti.field allocation (lines ~202-217)"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "P6-4 Gate A review of KKSModel.__init__ construction order, mirroring the P5-3 finding for BinaryAllenCahn (L050 lineage)"
+  },
+  "symptom": "A BoundaryPlan compiled without a 'c' boundary field spec (e.g. a caller reusing a Binary-shaped plan for a KKS model) would previously be discoverable only when compute_c first ran -- after phis/c ti.field allocation and possibly after several simulation steps -- instead of failing at construction.",
+  "root_cause": "@ti.func kernels cannot raise Python exceptions, so missing-map validation must happen host-side in plain Python; if that validation runs after ti.field allocation, the model is left holding live device state before a caller can recover, and the failure surfaces at the first kernel launch touching the missing map rather than at construction.",
+  "fix": "KKSModel.__init__ resolves self._phis_map and self._c_map from the compiled BoundaryPlan in two explicit try/except KeyError -> raise ValueError blocks at the top of __init__, immediately after compiled_boundary_plan is built and before any ti.field is allocated; BinaryAllenCahn's single-field validation (compiled_boundary_plan.face_codes('phis'), which raises inside BoundaryPlan.compile before any spec name is accepted) follows the same pre-allocation ordering.",
+  "prevention": "apps/tipf/tests/plan_tests/tipf_boundary_conditions/test_P6_4.py constructs KKSModel against an intentionally incomplete BoundaryPlan and asserts a ValueError at construction time, before any field allocation.",
+  "references": {
+    "commit": "b1bbc62c",
+    "issue": "#715",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L080"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L215",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "nw-capabilities",
+    "module": "tests.providers.test_registry",
+    "file": "libs/nw-capabilities/tests/providers/test_registry.py",
+    "symbol": "provider descriptor import-budget tests",
+    "line_hint": "subprocess-isolated sys.modules assertions"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "RW4-A ran apps/tifft/tests/capabilities before test_registry.py in one process and reproduced two import-budget assertion failures"
+  },
+  "symptom": "The registry import-budget tests failed when TiFFT capability tests ran first because Taichi was already present in the pytest process, even though descriptor discovery itself did not import Taichi.",
+  "root_cause": "Two registry tests asserted against the parent pytest process's ambient sys.modules. Their outcome therefore measured prior test imports and collection order rather than the isolated descriptor-loading boundary they were intended to guard.",
+  "fix": "Moved both registry import-budget scenarios into fresh Python subprocesses with explicit PYTHONPATH and environment setup, so each assertion observes only imports caused by the descriptor operation under test.",
+  "prevention": "libs/nw-capabilities/tests/providers/test_registry.py runs both import-budget checks in subprocesses, and the adversarial command that executes apps/tifft/tests/capabilities before test_registry.py must remain green with pytest randomization disabled.",
+  "references": {
+    "commit": "8baca180",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L214"
+  ]
+}

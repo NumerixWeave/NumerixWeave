@@ -1,0 +1,34 @@
+{
+  "id": "L20261110-dmjg",
+  "date_found": "2026-11-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.bc_loads.contact",
+    "file": "apps/tifem/src/tifem/bc_loads/contact.py",
+    "symbol": "RigidWallContact.refresh_after_erosion; Quad8FaceMass.update_topology",
+    "line_hint": "HEX20 face surface synchronization after ErosionDriver mass rebuilding"
+  },
+  "found_by": {
+    "type": "code review and regression test",
+    "trigger": "User contact-topology audit of main 4afa6add7; two-element HEX20 erosion reproduction on cfl_mods."
+  },
+  "symptom": "After a HEX20 impact layer eroded, new exposed nodes received only the nodal release criterion; deleted faces remained in the pressure projection and impulses used masses cached at activation.",
+  "root_cause": "ErosionDriver appended live nodes without rebuilding mechanical face ownership. RigidWallContact cached its original face graph and mass vector for its entire lifetime.",
+  "fix": "Cache HEX20 face neighbors, refresh wall-facing exposed faces after erosion mass rebuilding, retain pressure-only owners until deletion, preserve the fixed wall plane and surviving node state, initialize new nodes by gap without changing velocity, and read current masses for impulses. Repack a fixed-capacity PCG operator with positive inactive diagonal padding; reset pressure on topology changes and use cached SciPy LU on overflow without allocating Taichi fields.",
+  "prevention": "Two-element face handoff, pressure-only/delete, current-mass and compression/release tests; compare repacked PCG pressures and resultants with SciPy over 300 topology updates while asserting constant SNode and compiled-kernel counts and persistent field identities.",
+  "references": {
+    "commit": "base 4afa6add7f5d9691b7473410cf82181ea8952606",
+    "issue": "",
+    "pr": "",
+    "plan": "cfl_mods: dynamic HEX20 wall surface after erosion"
+  },
+  "related": [
+    "L20261106-yrzd",
+    "L20261106-mmp1"
+  ],
+  "notes": "CPU f64 validation; CUDA and GPU direct-solver benchmarks are not claimed."
+}

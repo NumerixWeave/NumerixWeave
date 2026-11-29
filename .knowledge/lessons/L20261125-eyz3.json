@@ -1,0 +1,32 @@
+{
+  "id": "L20261125-eyz3",
+  "date_found": "2026-11-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN.generalized_stress_return; ticonstit.GTN.generalized_tangent; ticonstit.criteria.yld2004; ticonstit.criteria.yld2011",
+    "file": "libs/ticonstit/src/ticonstit/GTN/generalized_stress_return.py",
+    "symbol": "GeneralizedGTNReturn._piece_solve/_complete_step (_eval_system, lu9_factor, lu9_solve); GeneralizedGTNTangentReturn.compose_piece_tangent; Yld2004Criterion/Yld2011Criterion value_grad_hess helpers",
+    "line_hint": "heavy ti.func blocks called at two or more sites of one kernel, or inside a ti.static loop"
+  },
+  "found_by": {
+    "type": "profile",
+    "trigger": "Compile-cost measurement of the generalized GTN update kernel (9 to 13 minutes cold on arm64 CPU) with Taichi IR dumps and per-pass timings."
+  },
+  "symptom": "The explicit generalized GTN material-point update took 514-554 s to compile cold on arm64 CPU (the tifem grouped update 702-788 s); the Yld2004 and Yld2011 value_grad_hess kernels took 99 s and 144 s. Time per launch was unaffected.",
+  "root_cause": "Every ti.func is inlined at each call site. The residual/Jacobian evaluation and the 9x9 LU factorization and solve were each called twice in the explicit core (the Newton loop and the knot-slope block), the tangent had six more lu9 copies in a ti.static column loop, and the Yld Hessian helpers were inlined on two exclusive runtime branches. About 90 % of the compile time is Taichi's cfg_optimization and whole_kernel_cse, which grow about as size^2.3 (60.5k lowered statements: 88 s; 131.8k: 522 s), so a second copy of a heavy block costs more than twice its own compile time.",
+  "fix": "Each heavy block is called at one site: the Newton solve factors the final Jacobian and solves the knot slope on its own call site, the tangent solves its six columns in one serialized runtime loop with static column moves (no dynamic local-matrix indexing, lesson L126), and the Yld kernels compute one flag and call the helper once. Explicit update 131,837 to 84,949 lowered statements and 554 s to 205 s cold; Yld2004 value_grad_hess 75.9k to 28.2k statements and 98.7 s to 16.9 s. Same arithmetic per evaluation.",
+  "prevention": "Use the lowered statement count as the compile-cost measure: unlike compile time it does not depend on machine load. Count it before and after a change to a heavy kernel (tools/ti_diagnostics capture, then count the statements of the Lowered block). Call a heavy ti.func from one site, and put repeated work in a runtime loop instead of a ti.static loop or a second call on an exclusive branch.",
+  "references": {
+    "commit": "8321dff97, 4db5fdf7e (branch runtime_parameters_main)",
+    "issue": "1115",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L126"
+  ]
+}

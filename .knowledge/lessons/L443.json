@@ -1,0 +1,33 @@
+{
+  "id": "L443",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN.generalized_stress_return",
+    "file": "libs/ticonstit/src/ticonstit/GTN/generalized_stress_return.py",
+    "symbol": "GeneralizedGTNReturn._piece_solve",
+    "line_hint": "residual-first/full-system ti.static policy branch in the Newton loop"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Parent independent P10-4 exact-tangent and P10-3 stress-return replays after P10-5 introduced residual-first evaluation; /private/tmp/aniso-parent-P10-4.log and /private/tmp/aniso-parent-P10-3-regression.log."
+  },
+  "symptom": "Taichi 1.7.4 CPU arm64 kernel compilation failed with TaichiNameError: Name \"ev\" is not defined at r = self._scaled_residual(ev.R, ...) after a ti.static(self.explicit_global) if/else. Independent P10-4 replay had 14 failed and 2 passed; P10-3 replay had 30 failed and 5 passed. These were compile failures, not evidence of a numerical tangent or state error.",
+  "root_cause": "The new evaluation-policy if/else first assigned ev inside each static branch and consumed ev afterward. Taichi branch-local declarations do not establish that variable in the enclosing lexical scope, even when the policy is compile-time constant and both arms assign it. Python syntax and Ruff checks accepted the code, while actual kernel materialization exposed the missing enclosing declaration.",
+  "fix": "Initialize ev = self.eval_type() in the Newton loop before the ti.static policy branch, then overwrite that enclosing struct in either branch. Audit new branch outputs similarly; q, n and q_alpha in the explicit gradient helper were also preinitialized with dtype-correct zero values. No residual equation, convergence gate, tolerance or constitutive closure was changed. After repair the independent P3 stress-return suite passed 35, P4 exact-tangent suite passed 16, and P5 explicit suite passed 14 plus 3 top-level plan checks.",
+  "prevention": "Declare every value used after a Taichi if/else in the enclosing scope before the branch, including outputs selected by ti.static. Run real JIT compilation for every policy specialization and rerun unchanged callers when editing shared device methods. Keep the P3 stress-return, P4 exact-tangent and P5 explicit-global suites in the affected regression gate; static source inspection and lint alone cannot certify Taichi lexical scope.",
+  "references": {
+    "commit": "",
+    "issue": "741",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L130"
+  ],
+  "notes": "Fix is currently uncommitted on aniso_blocks_gtn-rebased, campaign base 1ea58433ccabc89fe71d6899ce133bec71749a87; no fix SHA is claimed. Successful independent receipts: /private/tmp/aniso-parent-P10-3-regression-round2.log (35 passed,48.40s), /private/tmp/aniso-parent-P10-4-round2.log (16 passed,113.06s), /private/tmp/aniso-parent-P10-5.log (14 passed,49.98s) and /private/tmp/aniso-parent-P10-5-plan.log (3 passed,31.19s). CPU bounded compile lane only; no GPU inference follows."
+}

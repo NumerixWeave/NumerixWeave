@@ -1,0 +1,107 @@
+# =============================================================================
+# Demo 16 — TRUE Total-Lagrangian counterpart of demo 13.
+#   3D Implicit Quasi-Static, Total-Lagrangian assembly (PK2 + geometric tangent),
+#   Power-law J2 plasticity via Hughes-Winget corotational rate update,
+#   volumetric-tensile PFF. Exercises K_mat + K_geo (toggle).
+# =============================================================================
+name: sim16_qs_tl_powerlaw_volumetric_pff
+
+mesh:
+  file: meshes/notched_bar.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian      # NOW honored: corotational TL (A2/A5)
+    geometric_stiffness: true          # NEW: full consistent tangent (K_mat + K_geo)
+    analysis_type: quasi_static
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall
+    solver_approach: damage_solver
+    pf_viscosity: 0.0
+
+materials:
+  - id: 0
+    regions: [0]
+    type: PowerLawSimp
+    Elastic:
+      E: 210.0e9
+      nu: 0.30
+      rho: 7850.0
+    Plastic:
+      sigma0: 250.0e6
+      K: 500.0e6
+      n: 0.25
+    Thermal:
+      thermal_expansion: 12.0e-6
+      specific_heat: 460.0
+      QT_factor: 0.0
+      conductivity: 45.0
+    PF_model:
+      pf_type: spall
+      params:
+        Gc: 2.7e3
+        ell: 1.5e-5
+        kappa: 1.0e-8
+        xi: 1.0
+        m: 2.0
+        eta_d: 0.0
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: bottom
+      components: [x, y, z]
+      value: 0.0
+    - field: displacement
+      region: top
+      components: [y]
+      value:
+        type: ramp
+        start: 0.0
+        end: 1.0e-5
+        t_start: 0.0
+        t_end: 1.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 100
+    dt: 0.01
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 250
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1e-3
+    nk_krylov_maxiter: 500
+  damage:
+    type: staggered_iteration
+    max_stagger: 10
+    stagger_tol: 1.0e-6
+    phi_solver:
+      type: fista
+      rtol: 1.0e-7
+      maxiter: 500
+      preconditioner: diagonal
+
+output:
+  directory: results/sim16_qs_tl_powerlaw_volumetric_pff
+  frequency: 5
+  format: vtu
+  fields: [displacement, stress, phase_field, peeq, strain]
+
+optimization:
+  ti_type: f64

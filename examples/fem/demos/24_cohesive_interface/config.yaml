@@ -1,0 +1,150 @@
+# =============================================================================
+# Demo 24 — First-class cohesive-interface demo (GUI Workflows v2, P7-3).
+# =============================================================================
+# The cohesive workflow (``cohesive_interface``) stays a candidate until a
+# first-class demo backs it (owner decision; plan lines 1170, 1179-1180 and the
+# §6 workflow catalogue, line 617). This is that demo: two linear-elastic HEX8
+# blocks bonded across a zero-thickness interface by a STANDALONE cohesive
+# traction-separation material (plan §3 material-block table, line 291 —
+# ``materials[].Cohesive``).
+#
+# "Standalone" is per-material: the ``Cohesive`` material carries NO bulk
+# Elastic/Plastic/EOS block (the schema's ``_check_cohesive_exclusive``
+# validator rejects that combination). The bulk arms are a separate ordinary
+# ``Elastic`` material — a cohesive interface still needs bulk continuum on
+# each side.
+#
+# Numerical reference: the cohesive-law parameters are the proven, self-
+# consistent bilinear-triangle probe set used across the shipped cohesive tests
+# (apps/tifem/tests/e2e/test_cohesive_dcb_mmb.py,
+# apps/tifem/tests/test_cohesive_integration.py) and the ticonstit
+# CohesiveLaw unit tests. A VALID bilinear triangle needs the final separation
+# ``delta_nf = 2 G_Ic / sigma_n`` (~1.87e-5 m) to exceed the onset
+# ``delta_n0 = sigma_n / K_n`` (~3.0e-7 m), i.e. K_n > sigma_n^2/(2 G_Ic)
+# (~1.6e12 Pa/m); the stiff K_n = 1e14 penalty keeps the triangle valid.
+# Softening K_n would invert the triangle and zero the traction.
+#
+# Scope of the full solve driven by this config: it is a SHORT PRE-ONSET
+# elastic drive, NOT a run through cohesive onset/softening. The two bulk arms
+# (1 m HEX8 columns, E=200 GPa, ~1 m^2 section) sit in series ahead of the
+# stiff K_n=1e14 interface, so their series stiffness k ~ E*A/(2L) ~ 1e11 N/m
+# governs the far-field compliance. Reaching mode-I onset (interface traction
+# = sigma_n, i.e. F = sigma_n*A = 3.0e7 N) therefore needs a far-field applied
+# opening on the order of F/k ~ 3.0e-4 m — ~3x the ramp below. And even with
+# that ramp, the post-onset branch is a SNAP-BACK (the cohesive softening slope
+# ~sigma_n/delta_nf*A ~ 1.6e12 N/m dwarfs k ~ 1e11 N/m), which plain
+# displacement control cannot trace; that needs arc-length / snap-back-tolerant
+# control. Both are beyond this config-plus-regression demo's scope, so the
+# ramp below stays deliberately in the pre-onset elastic regime.
+#
+# The AUTHORITATIVE traction-separation evidence is therefore the regression
+# apps/tifem/tests/regression/test_demo_cohesive_interface.py, which drives the
+# REAL CohesiveInterface + CohesiveLaw on these exact parameters (mode-I
+# activation to ~sigma_n, then softening, dissipating G_Ic) — the same
+# law-level verification the shipped cohesive e2e/integration tests use.
+# =============================================================================
+
+name: sim24_cohesive_interface
+
+mesh:
+  file: meshes/two_block_cohesive.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0
+  integration: full                     # 2x2x2 Gauss: real bending stiffness for
+                                         # the bulk arms (1-GP HEX8 hourglasses).
+  cohesive_block: COHESIVE_QUAD4         # matches the ELSET name authored in the
+                                         # mesh (case preserved on load); the
+                                         # config-aware loader pairs it with the
+                                         # coincident COHESIVE_QUAD4_TOP set.
+  cohesive_quadrature: newton_cotes      # nodal (corner) rule: positive weights on
+                                         # quad4, cures traction oscillation.
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain            # the production cohesive formulation
+                                         # (matches the shipped cohesive tests).
+    analysis_type: quasi_static
+
+materials:
+  # Bulk arms: ordinary linear-elastic continuum on each side of the interface.
+  - id: 0
+    regions: [0]
+    type: Elastic
+    Elastic:
+      E: 200.0e9                         # Young's modulus [Pa]  (mild steel)
+      nu: 0.3                            # Poisson's ratio
+      rho: 7850.0                        # density [kg/m^3]
+
+  # Standalone cohesive interface material (NO bulk Elastic/Plastic/EOS block).
+  - id: 1
+    regions: [1]
+    type: Cohesive
+    Cohesive:
+      law: bilinear                      # fixed single-mode energies (mode-I DCB);
+                                         # 'bk' would enable the Benzeggagh-Kenane
+                                         # mixed-mode blend instead.
+      sigma_n: 30.0e6                    # mode-I interface strength [Pa]
+      sigma_s: 60.0e6                    # mode-II interface strength [Pa]
+      G_Ic: 280.0                        # mode-I fracture energy [J/m^2]
+      G_IIc: 800.0                       # mode-II fracture energy [J/m^2]
+      K_n: 1.0e14                        # normal penalty stiffness [Pa/m]
+      K_s: 1.0e14                        # shear penalty stiffness [Pa/m]
+      bk_eta: 1.45                       # Benzeggagh-Kenane exponent (consumed
+                                         # only when law='bk'; inert here)
+      eta_visc: 0.0                      # rate-independent (viscous branch inert)
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: bottom                     # far face of the bottom arm: clamped
+      components: [x, y, z]
+      value: 0.0
+    - field: displacement
+      region: top                        # far face of the top arm: opened in +z
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: 1.0e-4                       # far-field applied opening: ~1/3 of the
+                                          # ~3.0e-4 m needed to reach mode-I onset
+                                          # (see header), so this solve stays in
+                                          # the pre-onset elastic regime — the
+                                          # compliant bulk arms carry nearly all
+                                          # of it; the interface barely separates.
+                                          # Activation/softening evidence lives in
+                                          # the regression, not this drive.
+        t_start: 0.0
+        t_end: 1.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 10                          # short: 10 quasi-static opening steps
+    dt: 1.0
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-7                         # stiff penalty (cond high): ~1e-7 floor
+    atol: 1.0e-10
+    maxiter: 60
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-8              # tight constant forcing term: the stiff
+                                         # K_n=1e14 penalty makes the tangent
+                                         # ill-conditioned, so a loose inner tol
+                                         # yields a poor Newton correction.
+    nk_krylov_maxiter: 2000
+
+output:
+  directory: results/sim24_cohesive_interface
+  frequency: 1
+  format: vtu
+  fields: [displacement, stress, strain]
+
+optimization:
+  ti_type: f64

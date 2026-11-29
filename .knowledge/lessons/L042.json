@@ -1,0 +1,33 @@
+{
+  "id": "L042",
+  "date_found": "2026-06-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.fe_operators.adapters",
+    "file": "apps/tifem/src/tifem/fe_operators/adapters.py",
+    "symbol": "_resolve_cohesive_element",
+    "line_hint": "MagicMock cohesive element disqualification"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "cohesive operator seam unit tests with bare MagicMock sims"
+  },
+  "symptom": "Bulk-only operator tests could accidentally activate the cohesive seam because MagicMock auto-created a truthy sim.cohesive_element.",
+  "root_cause": "The adapter originally treated truthiness as enough evidence for a real cohesive element, but mocked attributes do not expose the Taichi fields and seam methods the adapter requires.",
+  "fix": "Resolve cohesive elements only when the object exposes real Ktangent/connectivity fields and the required seam methods.",
+  "prevention": "cohesive operator seam tests cover real cohesive elements, bulk-only sims, and MagicMock-only operator construction.",
+  "references": {
+    "commit": "98db5d90",
+    "issue": "#426",
+    "pr": "#447",
+    "plan": ""
+  },
+  "related": [
+    "L027",
+    "L028"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "id": "L237",
+  "date_found": "2026-09-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.damage_channels and tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/damage_channels.py and apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "FiberDamageChannel._refresh_coefficients; _compute_b_pf_domain; _compute_b_pf_domain_smeared; _compute_b_pf_domain_ratio",
+    "line_hint": "Duvaut-Lions viscous Picard RHS assembly of the phase-field damage channels (damage_channels.py ~L261; sim_data_bridge.py ~L4657, ~L4713, ~L4755)"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "First GPU-cluster V2 campaign arm (run 491243, tau=3): inner FISTA iterations collapsed to ~1 per stagger as expected, but the OUTER stagger loop ran to the 20-pass cap even pre-nucleation, where the unregularised baseline converged in 8-10 passes -- viscous phi kept moving on every pass. Reported by the poc_analysis session."
+  },
+  "symptom": "With the Duvaut-Lions viscous regularisation of the damage channels enabled (PR #859), phi grew on every stagger pass wherever the step-start damage d_n > 0; the outer stagger never converged (ran to the pass cap even before nucleation) and the damage-active stress numbers of the campaign arm were biased.",
+  "root_cause": "The linearised (Picard) right-hand side was assembled as K_visc*d_k - (a0 + s0) + mu*d_n with the VISCOUS mass K_visc = max(K_raw + mu, floor) on BOTH sides, i.e. it was missing -mu*d_k. Its fixed point therefore solves R(d) = mu*d_n -- a spurious source proportional to the step-start damage (mu = tau*a0/dt, about 30*a0 at tau=3, dt=0.1) -- instead of R(d) + mu*(d - d_n) = 0. Both implementers and the reviewer read K_mass in the RHS of ADR eq. 1.3 as the viscous mass, and the unit tests encoded the same reading (oracle + mu*d_prev), so they passed.",
+  "fix": "RHS = K_visc*d_k - (a0 + s0) - mu*(d_k - d_n), i.e. the same floored mass on both sides so the mass terms cancel at a fixed point and R(d) + mu*(d - d_n) = 0 remains (ADR eq. 1.3 as written). Four kernel lines (fiber channel _refresh_coefficients; channel-0 homogenised, smeared and ratio RHS kernels in sim_data_bridge.py), docstrings, and the test oracles that had encoded the same misreading. Viscosity-off path untouched; goldens bit-identical. Commit 346b9236 on branch poc-phi-viscosity-rhs-fix.",
+  "prevention": "For any linearised system add an exact linearisation-identity test, A*d - b == R_full(d) + (regularisation term), evaluated at an arbitrary iterate d: it is exact, cheap, and independent of how the oracle author read the equation. Added as test_linearisation_identity_pins_the_viscous_fixed_point (fiber channel, apps/tifft/tests/integration/domains/test_fiber_channel_viscosity.py) and test_linearisation_identity_pins_the_viscous_fixed_point_on_channel_0 (apps/tifft/tests/integration/wiring/test_pf_viscous_regularisation.py). Review rule: when a reviewer fixes an inner expression (here: the single tangent evaluation), re-derive the fixed point of the iteration, not just the per-term algebra.",
+  "references": {
+    "commit": "346b9236",
+    "issue": "",
+    "pr": "hotfix PR after #860 (number pending); regression introduced by PR #859 (b4f634cc on pass13-cluster-kit)",
+    "plan": ""
+  },
+  "related": [
+    "L134",
+    "L137"
+  ],
+  "notes": "Surfaced in the first GPU-cluster V2 arm (run 491243). Unit tests with an oracle written from the same reading of the ADR passed; only the exact linearisation identity discriminates."
+}

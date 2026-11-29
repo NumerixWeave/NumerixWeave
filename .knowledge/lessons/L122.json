@@ -1,0 +1,33 @@
+{
+  "id": "L122",
+  "date_found": "2026-07-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock._knot_split_result",
+    "line_hint": "knot landing acceptance and probe budget"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam aniso-blocks P5-5 Gate B (2/10) with a numerical-verifier specialist lens on continuation steps from interior peeq_n"
+  },
+  "symptom": "Ordinary continuation steps starting from an interior peeq_n returned converged == 0 and reverted an integrable increment, and a halve-on-reject driver locked up permanently at a knot; the whole test suite was green because every test started from peeq = 0.0.",
+  "root_cause": "Two levels. (1) dlam(w) is discontinuous at first yield: NixonRateHardening.static_yield gates on R*Q with H = 1 while eval_components multiplies by H(max(edot, peeq_rate_floor)), so dlam jumps 0 -> dlam_min at the yield fraction (measured peeq_n = 0.049, dlam_min = 2.284e-2) and the landing equation has no root when the distance to the next knot is smaller (target = 1e-3 there). (2) Acceptance was `plastic and (abs(residual) <= landing_tol*target or (fraction_hi - fraction_lo) <= landing_tol*fraction_hi)`; the second disjunct accepts on bracket width alone with no residual bound, so at a first-yield jump the bracket collapses onto w_yield, the last plastic probe is accepted, and committed_dlam is snapped to target while keeping a probe stress that corresponds to a dlam 2184% larger - silently, with converged == 1.",
+  "fix": "Both acceptance disjuncts now carry a residual bound; a collapsed bracket routes to an explicit skip that commits nothing instead of a landing; the fraction search became a safeguarded Newton using d(dlam)/d(w) from the sub-step's own 7x7 system, with a forced bisection whenever the previous probe failed to halve the bracket (<= 2 probes per halving); the probe budget is derived (140) against a measured worst of 50 over a 6216-case knot-adjacent population.",
+  "prevention": "tests/plan_tests/test_P5-5.py::TestTaskP5_5 covers the regime the old suite missed: test_interior_peeq_n_continuation_step_is_integrated_not_reverted and test_nixon_interior_peeq_n_states_are_integrated start from interior peeq_n, test_monotone_continuation_driver_walks_peeq_across_successive_knots exercises the halve-on-reject driver across knots, test_landing_band_and_probe_budget_are_derived_not_guessed pins the derived band/budget, and test_knot_skip_frequency_over_the_recorded_population_stays_bounded plus test_a_skipped_knot_is_observable_through_the_additive_diagnostic_entries bound and expose the accepted skip deviation.",
+  "references": {
+    "commit": "6e0a5672",
+    "issue": "#760",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L121"
+  ],
+  "notes": "Defect present at 93093687 / d66bbde0 on branch aniso-blocks_phase-5. The initial diagnosis - shared by Gate B and the specialist lens - was wrong: it blamed a landing band (1024*eps = 2.27e-13 relative) ~1000x tighter than the inner return's own 2e-10 tolerance and a regula falsi needing 42-131 probes against a 48-probe cap, and Gate B's resolution hint offered 'raise the cap'. Raising the cap would have converted a clean, loud failure (converged == 0, full revert) into a silent wrong answer, because more probes drive the bracket to collapse onto exactly the unguarded disjunct. Generalizable rules: a root-finder acceptance test that can accept on bracket geometry alone, with no residual bound, is unsound whenever the residual function may be discontinuous - always conjoin a residual bound; when a search 'needs more iterations', first check whether a root exists at all; and a plan-test suite that only exercises the initial state (peeq_n = 0) does not cover the continuation regime real integration spends all its time in. Issue #760 tracks the underlying NixonRateHardening.static_yield rate-consistency gap that causes the discontinuity."
+}

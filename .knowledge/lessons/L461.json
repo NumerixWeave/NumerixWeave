@@ -1,0 +1,30 @@
+{
+  "id": "L461",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen campaign launchers",
+    "module": "run_gpu_recovery_athena",
+    "file": "tools/eigen/run_gpu_recovery_athena.sh",
+    "symbol": "printed R1 submission command",
+    "line_hint": "explicit batch runtime environment before common wrapper"
+  },
+  "found_by": {
+    "type": "cluster startup failure",
+    "trigger": "Approved Athena job172714, source2f578b879, failed3:0 after2seconds before the first kit step"
+  },
+  "symptom": "the cluster job wrapper reports no NumerixWeave venv because NW_VENV is unset inside the batch container; no identity, solver, certificate or profiler executes.",
+  "root_cause": "The prepared command relied on the cluster runner configuration's login shell_init exports surviving into the batch container. Earlier successful campaign commands bound the persistent NW_VENV explicitly, but the new R1 command omitted it.",
+  "fix": "Add a plan-only command preparation mode that prints a complete submission command with explicit persistent NW_VENV/data/library/runtime assignments before the common wrapper, exact published source authority and unchanged one-GPU/one-hour resources; update the run packet to use that command.",
+  "prevention": "tests/tools/test_gpu_recovery_launcher.py verifies batch environment assignments occur before the cluster job wrapper, exact resource/source binding and malformed/injected source refusal. CPU preflight removes inherited launch/runtime variables inside the same site image and verifies the venv, synced solver source, CPU f64 initialization, CuPy import and PRIMME ABI load without GPU execution.",
+  "references": {
+    "commit": "2f578b87900ed000a26b1f053a04b68be3b87713",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

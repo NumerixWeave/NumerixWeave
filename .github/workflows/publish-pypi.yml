@@ -1,0 +1,248 @@
+name: Publish to PyPI
+
+# Builds and uploads one distribution per run through PyPI Trusted Publishing
+# (OIDC); no API token is stored anywhere.
+#
+# - A pushed tag `<distribution>-v<version>` (for example `nw-tifem-v0.7.1` or
+#   `numerixweave-v0.1.0`) publishes that distribution to PyPI. The run fails
+#   unless the version in the tag equals the `[project] version` of the member's
+#   pyproject.toml and the tagged commit is on `main`.
+# - Manual dispatch publishes the chosen distribution, at the version in its
+#   pyproject.toml on the selected ref, to TestPyPI. It is a dry run of the same
+#   build, check and upload; a version already on TestPyPI is skipped.
+#
+# Libraries must reach PyPI before the applications that require them, and the
+# applications before the umbrella `numerixweave`: a wheel's requirements on
+# other NumerixWeave distributions resolve from the index, not from this run.
+# `nw-flowtrace` is not published, so it has no tag pattern here.
+#
+# The build job has no OIDC permission; only the upload jobs can mint a token,
+# and only from the `pypi` / `testpypi` environments named in the
+# trusted-publisher entries.
+on:
+  push:
+    tags:
+      - "nw-ticonstit-v[0-9]*"
+      - "nw-tisolvers-v[0-9]*"
+      - "nw-tiprpo-v[0-9]*"
+      - "nw-capabilities-v[0-9]*"
+      - "nw-tifem-v[0-9]*"
+      - "nw-tifft-v[0-9]*"
+      - "nw-tipf-v[0-9]*"
+      - "numerixweave-v[0-9]*"
+  workflow_dispatch:
+    inputs:
+      distribution:
+        description: Distribution to build and upload to TestPyPI
+        required: true
+        type: choice
+        options:
+          - nw-ticonstit
+          - nw-tisolvers
+          - nw-tiprpo
+          - nw-capabilities
+          - nw-tifem
+          - nw-tifft
+          - nw-tipf
+          - numerixweave
+
+permissions:
+  contents: read
+
+# One run per tag (or per ref and distribution for a dry run). A running upload
+# is never cancelled.
+concurrency:
+  group: publish-pypi-${{ github.ref }}-${{ inputs.distribution || 'tag' }}
+  cancel-in-progress: false
+
+env:
+  PUBLISHED: >-
+    nw-ticonstit nw-tisolvers nw-tiprpo nw-capabilities
+    nw-tifem nw-tifft nw-tipf numerixweave
+
+jobs:
+  build:
+    name: Build and check
+    if: github.repository == 'NumerixWeave/NumerixWeave'
+    runs-on: ubuntu-latest
+    outputs:
+      distribution: ${{ steps.resolve.outputs.distribution }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history, so the tagged commit can be compared with main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Resolve distribution, member and version
+        id: resolve
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+          INPUT_DISTRIBUTION: ${{ inputs.distribution }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT" == "push" ]]; then
+            if [[ ! "$TAG" =~ ^(.+)-v([0-9][0-9A-Za-z.+!-]*)$ ]]; then
+              echo "::error::tag '$TAG' is not of the form <distribution>-v<version>"
+              exit 1
+            fi
+            dist="${BASH_REMATCH[1]}"
+            tag_version="${BASH_REMATCH[2]}"
+          else
+            dist="$INPUT_DISTRIBUTION"
+            tag_version=""
+          fi
+          if [[ " $PUBLISHED " != *" $dist "* ]]; then
+            echo "::error::'$dist' is not a published distribution ($PUBLISHED)"
+            exit 1
+          fi
+          # Find the workspace member whose [project] name is the distribution.
+          found=$(python - "$dist" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+
+          dist = sys.argv[1]
+          hits = []
+          for pyproject in sorted(Path().glob("*/*/pyproject.toml")):
+              if pyproject.parts[0] not in ("libs", "apps", "bundles"):
+                  continue
+              project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+              if project["name"] == dist:
+                  hits.append((pyproject.parent.as_posix(), project["version"]))
+          if len(hits) != 1:
+              sys.exit(f"expected one member named {dist}, found {hits}")
+          print(*hits[0])
+          PY
+          )
+          read -r member version <<< "$found"
+          if [[ -n "$tag_version" && "$tag_version" != "$version" ]]; then
+            echo "::error::tag version $tag_version differs from $member/pyproject.toml version $version"
+            exit 1
+          fi
+          {
+            echo "distribution=$dist"
+            echo "member=$member"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing $dist $version from $member"
+
+      - name: Require the tagged commit to be on main
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA ($GITHUB_REF_NAME) is not on main"
+            exit 1
+          fi
+
+      # --no-sources builds without the workspace's [tool.uv.sources] routing,
+      # the way an installer from the index sees the package.
+      - name: Build sdist and wheel
+        env:
+          DIST: ${{ steps.resolve.outputs.distribution }}
+        run: uv build --package "$DIST" --no-sources --out-dir dist
+
+      # tools/smoke_test_wheels.py --check-only requires every NumerixWeave
+      # distribution a checked artifact names to be present in the same
+      # directory. The check directory therefore holds the two files to upload
+      # plus wheels of their NumerixWeave requirements (transitively), built
+      # from the same commit. Only dist/ is uploaded.
+      - name: Check the built artifacts
+        env:
+          DIST: ${{ steps.resolve.outputs.distribution }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=(dist/*)
+          if [[ ${#files[@]} -ne 2 ]]; then
+            echo "::error::expected one sdist and one wheel in dist/, found: ${files[*]}"
+            exit 1
+          fi
+          mkdir -p check
+          cp dist/* check/
+          python - "$DIST" "$VERSION" <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools")
+          from smoke_test_wheels import (
+              FIRST_PARTY_NAMES, FIRST_PARTY_PREFIX, _REQ_NAME, canonical, inspect_wheel,
+          )
+
+          dist, version = sys.argv[1], sys.argv[2]
+          check = Path("check")
+          wheels = list(check.glob("*.whl"))
+          reports = {r.name: r for r in map(inspect_wheel, wheels)}
+          if set(reports) != {dist} or reports[dist].version != version:
+              sys.exit(f"built wheel does not match {dist} {version}: {wheels}")
+          pending = list(reports.values())
+          while pending:
+              for requirement in pending.pop().requires:
+                  match = _REQ_NAME.match(requirement)
+                  name = canonical(match.group(1)) if match else ""
+                  first_party = name.startswith(FIRST_PARTY_PREFIX) or name in FIRST_PARTY_NAMES
+                  if not first_party or name in reports:
+                      continue
+                  subprocess.run(
+                      ["uv", "build", "--package", name, "--no-sources", "--wheel",
+                       "--out-dir", str(check)],
+                      check=True,
+                  )
+                  wheel = next(w for w in check.glob("*.whl") if inspect_wheel(w).name == name)
+                  reports[name] = inspect_wheel(wheel)
+                  pending.append(reports[name])
+          PY
+          python tools/smoke_test_wheels.py check "$RUNNER_TEMP/unused-venv" --check-only
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    name: Upload to PyPI
+    needs: build
+    if: github.repository == 'NumerixWeave/NumerixWeave' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/${{ needs.build.outputs.distribution }}/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    name: Upload to TestPyPI
+    needs: build
+    if: github.repository == 'NumerixWeave/NumerixWeave' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/${{ needs.build.outputs.distribution }}/${{ needs.build.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true

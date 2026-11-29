@@ -1,0 +1,30 @@
+{
+  "id": "L056",
+  "date_found": "2026-07-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.pf_czm",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/pf_czm.py",
+    "symbol": "PFCZMSeederFFT.__init__",
+    "line_hint": "PFCanonicalParams coefficient consistency guard"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR #691 review M-7"
+  },
+  "symptom": "A PFCZMSeederFFT could pair a canonical CZM softening law from different ft/E0 values with the constructor-derived Y0 floor.",
+  "root_cause": "The constructor adopted canonical Gf and ell0 but never verified the coefficients that encode ft/E0-dependent softening.",
+  "fix": "Validate canonical CZM coefficients against the constructor material values on the PFCZM facade while retaining AT subclass laws.",
+  "prevention": "libs/tiprpo/tests/plan_tests/test_P2-1.py rejects a mismatched CZM law and retains AT1/AT2 coverage.",
+  "references": {
+    "commit": "9dcb9b65",
+    "issue": "",
+    "pr": "#691",
+    "plan": ""
+  },
+  "related": []
+}

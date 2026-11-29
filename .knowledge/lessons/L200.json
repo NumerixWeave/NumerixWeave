@@ -1,0 +1,30 @@
+{
+  "id": "L200",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "libs.tiprpo.tests.regression.test_version_metadata_sync",
+    "file": "libs/tiprpo/tests/regression/test_version_metadata_sync.py",
+    "symbol": "test_version_metadata_synchronized_across_workspace",
+    "line_hint": "canonical tiprpo version-registry row"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #793 CI member suite on ubuntu-latest and macos-latest"
+  },
+  "symptom": "The tiprpo suite failed on both CI operating systems even though MONOREPO_LAYOUT.md correctly recorded tiprpo 0.2.0 with SemVer.",
+  "root_cause": "The regression test hard-coded an obsolete Markdown table column order and unquoted cell format rather than the canonical current version-registry row.",
+  "fix": "Update the assertion to the canonical table row with package, versioning scheme, and current version in their actual order.",
+  "prevention": "The tiprpo regression suite runs in the required main/stable CI member matrix and continues to bind package metadata to the canonical layout registry.",
+  "references": {
+    "commit": "6abf33dd",
+    "issue": "",
+    "pr": "#793",
+    "plan": ""
+  },
+  "related": []
+}

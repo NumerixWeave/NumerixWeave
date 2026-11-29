@@ -1,0 +1,159 @@
+{
+  "admissibility_samples": [
+    {
+      "J_minus_det": 1.050602,
+      "J_minus_lemma": 1.050602,
+      "J_plus_det": 1.050602,
+      "J_plus_lemma": 1.050602,
+      "a_xyz": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.0,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 1.2257023333333334,
+      "J_minus_lemma": 1.2257023333333334,
+      "J_plus_det": 0.5253009999999998,
+      "J_plus_lemma": 0.5253009999999999,
+      "a_xyz": [
+        -0.06351777997676844,
+        -0.13216677033358373,
+        -0.027152276941058
+      ],
+      "admissible": true,
+      "beta": -0.12787807180104205,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 0.8755016666666667,
+      "J_minus_lemma": 0.8755016666666666,
+      "J_plus_det": 1.575903,
+      "J_plus_lemma": 1.575903,
+      "a_xyz": [
+        0.11067057136069111,
+        0.05314949084842801,
+        0.08465793497317536
+      ],
+      "admissible": true,
+      "beta": 0.12787807180104205,
+      "volume_average_residual": 0.0
+    }
+  ],
+  "derived": {
+    "F_bar_asymmetry": 0.034641016151377546,
+    "J_bar": 1.050602,
+    "beta_hi": 0.7672684308062521,
+    "beta_lo": -0.25575614360208404,
+    "c_minus": 0.75,
+    "eta": 0.9774936252908174,
+    "m_beta_xyz": [
+      0.32464852827972845,
+      0.675523412373296,
+      0.6620207341325076
+    ],
+    "macro_J_valid": true,
+    "normal_unit_xyz": [
+      0.3333333333333333,
+      0.6666666666666666,
+      0.6666666666666666
+    ],
+    "q_xyz": [
+      0.3173418668534802,
+      0.660319829329597,
+      0.6471210474248732
+    ],
+    "sigma0_pair": 429.2929292929293
+  },
+  "fixture": "lower_bound_crossing",
+  "inputs": {
+    "F_bar": [
+      [
+        1.03,
+        0.02,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.01
+      ],
+      [
+        0.01,
+        0.0,
+        1.02
+      ]
+    ],
+    "a_seed_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "c_plus": 0.25,
+    "material_minus": {
+      "E": 60.0,
+      "lam": 22.33250620347394,
+      "model": "neo_hookean_logj",
+      "mu": 24.193548387096776,
+      "nu": 0.24,
+      "parameterization": "E_nu",
+      "sigma0": 70.71960297766749
+    },
+    "material_plus": {
+      "E": 300.0,
+      "lam": 202.02020202020202,
+      "model": "neo_hookean_logj",
+      "mu": 113.63636363636363,
+      "nu": 0.32,
+      "parameterization": "E_nu",
+      "sigma0": 429.2929292929293
+    },
+    "normal_raw_xyz": [
+      1.0,
+      2.0,
+      2.0
+    ]
+  },
+  "intentional_degeneracy": "the crossing trial step is prescribed fixture DATA, not produced by a constituent law. It certifies the \u00a78 projection ALGEBRA only. That the frozen reference law's undamped Newton step actually leaves the interval here is UNCOVERED at F0 \u2014 see ledger row F0-newton-really-oversteps (owner F3.3).",
+  "local_solver_options": {
+    "abs_tol": 0.0,
+    "max_iter": 20,
+    "rel_tol": 1e-10,
+    "selective_backprojection": true,
+    "warm_start": true
+  },
+  "may_certify": [
+    "midpoint_rule",
+    "orthogonal_preservation",
+    "projection_lower_bound"
+  ],
+  "plan_section": "F0.3",
+  "projection": {
+    "a0_xyz": [
+      -0.0552146944148769,
+      -0.1148898440474323,
+      -0.010220689946422917
+    ],
+    "a_star_admissible": true,
+    "a_star_xyz": [
+      0.03513462148483748,
+      -0.2221125238764353,
+      -0.06101545093032806
+    ],
+    "a_trial_naive_xyz": [
+      -0.07280549081975267,
+      -0.44671256559640427,
+      -0.2811260818605841
+    ],
+    "beta0": -0.10230245744083363,
+    "beta1": -0.5115122872041682,
+    "beta_c": -0.25575614360208404,
+    "beta_star": -0.17902930052145882,
+    "beta_star_recomputed": -0.17902930052145874,
+    "orthogonal_residual": 6.049187461416408e-17,
+    "violated_bound": "lo"
+  }
+}

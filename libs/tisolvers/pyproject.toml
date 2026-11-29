@@ -1,0 +1,55 @@
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[project]
+name = "nw-tisolvers"
+version = "0.3.0"
+description = "Linear and nonlinear solvers on Taichi fields"
+readme = "README.md"
+requires-python = ">=3.11, <3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Shmuel Osovski" },
+]
+maintainers = [
+    { name = "Shmuel Osovski", email = "shmuliko@technion.ac.il" },
+]
+keywords = [
+    "solvers",
+    "linear-algebra",
+    "taichi-lang",
+    "iterative-methods",
+    "krylov",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+dependencies = [
+    "taichi>=1.7.4,<1.8",
+    "numpy",
+]
+
+[project.optional-dependencies]
+# TwoLevelSchwarzPreconditioner, SparseA1Operator.assemble and
+# tisolvers.nonlinear.lbfgsb_reference; same floor as tiprpo.
+scipy = ["scipy>=1.15.3"]
+
+[project.urls]
+Homepage = "https://github.com/NumerixWeave/NumerixWeave"
+Repository = "https://github.com/NumerixWeave/NumerixWeave"
+Issues = "https://github.com/NumerixWeave/NumerixWeave/issues"
+Documentation = "https://numerixweave.github.io/NumerixWeave/"
+Changelog = "https://github.com/NumerixWeave/NumerixWeave/blob/main/CHANGELOG.md"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "tisolvers"

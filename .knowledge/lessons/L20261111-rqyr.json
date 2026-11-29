@@ -1,0 +1,34 @@
+{
+  "id": "L20261111-rqyr",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Thermal",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Thermal.py",
+    "symbol": "ThermalIntegrator.explicit_update",
+    "line_hint": "Compact forward-Euler trial status returned with the update norm"
+  },
+  "found_by": {
+    "type": "runtime test and isolated reproduction",
+    "trigger": "A compact thermal-only HEX8 manager injected NaN at one active Gauss point after five valid steps. An isolated f64 kernel compared the same reduction with fast_math on and off for NaN and both signs of infinity."
+  },
+  "symptom": "The compact explicit step accepted a nonfinite trial. With fast math enabled, the bad slot contributed zero to the norm and the old reduction returned 0.0475 for the other nineteen entries. With fast math disabled, the same reduction returned infinity.",
+  "root_cause": "The floating norm reduction used an infinity contribution to encode failure. Taichi's fast-math compilation assumes nonfinite floating operands are absent, so the infinity contribution is not a reliable status channel even when the nonfinite value is classified before the reduction.",
+  "fix": "Use the shared IEEE exponent check and reduce trial failure as an integer. Return finite negative one through the existing squared-norm scalar when the integer is set. Reject before publishing temperature or GP state and clear rejected scratch. The full-active legacy forward-Euler update still runs in place.",
+  "prevention": "Keep failure flags integer on the device and send a finite tag outside the nonnegative norm range. Test nonfinite active Gauss sources and exact accepted-state preservation followed by a valid retry through the configured compact thermal manager. Verify that both acceptance and rejection use one existing scalar observation.",
+  "references": {
+    "commit": "base 2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L392",
+    "L400",
+    "L20261111-ners"
+  ]
+}

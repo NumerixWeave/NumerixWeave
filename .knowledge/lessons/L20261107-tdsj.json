@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-tdsj",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "related": [],
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "examples/fem/demos/01_taylor_impact",
+    "file": "examples/fem/demos/01_taylor_impact/config.yaml",
+    "symbol": "boundary_conditions.dirichlet impact_face velocity ramp; mesh.volumetric",
+    "line_hint": "the cosine_ramp / after_ramp: contact block and the mesh volumetric: fbar block"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-07, examples/fem/demos/01_taylor_impact (owner decision D33): per-Gauss-point and element hydrostatic tension in the compressed impact zone within 0.1-1.5 us."
+  },
+  "symptom": "Per-Gauss-point and element hydrostatic tension of 2-7 GPa within 0.1-1.5 us in the compressed impact zone of the Taylor rod, feeding the spall drive.",
+  "root_cause": "Two causes. (1) An instantaneous 300 m/s velocity stop with no artificial bulk viscosity: the explicit scheme carries the uniaxial-strain shock with ringing and the lateral release focuses on the axis as up to 7 GPa hydrostatic tension. (2) Volumetric locking of the standard 2x2x2 HEX8 under isochoric J2/JC flow checkerboards the per-GP volume: single GPs reach ln J ~ +0.02 (about 2.5 GPa tension) while the element mean is compressive.",
+  "fix": "3 us cosine ramp of the impact-face velocity (about 5 radial transit times) followed by after_ramp: contact, and F-bar (volumetric: fbar, fbar_jbar: centroid) in examples/fem/demos/01_taylor_impact/config.yaml (commit b71740f1d).",
+  "prevention": "Ramp impact velocity BCs over several transit times or add artificial bulk viscosity; on spall routes use F-bar, HEX20 or hourglass-controlled HEX8, never locking full-integration HEX8.",
+  "references": {
+    "commit": "b71740f1d",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D33, branch d33-fem01"
+  }
+}

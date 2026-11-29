@@ -1,0 +1,32 @@
+{
+  "id": "L097",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "AssociativeAnisotropicPlasticityBlock.update",
+    "line_hint": "public-dtype multiplier, equivalent stress, and plastic work"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-3 Gate B exact plastic-work regression in f32"
+  },
+  "symptom": "The f32 result violated the public invariant plastic_work_increment == dlam * eqv_stress because work used a wider internal multiplier before the multiplier and stress were narrowed independently for output.",
+  "root_cause": "Public state components and their derived work were formed at different effective precisions, so the returned tuple was not algebraically self-consistent after f32 rounding.",
+  "fix": "Cast the public multiplier and equivalent stress to the declared Taichi dtype first, then compute peeq, rate, and plastic work from those same exported values.",
+  "prevention": "The J2 f64/f32 perfect-plasticity and hardening matrix plus the mixed Hill48 case require exact equality between returned work and returned dlam times returned equivalent stress.",
+  "references": {
+    "commit": "f579a678",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L096"
+  ]
+}

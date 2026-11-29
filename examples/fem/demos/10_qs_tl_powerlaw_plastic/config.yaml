@@ -1,0 +1,100 @@
+# =============================================================================
+# Sim 1 — 3D Implicit Quasi-Static, Total-Lagrangian,
+#          Small-Strain / Large-Rotation,
+#          Linear Elastic + Power-Law Plasticity (rate- and temperature-independent)
+# =============================================================================
+# Flow stress:    sigma_y(eps_p) = sigma0 + K * eps_p^n          (PowerLawSimple)
+# Kinematics:     Total-Lagrangian with Green-Lagrange strain — rotationally
+#                 invariant, so "small strain + large rotation" is handled
+#                 naturally by the TL formulation.
+# Solver:         Newton-Krylov (CG + diagonal preconditioner), Armijo line search.
+# Expected use:   Monotonic displacement ramp pulling on the top face of a block.
+# =============================================================================
+
+name: sim01_qs_tl_powerlaw_plastic
+
+mesh:
+  # Replace with your own .msh / .vtu; physical tag `0` in the volume,
+  # and point_sets named {sym_x, sym_y, bottom, top} on the relevant faces.
+  file: meshes/block.inp
+  element_type: hex8            # hex8 | hex20 | tet4 | tet10
+  dim: 3
+  scale_factor: 1.0e-3          # mm -> m
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian     # small-strain + large-rotation -> TL
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    regions: [0]                      # meshio physical volume tag
+    type: PowerLawSimp                # rate- and temperature-independent (ticonstit name)
+    Elastic:
+      E: 200.0e9                      # Young's modulus [Pa]  (mild steel)
+      nu: 0.29                        # Poisson's ratio
+      rho: 7850.0                     # density [kg/m^3]
+    Plastic:
+      sigma0: 250.0e6                 # initial yield stress [Pa]
+      K: 500.0e6                      # hardening modulus [Pa]
+      n: 0.25                         # hardening exponent
+    Thermal:
+      # Thermal block is required by ticonstit SM_factory even when the sim is
+      # purely mechanical. Values below are nominal mild-steel properties;
+      # they are NOT consumed because physics.thermal is not enabled.
+      thermal_expansion: 12.0e-6      # alpha_T [1/K]
+      specific_heat: 460.0            # Cp [J/(kg*K)]
+      QT_factor: 0.0                  # no adiabatic heating (isothermal)
+      conductivity: 45.0              # k [W/(m*K)]
+
+boundary_conditions:
+  dirichlet:
+    # - field: displacement
+    #   region: sym_x                   # x=0 symmetry plane
+    #   components: [x]
+    #   value: 0.0
+    # - field: displacement
+    #   region: sym_y                   # y=0 symmetry plane
+    #   components: [y]
+    #   value: 0.0
+    - field: displacement
+      region: bottom                  # z=0 restraint
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: top                     # prescribed uniaxial stretch
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: 5.0e-4                     # 2 % nominal strain of the 0.025 m cube (metres)
+        t_start: 0.0
+        t_end: 100.0
+solver:
+  time:
+    total: 100
+    n_steps: 100                      # short run for fast convergence diagnostics
+    dt: 1.
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-6                      # relaxed from 1e-8: the elastic Newton converges in ~2 iters to ~1.5e-8 relative residual; the 1e-6 floor still flags genuine convergence breakdown.
+    atol: 1.0e-9
+    maxiter: 350
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant             # a constant forcing term keeps the inner CG below its iteration cap
+    nk_eta_constant: 1.0e-4
+    nk_krylov_maxiter: 300
+
+output:
+  directory: results/sim01_qs_tl_powerlaw_plastic
+  frequency: 5                       # write every 5 steps
+  format: vtu
+  fields: [displacement, stress, strain, peeq]
+
+optimization:
+  ti_type: f64

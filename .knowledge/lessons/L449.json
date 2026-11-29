@@ -1,0 +1,30 @@
+{
+  "id": "L449",
+  "date_found": "2026-10-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.dense_block_operator",
+    "file": "libs/tisolvers/src/tisolvers/linear/dense_block_operator.py",
+    "symbol": "pack_triangles / PackedTriangularBlockOperator.__init__",
+    "line_hint": "check_packed_size before allocation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Astra large-mesh review of r6 band n=47952 and source-backed allocation guard tests"
+  },
+  "symptom": "Unsupported signed-i32 packed sizes could incur dense G construction and quadratic host triangular index scratch before being refused.",
+  "root_cause": "The packed operator checked n*(n+1) after packing, and pack_triangles constructed np.tril_indices arrays; the adapter started G construction before checking the same signed-index constraint.",
+  "fix": "Check packed signed-index representability before dtype conversion, triangular packing and G construction; pack rows directly without quadratic integer scratch.",
+  "prevention": "tools/tests/test_eigen_sparse_setup.py::test_packed_early_refusal_and_no_quadratic_indices and ::test_reduction_refuses_before_G_build; unsupported r6 dense route remains refused."
+}

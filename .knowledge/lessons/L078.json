@@ -1,0 +1,34 @@
+{
+  "id": "L078",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tests.plan_tests.tipf_boundary_conditions.test_P5_4",
+    "file": "apps/tipf/tests/plan_tests/tipf_boundary_conditions/test_P5_4.py",
+    "symbol": "_reclaim_module_snode_trees",
+    "line_hint": "module-scoped autouse fixture capturing FieldsBuilder._finalize trees"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "Adding the P5-4 Binary boundary-matrix regression tests made the single-invocation apps/tipf pytest suite segfault (Fatal Python error, no traceback) inside DirichletApplicator.__init__ field materialization, always in whichever test allocated next (Taichi 1.7.4, ti.cpu, macOS arm64)."
+  },
+  "symptom": "After test_P5_4.py added ~107 SNode trees (models, boundary plans, tisolvers stacks, managers), the accumulated tipf member suite died with a hard segmentation fault at a later test's kernel-launch field materialization, not in the new tests themselves; every file still passed in isolation.",
+  "root_cause": "Taichi LLVM backends hard-cap a session at 512 live SNode trees and segfault (not raise) on the 513th; trees are never freed automatically, and the tipf suite in one pytest invocation already peaked at ~510 trees at base (measured via a pytest_runtest_teardown hook sampling ti.lang.impl.get_runtime().prog.get_snode_tree_size()), so any new Taichi-allocating test file crossed the cliff.",
+  "fix": "In test_P5_4.py: share one model per (ndim, policy) and one factory-built strategy per (kind, ndim, policy) via module-level caches with deterministic per-test reseeding, halving the file's tree cost; add a module-scoped autouse fixture that monkeypatches taichi._snode.fields_builder.FieldsBuilder._finalize to capture every SNodeTree the module creates (including auto-materialized root-field trees) and destroys them all at module teardown -- SNodeTree.destroy() verifiably recycles tree ids past 1200 create/destroy cycles.",
+  "prevention": "Any test file constructing many Taichi models/solvers must return its SNode-tree capacity at module teardown by reusing the _reclaim_module_snode_trees pattern, and must never assert on get_snode_tree_size deltas as an allocation proxy (see L079); when the member suite nears the 512-tree cap again, measure with the teardown-sampling hook before adding coverage.",
+  "references": {
+    "commit": "pending",
+    "issue": "#713",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L050",
+    "L079"
+  ],
+  "notes": "Session-serial Taichi lifecycle family with L050: both fail only in the accumulated suite and pass in isolation. Cap and recycling behavior verified empirically on Taichi 1.7.4."
+}

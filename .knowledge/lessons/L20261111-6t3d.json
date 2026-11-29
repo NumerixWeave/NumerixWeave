@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-6t3d",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Plastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Plastic.py",
+    "symbol": "MechanicalIntegrator._launch_ranges",
+    "line_hint": "Host-only chunk schedule and by-value assembly bounds"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "The grouped mechanics communication audit traced subdivision from the composite operator to the Taichi bounds-field accessor."
+  },
+  "symptom": "Each subdivided group pass wrote its active range to a Taichi vector field from Python once per chunk and again to restore the full range, adding host field accesses as subdivision increased.",
+  "root_cause": "The pass kernels depended on a mutable active interval stored in a device field. The composite dispatched each chunk by changing the field instead of passing an interval with the launch.",
+  "fix": "Precompute disjoint host intervals over each bound element map and pass their endpoints to void Taichi kernels as two ordinary i32 arguments. Keep one group integrator and element map across all its intervals. Failed launches leave the schedule intact.",
+  "prevention": "The fixed-mesh grouped execution test forbids host field and synchronization calls during warmed assembly, checks launch payload and exact element coverage at 1, 2, 8, 32, and 128 requested chunks, and asserts unchanged field identities, SNode counts and compiled function counts. It injects a second-chunk failure and checks exact trial-state rollback before retry.",
+  "references": {
+    "commit": "base 2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks",
+    "L20261111-v41c"
+  ]
+}

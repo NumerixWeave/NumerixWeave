@@ -1,0 +1,30 @@
+{
+  "id": "L061",
+  "date_found": "2026-07-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-13",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Sim_managers.strategies.explicit_fd",
+    "file": "apps/tipf/src/tipf/Sim_managers/strategies/explicit_fd.py",
+    "symbol": "ExplicitFDStrategy.step",
+    "line_hint": "ExplicitFDStepPlan dispatch and capability-gated visualization fields"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #666 from tipf-graduation P1-4 Gate B"
+  },
+  "symptom": "A species-free BinaryAllenCahn model had to expose KKS-only no-op kernels and permanently zero c/T Taichi fields so ExplicitFDStrategy could run and dump output.",
+  "root_cause": "The strategy hardcoded KKS kernel names and unconditionally read c/T instead of consuming a model-owned step surface and declared species capability.",
+  "fix": "Added ExplicitFDStepPlan, made explicit and implicit strategies execute model-native stages, and removed BinaryAllenCahn's phantom fields and KKS-only no-op methods.",
+  "prevention": "Strategy regressions assert BinaryAllenCahn's two-stage plan, absent c/T fields, capability-gated output, fail-fast contract validation, and implicit-strategy compatibility.",
+  "references": {
+    "commit": "3735ade5",
+    "issue": "#666",
+    "pr": "#677",
+    "plan": ""
+  },
+  "related": []
+}

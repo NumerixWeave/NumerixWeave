@@ -1,0 +1,129 @@
+version: "1.0"
+name: sim01_elastic_pff_random_spheres
+
+grid:
+  dims: [32, 32, 16]
+  spacing: 0.0625
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_viscosity: 0.0
+    # P3-1 seed recipe (#579):
+    # an analytic penny PF-CZM crack seeded normal to x at the cell centre.
+    # The grid_size/spacing here are the seed generator's OWN internal
+    # PF-CZM resolution (NOT the [32,32,16] sim grid) and are proven as-is.
+    initial_damage:
+      - type: pattern
+        pattern: penny
+        family: pfczm
+        center: [1.0, 1.0, 0.5]
+        normal: [1.0, 0.0, 0.0]
+        radius: 0.15
+        d0: 0.5
+        profile: gaussian
+        ell0: 0.125
+        Gf: 4.7
+        ft: 100.0
+        E0: 20800.0
+        grid_size: [32, 32, 32]
+        spacing: 0.0417
+        residual_tol: 1.0e-5
+        use_laplacian_history: true
+
+materials:
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: { K: 17.3e3, G: 8.0e3 }
+    # P3-1 seed recipe: kappa=1e-3 residual stiffness (#579).
+    PF_model: { pf_type: spall, params: { Gc: 4.7, ell: 0.125, kappa: 1.0e-3 } }
+  - id: 1
+    phase: inclusion
+    type: Elastic
+    Elastic: { K: 5.77e3, G: 1.0e3 }
+    # P3-1 seed recipe: kappa=1e-3 residual stiffness (#579).
+    PF_model: { pf_type: spall, params: { Gc: 1.7, ell: 0.1875, kappa: 1.0e-3 } }
+
+microstructure:
+  type: random_spheres
+  params:
+    nphases: 2
+    volume_fraction: 0.10
+    r_min: 1.0
+    r_max: 3.0
+    seed: 42
+
+loading:
+  control: strain
+  # P3-1 seed recipe (#579):
+  # gentle-growth end-strain (0.0015) drives the seeded penny crack to a
+  # cleanly rising d_mean(t) with every step converging. This is up from
+  # the prior demo-smoke value (0.0005); the seed + diagonal precon +
+  # rotated scheme + max_stagger:1 below are what keep the higher load
+  # convergent (the #579 stall reappears if the load is pushed harder).
+  components:
+    - field: eps_xx
+      value: { type: ramp, start: 0.0, end: 0.0015, t_start: 0.0, t_end: 1.0 }
+    - field: eps_yy
+      value: 0.0
+    - field: eps_zz
+      value: 0.0
+    - field: eps_xy
+      value: 0.0
+    - field: eps_yz
+      value: 0.0
+    - field: eps_zx
+      value: 0.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 10
+    dt: 0.1
+  fft:
+    backend: pytorch
+    # P3-1 seed recipe: Willot rotated scheme (Green operator + Laplacian).
+    mechanical_scheme: rotated
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    # P3-1 seed recipe: diagonal preconditioner keeps the seeded mech
+    # solve well-conditioned under the gentle-growth load (#579).
+    preconditioner: diagonal
+    rtol: 1.0e-6
+    atol: 1.0e-7
+    maxiter: 250
+  damage:
+    type: staggered_iteration
+    # P3-1 seed recipe: max_stagger=1. A single outer mech↔PFF stagger
+    # per step sidesteps the (out-of-scope) multi-stagger porosity
+    # over-accumulation and is the proven #579 convergent setting.
+    max_stagger: 1
+    stagger_tol: 1.0e-4
+    phi_solver:
+      type: fista
+      rtol: 1.0e-3
+      maxiter: 50
+      preconditioner: none
+
+output:
+  directory: results/sim01_elastic_pff_random_spheres
+  frequency: 1
+  format: vti
+  fields: [stress, strain, damage, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

@@ -1,0 +1,33 @@
+{
+  "id": "L445",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "ticonstit",
+    "module": "plan_tests.aniso_plasticity_block.test_P10_7_palettes_orientation",
+    "file": "libs/ticonstit/tests/plan_tests/aniso_plasticity_block/test_P10_7_palettes_orientation.py",
+    "symbol": "test_selected_floor_gate_old_strength_elastic_slope_and_hill_metric",
+    "line_hint": "independent Hill primitive oracle deviator before q, normal and Hessian"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Parent independent P10-7 focused replay had 24 passes and one failure; its top-level plan replay had two passes and one failure. Receipts /private/tmp/aniso-parent-P10-7.log and /private/tmp/aniso-parent-P10-7-plan.log, after midnight 2026-10-08."
+  },
+  "symptom": "For hydrostatic raw stress [31,31,31,0,0,0], the device returned the exact-zero normal while the independent test oracle expected [-0.5642880936468349,-0.4103913408340618,0.9746794344808964,0,0,0]. The normal comparison failed at rtol=2e-13, atol=1e-14 despite passing nonhydrostatic cases.",
+  "root_cause": "The test oracle formed the deviator by dense floating-point P_DEV @ sigma. Cancellation at equal nonzero normal stresses left a tiny nonzero deviator and q, so its q == 0 branch was missed. Dividing the spurious metric action by that tiny q amplified projection roundoff into an order-one normal. The production difference/mean-based deviator returned exact zero correctly; the defect was in the new independent primitive oracle. Failed traceback source lines reflected the later corrected file, so the original dense projection was independently checked in /private/tmp/p10_7_tests.py.",
+  "fix": "Change only the independent test primitive oracle to copy raw stress and subtract np.mean(dev[:3]) from its first three components before computing q. This preserves exact zero for the tested equal-normal hydrostatic stress and exercises the existing zero normal/Hessian branch. Keep all q, normal and Hessian tolerances unchanged; no production source change was needed for this failure.",
+  "prevention": "Include a nonzero exactly hydrostatic sample and mixed raw-shear sample when qualifying Hill primitive oracles. Form cancellation-sensitive deviators before coefficient multiplication/normalization, assert the exact-zero branch explicitly, and independently inspect oracle arithmetic when a device/reference mismatch appears. Retain the focused test and its top-level plan delegation as replay gates; do not loosen tolerance to hide normalized roundoff.",
+  "references": {
+    "commit": "",
+    "issue": "741",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L090"
+  ],
+  "notes": "Repair is uncommitted on aniso_blocks_gtn-rebased, campaign base 1ea58433ccabc89fe71d6899ce133bec71749a87. Independently read successful parent final receipts /private/tmp/aniso-parent-P10-7-final.log:25 passed,0 skipped,0 failed,163.85s; /private/tmp/aniso-parent-P10-7-plan-final.log:3 passed,0 skipped,0 failed,117.58s. Worker round3 receipt also has25 passed in143.86s. L090 concerns the related hydrostatic cancellation mechanism in a production Hill metric; this new lesson concerns a test oracle. CPU arm64 Taichi1.7.4 only; no GPU or full-package qualification follows."
+}

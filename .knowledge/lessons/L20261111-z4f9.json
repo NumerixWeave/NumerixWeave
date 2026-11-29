@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-z4f9",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.capabilities.authoring_data.domain_receipts",
+    "file": "apps/tifem/src/tifem/capabilities/authoring_data/domain_receipts.py",
+    "symbol": "_load_input_owners",
+    "line_hint": "Replay configuration and original owner IDs with the snapshot source."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Revalidated a saved CPU f64 explicit PowerLaw receipt after adding a defaulted field to the thermal material schema."
+  },
+  "symptom": "The current schema refused an unchanged and fully normalized configuration from the verified frozen source with 'Receipt needs a full normalized SimConfig including effective defaults'.",
+  "root_cause": "The verifier used its installed SimConfig to replay historical inputs. The current model dump added Thermal.enabled to cards that were complete under the executing source, changing the normalized identity.",
+  "fix": "Replay exact configuration normalization and original-order mesh ownership in an isolated process using the verified frozen source modules. Preserve strict equality to the recorded normalized configuration and reject snapshots missing the schema or ownership source.",
+  "prevention": "Run test_frozen_input_replay_uses_recorded_schema_defaults. It accepts the full historical config and refuses omitted defaults and an incomplete source manifest. The saved explicit fixture must also retain its original config hash and owners [7, 101, 7].",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-ke81",
+    "L20261111-7ppw"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-c7s6",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "Sim_managers.allocation.field_allocator",
+    "file": "apps/tifem/src/tifem/Sim_managers/allocation/field_allocator.py",
+    "symbol": "FieldSet.__init__",
+    "line_hint": "Finalized FieldsBuilder tree handles"
+  },
+  "found_by": {
+    "type": "Native PF replay investigation and deterministic ownership regression",
+    "trigger": "A FieldSet retained finalized Python SNodeTree wrappers across manager lifetimes and runtime resets."
+  },
+  "symptom": "Weak references to finalized SNodeTree wrappers remain live while FieldSet owns its field storage. Each wrapper also strongly retains the Taichi Program. The focused regression fails on wrapper retention and passes when only C++ tree handles are retained.",
+  "root_cause": "FieldSet stored the Python SNodeTree objects returned by FieldsBuilder.finalize. Installed Taichi wrappers hold both ptr and prog. The wrappers have no destructor, so retaining them is unnecessary for field usability and extends Program lifetime.",
+  "fix": "Retain tree.ptr handles instead of the Program-owning wrappers. Leave tree destruction and runtime reset behavior unchanged.",
+  "prevention": "Require finalized wrapper weak references to expire while fields remain usable; replay global and compact allocator tests. Keep PF module execution evidence separate: this ownership regression does not by itself establish the cause of a native crash.",
+  "date_found": "2026-11-12",
+  "date_fixed": "2026-11-12",
+  "references": {
+    "commit": "53f1b3bc2 plus root takeover allocator patch",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261105-zh4p"
+  ],
+  "date_fixed_precision": "exact",
+  "date_found_precision": "exact"
+}

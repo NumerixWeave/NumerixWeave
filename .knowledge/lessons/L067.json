@@ -1,0 +1,30 @@
+{
+  "id": "L067",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "form renderer",
+    "file": "gui/src/form_renderer.ts",
+    "symbol": "renderForm.renderUnion",
+    "line_hint": "union discriminator persists only after an explicit selection"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Live GUI telemetry while checking whether material state was preserved"
+  },
+  "symptom": "Opening Expert Editor and closing it without editing silently added Elastic.model and a default HyperElastic block to formState.",
+  "root_cause": "The union renderer wrote the initially displayed discriminator into shared form state during DOM construction, so rendering was not observational.",
+  "fix": "Render the initial union arm without writing state and persist a discriminator only from the selector's explicit change handler; expose mutation callbacks separately for curated editors.",
+  "prevention": "A form-renderer regression test snapshots an empty discriminated-union value before render and requires it to remain unchanged until the user changes the selector.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

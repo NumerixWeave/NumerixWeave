@@ -1,0 +1,30 @@
+{
+  "id": "L359",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "energy-coordinate device damage domain",
+    "package": "ticonstit",
+    "module": "composite local energy device",
+    "file": "libs/ticonstit/src/ticonstit/CompositeLocalEnergyDevice.py",
+    "symbol": "DeviceLocalLaminateEnergy._settle",
+    "line_hint": "pure dimension-zero local settlement and frozen-factor validity"
+  },
+  "found_by": {
+    "type": "Astra Wave 5 review",
+    "trigger": "The reviewer passed d=-0.1 and d=1.1 at E=0.001 I to an actual V0 POC pure-matrix voxel and compared the device settlement with the host local law."
+  },
+  "symptom": "The host rejected both damage values outside finite [0, 1], but device settlement returned LOCAL_VALID with zero failures and finite energies 1.127480431818182 and 0.009410431818181835. A stale condensed HVP could remain callable after an invalid candidate.",
+  "root_cause": "The quadratic full-scalar degradation evaluates finite values outside the physical damage interval. The device local loop accepted a zero-coordinate pure voxel based on its local residual and positive padded Hessian without checking the candidate damage domain. Direct constituent and pure-global entries also lacked a resident domain guard.",
+  "fix": "Resident settlement rejects nonfinite or out-of-range damage before local evaluation, classifies the failed voxel, clears factor and derivative outputs, and invalidates the prior HVP generation. Direct constituent value/HVP and pure V0 global value/freeze entries validate damage through a scalar resident reduction; pure-global failures clear the frozen state.",
+  "prevention": "libs/ticonstit/tests/unit/test_composite_local_energy_device.py tests exact endpoints 0 and 1, -0.1, 1.1, NaN, both infinities, failure status, generation advance, and stale HVP rejection. libs/ticonstit/tests/unit/test_variational_bulk_device.py and apps/tifft/tests/unit/domains/test_energy_device_pure_damage_domain.py test direct constituent and pure-global entry points; an actual V0 pure-matrix E=0.001 I CPU reproduction also passed.",
+  "references": {
+    "commit": "pending Wave 5 source commit; baseline 867100e754029cb40290fc357a85756e0d5e4bb6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

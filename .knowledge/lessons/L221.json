@@ -1,0 +1,33 @@
+{
+  "id": "L221",
+  "date_found": "2026-08-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_strain",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py",
+    "symbol": "MacroStrainStrategy.execute",
+    "line_hint": "outer stagger strain snapshot for callback overrides"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "apps/tifft/tests/strategies/test_rejected_load_step.py::test_strain_pff_fixed_load_and_rejections_are_whole_step_atomic"
+  },
+  "symptom": "A complete caller-owned damage override returning strain=None crashed before its whole-step rollback and acceptance behavior could run.",
+  "root_cause": "Pass 7 made the outer strain-convergence measurement unconditional even though the pre-existing complete override contract did not require a numeric lattice strain carrier.",
+  "fix": "Treat an explicitly missing override strain metric as unavailable and neutral, preserve strict numeric validation for non-None values, and report the skipped criterion explicitly in diagnostics.",
+  "prevention": "Keep the rejected-load-step regression green and assert that a strain=None override reports strain_metric_available=False, strain_converged=None, and strain_criterion_satisfied=True.",
+  "references": {
+    "commit": "0e797465",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L134",
+    "L135"
+  ]
+}

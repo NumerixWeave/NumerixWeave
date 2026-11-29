@@ -1,0 +1,30 @@
+{
+  "id": "L090",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.criteria.hill48",
+    "file": "libs/ticonstit/src/ticonstit/criteria/hill48.py",
+    "symbol": "Hill48Criterion._metric_action",
+    "line_hint": "normal block evaluated from stress differences"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-2 Gate B retry valid hydrostatic regularization probe"
+  },
+  "symptom": "A nonzero hydrostatic stress evaluated to q=3.862822e-07 instead of the regularization floor 1.224745e-10.",
+  "root_cause": "The expanded Hill normal-block matrix product relied on cancellation between separately rounded products, leaving a spurious deviatoric residual at exactly equal normal stresses.",
+  "fix": "Evaluate the algebraically identical normal block directly from pairwise normal-stress differences so hydrostatic stress cancels before coefficient multiplication.",
+  "prevention": "libs/ticonstit/tests/criteria/test_hill48.py evaluates a nonzero hydrostatic stress with valid positive coefficients and requires the exact floor with zero normal and Hessian.",
+  "references": {
+    "commit": "7795efd3",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

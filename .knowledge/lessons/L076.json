@@ -1,0 +1,33 @@
+{
+  "id": "L076",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "workflow shell material add + labeling",
+    "file": "gui/src/workflows/workflow_shell.ts",
+    "symbol": "addMaterial/materialId/materialEntriesFromForm",
+    "line_hint": "material ids are 0-based to match the array index and materials/<i> validation path"
+  },
+  "found_by": {
+    "type": "user report",
+    "trigger": "User read a 'materials/0/type: Field required' error as pointing at a phantom empty 'material 0' because the first material they populated was labelled 'Material 1'."
+  },
+  "symptom": "The first Add Material created a material with id=1 at array index 0, labelled 'Material 1', while Pydantic validation errors used the array index ('materials/0'). The id/index/label mismatch made a materials/0 error look like a second, empty material. The region-assignment matrix compounded this: its dropdown only offered 'Material 1' (index+1, ignoring the numeric id) while the card showed the material as 'Material 0' — so the material could not be picked for a volume tag.",
+  "root_cause": "addMaterial seeded the first id as 1 (not 0), diverging from the 0-indexed array and the demo configs (id: 0). materialId() also ignored a numeric id and fell back to `Material ${index+1}`, so the region matrix and card labels were 1-based.",
+  "fix": "addMaterial now starts ids at 0. THREE label sites must agree (they are also the assignment-matching key): workflow_shell.materialId, materials_step's label, and regions_bcs_step.materialEntriesFromForm all now use the numeric id ('Material <id>', else 0-based index). First material is id 0 / 'Material 0' in the card AND the region matrix, matching materials/0.",
+  "prevention": "gui scenario tests assert Add Material yields materials[0].id===0 with a 'Material 0' card label, and the region-matrix dropdown offers 'Material 0' (not 'Material 1').",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L074",
+    "L075"
+  ]
+}

@@ -1,0 +1,61 @@
+/* NumerixWeave house theme for the MkDocs Material site.
+ *
+ * Adopts the palette of the NumerixWeave demo decks and the FEM demo
+ * guide: the orange #e8552a accent, Newsreader
+ * serif headings, and a blueprint-dark slate scheme. Material's named
+ * "deep orange" palette (set in mkdocs.yml) is the base; this pins the exact
+ * accent and typographic treatment. */
+
+@import url("https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap");
+
+:root {
+  --nw-accent: #e8552a;
+  --nw-accent-dim: rgba(232, 85, 42, 0.10);
+  --md-primary-fg-color: var(--nw-accent);
+  --md-primary-fg-color--light: #ef7a56;
+  --md-primary-fg-color--dark: #c8431d;
+  --md-accent-fg-color: var(--nw-accent);
+}
+
+/* dark (slate) scheme → the blueprint-dark surface of the decks */
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: var(--nw-accent);
+  --md-accent-fg-color: #ef7a56;
+  --md-default-bg-color: #0a0e15;
+  --md-default-bg-color--light: #121826;
+  --md-code-bg-color: #070a10;
+}
+
+/* serif headings, like the guide's Newsreader display type */
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  font-family: "Newsreader", Georgia, serif;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+}
+.md-typeset h1 {
+  color: var(--md-default-fg-color);
+}
+.md-typeset h2 {
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+  padding-bottom: 0.2em;
+  margin-top: 1.4em;
+}
+
+/* accent the table headers + inline code, matching the deck's eqcard feel */
+.md-typeset table:not([class]) th {
+  background: var(--nw-accent-dim);
+}
+.md-typeset code {
+  color: var(--nw-accent);
+}
+[data-md-color-scheme="slate"] .md-typeset code {
+  color: #ef8a64;
+}
+
+/* code-fence filename / admonition titles pick up the accent bar */
+.md-typeset .admonition,
+.md-typeset details {
+  border-left-width: 3px;
+}

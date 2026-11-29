@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-0mty",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_Elastic",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_Elastic.py",
+    "symbol": "MechanicalIntegrator.set_constitutive_group",
+    "line_hint": "Constant elastic object and original-element range binding"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A normal YAML run with interleaved constant isotropic Elastic cards and a loaded shared interface was compared with a layered-bar reference using each card. A frozen counterfactual retained the original unbound integrator."
+  },
+  "symptom": "The solver reaches its final time but the two materials respond with the first card stiffness. The three-element fixture missed the independent nodal displacement by 5.940428e-4.",
+  "root_cause": "Constant elastic force and tangent kernels traversed all elements and evaluated the single Sim.Constit law. The per-material density table did not change stiffness ownership.",
+  "fix": "Bind each eligible material object and its validated original-element ranges before compiling kernels. Share force, diagonal and mass buffers across group accumulations. Refuse differing stiffnesses outside the supported constant elastic lane.",
+  "prevention": "Run real YAML cases with differing E, nu and rho, reversed cards and changed permutation. Compare loaded equilibrium, GP stress and strain, K action, diagonal and lumped mass with an independent reference and assert that warmed assembly leaves device state resident.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks",
+    "L20261111-qr85"
+  ]
+}

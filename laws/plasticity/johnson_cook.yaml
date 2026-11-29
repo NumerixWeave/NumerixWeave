@@ -1,0 +1,63 @@
+# Johnson-Cook isotropic hardening law — authoritative expression source.
+#
+# mechdsl-lawgen example law spec — Johnson-Cook (isotropic hardening).
+#
+# PROVENANCE (R4 backfill, hand-authored): net-new Cycle-2 source. No MechDSL
+# upstream YAML exists yet; the P2-2 `.py` carrier is hand-authored to mirror the
+# existing `ticonstit.Stress_models.PlasticityModels.JohnsonCook` guards. MechDSL
+# YAML backfill is logged as debt on Project #3.
+#
+# Model (Johnson & Cook, 1983)
+# ----------------------------
+# Flow stress factorises cleanly into R (strain) * H (rate) * Q (thermal):
+#
+#     sigma_y = [A + B*p**n_JC] * [1 + C_JC*ln(edot/edot_ref)] * [1 - T_star**m_JC]
+#
+# so it maps directly onto the isotropic R/H/Q surface (the SwiftVoce shape):
+#   R(p)     = A + B*p**n_JC                     isotropic hardening
+#   H(edot)  = 1 + C_JC*ln(edot/edot_ref)        strain-rate factor (log form)
+#   Q(T)     = 1 - T_star**m_JC                  thermal-softening factor
+# where the homologous temperature is
+#   T_star   = (T - T_ref) / (T_melt - T_ref).
+#
+# Carrier guards (documented; applied in the P2-2 .py, not in the math here):
+#   * H uses `1 + C_JC*log(max(edot/edot_ref, 1e-12))` (JohnsonCook.get_H idiom)
+#     to keep ln() finite as edot -> 0.
+#   * Q clamps T_star to [0, 1] before the power (JohnsonCook.get_Q idiom), so the
+#     factor stays in [0, 1] below T_ref and above T_melt.
+# The expression strings below are the clean mathematical forms; the guards are
+# the carrier's job (P2-2), matching the SwiftVoce precedent (unguarded math in
+# YAML, floors in the .py).
+#
+# Canonical parameters — Johnson-Cook 1983 OFHC copper (Phase-2 regression anchor):
+#   A = 90 MPa, B = 292 MPa, n_JC = 0.31, C_JC = 0.025, m_JC = 1.09,
+#   T_ref = 298 K, T_melt = 1356 K, edot_ref = 1 s^-1.
+
+name: JohnsonCook
+kind: isotropic
+
+# A, B: strain-hardening (Pa); n_JC: strain exponent; C_JC: rate-sensitivity;
+# m_JC: thermal-softening exponent; T_ref/T_melt: reference/melt temperature (K);
+# edot_ref: reference plastic strain rate (s^-1).
+parameters: [A, B, n_JC, C_JC, m_JC, T_ref, T_melt, edot_ref]
+
+variables: [p, edot, T]
+
+# Parameter bounds; the carrier rejects any parameter set that violates one
+# (NaN violates all). These match the hand-written
+# ticonstit.Stress_models.PlasticityModels.JohnsonCook.make_params checks.
+constraints:
+  - "edot_ref > 0"
+  - "m_JC > 0"
+  - "B >= 0"
+  - "n_JC >= 0"
+  - "C_JC >= 0"
+  - "T_melt > T_ref"
+
+expressions:
+  # Isotropic hardening: initial yield A plus power-law strain hardening.
+  R: "A + B*p**n_JC"
+  # Strain-rate factor (logarithmic Johnson-Cook form).
+  H: "1 + C_JC*log(edot/edot_ref)"
+  # Thermal-softening factor; T_star = (T - T_ref)/(T_melt - T_ref).
+  Q: "1 - ((T - T_ref)/(T_melt - T_ref))**m_JC"

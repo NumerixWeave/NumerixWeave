@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-fbnj",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "NumerixWeave",
+    "module": "private pre-release tooling, freeze_material_domain_overlay",
+    "file": "private/pre-release-freeze-overlay-tool",
+    "symbol": "main",
+    "line_hint": "Preserve directory symlinks and verify both parent and overlay source manifests"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Canonical capability audit export rejected an overlay whose manifest described directory symlinks while the copy contained ordinary directories."
+  },
+  "symptom": "Whole-snapshot identity fails validation despite preserved Python file contents and passing numerical tests.",
+  "root_cause": "shutil.copytree default dereferenced directory symlinks, while the overlay helper reused the parent manifest symlink records without verification.",
+  "fix": "Preserve symlinks during copying and verify parent digest plus every file/link record before copying, then verify the rebuilt overlay manifest. Preserve invalid artifacts with explicit custody caveats and replay current affected checks on a validated snapshot.",
+  "prevention": "Probe both successful symlink preservation and rejection of an already-dereferenced parent; require canonical source-identity verification before numerical acceptance.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-7ppw"
+  ]
+}

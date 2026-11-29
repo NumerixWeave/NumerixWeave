@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-w1by",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "NumerixWeave",
+    "module": "private pre-release tooling, material_domain_hotpath_diff_audit",
+    "file": "private/pre-release-hotpath-audit-tool",
+    "symbol": "BoundaryVisitor.visit_Subscript",
+    "line_hint": "Inventory indexed host accesses alongside scalar-shaped fields"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Review of sticky failure flags indexed with [0] showed the static inventory only recognized [None]."
+  },
+  "symptom": "Host reads or writes of one-element flags and vector fields could be absent from the communication candidate inventory.",
+  "root_cause": "The AST visitor equated host scalar communication with scalar-shaped Taichi indexing and ignored integer, tuple and dynamic indices.",
+  "fix": "Record non-slice indexed host reads and writes as conservative candidates, excluding device function bodies and retaining explicit false-positive limits.",
+  "prevention": "tools/tests/test_material_domain_hotpath_audit.py checks scalar, integer, tuple and dynamic accesses and excludes the same syntax inside a device kernel; review candidate types and hot call paths before communication claims.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

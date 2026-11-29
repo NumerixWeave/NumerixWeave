@@ -1,0 +1,30 @@
+{
+  "id": "L486",
+  "date_found": "2026-10-20",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-10-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.utils.sync_audit",
+    "file": "apps/tifem/src/tifem/utils/sync_audit.py",
+    "symbol": "_get_call_site",
+    "line_hint": "frame filter in the extract_stack loop"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/unit/utils/test_sync_audit.py::test_verbose_report_names_calling_test_file (stable-prep unit cut, Gate 1)"
+  },
+  "symptom": "The verbose sync report named _pytest/python.py as the call site of a to_numpy issued from test_sync_audit.py, so the hotspot table pointed at pytest instead of the test.",
+  "root_cause": "The caller search skipped every frame whose filename contained the substring 'sync_audit.py'; 'test_sync_audit.py' contains it, so the test frame was skipped and the next frame up (pytest's call site) was reported.",
+  "fix": "Compare each frame's absolute path against the module's own os.path.abspath(__file__) instead of a substring match.",
+  "prevention": "test_verbose_report_names_calling_test_file asserts the test file name appears in the verbose report; any stack-frame filter must match the module path exactly, never a basename substring.",
+  "references": {
+    "commit": "9857a4967",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

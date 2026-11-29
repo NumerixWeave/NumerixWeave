@@ -1,0 +1,50 @@
+# PF-CZM penny-crack demo — implicit equilibrium engine.
+#
+# Same pattern/law as config.yaml; only `seeding.equilibrium.method` differs
+# (config selects the engine, mirroring apps/tifem's analysis_type idiom).
+# `equilibrium.implicit.{max_iter,tol}` configure the OUTER
+# ImplicitRelaxation driver (relinearization cap + nonlinear-residual gate,
+# in physical units — see relaxation.py's module docstring); `implicit`
+# requires SeederFactory.create(config, solver=...) with an injected
+# ConstrainedRelaxationSolver, which run.py constructs here from
+# TisolversFistaBridge (examples/damage_seeding/_tisolvers_bridge.py, the
+# app-layer tisolvers wiring — tiprpo itself never imports tisolvers,
+# INV-DG-1). `run.implicit_solver` configures that injected FISTA solver's
+# own inner iteration budget/tolerance — a construction detail owned by the
+# demo, not part of the DamageSeedingConfig schema.
+#
+# Grid is smaller than config.yaml's (96 -> 64) to keep the FISTA
+# NumPy<->Taichi field round-trip under the 2-minute demo budget.
+version: "1.0"
+name: demo02_pf_czm_penny_crack_implicit
+
+seeding:
+  pattern:
+    type: penny
+    center: [5.333333333333333e-3, 5.333333333333333e-3, 5.333333333333333e-3] # grid centre: grid_size * (ell0/spacing_divisor) / 2
+    normal: [0.0, 0.0, 1.0]
+    radius: 3.0e-3 # 6 * ell0
+    ell0: 0.5e-3
+    profile: gaussian
+  law:
+    name: czm_linear
+    Gf: 100.0
+    ell0: 0.5e-3
+    ft: 3.0e6
+    E0: 30.0e9
+  equilibrium:
+    method: implicit
+    implicit:
+      max_iter: 5 # outer relinearization cap
+      tol: 1.0e3 # nonlinear equality-residual gate, physical units
+
+run:
+  d0: 0.98
+  grid_size: [64, 64, 64]
+  spacing_divisor: 3.0
+  residual_tol: 1.0e-4
+  use_laplacian_history: true
+  output: damage_implicit.vti
+  implicit_solver:
+    max_iter: 2000
+    tol: 1.0e-8

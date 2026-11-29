@@ -1,0 +1,41 @@
+*HEADING
+Demo 24 cohesive-interface: two hex8 blocks bonded by a quad4 cohesive patch.
+Interface plane at z=0 with DISTINCT coincident node layers (5-8 bottom, 9-12
+top) so the opening delta = x_top - x_bot is a real DOF. The cohesive interface
+is authored as two coincident quad4 face element sets (COHESIVE_QUAD4 bottom +
+COHESIVE_QUAD4_TOP top); the config-aware loader (MeshFactory.create ->
+populate_cohesive_block) concatenates them column-wise into the (n_elem, 2*nface)
+bottom-then-top paired connectivity CohesiveInterface expects. The quad4 face
+elements are routed to mesh.surfaces and kept OUT of el_type_names / NELM
+(bulk-exclusion invariant, P4-3 "Top risk #4").
+*NODE
+1, 0.0, 0.0, -1.0
+2, 1.0, 0.0, -1.0
+3, 1.0, 1.0, -1.0
+4, 0.0, 1.0, -1.0
+5, 0.0, 0.0, 0.0
+6, 1.0, 0.0, 0.0
+7, 1.0, 1.0, 0.0
+8, 0.0, 1.0, 0.0
+9, 0.0, 0.0, 0.0
+10, 1.0, 0.0, 0.0
+11, 1.0, 1.0, 0.0
+12, 0.0, 1.0, 0.0
+13, 0.0, 0.0, 1.0
+14, 1.0, 0.0, 1.0
+15, 1.0, 1.0, 1.0
+16, 0.0, 1.0, 1.0
+*ELEMENT, TYPE=C3D8, ELSET=BULK
+1, 1, 2, 3, 4, 5, 6, 7, 8
+2, 9, 10, 11, 12, 13, 14, 15, 16
+*ELEMENT, TYPE=S4
+3, 5, 6, 7, 8
+4, 9, 10, 11, 12
+*ELSET, ELSET=COHESIVE_QUAD4
+3
+*ELSET, ELSET=COHESIVE_QUAD4_TOP
+4
+*NSET, NSET=bottom
+1, 2, 3, 4
+*NSET, NSET=top
+13, 14, 15, 16

@@ -1,0 +1,150 @@
+version: "1.0"
+name: sim06_woven_hill_orientation
+
+# Demo 06 (oriented-Hill variant) — woven ply with finite-strain anisotropic
+# (Hill 1948) PLASTIC tows, per-tow local orientation.
+#
+# Identical weave geometry to config.yaml (microstructure.npz), but the warp and
+# weft tows are a finite-strain LogStrainHill (history-dependent anisotropic
+# plasticity on the Hencky substrate) instead of the stateless HGO. The two tow
+# families share ONE material-frame Hill metric and differ only by orientation
+# (the warp R vs the weft R). This exercises the P4-3 oriented HISTORY route
+# (be_t / ep_t kept material-frame; rotate F/F_t in, P/K4 out) end-to-end through
+# the FFT solve.
+#
+# The plastic consistent tangent is symmetric-INDEFINITE, so the linear solver is
+# MINRES (CG stalls on indefinite systems — Phase-2 P2-4 / cross-phase note).
+
+grid:
+  dims: [24, 24, 24]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: finite_strain
+    analysis_type: quasi_static
+
+materials:
+  # Phase 0 — isotropic (J2-limit) Hill matrix: the von-Mises limit coefficients
+  # (0.5,0.5,0.5,1.5,1.5,1.5) make LogStrainHill reduce exactly to isotropic J2,
+  # and with no orientation it is the byte-identical no-op path.
+  - id: 0
+    phase: matrix
+    type: LogStrainHill
+    Hill:
+      model: log_strain_hill
+      K: 120.0
+      mu: 80.0
+      H: 25.0
+      tauy0: 8.0
+      F: 0.5
+      G: 0.5
+      Hc: 0.5
+      L: 1.5
+      M: 1.5
+      N: 1.5
+    # orientation omitted => identity.
+
+  # Phase 1 — warp tows: genuinely anisotropic Hill metric, warp orientation.
+  - id: 1
+    phase: warp_tow
+    type: LogStrainHill
+    Hill:
+      model: log_strain_hill
+      K: 120.0
+      mu: 80.0
+      H: 25.0
+      tauy0: 8.0
+      F: 0.55
+      G: 0.62
+      Hc: 0.48
+      L: 1.40
+      M: 1.65
+      N: 1.35
+    orientation:
+      palette:
+        - input_form: explicit_R
+          R:
+            - [0.906307787037, -0.418505369869, 0.058817094009]
+            - [0.422618261741, 0.897487661954, -0.126133665146]
+            - [0.000000000000, 0.139173100960, 0.990268068742]
+
+  # Phase 2 — weft tows: same Hill metric, mirrored (weft) orientation.
+  - id: 2
+    phase: weft_tow
+    type: LogStrainHill
+    Hill:
+      model: log_strain_hill
+      K: 120.0
+      mu: 80.0
+      H: 25.0
+      tauy0: 8.0
+      F: 0.55
+      G: 0.62
+      Hc: 0.48
+      L: 1.40
+      M: 1.65
+      N: 1.35
+    orientation:
+      palette:
+        - input_form: explicit_R
+          R:
+            - [0.906307787037, 0.418505369869, 0.058817094009]
+            - [-0.422618261741, 0.897487661954, 0.126133665146]
+            - [0.000000000000, -0.139173100960, 0.990268068742]
+
+microstructure:
+  type: voxel_file
+  params:
+    type: voxel_file
+    path: ./microstructure.npz
+
+loading:
+  # Off-axis shear (F_xy) above the tow yield, so the oriented Hill plastic flow
+  # differs between warp and weft tows.
+  control: deformation_gradient
+  components:
+    - { field: F_xx, value: 1.0 }
+    - { field: F_xy, value: 0.06 }
+    - { field: F_xz, value: 0.0 }
+    - { field: F_yx, value: 0.0 }
+    - { field: F_yy, value: 1.0 }
+    - { field: F_yz, value: 0.0 }
+    - { field: F_zx, value: 0.0 }
+    - { field: F_zy, value: 0.0 }
+    - { field: F_zz, value: 1.0 }
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    # MINRES: the finite-strain plastic consistent tangent is symmetric but
+    # INDEFINITE (the deviatoric return + geometric term); CG needs SPD and
+    # stalls, MINRES is the symmetry-aware short-recurrence Krylov method.
+    linear_solver: minres
+    preconditioner: none
+    rtol: 1.0e-6
+    atol: 1.0e-9
+    maxiter: 3000
+
+output:
+  directory: results/sim06_woven_hill_orientation
+  frequency: 1
+  format: vti
+  fields: [P, F, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: true

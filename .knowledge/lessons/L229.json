@@ -1,0 +1,30 @@
+{
+  "id": "L229",
+  "date_found": "2026-09-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.damage_seeding.spectral",
+    "file": "libs/tiprpo/src/tiprpo/pre/damage_seeding/spectral.py",
+    "symbol": "_fft_grad_and_lap / GridSpec.spacing / ExplicitSpectralRelaxation._wave_number_squared / _fd_laplacian_periodic",
+    "line_hint": "fftfreq(n, d=h) and GridSpec.spacing built from one scalar h shared across all three axes"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "An `rg -n 'fftfreq\\('` sweep across production NumerixWeave code, run specifically because PFmic had just fixed the identical bug class (fftfreq called without physical per-axis spacing) and the lesson there was that 'independent of voxel size' claims hold only for UNIFORM rescales; the sweep's only other hit was this module."
+  },
+  "symptom": "GridSpec/_fft_grad_and_lap/_wave_number_squared/_fd_laplacian_periodic/_trilinear_interpolate/_make_edge_window/PFCZMSeederFFT._make_grid/_check_edges all took a single scalar h for a 3D grid's spacing and silently applied it to every axis. On the POC/frzs ComBo grid (spacing 0.0254, 0.0254, 0.0890 -- a 3.5:1 ratio in z) this misweighted the z-curvature by the spacing-ratio squared (~12x). No exception, warning, or NaN -- every call returned finite, plausible-looking gradients/Laplacians/relaxed damage fields that were simply wrong on that axis.",
+  "root_cause": "The module was written assuming cubic voxels: every wavevector, real-space FD derivative, interpolation, and taper-window helper reused one scalar h for nx, ny, and nz instead of accepting per-axis spacing, and nothing validated that the grid was actually isotropic before doing so. The POC seed-equilibration driver had already worked around the gap by refusing to call ExplicitSpectralRelaxation on the anisotropic ComBo grid, but the library itself carried no guard and would have accepted it silently.",
+  "fix": "Threaded `float | tuple[float, float, float]` spacing through the whole module (GridSpec.spacing / .spacing_xyz, _fft_grad_and_lap, _wave_number_squared, _fd_laplacian_periodic, scaled_fd_laplacian_operator, _trilinear_interpolate, _make_xyz_mesh, _make_edge_window, PFCZMSeederFFT._make_grid/_check_edges, and every spacing/h/default_spacing parameter in pf_czm.py/workflow.py/pattern_seeder.py/viz.py) via shared _normalize_spacing/_coerce_spacing helpers in spectral.py. A scalar still broadcasts to (h, h, h) and stays bit-identical to the historical behavior (verified by dedicated cubic-regression tests); a triplet is honored per-axis. See PR #828.",
+  "prevention": "libs/tiprpo/tests/unit/test_damage_seeding_anisotropic_spacing.py, plus extensions to test_damage_seeding_spectral_quality.py and test_damage_seeding_explicit_relaxation.py, pin: cubic-voxel scalar-vs-(h,h,h) bit-identical regressions; closed-form anisotropic plane-wave / exact discrete-FD-eigenvalue checks; axis-swap equivariance pinning the (hx,hy,hz)<->axis-index convention; a k**2*h**2 uniform-rescale-invariance check; per-axis grid-extent and edge-band assertions on PFCZMSeederFFT._make_grid/_check_edges (added after mutation testing showed those two were the one per-axis site no test caught); and an end-to-end PFCZMSeederFFT.run() call on the ComBo-like grid ratio.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "#828",
+    "plan": ""
+  },
+  "related": []
+}

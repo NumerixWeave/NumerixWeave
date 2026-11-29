@@ -1,0 +1,32 @@
+{
+  "id": "L098",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_require_hardening_derivatives / _has_exact_positional_signature",
+    "line_hint": "host admission for explicit static-yield and separable legacy adapters"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C P3-3 Gate B attempt 2"
+  },
+  "symptom": "The method-name-only legacy adapter admitted a real coupled ZerilliArmstrong carrier whose get_R/get_dR require rate and temperature arguments, leading to wrong-arity Taichi materialization and an incomplete Newton rate derivative.",
+  "root_cause": "Callable presence was treated as proof of separable R(p)H(edot)Q(T) semantics, but the generated coupled carrier reuses get_R/get_dR names with four-argument signatures and embeds rate dependence inside R.",
+  "fix": "Validate exact bound positional signatures on the host: static_yield must be arity three, while separable get_R/get_dR/get_Q must be arities 2/2/1; coupled or ambiguous carriers fail before kernel materialization.",
+  "prevention": "Focused host tests accept a real PowerLawModel through the exact separable adapter, reject a real ZerilliArmstrong carrier, and retain missing-contract rejection without compiling an update kernel.",
+  "references": {
+    "commit": "c46eff49",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L096"
+  ]
+}

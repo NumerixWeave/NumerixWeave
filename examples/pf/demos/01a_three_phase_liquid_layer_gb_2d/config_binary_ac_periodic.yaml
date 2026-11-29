@@ -1,0 +1,85 @@
+version: "2.0"
+name: 01a_binary_allen_cahn_periodic
+
+# Task P2-4 (tipf_graduation Phase 2): the periodic 32x32 binary Allen-Cahn
+# config the comparison harness (`python -m tipf.compare`) uses for its
+# explicit_fd-vs-imex_fd smoke. It reuses the same binary_allen_cahn physics
+# as config_binary_ac.yaml in this folder (single order-parameter, double-well
+# + gradient-energy, non-conserved dynamics -- see
+# apps/tipf/src/tipf/Models/binary_ac.py) but with two deliberate deltas:
+#   * bc = periodic on every face -- a deliberate wrap-around regression case
+#     for the IMEX stiff operator (StencilLaplacianOperator2D); the scalar IMEX
+#     operator also supports the 01a sibling's homogeneous-Neumann policy. The
+#     explicit_fd strategy runs the same periodic grid, so the two strategies
+#     are compared on the same BC.
+#   * grid = 32x32 (the P2-4 smoke size) instead of 60x30.
+# n_cells_interface=4 leaves the analytic tanh interface mildly under-resolved
+# so real relaxation dynamics occur (an exactly-resolved interface would sit at
+# the model's analytic equilibrium and barely move), giving the harness a
+# non-trivial trajectory to compare while staying CPU-fast.
+
+grid:
+  dims: 2
+  physical_domain:
+  - 3.2e-08   # 32 nm
+  - 3.2e-08   # 32 nm
+  space_step: 1.0e-09
+  stencil_scheme: 3
+  n_cells_interface: 4
+
+# Schema v2 field-keyed boundary policies. Single scalar `phis` field
+# (species-free binary_allen_cahn), fully periodic on every active 2-D face --
+# the deliberate wrap-around regression case for the IMEX stiff operator.
+bc:
+  fields:
+    phis:
+      x_min: {kind: periodic}
+      x_max: {kind: periodic}
+      y_min: {kind: periodic}
+      y_max: {kind: periodic}
+
+materials:
+  n_phases: 1
+  n_species: 0
+  molar_volume: 1.0e-05
+  solvent_melting_temp: 1000.0
+  interactions:
+    "01":
+      interface_energy: 1.0
+      mobility: 1.0e-12
+  phase_species: {}
+
+time:
+  # dt = 5e7 is ~2.4e-3 x the explicit diffusion CFL (the binary model
+  # nondimensionalises dx to 1.0 via length_factor, so the stiff diffusivity
+  # L*kappa gives CFL ~ 2e10): comfortably stable for explicit_fd and still a
+  # real (multi-iteration) MINRES substep for imex_fd. This dt is chosen so the
+  # comparison harness's explicit_fd-vs-imex_fd residual -- which is the pure
+  # backward-Euler(imex)-vs-forward-Euler(explicit) TIME-integration difference
+  # (O(dt); the compact-Karma and 5-point Laplacians coincide on this y-uniform
+  # tanh field, so there is NO spatial-stencil gap) -- lands at ~4e-5, well
+  # under the harness's 1e-4 parity tolerance, while still relaxing the
+  # interface energy ~8% over 40 CPU-fast steps.
+  dt: 5.0e7
+  n_steps: 40
+
+physics:
+  model: binary_allen_cahn
+  # binary_allen_cahn seeds its analytic tanh front (initial_condition:
+  # tanh_front is the only value); it is athermal, so physics.temperature
+  # is rejected for it.
+
+solver:
+  # Base kind; the comparison harness overrides solver.kind per strategy.
+  kind: explicit_fd
+
+output:
+  directory: results/
+  frequency: 100000
+  format: npz
+  fields:
+  - phis
+  handoff: both
+
+optimization:
+  ti_type: f64

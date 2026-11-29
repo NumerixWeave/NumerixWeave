@@ -1,0 +1,30 @@
+{
+  "id": "L20261114-yhfv",
+  "date_found": "2026-11-13",
+  "date_fixed": "2026-11-14",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic / sub_solvers.mechanical",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py and apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/mechanical.py",
+    "symbol": "ExplicitDynamicStrategy start acceleration; MechanicalSubSolver.start_explicit",
+    "line_hint": "Velocity-Verlet start: a_0 hard-zeroed instead of M^-1 (f_ext(0) - f_int(u_0))"
+  },
+  "found_by": {
+    "type": "independent review",
+    "trigger": "Review of the staggered explicit route, confirmed by 9 failing checks against a NumPy velocity-Verlet chain that starts from the consistent acceleration."
+  },
+  "symptom": "Every explicit route carried a permanent velocity error of dt a_0 / 2 for a body loaded at t = 0 (traction, body force or an initial eigenstress). Unloaded, stress-free starts were exact, so the existing tests did not notice.",
+  "root_cause": "Velocity Verlet was started from a hard-zeroed acceleration instead of a_0 = M^-1 (f_ext(0) - f_int(u_0)). In a second step, the start evaluation that replaced it swallowed a constitutive failure (a return map exhausted at t = 0, a nonfinite force) because it did not read the failure status the step reads, so a failed start continued silently.",
+  "fix": "The start seeds a_0 from the lumped mass, the step's own stress update and the force assembly, inside a StartStateGuard that writes back every field it touched (no plastic strain, porosity, damage drive, history, erosion or hourglass state is committed). Prescribed-displacement DOFs take the boundary start acceleration, prescribed-velocity DOFs zero. The start reads the same failure status as a step (grouped material, nodal and Gauss-point status, TL kinematic status, nonfinite force) and raises with Force restored: the start has no dt to cut.",
+  "prevention": "Every time integrator test includes a body loaded at t = 0 against an independent chain (NumPy velocity Verlet from the consistent start). A start or pre-step evaluation reads the same failure status as a step, and anything that evaluates the state without committing it runs under a guard that restores every field.",
+  "references": {
+    "commit": "dc4d9b1be, 6acd81d62",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

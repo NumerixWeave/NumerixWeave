@@ -1,0 +1,32 @@
+{
+  "id": "L063",
+  "date_found": "2026-07-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-13",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.integrators.operators",
+    "file": "apps/tipf/src/tipf/integrators/operators.py",
+    "symbol": "HelmholtzOperator.__init__",
+    "line_hint": "initial coefficient uses the same SPD guard as set_coeff"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "AutViam_C Gate B review of PR #707"
+  },
+  "symptom": "Direct HelmholtzOperator construction accepted a negative initial coefficient even though later set_coeff calls rejected it, allowing a caller to create an operator that violated the documented SPD contract.",
+  "root_cause": "The constructor assigned float(coeff) directly and bypassed the validation centralized in set_coeff.",
+  "fix": "Route constructor initialization through set_coeff before allocating the scratch field, so invalid coefficients fail immediately and every coefficient update shares one guard.",
+  "prevention": "A focused regression constructs a Neumann HelmholtzOperator with a negative coefficient and requires the same actionable ValueError used for per-step updates.",
+  "references": {
+    "commit": "31117ef0",
+    "issue": "#669",
+    "pr": "#707",
+    "plan": ""
+  },
+  "related": [
+    "L062"
+  ]
+}

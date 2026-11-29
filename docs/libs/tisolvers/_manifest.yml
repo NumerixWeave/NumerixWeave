@@ -1,0 +1,35 @@
+generation_date: "2026-05-19"
+repo: NumerixWeave
+base_revision: "4b51987"
+package: "libs/tisolvers"
+output_mode: markdown
+profiles:
+  - scientific-compute
+generated_scope:
+  - docs/libs/tisolvers/document.md
+  - docs/libs/tisolvers/index.md
+  - docs/libs/tisolvers/_profiles.md
+  - docs/libs/tisolvers/_manifest.yml
+  - docs/libs/tisolvers/api/public-api.md
+  - docs/libs/tisolvers/api/stability.md
+  - docs/libs/tisolvers/architecture/overview.md
+  - docs/libs/tisolvers/workflows/entrypoints.md
+  - docs/libs/tisolvers/conventions/units-and-frames.md
+  - docs/libs/tisolvers/glossary/data-types-and-symbols.md
+  - docs/libs/tisolvers/glossary/artifacts.md
+  - docs/libs/tisolvers/validation/verification-map.md
+  - libs/tisolvers/README.md
+source_methods:
+  - Python AST signature inventory
+  - direct source reads
+  - tests-to-module mapping from source tree
+quality_gates:
+  - git diff --check on touched documentation paths
+  - python3 tools/check_dependency_graph.py
+known_unknowns:
+  - "Detailed per-iteration derivations are not restated unless explicit in source."
+  - "Older class/function/module satellite docs are no longer published and were not reconciled with source."
+inference_policy:
+  - "No invented modules/classes/functions."
+  - "Code-derived facts are stated as current behavior."
+  - "Existing docs are pointers or secondary material, not authority."

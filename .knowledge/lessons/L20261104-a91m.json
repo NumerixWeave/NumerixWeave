@@ -1,0 +1,33 @@
+{
+  "id": "L20261104-a91m",
+  "date_found": "2026-11-04",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-04",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._estimate_min_element_length; _characteristic_lengths",
+    "line_hint": "mesh-derived CFL characteristic length"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "public-beta demo V&V on macOS arm64 CPU, 2026-11-04: examples/fem/demos/04_gtn_round_bar diverged in the first 20 us window (131126 NaN of 136152 displacement values at the step-500 output)."
+  },
+  "symptom": "Demo 04 (explicit TL GTN, dt auto, cfl 0.8) grew an elastic instability: stresses stayed at ~1.1e8 Pa (below yield) until step ~61, then the velocity grew ~3.5x per step and the run went to NaN by step ~77. The same happened with mesh.integration: reduced and on trees before the HEX8 full-integration default (#964), so the integration change and #958 were not the cause.",
+  "root_cause": "The CFL length was the smallest intra-element node distance. That is the dilatational length only for brick-like elements. The demo's round-bar notch has strongly tapered HEX8 cells (bottom face at r = 5 mm, top face at r = 3.3 mm over 0.33 mm in z): their shortest edge is 6.2e-5 m, but their face-to-face height V / A_max is 1.77e-5 m, so dt = 0.8 h_edge / c was 3.1x the elements' stable step (per-element 2/omega_max = 3.0e-9 s against dt = 7.4e-9 s). 1062 of 41700 elements had V / A_max below the global minimum edge.",
+  "fix": "_estimate_min_element_length takes per element the smaller of the shortest node distance and the dilatational length from _characteristic_lengths: V / A_max for hexahedra, 3 V / A_max (shortest altitude) for tetrahedra, half of the corner-element value for HEX20 / Tet10. For bricks and cubes it equals the shortest edge, so regular meshes keep their dt. Demo 04's dt goes from 7.37e-9 to 2.35e-9 s and the 20 us window completes (8511 steps, no NaN, PEEQ max 0.012, f max 2.1e-3). Regression test: test_cfl_length_of_a_skewed_hex_is_its_thickness_not_its_edge.",
+  "prevention": "The explicit stable step is set by the thinnest direction of an element, not its shortest edge; use a characteristic length (V / A_max for solids, as LS-DYNA does) and test the CFL estimate on a sheared element against its eigenvalue bound. When an explicit run blows up below yield, compare dt with the per-element 2 / omega_max of the worst elements before suspecting the constitutive law.",
+  "references": {
+    "commit": "84d61f718",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L036"
+  ],
+  "notes": "Cost: the full 1 ms demo-04 run needs ~3.1x more steps (about 425k). A better-graded notch mesh would restore a larger dt."
+}

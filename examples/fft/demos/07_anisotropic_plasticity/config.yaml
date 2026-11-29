@@ -1,0 +1,51 @@
+version: '1.0'
+name: anisotropic_two_phase
+# Stress units are arbitrary but consistent; strain is dimensionless.
+grid: {dims: [2, 2, 2], spacing: 0.5, dim: 3, periodic: true}
+physics:
+  mechanics: {enabled: true, formulation: small_strain, analysis_type: quasi_static}
+  damage: {enabled: false, model: none}
+materials:
+  - id: 0
+    type: PowerLawSimp
+    Elastic: {K: 10000.0, G: 5000.0}
+    Plastic: {sigma0: 100.0, K: 200.0, n: 0.2, p0: 0.001}
+    Criterion:
+      model: hill48
+      params: {F: 0.7, G: 0.45, H: 0.6, L: 1.4, M: 1.2, N: 1.6}
+  - id: 1
+    type: PowerLawSimp
+    Elastic: {K: 8000.0, G: 3000.0}
+    Plastic: {sigma0: 75.0, K: 120.0, n: 0.3, p0: 0.002}
+    Criterion:
+      model: hill48
+      params: {F: 0.9, G: 0.55, H: 0.75, L: 1.1, M: 1.5, N: 1.25}
+    orientation:
+      palette:
+        - input_form: explicit_R
+          R: [[0.9323273456060345, -0.361615431964962, 0.0],
+              [0.361615431964962, 0.9323273456060345, 0.0],
+              [0.0, 0.0, 1.0]]
+# run.py writes the voxel map in the requested output directory.
+microstructure: {type: voxel_file, params: {path: phases.npz}}
+loading:
+  control: strain
+  components:
+    - {field: eps_xx, value: 0.018}
+    - {field: eps_yy, value: -0.003}
+    - {field: eps_zz, value: 0.001}
+    - {field: eps_xy, value: 0.007}
+    - {field: eps_yz, value: 0.0}
+    - {field: eps_zx, value: 0.0}
+solver:
+  time: {total: 0.25, n_steps: 1, dt: 0.25}
+  fft: {backend: pytorch, scheme: standard}
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 100
+output: {directory: output, format: npz, fields: [stress, strain], frequency: 1}
+optimization: {ti_type: f64, torch_device: cpu}

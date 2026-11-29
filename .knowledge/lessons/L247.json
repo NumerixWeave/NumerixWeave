@@ -1,0 +1,30 @@
+{
+  "id": "L247",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "PFF.aniso_ell",
+    "file": "libs/ticonstit/src/ticonstit/PFF/aniso_ell.py",
+    "symbol": "ell_ratio_from_structure_ti",
+    "line_hint": "nonfinite structure-tensor signal"
+  },
+  "found_by": {
+    "type": "f32 poison regression",
+    "trigger": "Inject NaN damage into the new fiber length-closure kernel."
+  },
+  "symptom": "The low-gradient fallback returned finite unit ratios at contaminated points despite NaN structure-tensor entries.",
+  "root_cause": "Using an additive 0*trace term to propagate NaN is not reliable under compiler algebraic simplification.",
+  "fix": "Use explicit isnan/isinf selection of the original nonfinite trace, separately from the low-gradient fallback.",
+  "prevention": "The f32 fiber-closure test checks z length, uniform-field fallback, and persistence of a nonfinite signal.",
+  "references": {
+    "commit": "0b0236c8 (base); poc_lit anisotropic cohesive extension",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

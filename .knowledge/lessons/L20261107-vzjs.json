@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-vzjs",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "related": [],
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._compute_cfl_dt / _resolve_explicit_dt (fix: _refresh_deformed_cfl, _min_dilatational_length)",
+    "line_hint": "_refresh_deformed_cfl, called from _resolve_explicit_dt"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-07, examples/fem/demos/01_taylor_impact (owner decision D33): after the config fixes the run diverged at 19.1 us, tension 0.23 -> 4.8 GPa in two steps at the axis element at the wall."
+  },
+  "symptom": "Explicit total-Lagrangian Taylor impact diverged at 19.1 us: hydrostatic tension jumped from 0.23 to 4.8 GPa in two steps at the axis element at the wall.",
+  "root_cause": "The explicit dt was computed once from the reference mesh (_compute_cfl_dt) and never revisited, while the stagnation element at the frictionless wall flattened to h/h0 = 0.33, so the fixed dt exceeded the deformed-mesh stability limit.",
+  "fix": "_refresh_deformed_cfl rescales the P-wave limit by h/h0 and the viscous-damage limit by (h/h0)^2, h the smallest V/A_max of the live elements on the current positions, every 10 steps once the running dt reaches Courant 0.9; dt only shrinks (commit 03a97b4a7). V/A_max rather than the shortest edge: the edge version over-triggered on sheared hourglass elements.",
+  "prevention": "Large-deformation explicit TL runs need a deformed-mesh CFL check, not a reference-mesh dt. Pinned by apps/tifem/tests/unit/time_integration/test_explicit_dynamic_cfl_dt.py.",
+  "references": {
+    "commit": "03a97b4a7",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D33, branch d33-fem01"
+  }
+}

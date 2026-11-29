@@ -1,0 +1,46 @@
+{
+  "name": "rejected-patch-documents",
+  "note": "These must fail at validation, before anything is applied to a document.",
+  "cases": [
+    {
+      "name": "move-is-outside-the-frozen-subset",
+      "patch": [{ "op": "move", "from": "/a", "path": "/b" }],
+      "reason": "protocol v1 freezes add/remove/replace/test; express a move as remove + add"
+    },
+    {
+      "name": "copy-is-outside-the-frozen-subset",
+      "patch": [{ "op": "copy", "from": "/a", "path": "/b" }],
+      "reason": "protocol v1 freezes add/remove/replace/test"
+    },
+    {
+      "name": "unknown-operation",
+      "patch": [{ "op": "increment", "path": "/a", "value": 1 }],
+      "reason": "a provider must not invent operations"
+    },
+    {
+      "name": "dotted-path",
+      "patch": [{ "op": "replace", "path": "solver.max_iterations", "value": 10 }],
+      "reason": "legacy FieldSpec dotted path; the wire language is RFC 6901"
+    },
+    {
+      "name": "missing-leading-slash",
+      "patch": [{ "op": "add", "path": "solver", "value": {} }],
+      "reason": "a non-empty pointer starts with '/'"
+    },
+    {
+      "name": "invalid-escape",
+      "patch": [{ "op": "add", "path": "/a~2b", "value": 1 }],
+      "reason": "'~' must be followed by '0' or '1'"
+    },
+    {
+      "name": "add-without-a-value",
+      "patch": [{ "op": "add", "path": "/a" }],
+      "reason": "add requires a value; JSON null is a value, an absent field is not"
+    },
+    {
+      "name": "test-without-a-value",
+      "patch": [{ "op": "test", "path": "/a" }],
+      "reason": "test requires the value it asserts"
+    }
+  ]
+}

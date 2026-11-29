@@ -1,0 +1,110 @@
+{
+  "app_id": "mockapp",
+  "profile_version": { "major": 2, "minor": 0, "patch": 0 },
+  "widget_vocabulary_version": { "major": 1, "minor": 0, "patch": 0 },
+  "document_schema": {
+    "schema_id": "https://numerixweave.invalid/schemas/mockapp/case",
+    "version": { "major": 1, "minor": 2, "patch": 0 },
+    "revision": "r7"
+  },
+  "views": [
+    {
+      "id": "case-setup",
+      "title": "Set up a case",
+      "description": "Everything needed before a run.",
+      "pages": [
+        {
+          "id": "geometry",
+          "title": "Geometry",
+          "actions": [
+            {
+              "action_id": "inspect-mesh",
+              "title": "Inspect this mesh",
+              "operation_id": "mesh.inspect",
+              "requires_capability": "operation.invoke"
+            }
+          ],
+          "blocks": [
+            {
+              "id": "mesh",
+              "title": "Mesh",
+              "exposure": "essential",
+              "completion": [
+                { "pointer": "/mesh/path", "message": "Choose a mesh file to continue." }
+              ],
+              "fields": [
+                {
+                  "pointer": "/mesh/path",
+                  "label": "Mesh file",
+                  "description": "Path to the mesh, relative to the case directory.",
+                  "exposure": "essential",
+                  "widget": { "name": "file-picker", "major": 1, "fallback": "optional" }
+                },
+                {
+                  "pointer": "/mesh/units",
+                  "label": "Mesh units",
+                  "exposure": "common",
+                  "catalog_id": "length-units"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "solution",
+          "title": "Solution",
+          "blocks": [
+            {
+              "id": "scheme",
+              "title": "Time scheme",
+              "fields": [
+                { "pointer": "/mode", "label": "Integration mode", "exposure": "essential" }
+              ]
+            },
+            {
+              "id": "iteration",
+              "title": "Iteration control",
+              "exposure": "advanced",
+              "visible_when": { "op": "equals", "pointer": "/mode", "value": "implicit" },
+              "completion": [
+                { "pointer": "/solver/kind", "message": "Implicit runs need a linear solver." }
+              ],
+              "fields": [
+                {
+                  "pointer": "/solver/kind",
+                  "label": "Linear solver",
+                  "catalog_id": "solver-kinds",
+                  "exposure": "common"
+                },
+                {
+                  "pointer": "/solver/max_iterations",
+                  "label": "Maximum iterations",
+                  "exposure": "advanced",
+                  "enabled_when": {
+                    "op": "all_of",
+                    "conditions": [
+                      { "op": "equals", "pointer": "/mode", "value": "implicit" },
+                      { "op": "not", "condition": { "op": "not_exists", "pointer": "/solver/kind" } }
+                    ]
+                  }
+                },
+                {
+                  "pointer": "/solver/rtol",
+                  "label": "Relative tolerance",
+                  "exposure": "expert",
+                  "visible_when": {
+                    "op": "any_of",
+                    "conditions": [
+                      { "op": "in", "pointer": "/solver/kind", "value": ["cg", "gmres"] },
+                      { "op": "exists", "pointer": "/solver/rtol" }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

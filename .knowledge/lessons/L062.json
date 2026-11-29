@@ -1,0 +1,32 @@
+{
+  "id": "L062",
+  "date_found": "2026-07-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-13",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.integrators.operators and scalar IMEX wiring",
+    "file": "apps/tipf/src/tipf/integrators/operators.py",
+    "symbol": "StencilLaplacianOperator2D / IMEXIntegrator",
+    "line_hint": "uniform bc propagation from BinaryAllenCahn.imex_split to NeighborMap2D"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #669 follow-up from tipf-graduation Phase 2"
+  },
+  "symptom": "The scalar BinaryAllenCahn model accepted homogeneous-Neumann boundaries, but model-driven imex_fd silently built a periodic stiff Laplacian; real 01a explicit/IMEX parity therefore compared different boundary-value problems.",
+  "root_cause": "The IMEX split omitted boundary policy, low-level constructors defaulted implicitly to the periodic neighbor fill, and the comparison free-energy diagnostic always wrapped opposite edges.",
+  "fix": "Added an explicit uniform bc contract through BinaryAllenCahn, StrategyFactory, ImexFDStrategy, IMEXIntegrator, HelmholtzOperator, and the 2-D stencil operator; Neumann selects NeighborMap2D's clamp-to-edge fill through ti.static, while comparison energy applies zero exterior-face gradients. Three-dimensional Neumann still fails loudly.",
+  "prevention": "Boundary-sensitive tests compare periodic and Neumann operators to independent NumPy references, verify symmetry/SPSD and dense Helmholtz solves, require model-driven bc declaration, and run the real Neumann 01a explicit/IMEX smoke.",
+  "references": {
+    "commit": "430809ec",
+    "issue": "#669",
+    "pr": "pending",
+    "plan": ""
+  },
+  "related": [
+    "L022"
+  ]
+}

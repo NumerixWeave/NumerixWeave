@@ -1,0 +1,32 @@
+{
+  "id": "L202",
+  "date_found": "2026-08-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "repo",
+    "package": "CI",
+    "module": ".github.workflows.ci",
+    "file": ".github/workflows/ci.yml",
+    "symbol": "jobs.test",
+    "line_hint": "fast pull-request test path selection"
+  },
+  "found_by": {
+    "type": "CI",
+    "trigger": "PR #793 apps/tipf unit matrix on ubuntu-latest and macos-latest"
+  },
+  "symptom": "The fast tipf pull-request gate first selected seven stale plan tests through legacy unit markers; after narrowing every member to tests/unit, four pre-migration members lacked runnable unit files, tifem's empty unit scaffold caused pytest exit code 5, its legacy unit markers selected 580 tests with known-red Taichi cases, and both legacy test-file and uv-run import smoke attempts exited as zero-test pytest sessions on hosted runners.",
+  "root_cause": "Marker-only selection over the entire tree admitted stale plan tests, but an unconditional unit-directory selection treated directory existence as proof that the tiered NW_tests layout had already landed on main. The policy PR must work on both sides of that ordered migration without relying on empty scaffold directories, tifem's overly broad legacy markers, or runner-dependent legacy Python entry-point behavior.",
+  "fix": "Use tests/unit only when it contains a test_*.py file; otherwise use the legacy positive unit marker, except for pre-migration tifem, which runs deterministic shell checks for the package entry point and forbidden Solvers/Constit directories. Retain the explicit lightweight whole-suite exception for nw-flowtrace.",
+  "prevention": "Required main/stable pull-request CI has an explicit pre/post-migration selection branch, tests the transitional tifem smoke command structurally, excludes optional environments, and keeps full member suites on workflow_dispatch.",
+  "references": {
+    "commit": "467ece1d",
+    "issue": "",
+    "pr": "#793",
+    "plan": ""
+  },
+  "related": [
+    "L201"
+  ]
+}

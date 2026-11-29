@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-6k72",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.base",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/base.py",
+    "symbol": "SolveStrategyBase.__init__",
+    "line_hint": "Supplemental checkpoint fields for realized yield scatter"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A production checkpoint round trip restored registered histories but left a deliberately different target yield-scatter realization in place."
+  },
+  "symptom": "The next plastic step can use different yield multipliers after restart despite identical material cards.",
+  "root_cause": "The component factory samples unseeded yield scatter while building the simulation. The realized per-element multipliers live outside FieldSet and were omitted from checkpoint state.",
+  "fix": "Register the realized original-order yield multipliers as required supplemental production state. Validate them with the other fields before uploading any state.",
+  "prevention": "A manager checkpoint round trip verifies exact recovery of the realized multipliers. Removing the field from the archive and its manifest must fail before the target stress or multipliers change.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-cx2q"
+  ]
+}

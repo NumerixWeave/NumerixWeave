@@ -1,0 +1,33 @@
+{
+  "id": "L20261112-71bd",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.config.material_traits",
+    "file": "apps/tifem/src/tifem/Sim_managers/config/material_traits.py",
+    "symbol": "validate_domain_material_routes",
+    "line_hint": "Cold check of implicit MCV relaxation times on actual active domains"
+  },
+  "found_by": {
+    "type": "Independent NumPy/SciPy refinement study and manager review",
+    "trigger": "An insulated three-layer column used volumetric capacities (6,35,6), conductivities (2,11,2), relaxation times (0.2,0.07,0.2), zero initial rate and a temperature perturbation supported within the first layer."
+  },
+  "symptom": "At time 2 the temperature-only equation gained 0.469257, 0.462328 and 0.457613 J of physical heat on successively refined grids despite augmented invariant error within 1.1e-11 J. The common-0.2 control preserved physical heat to within 1.1e-11 J.",
+  "root_cause": "Eliminating flux across a jump in relaxation time requires a conductive-gradient jump proportional to the time derivative of the shared normal heat flux. The existing temperature-only weak form lacks that interface term and conserves the augmented capacity integral of temperature plus relaxation times temperature rate.",
+  "fix": "Reject unequal relaxation times among actual active thermal owners before allocating solution fields on the implicit MCV route. Retain common relaxation, unrelated Fourier behavior and the positive-time Fourier limit. Keep the prior heterogeneous diagnostics as historical evidence.",
+  "prevention": "Run a normal-manager unequal-relaxation fixture with a solution allocator spy. Check both common-relaxation layouts through accepted steps against an independent consistent-capacity Newmark reference and physical heat. A future heterogeneous route requires independently verified physical heat and normal flux balance under refinement.",
+  "references": {
+    "commit": "53f1b3bc2 retains the independent refinement study. The setup guard passed on isolated source content 90592e8cb4c2d4d7247596e7f87c2787883478cc0de866bebc1094d52fb3be5d.",
+    "issue": "#1000",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261107-41mz"
+  ],
+  "notes": "The diagnostic profile script and its raw results are kept with the private pre-release tooling. Normal-manager tests are in apps/tifem/tests/integration/thermal/test_dissimilar_thermal_transient.py. The guard does not implement a heterogeneous flux formulation."
+}

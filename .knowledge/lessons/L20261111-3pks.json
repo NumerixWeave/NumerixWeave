@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-3pks",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Mesh.DomainManager",
+    "file": "apps/tifem/src/tifem/Mesh/DomainManager.py",
+    "symbol": "DomainManager.build_domains",
+    "line_hint": "Domain ranges derived from adjacent ownership keys"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Material-domain restoration review reproduced interleaved material IDs with element permutation disabled."
+  },
+  "symptom": "A mesh in original order could assign an element to a domain keyed for another material. The range and permutation checks passed.",
+  "root_cause": "The builder derived one range per unique key from element counts even when the elements of that key were split across the original order. The validation checked range boundaries without testing member ownership.",
+  "fix": "Derive domain ranges from adjacent key changes in traversal order, disable Morton sorting with permutation disabled, return all matching runs from the plural key lookup, and validate each member against its original type, material and physics metadata.",
+  "prevention": "The DomainManager tests check exact membership and connectivity for interleaved mixed-type meshes across both permutation and Morton settings and verify that validation rejects corrupted member metadata.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

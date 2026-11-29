@@ -1,0 +1,32 @@
+{
+  "id": "L006",
+  "date_found": "2026-06-28",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators.FE_integrator_Disp_GTN",
+    "file": "apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_GTN.py",
+    "symbol": "MechanicalIntegrator.Calc_Inner_Force",
+    "line_hint": "implicit GTN committed history read"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "fix_5545 / GTN implicit path review"
+  },
+  "symptom": "Implicit GTN residual evaluations could compound porosity, PEEQ, and temperature across Newton iterates.",
+  "root_cause": "The residual kernel overwrote live history on one trial and could read that overwritten state on the next trial instead of the committed start-of-step snapshots.",
+  "fix": "On implicit paths read PEEQ0/VolFrc0/El_Temp0; keep the explicit one-update-per-step path reading live fields for byte stability.",
+  "prevention": "GTN quadratic-convergence and implicit-path tests cover committed-history parity; review checks the live-vs-archive branch.",
+  "references": {
+    "commit": "29292719",
+    "issue": "#554",
+    "pr": "#601",
+    "plan": ""
+  },
+  "related": [
+    "L007"
+  ]
+}

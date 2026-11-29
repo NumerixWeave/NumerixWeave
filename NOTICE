@@ -1,0 +1,13 @@
+NumerixWeave
+Copyright (c) NumerixWeave authors.
+
+This product is an independent implementation. It does not include, vendor,
+link against, or require any third-party constitutive-modelling framework at
+build time or at runtime.
+
+Prior art that informed the design of the constitutive-law components
+(libs/ticonstit and the companion MechDSL law generator) — including
+TFEL/MFront (https://github.com/thelfer/tfel) and standard published
+constitutive and numerical-analysis references — is acknowledged in
+THIRD_PARTY_PROVENANCE.md. No third-party source code was copied, translated,
+or incorporated; see that file for the full statement.

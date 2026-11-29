@@ -1,0 +1,31 @@
+{
+  "id": "L328",
+  "date_found": "2026-09-21",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-21",
+  "date_fixed_precision": "exact",
+  "related": [],
+  "location": {
+    "area": "lib/app/POC driver",
+    "package": "tisolvers, tifft, POC athena driver",
+    "module": "tisolvers.linear.masked_chebyshev / tifft.domains.composite_bulk_pf_schur / POC driver sve96_chen21",
+    "file": "libs/tisolvers/src/tisolvers/linear/masked_chebyshev.py",
+    "symbol": "MaskedScalarChebyshevInverse.assemble/apply; _SchurRoute.pass_once",
+    "line_hint": "assemble() flattened free_mask into _flat_mask once; pass_once refreshed the outer preconditioner BEFORE installing the pass's free mask"
+  },
+  "found_by": {
+    "type": "external review, then confirmed in code",
+    "trigger": "An external technical review of the Schur campaign pointed at the call order in _SchurRoute.pass_once. Read against the source: outer_precond.refresh() (which assembles the masked Chebyshev inverse and copies free_mask into a flat cache) ran at line 2197, the pass's free mask was installed at line 2216, GMRES never reassembles a preconditioner, and ChebyshevJacobi zeroes both its input and output on unselected entries."
+  },
+  "symptom": "Every preconditioned reduced-Schur arm (jobs 153878 arm C, 154206 c1/c2/c3) stalled at nominal increment 22-23 with the outer GMRES reporting info=1 (Arnoldi estimate converged, TRUE residual failed) on most steps, at iteration cap 60 AND at cap 240, while the unpreconditioned arm B reached the baseline's nominal 37. Raising the cap 4x and shortening the backtracking ladder changed nothing.",
+  "root_cause": "The outer phase preconditioner operated on the PREVIOUS pass's free set (all-ones on the first pass) while the Schur operator used the current one. The masked Chebyshev inverse copied the mask at assemble time only, and the driver assembled it before computing the pass's free mask. A voxel that had just become free received zero preconditioned correction; under left preconditioning its equation vanishes from the system GMRES sees, so the preconditioned residual can reach zero while the true residual on that row cannot. That is info=1 by construction, and no iteration budget can reach a direction the Krylov space does not contain.",
+  "fix": "Two independent repairs so the call order can no longer matter: MaskedScalarChebyshevInverse.apply re-flattens the live free_mask on every application (one scalar copy, negligible against the degree-20 polynomial), and _SchurRoute.pass_once installs the pass's free mask BEFORE refreshing the outer preconditioner so the spectral estimate is taken on the right set too.",
+  "prevention": "libs/tisolvers/tests/unit/linear/test_masked_chebyshev.py::test_a_mask_that_moved_after_assemble_is_honoured_on_the_next_apply exercises both transitions (held->free receives a correction, free->held receives none) after assemble. The general rule: a preconditioner that caches ANY part of the operator's constraint set must either read it live or be reassembled at the point the caller changes it, and the certificate that catches the mismatch is the full block linear residual (ReducedSchurNewton._certify, 'linear_certificate.eta_d' in schur_step_log), which does not trust GMRES's own estimate.",
+  "references": {
+    "commit": "9c4f5590",
+    "issue": "",
+    "pr": "",
+    "plan": "reduced Schur coupled damage-mechanics (ADR), S6 repairs on poc_lit; cluster jobs 153878, 154206"
+  },
+  "notes": "This does not by itself prove the mechanism caused the wall -- how many voxels change free-set status between passes was never measured -- but it explains the observed signature exactly and the fix is a reorder. Also retracted the same day: schur_campaign.html's claim that D^-1 S was well conditioned (an eigenvalue of M near +1 IS a near-zero eigenvalue of I-M) and its 10-40 outer-iteration prediction (arm B measured about 78 per step). Recorded by hand; the akms-failure-memory package is not installed here."
+}

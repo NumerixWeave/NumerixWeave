@@ -1,0 +1,116 @@
+{
+  "_schema": {
+    "_comment": "JSON has no comments; this key documents the per-law entry schema. It is ignored by the auto-register loop, which reads only the 'laws' list. Each entry in 'laws' is an object with the fields described below. Mirrors Microstructure/thermodynamics/generated/_MANIFEST.json.",
+    "laws_entry_fields": {
+      "name": "Law name, unique within the plasticity bucket (e.g. 'SwiftVoce'), and the class exported by the submodule.",
+      "kind": "Registry bucket for this law. All current generated carriers use 'plasticity'.",
+      "source": "Generated module filename within ticonstit.generated.plasticity (e.g. 'swift_voce.py'). Its stem is the submodule imported by the auto-register loop, decoupling the file name from the class name (mirrors the 'path' field in Microstructure/thermodynamics/generated/_MANIFEST.json).",
+      "source_hash": "SHA-256 fingerprint of the generator input or authored carrier specification, passed to register_plasticity(source_hash=...).",
+      "generated_by": "Provenance of the file (e.g. 'hand-authored transitional carrier (contract: mechdsl-lawgen)').",
+      "target_contract": "Symbolic contract identifier the law implements (e.g. 'J2_isothermal_v1'), passed to register_plasticity(contract=...).",
+      "exports": "Name of the Python class exported by the submodule that implements the law.",
+      "parameters": "Object describing required/optional material-parameter names, passed to register_plasticity(required=..., optional=...).",
+      "tests": "List of permanent test file paths that pin this generated law (catalog, provenance, equivalence, or derivative coverage).",
+      "_generated_carrier_notes": "NAME-COLLISION: the generated Johnson-Cook registers under the distinct name 'JohnsonCookGenerated' (class 'JohnsonCook' in johnson_cook.py) because the hand-written ticonstit.Stress_models.PlasticityModels.JohnsonCook already owns 'JohnsonCook'; the auto-register loop is idempotent by name guard, so reusing the name would silently skip the generated carrier. CONTRACTS: kinematic carriers (ArmstrongFrederick, Chaboche) register in the 'plasticity' bucket with target_contract 'KinematicHardening_v1' (a backstress surface, not the isotropic VoceHardeningModel contract). ZerilliArmstrong uses 'IsotropicHardeningCoupled_v1' (its get_R takes (peeq, edot, T), coupled thermal-rate kinetics that do not factorise into H*Q)."
+    }
+  },
+  "laws": [
+    {
+      "name": "SwiftVoce",
+      "kind": "plasticity",
+      "source": "swift_voce.py",
+      "source_hash": "7b5af3a8bb79c2e44e0055a7076dd2c9de2ce8c75eb2e262b80bb4e0232d557f",
+      "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
+      "target_contract": "VoceHardeningModel",
+      "exports": "SwiftVoce",
+      "parameters": {
+        "required": ["sigma0", "Q_inf", "b"],
+        "optional": ["K", "n", "p0", "edot0", "m", "alpha", "T_ref"]
+      },
+      "tests": [
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py",
+        "libs/ticonstit/tests/integration/generated/test_swift_voce_equivalence.py"
+      ]
+    },
+    {
+      "name": "JohnsonCookGenerated",
+      "kind": "plasticity",
+      "source": "johnson_cook.py",
+      "source_hash": "596bd918bb02c7c8ae47fad17ac3e1d3033296d143519019e5b7f3f2b92b264f",
+      "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
+      "target_contract": "IsotropicHardening_v1",
+      "exports": "JohnsonCook",
+      "parameters": {
+        "required": ["A", "B", "n_JC", "C_JC", "m_JC", "T_ref", "T_melt", "edot_ref"],
+        "optional": []
+      },
+      "tests": [
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py"
+      ]
+    },
+    {
+      "name": "TabulatedIsotropic",
+      "kind": "plasticity",
+      "source": "tabulated_isotropic.py",
+      "source_hash": "3f2f3f180f0e37fbbaaeb7c1757628ce51b7efea4612ab879c0bfe71b66acefe",
+      "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
+      "target_contract": "IsotropicHardening_v1",
+      "exports": "TabulatedIsotropic",
+      "parameters": {
+        "required": ["table"],
+        "optional": ["p", "sigma_y"]
+      },
+      "tests": [
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py"
+      ]
+    },
+    {
+      "name": "ZerilliArmstrong",
+      "kind": "plasticity",
+      "source": "zerilli_armstrong.py",
+      "source_hash": "8e1d40a3b23b01c64ae43abd514a3235b244920be6f7fea64a7fc701a7f7c1d3",
+      "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
+      "target_contract": "IsotropicHardeningCoupled_v1",
+      "exports": "ZerilliArmstrong",
+      "parameters": {
+        "required": ["C0", "C1", "C2", "C3", "C4", "C5", "n"],
+        "optional": ["variant"]
+      },
+      "tests": [
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py"
+      ]
+    },
+    {
+      "name": "ArmstrongFrederick",
+      "kind": "plasticity",
+      "source": "armstrong_frederick.py",
+      "source_hash": "d0a4b24ded3cc7f376d54b77b90faba60bf1331b0397e521bb29bdd99ddcb5dc",
+      "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
+      "target_contract": "KinematicHardening_v1",
+      "exports": "ArmstrongFrederick",
+      "parameters": {
+        "required": ["C", "gamma", "sigma0"],
+        "optional": []
+      },
+      "tests": [
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py"
+      ]
+    },
+    {
+      "name": "Chaboche",
+      "kind": "plasticity",
+      "source": "chaboche.py",
+      "source_hash": "5bab848682bb94aa4c3c4ee2f619eec45dd37cc7a4314cfaee19c2596eb03aab",
+      "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
+      "target_contract": "KinematicHardening_v1",
+      "exports": "Chaboche",
+      "parameters": {
+        "required": ["backstress_parameters", "sigma0", "Q", "b"],
+        "optional": ["C1", "gamma1", "C2", "gamma2"]
+      },
+      "tests": [
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py"
+      ]
+    }
+  ]
+}

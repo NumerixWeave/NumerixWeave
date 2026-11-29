@@ -1,0 +1,34 @@
+{
+  "id": "L283",
+  "date_found": "2026-09-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.attempt / check_coefficients",
+    "line_hint": "the coefficient snapshot taken in attempt before the first evaluate"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Assessing what the L282 snapshot move costs before trusting it -- the guard had already caught two real defects this session, so weakening it needed a bound on what stops being caught."
+  },
+  "symptom": "Not a failure: an assessment. The concern was that re-baselining the coefficient guard after the first refresh would stop it catching genuine mid-attempt drift.",
+  "root_cause": "Not applicable -- the question was whether the fix in L282 is safe.",
+  "fix": "The snapshot move is SAFE, and the bound is exact. The accepted anchors (a1_accepted, a1_locked_accepted, contact_state_accepted) and the committed history (B_hist, H_env) are NEVER written by update_history_for_domain or anything it calls: their only production writes are copy_from inside commit_load_step_transaction (sim_data_bridge.py:1933-1937), which runs once per load step and never inside an attempt. One further write site exists, lock_cohesive_a1_where_damaged (sim_data_bridge.py:5476), and it is setup-only -- called from _build_step_3_sim_data (:1037) behind the _step3_done flag. So those fields are invariant for the whole duration of an attempt and moving the snapshot costs their guard coverage NOTHING. The live trial fields -- a1, gc_scale, contact_state, a1_locked, B_hist_new -- keep scope=None strict equality against the new baseline, so Newton-induced drift is still rejected. No failure mode becomes invisible as a rejecting signal; the staleness component is preserved as the reported stale_coefficient_changes rather than discarded.",
+  "prevention": "Before weakening a guard, bound the loss by asking which of its fields can move at all in the window being relaxed. Here four of the nine composite entries turn out to be structurally invariant during an attempt, which reduced an open-ended safety question to a short list. Checking the write sites is cheaper than reasoning about the guard's intent. Note one write site was missed by the assessment and had to be run down separately -- enumerate ALL writers, not the ones in the obvious function.",
+  "references": {
+    "commit": "81c2bf75",
+    "issue": "",
+    "plan": "",
+    "pr": ""
+  },
+  "related": [
+    "L282",
+    "L275"
+  ],
+  "notes": "The landed form matches the safest one available: re-baseline the rejecting guard after one guard-free refresh, AND keep the pre-refresh comparison as a non-rejecting report. Composite fields were deliberately NOT given the yarn's dynamic_a1 exemption, so composite drift under Newton still rejects -- correct, because local_tangent still lacks the a1 chain (L282). None of the guard-related lessons L275, L278, L280 or L281 become invisible under the change; all four are structurally independent of snapshot timing.\n\nCluster jobs: athena 146195."
+}

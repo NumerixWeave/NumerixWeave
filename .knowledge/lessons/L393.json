@@ -1,0 +1,32 @@
+{
+  "id": "L393",
+  "date_found": "2026-10-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/lobpcg.py",
+    "symbol": "LOBPCGSolver._update / _enforce_admissibility / _pack",
+    "line_hint": "Stable Ritz-vector reconstruction, projected starts and retained convergence state"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Independent periodic-Laplacian nullspace-exclusion regression during the first device LOBPCG implementation found constant-mode leakage with vector sum about 2.45e-7 and true residual about 1.89e-8 after 100 iterations."
+  },
+  "symptom": "An explicitly projected eigensolve failed its convergence and admissible-subspace checks despite accurate Ritz values. Earlier prototype paths also zeroed projected starts or overwrote a retained converged iterate during remaining fixed-budget launches.",
+  "root_cause": "Reconstructing Ritz vectors as the original nearly dependent trial block times its compression coefficient map amplified cancellation. Initial projection incorrectly depended on the not-yet-initialized basis rank, and unguarded copy kernels replaced converged vectors with sanitized inactive callback output.",
+  "fix": "Construct the new iterate directly from the orthonormal basis and projected eigenvectors, retain the original coefficient partition for the LOBPCG search direction, explicitly reproject vectors and refresh effective operator images, distinguish input roles in packing, and gate state-mutating copies on active status.",
+  "prevention": "test_projector_excludes_constant_null_mode_of_periodic_laplacian checks true residuals, Ritz values, convergence status and vector sums; independent recurrence and reuse tests protect the P update and device-state lifetime. Fixed-launch solvers must preserve terminal state even though inactive callbacks still execute.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": "docs/libs/tisolvers/device-eigensolver-plan.md"
+  },
+  "related": [
+    "L392"
+  ]
+}

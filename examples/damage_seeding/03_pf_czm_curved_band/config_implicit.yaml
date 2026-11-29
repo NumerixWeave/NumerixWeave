@@ -1,0 +1,48 @@
+# PF-CZM curved-band demo — implicit equilibrium engine.
+#
+# Same pattern/law as config.yaml; only `seeding.equilibrium.method` differs
+# (config selects the engine, mirroring apps/tifem's analysis_type idiom).
+# See 02_pf_czm_penny_crack/config_implicit.yaml for the full explanation of
+# `equilibrium.implicit.{max_iter,tol}` (outer ImplicitRelaxation driver)
+# vs. `run.implicit_solver` (the injected FISTA solver's own inner
+# iteration budget, an app-layer construction detail).
+#
+# Grid is smaller than config.yaml's (96x96x64 -> 64x64x48, same aspect
+# ratio) to keep the FISTA NumPy<->Taichi field round-trip under the
+# 2-minute demo budget.
+version: "1.0"
+name: demo03_pf_czm_curved_band_implicit
+
+seeding:
+  pattern:
+    type: curved_band
+    center: [5.333333333333333e-3, 5.333333333333333e-3, 4.0e-3] # grid centre: grid_size * (ell0/spacing_divisor) / 2
+    normal: [0.0, 0.0, 1.0]
+    radius: 5.0e-3
+    tx: 0.75e-3
+    ty: 0.5
+    tz: 0.5e-3
+    ell0: 0.5e-3
+    profile: gaussian
+  law:
+    name: czm_linear
+    Gf: 100.0
+    ell0: 0.5e-3
+    ft: 3.0e6
+    E0: 30.0e9
+  equilibrium:
+    method: implicit
+    implicit:
+      max_iter: 5
+      tol: 1.0e3
+
+run:
+  d0: 0.99
+  grid_size: [64, 64, 48]
+  spacing_divisor: 3.0
+  residual_tol: 1.0e-4
+  use_laplacian_history: true
+  output: damage_implicit.vti
+  implicit_solver:
+    max_iter: 2000
+    tol: 1.0e-8

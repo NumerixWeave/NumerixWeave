@@ -1,0 +1,30 @@
+{
+  "id": "L064",
+  "date_found": "2026-07-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-14",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "gui telemetry",
+    "file": "gui/src/telemetry.ts",
+    "symbol": "TelemetryRuntime.installFetchCapture",
+    "line_hint": "sidecar-only fetch capture excludes ipc.localhost"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "First instrumented pnpm tauri dev launch with NUMERIXWEAVE_GUI_TELEMETRY=1"
+  },
+  "symptom": "The telemetry session emitted more than 52,000 request events in under nine seconds and flooded both the JSONL file and launch terminal before the app could be debugged.",
+  "root_cause": "Tauri commands use fetch against ipc.localhost; the generic fetch wrapper logged record_gui_telemetry itself, and each log write recursively invoked and logged another record_gui_telemetry request.",
+  "fix": "Restrict request telemetry to the Python sidecar's 127.0.0.1 /api/* endpoints so native Tauri IPC and the telemetry sink bypass the fetch observer.",
+  "prevention": "gui/tests/telemetry.test.ts asserts that a sidecar /api/validate URL is captured while record_gui_telemetry and plugin event IPC URLs are excluded.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

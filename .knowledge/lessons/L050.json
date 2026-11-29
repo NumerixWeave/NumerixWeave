@@ -1,0 +1,32 @@
+{
+  "id": "L050",
+  "date_found": "2026-07-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.conftest",
+    "file": "libs/ticonstit/tests/conftest.py",
+    "symbol": "_ensure_taichi_runtime",
+    "line_hint": "per-test restoration after sibling ti.reset"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "issue #678 serial ticonstit suite triage"
+  },
+  "symptom": "mfront_cycle0 field allocations failed in the serial suite with 'Cannot create field' but passed in isolation.",
+  "root_cause": "Module-scoped fixtures in earlier tests called ti.reset(), while the session-scoped initializer did not run again and left Taichi without a live program.",
+  "fix": "Before every ticonstit test, restore the standard CPU f64 runtime only when the current Taichi runtime has no program.",
+  "prevention": "The serial hwopt-to-mfront regression sequence and full ticonstit suite run exercise a reset followed by fresh field allocation.",
+  "references": {
+    "commit": "9c706dca",
+    "issue": "#678",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L078"
+  ]
+}

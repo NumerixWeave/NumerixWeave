@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-t2aw",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "NumerixWeave",
+    "module": "ticonstit.tests.integration.backends.test_anisotropic_backend_portability",
+    "file": "libs/ticonstit/tests/integration/backends/test_anisotropic_backend_portability.py",
+    "symbol": "test_backend_portability_cell",
+    "line_hint": "Select backend cells before invoking native availability probe"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A nominal CPU subset with GPU markers excluded aborted natively in an unmarked generated backend portability cell."
+  },
+  "symptom": "The broad compatibility run exited134 during a native backend probe and produced no terminal suite result.",
+  "root_cause": "Generated backend cells carry architecture in parameter values and node IDs rather than GPU markers, so marker exclusions did not restrict runtime probing.",
+  "fix": "Use the module-supported TI_ARCH=arm64 selector, which it consumes and maps to CPU before probing; retain explicit excluded module and backend limits, preserve the aborted attempt.",
+  "prevention": "Inspect parameterized backend selectors as well as pytest markers before declaring a CPU-only suite; require terminal JUnit and exact selected-backend evidence. TI_ARCH=cpu is not a valid general native runtime alias on this arm64 host.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-c7d8"
+  ]
+}

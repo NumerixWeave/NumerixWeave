@@ -1,0 +1,809 @@
+"""Pydantic v2 configuration schema; :class:`SimConfig` is the root of a tipf config.
+
+Every block forbids extra keys, so an unknown key is a ``ValidationError``. Model-specific
+checks (arity, initial conditions, temperature, boundary fields) read the Taichi-free
+:mod:`tipf.Models.registry`, so validating a config never imports Taichi.
+"""
+
+import math
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from nw_capabilities.experimental import require_experimental_opt_in
+
+# Re-exported so the SimConfig surface is self-contained (same-member import, INV-IMP-3).
+from tipf.bcs.schema import (
+    BCConfig,
+    BCKind,
+    FaceBCConfig,
+    FaceName,
+    FieldBCConfig,
+)
+from tipf.Models.registry import ModelCapabilities
+
+_FALLBACK_INITIAL_CONDITION: str = "CASE_2"
+"""Legacy ``Initialization_case`` for models that declare no default (test doubles)."""
+
+DEFAULT_TEMPERATURE_K: float = 900.0
+"""Isothermal KKS temperature [K] when ``physics.temperature`` is omitted."""
+
+
+class GridConfig(BaseModel):
+    """Spatial grid: dimensionality, physical extent, voxel spacing, stencil width and interface resolution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dims: Literal[2, 3] = Field(description="Physical dimensionality of the simulation (2 or 3).")
+    physical_domain: tuple[float, ...] = Field(
+        description=(
+            "Physical extent of the domain. Length matches ``dims``: "
+            "``(Lx, Ly)`` for 2D, ``(Lx, Ly, Lz)`` for 3D."
+        ),
+    )
+    space_step: float = Field(
+        gt=0,
+        description="Uniform voxel spacing dx (same in all axes).",
+    )
+    stencil_scheme: Literal[3] = Field(
+        default=3,
+        description=(
+            "Finite-difference neighbor-map width. Only the 3-point centred "
+            "family is wired into the registered models."
+        ),
+    )
+    n_cells_interface: int = Field(
+        gt=0,
+        description=(
+            "Number of voxels resolving the diffuse interface (controls "
+            "the eps = n_cells_interface * dx interface width)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_domain_length(self) -> "GridConfig":
+        """Ensure ``len(physical_domain) == dims``."""
+        if len(self.physical_domain) != self.dims:
+            raise ValueError(
+                f"physical_domain has length {len(self.physical_domain)} but "
+                f"dims={self.dims}; expected {self.dims} entries."
+            )
+        for i, extent in enumerate(self.physical_domain):
+            if extent <= 0:
+                raise ValueError(f"physical_domain[{i}]={extent} must be > 0.")
+        return self
+
+
+class PhaseInteractionParams(BaseModel):
+    """Interaction parameters for one unordered phase pair (interface energy, mobility, corrections)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    interface_energy: float = Field(
+        gt=0,
+        description="Pair interface energy gamma_ij.",
+    )
+    mobility: float = Field(
+        gt=0,
+        description="Pair phase-field mobility M_ij.",
+    )
+    antitrapping_correction: bool = Field(
+        default=False,
+        description="Enable the anti-trapping current for this phase pair.",
+    )
+    mobility_correction: bool = Field(
+        default=False,
+        description="Enable the mobility correction term for this phase pair.",
+    )
+
+
+class PhaseSpeciesParams(BaseModel):
+    """Transport and thermodynamic parameters for one (phase, species) combination."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    diffusion: float = Field(
+        gt=0,
+        description="Species diffusion coefficient in this phase.",
+    )
+    slope: float = Field(
+        description=(
+            "Linearised solidus / liquidus slope (sign convention follows "
+            "the legacy ``slope_phase_X_specie_Y`` keys; may be negative)."
+        ),
+    )
+
+
+class MaterialsConfig(BaseModel):
+    """Phase and species counts, thermodynamic constants and per-pair / per-phase-species parameters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    n_phases: int = Field(
+        ge=1,
+        description="Number of distinct phases (legacy ``number_of_phases``).",
+    )
+    n_species: int = Field(
+        ge=0,
+        description="Number of independent species (legacy ``number_of_species``).",
+    )
+    gas_constant: float = Field(
+        default=8.31446,
+        gt=0,
+        description="Universal gas constant R [J / (mol K)].",
+    )
+    molar_volume: float = Field(
+        gt=0,
+        description="Molar volume V_m [m^3 / mol].",
+    )
+    solvent_melting_temp: float = Field(
+        gt=0,
+        description="Solvent (matrix) melting temperature [K].",
+    )
+    interactions: dict[str, PhaseInteractionParams] = Field(
+        default_factory=dict,
+        description=(
+            "Phase-pair interaction parameters keyed by unordered pair tag "
+            '(e.g. ``"12"``, ``"13"``).'
+        ),
+    )
+    phase_species: dict[str, PhaseSpeciesParams] = Field(
+        default_factory=dict,
+        description=(
+            'Per-phase-species parameters keyed by ``"<phase>_<species>"`` '
+            '(e.g. ``"1_1"`` for phase 1, species 1).'
+        ),
+    )
+
+
+class TimeConfig(BaseModel):
+    """Time step (an upper bound the models may CFL-clamp) and step count shared by every strategy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dt: float = Field(gt=0, description="Requested time step (upper bound; models may clamp).")
+    n_steps: int = Field(gt=0, description="Total number of time steps.")
+
+
+class ImexOptions(BaseModel):
+    """Linear solver and tolerance for the implicit stiff substep of the ``imex_fd`` strategy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    linear: Literal["minres", "gmres", "fgmres"] = Field(
+        default="minres",
+        description=(
+            "tisolvers linear solver for the implicit stiff substep. MINRES is "
+            "the natural choice for the symmetric Helmholtz operator; GMRES is "
+            "offered for parity."
+        ),
+    )
+    tol: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Relative residual tolerance (rtol) for the implicit stiff linear solve. "
+            "Unset: 1e-8 for f64, 1e-5 for f32 (an f32 MINRES stalls near 1e-6, so "
+            "1e-8 is unreachable in single precision)."
+        ),
+    )
+
+
+class SubcycleOptions(BaseModel):
+    """Sub-cycle controls for ``solver.implicit.concentration_update: subcycled``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    substeps: int | Literal["auto"] = Field(
+        default="auto",
+        description=(
+            "Concentration sub-steps per phi step. 'auto' takes ceil(dt / (safety * dt_c)); an "
+            "integer >= 1 is used as is and must keep dt / substeps <= dt_c."
+        ),
+    )
+    safety: float = Field(
+        default=1.0, gt=0, description="Fraction of dt_c each 'auto' sub-step may take."
+    )
+    max_substeps: int = Field(
+        default=1024,
+        ge=1,
+        description="Ceiling of the retry ladder: a sub-cycle that leaves a non-finite state is retried with cut_factor times more sub-steps up to this count, then raises.",
+    )
+    cut_factor: int = Field(default=2, ge=2, description="Growth of the sub-step count on retry.")
+    retry_on_partition_nonconvergence: bool = Field(
+        default=False,
+        description=(
+            "Also retry a sub-cycle in which the per-cell partition Newton reported "
+            "non-convergence. Off by default: the bounded Newton flags a small fraction of calls "
+            "at tight tolerances on a finite state; the count is reported per step either way."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_substeps(self) -> "SubcycleOptions":
+        if isinstance(self.substeps, int) and self.substeps < 1:
+            raise ValueError("solver.implicit.subcycle.substeps must be 'auto' or an integer >= 1.")
+        return self
+
+
+class ConcentrationLinearOptions(BaseModel):
+    """CG controls for ``solver.implicit.concentration_update: linearly_implicit``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    solver: Literal["cg"] = Field(
+        default="cg",
+        description="tisolvers linear solver for the SPD concentration Helmholtz solve (CG only).",
+    )
+    tol: float | None = Field(
+        default=None,
+        gt=0,
+        description="Relative residual tolerance; unset: 1e-10 for f64, 1e-5 for f32.",
+    )
+    maxiter: int = Field(default=500, ge=1, description="CG iteration cap per step.")
+
+
+class ImplicitOptions(BaseModel):
+    """Outer backward-Euler Newton-Krylov settings for the ``implicit_fd`` strategy."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    newton_max_iter: int = Field(
+        default=20,
+        gt=0,
+        description="Maximum outer backward-Euler Newton iterations per time step.",
+    )
+    krylov: Literal["gmres", "fgmres", "cg", "bicgstab"] = Field(
+        default="gmres",
+        description=(
+            "Inner Krylov method for the Jacobian-free Newton step. GMRES is the "
+            "robust default for the non-symmetric backward-Euler Jacobian."
+        ),
+    )
+    newton_tol: float = Field(
+        default=1.0e-8,
+        gt=0,
+        description="Outer Newton residual-norm tolerance (||F|| <= newton_tol).",
+    )
+    phi_gate: Literal["frozen", "live"] = Field(
+        default="frozen",
+        description=(
+            "Activity gate of the KKS phi-rate inside the backward-Euler residual. 'frozen' "
+            "evaluates it once per step on phi^n (continuous residual); 'live' re-evaluates it "
+            "on every Newton trial, the legacy behaviour, which stalls the outer Newton once "
+            "exactly-pure bulk cells exist (issue #977 item 6). Ignored by models without a "
+            "gated phi rate."
+        ),
+    )
+    lagged_prefactor: bool = Field(
+        default=True,
+        description=(
+            "Read the KKS pair prefactor sqrt(phi_a phi_b) from phi^n inside the backward-Euler "
+            "residual. Its derivative is unbounded where a phase vanishes, which makes the "
+            "Jacobian singular inside a large step; lagging it is first-order consistent. "
+            "False restores the legacy residual. Ignored by models without a gated phi rate."
+        ),
+    )
+    concentration_update: Literal["explicit", "subcycled", "linearly_implicit"] = Field(
+        default="explicit",
+        description=(
+            "Treatment of the KKS concentration update under implicit_fd. 'explicit': the "
+            "model's forward-Euler compute_c at dt, limited to dt <= dt_c (the model clamps dt "
+            "to it at init). 'subcycled': compute_c sub-cycled at dt / n_sub with the partition "
+            "re-solved per sub-step; the model's dt clamps are lifted and dt / n_sub <= dt_c is "
+            "enforced instead. 'linearly_implicit': one SPD Helmholtz solve per step through "
+            "tisolvers (no explicit limit). Requires a model with a concentration field."
+        ),
+    )
+    subcycle: SubcycleOptions | None = Field(
+        default=None,
+        description="Options for concentration_update: subcycled; rejected under another value.",
+    )
+    concentration_linear: ConcentrationLinearOptions | None = Field(
+        default=None,
+        description="Options for concentration_update: linearly_implicit; rejected under another value.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_concentration_blocks(self) -> "ImplicitOptions":
+        if self.subcycle is not None and self.concentration_update != "subcycled":
+            raise ValueError(
+                "solver.implicit.subcycle was provided but concentration_update="
+                f"{self.concentration_update!r}; the block applies only to 'subcycled'."
+            )
+        if (
+            self.concentration_linear is not None
+            and self.concentration_update != "linearly_implicit"
+        ):
+            raise ValueError(
+                "solver.implicit.concentration_linear was provided but concentration_update="
+                f"{self.concentration_update!r}; the block applies only to 'linearly_implicit'."
+            )
+        return self
+
+
+class SolverConfig(BaseModel):
+    """Time-integration strategy, its option block and the per-cell KKS partition-Newton knobs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["explicit_fd", "imex_fd", "implicit_fd"] = Field(
+        default="explicit_fd",
+        description="Time-integration strategy: 'explicit_fd' | 'imex_fd' | 'implicit_fd'.",
+    )
+    imex: ImexOptions | None = Field(
+        default=None,
+        description=(
+            "Options for kind='imex_fd'. Rejected (not silently ignored) when "
+            "set under a different kind."
+        ),
+    )
+    implicit: ImplicitOptions | None = Field(
+        default=None,
+        description=(
+            "Options for kind='implicit_fd'. Rejected (not silently ignored) "
+            "when set under a different kind."
+        ),
+    )
+    # Per-cell KKS partition-Newton knobs (legacy Newton_*), used by every kind; distinct
+    # from the outer backward-Euler Newton in ``implicit``.
+    newton_max_iter: int | None = Field(
+        default=None,
+        gt=0,
+        description="Per-cell KKS partition-Newton iteration cap (legacy Newton_solve_iterations).",
+    )
+    newton_norm_tol: float | None = Field(
+        default=None,
+        gt=0,
+        description="Per-cell KKS partition-Newton norm tolerance (maps the legacy per-cell Newton norm-tolerance key).",
+    )
+    newton_res_tol: float | None = Field(
+        default=None,
+        gt=0,
+        description="Per-cell KKS partition-Newton residual tolerance (maps the legacy per-cell Newton residual-tolerance key).",
+    )
+
+    @model_validator(mode="after")
+    def _validate_kind_options(self) -> "SolverConfig":
+        """Reject an ``imex``/``implicit`` option block that does not match ``kind``."""
+        if self.imex is not None and self.kind != "imex_fd":
+            raise ValueError(
+                f"solver.imex options were provided but solver.kind={self.kind!r} "
+                "(not 'imex_fd'). The 'imex' option block only applies to "
+                "kind='imex_fd'. Remove the 'imex:' block or set kind='imex_fd'."
+            )
+        if self.implicit is not None and self.kind != "implicit_fd":
+            raise ValueError(
+                f"solver.implicit options were provided but solver.kind={self.kind!r} "
+                "(not 'implicit_fd'). The 'implicit' option block only applies to "
+                "kind='implicit_fd'. Remove the 'implicit:' block or set "
+                "kind='implicit_fd'."
+            )
+        return self
+
+
+class AnisotropyConfig(BaseModel):
+    """Gradient-energy anisotropy kernel; only ``isotropic`` is accepted from a config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["isotropic", "cubic"] = Field(
+        default="isotropic",
+        description=(
+            "Anisotropy kernel selection. Only 'isotropic' is wired into "
+            "construction; 'cubic' is rejected at validation (not yet wired)."
+        ),
+    )
+
+
+class MechanicalCouplingConfig(BaseModel):
+    """Switch and provider label for an injected mechanical driving force."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=False,
+        description="Enable additive mechanical driving-force coupling in phi-rate kernels.",
+    )
+    provider: str | None = Field(
+        default=None,
+        description=(
+            "Provider family/name for traceability. The provider object itself "
+            "is passed to UnifiedSimManager(mechanical_driving_force=...)."
+        ),
+    )
+
+
+class PhysicsConfig(BaseModel):
+    """Phase-field model, its initial condition, temperature, anisotropy and mechanical coupling."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str = Field(
+        default="multiphase_kks",
+        description=(
+            "Registered phase-field model name (tipf.Models.registry). "
+            'Default "multiphase_kks" resolves to KKSModel.'
+        ),
+    )
+    initial_condition: str | None = Field(
+        default=None,
+        description=(
+            "Named initial state of the selected model (KKS: CASE_1..CASE_9; "
+            "Binary Allen-Cahn: tanh_front). None selects the model default "
+            "(CASE_2 / tanh_front)."
+        ),
+    )
+    temperature: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Uniform isothermal temperature [K] seeded into the KKS temperature "
+            "field. None selects the model default (900 K). Rejected for models "
+            "without a temperature field."
+        ),
+    )
+    anisotropy: AnisotropyConfig = Field(default_factory=AnisotropyConfig)
+    mechanical_coupling: MechanicalCouplingConfig = Field(default_factory=MechanicalCouplingConfig)
+
+
+def resolve_initial_condition(physics: PhysicsConfig) -> str:
+    """Return the explicit ``initial_condition``, else the model default, else ``CASE_2``."""
+    if physics.initial_condition is not None:
+        return physics.initial_condition
+    from tipf.Models import registry as model_registry
+
+    default = model_registry.capabilities_of(physics.model).default_initial_condition
+    return default if default is not None else _FALLBACK_INITIAL_CONDITION
+
+
+def resolve_temperature(physics: PhysicsConfig) -> float:
+    """Return ``physics.temperature`` [K], else :data:`DEFAULT_TEMPERATURE_K`."""
+    if physics.temperature is not None:
+        return physics.temperature
+    return DEFAULT_TEMPERATURE_K
+
+
+# Duplicated from tifft's OutputConfig (no app-to-app imports, INV-IMP-3), plus ``handoff``.
+class OutputConfig(BaseModel):
+    """Per-step output schedule, format and fields, and the final-state handoff files to write."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    directory: Path = Path("results/")
+    mode: Literal["step_count", "time_interval"] = "step_count"
+    frequency: int = Field(default=1, gt=0)
+    time_interval: float | None = Field(default=None, gt=0)
+    format: Literal["vti", "npz"] = "vti"
+    fields: list[str] = Field(
+        default_factory=lambda: ["phis", "c", "T"],
+        description="Field names to emit at each output frame.",
+    )
+    handoff: Literal["label", "continuous", "both"] = Field(
+        default="both",
+        description="Final-state checkpoint files to write: label, continuous, or both.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_schedule(self) -> "OutputConfig":
+        """Ensure the selected output schedule has the required parameter."""
+        if self.mode == "time_interval" and self.time_interval is None:
+            raise ValueError(
+                "output.time_interval must be provided when output.mode='time_interval'"
+            )
+        return self
+
+
+# Duplicated from tifft's OptimizationConfig (no app-to-app imports, INV-IMP-3).
+class OptimizationConfig(BaseModel):
+    """Working scalar dtype for every allocated Taichi field."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ti_type: Literal["f32", "f64"] = Field(
+        default="f64",
+        description=(
+            'Taichi scalar dtype. ``"f64"`` is the default; the precision '
+            "invariant rejects mixed-precision allocation."
+        ),
+    )
+
+
+# Absolute BC value tolerance: eight f32 ulps around one, or 1e-8 for f64.
+_BC_VALIDATION_TOLERANCE = {
+    "f32": 8.0 * 2.0**-23,
+    "f64": 1.0e-8,
+}
+
+_FACE_PAIRS: tuple[tuple[FaceName, FaceName], ...] = (
+    ("x_min", "x_max"),
+    ("y_min", "y_max"),
+    ("z_min", "z_max"),
+)
+
+
+def _active_face_names(dims: Literal[2, 3]) -> tuple[FaceName, ...]:
+    """Return the complete face set for a resolved grid dimension."""
+    return tuple(name for pair in _FACE_PAIRS[:dims] for name in pair)
+
+
+def _boundary_component_count(
+    component_source: int | Literal["n_phases", "n_species"],
+    materials: MaterialsConfig,
+) -> int:
+    """Resolve a boundary field's component metadata against materials."""
+    if isinstance(component_source, int):
+        return component_source
+    return int(getattr(materials, component_source))
+
+
+def _validate_boundary_field(
+    *,
+    field_name: str,
+    field_config: FieldBCConfig,
+    components: int,
+    simplex: bool,
+    unit_interval: bool,
+    grid: GridConfig,
+    value_tolerance: float,
+) -> None:
+    """Validate one field policy after model arity and dimension resolution."""
+    active_faces = _active_face_names(grid.dims)
+    inactive_faces = tuple(name for pair in _FACE_PAIRS[grid.dims :] for name in pair)
+
+    for face_name in inactive_faces:
+        if getattr(field_config, face_name) is not None:
+            raise ValueError(
+                f"bc.fields[{field_name!r}].{face_name} is invalid for a {grid.dims}D grid."
+            )
+
+    missing_faces = [name for name in active_faces if getattr(field_config, name) is None]
+    if missing_faces:
+        raise ValueError(
+            f"bc.fields[{field_name!r}] must define every active {grid.dims}D face; "
+            f"missing {missing_faces}."
+        )
+
+    dirichlet_by_axis: list[list[tuple[FaceName, list[float]]]] = []
+    for axis, pair in enumerate(_FACE_PAIRS[: grid.dims]):
+        axis_dirichlet: list[tuple[FaceName, list[float]]] = []
+        for face_name in pair:
+            face = getattr(field_config, face_name)
+            if face.kind != "dirichlet":
+                continue
+
+            # FaceBCConfig already guarantees a finite, non-empty vector.
+            value = face.value
+            if value is None or len(value) != components:
+                actual = 0 if value is None else len(value)
+                raise ValueError(
+                    f"bc.fields[{field_name!r}].{face_name}.value has {actual} "
+                    f"component(s); model metadata requires {components}."
+                )
+            if unit_interval and any(component < 0.0 or component > 1.0 for component in value):
+                raise ValueError(
+                    f"bc.fields[{field_name!r}].{face_name}.value components must lie in [0, 1]."
+                )
+            if simplex and not math.isclose(
+                math.fsum(value),
+                1.0,
+                rel_tol=0.0,
+                abs_tol=value_tolerance,
+            ):
+                raise ValueError(
+                    f"bc.fields[{field_name!r}].{face_name}.value must sum to one "
+                    f"within {value_tolerance:g}."
+                )
+            axis_dirichlet.append((face_name, value))
+
+        if axis_dirichlet:
+            point_count = round(grid.physical_domain[axis] / grid.space_step + 1)
+            if point_count < 3:
+                raise ValueError(
+                    f"grid axis {axis} has {point_count} point(s), but Dirichlet data "
+                    f"on bc.fields[{field_name!r}] requires at least 3."
+                )
+        dirichlet_by_axis.append(axis_dirichlet)
+
+    # Dirichlet faces on distinct axes meet at an edge or corner; their values must agree.
+    for lower_axis in range(grid.dims):
+        for upper_axis in range(lower_axis + 1, grid.dims):
+            for lower_face, lower_value in dirichlet_by_axis[lower_axis]:
+                for upper_face, upper_value in dirichlet_by_axis[upper_axis]:
+                    if any(
+                        not math.isclose(
+                            left,
+                            right,
+                            rel_tol=0.0,
+                            abs_tol=value_tolerance,
+                        )
+                        for left, right in zip(lower_value, upper_value, strict=True)
+                    ):
+                        raise ValueError(
+                            f"Conflicting Dirichlet values for bc.fields[{field_name!r}] "
+                            f"on intersecting faces {lower_face} and {upper_face}."
+                        )
+
+
+def _validate_boundary_conditions(
+    *,
+    bc: BCConfig,
+    grid: GridConfig,
+    materials: MaterialsConfig,
+    capabilities: ModelCapabilities,
+    value_tolerance: float,
+) -> BCConfig:
+    """Validate the field-keyed BC policy against the model's boundary fields.
+
+    An empty policy becomes all-periodic for every declared field.
+    """
+    specs = {spec.name: spec for spec in capabilities.boundary_fields}
+    declared_fields = set(specs)
+
+    if not bc.fields:
+        bc = BCConfig(
+            fields={
+                name: FieldBCConfig.uniform("periodic", grid.dims)
+                for name in sorted(declared_fields)
+            }
+        )
+    else:
+        configured_fields = set(bc.fields)
+        if configured_fields != declared_fields:
+            missing = sorted(declared_fields - configured_fields)
+            extra = sorted(configured_fields - declared_fields)
+            raise ValueError(
+                "bc.fields must exactly match the resolved model's boundary fields; "
+                f"missing={missing}, extra={extra}."
+            )
+
+    for field_name, spec in specs.items():
+        _validate_boundary_field(
+            field_name=field_name,
+            field_config=bc.fields[field_name],
+            components=_boundary_component_count(spec.components, materials),
+            simplex=spec.simplex,
+            unit_interval=spec.unit_interval,
+            grid=grid,
+            value_tolerance=value_tolerance,
+        )
+    return bc
+
+
+class SimConfig(BaseModel):
+    """Root configuration of a tipf simulation; unknown keys are rejected in every block."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal["2.0"] = "2.0"
+    name: str
+
+    grid: GridConfig
+    bc: BCConfig = Field(default_factory=BCConfig)
+    materials: MaterialsConfig
+    time: TimeConfig
+    physics: PhysicsConfig = Field(default_factory=PhysicsConfig)
+    solver: SolverConfig = Field(default_factory=SolverConfig)
+    output: OutputConfig = Field(default_factory=OutputConfig)
+    optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
+    allow_experimental: bool = Field(
+        default=False,
+        description=(
+            "Run-level opt-in for options the schema marks experimental; required when any "
+            "of them is set to a non-default value."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_physics_model_capabilities(self) -> "SimConfig":
+        """Cross-check ``physics`` and ``bc`` against the model's declared capabilities.
+
+        An unknown model name surfaces the registry error listing every registered model.
+        """
+        from tipf.Models import registry as model_registry
+
+        capabilities = model_registry.capabilities_of(self.physics.model)
+        model_name = self.physics.model
+
+        requested_ic = self.physics.initial_condition
+        if requested_ic is not None:
+            available = capabilities.initial_conditions
+            if requested_ic not in available:
+                if available:
+                    choices = ", ".join(available)
+                    hint = f"physics.model={model_name!r} accepts: {choices}."
+                else:
+                    hint = (
+                        f"physics.model={model_name!r} declares no selectable initial "
+                        "conditions; omit physics.initial_condition."
+                    )
+                raise ValueError(
+                    f"physics.initial_condition={requested_ic!r} is not available for "
+                    f"physics.model={model_name!r}. {hint}"
+                )
+
+        if self.physics.temperature is not None and not capabilities.isothermal:
+            isothermal = ", ".join(model_registry.isothermal_names())
+            raise ValueError(
+                f"physics.temperature={self.physics.temperature!r} was set but "
+                f"physics.model={model_name!r} carries no temperature field, so the "
+                "value would be silently ignored. Remove physics.temperature; it is "
+                f"consumed only by: {isothermal}."
+            )
+
+        if capabilities.n_phases is not None and capabilities.n_phases != self.materials.n_phases:
+            raise ValueError(
+                f"physics.model={self.physics.model!r} requires exactly "
+                f"{capabilities.n_phases} phase(s); materials.n_phases="
+                f"{self.materials.n_phases} does not match."
+            )
+        if (
+            capabilities.n_species is not None
+            and capabilities.n_species != self.materials.n_species
+        ):
+            raise ValueError(
+                f"physics.model={self.physics.model!r} requires exactly "
+                f"{capabilities.n_species} species; materials.n_species="
+                f"{self.materials.n_species} does not match."
+            )
+        if self.physics.anisotropy.kind != "isotropic":
+            # Rejected as a capability mismatch, or because config-driven anisotropy is not wired.
+            if not capabilities.supports_anisotropy:
+                raise ValueError(
+                    f"physics.model={self.physics.model!r} does not support "
+                    f"anisotropy (physics.anisotropy.kind="
+                    f"{self.physics.anisotropy.kind!r} requested), but its "
+                    "declared capabilities.supports_anisotropy=False. Set "
+                    "physics.anisotropy.kind='isotropic'."
+                )
+            raise ValueError(
+                f"physics.anisotropy.kind={self.physics.anisotropy.kind!r} is "
+                "not yet wired into construction; only 'isotropic' is "
+                "supported from a config. The cubic-symmetry kernel "
+                "(ticonstit.Microstructure.anisotropy.CubicAnisotropy) can be "
+                "injected into KKSModel programmatically, but UnifiedSimManager "
+                "does not build it from YAML. Set physics.anisotropy.kind='isotropic'."
+            )
+        self.bc = _validate_boundary_conditions(
+            bc=self.bc,
+            grid=self.grid,
+            materials=self.materials,
+            capabilities=capabilities,
+            value_tolerance=_BC_VALIDATION_TOLERANCE[self.optimization.ti_type],
+        )
+        return self
+
+    @model_validator(mode="after")
+    def _require_experimental_opt_in(self) -> "SimConfig":
+        """Refuse experimental options set without ``allow_experimental: true``, naming each path."""
+        require_experimental_opt_in(self, allowed=self.allow_experimental)
+        return self
+
+
+__all__ = [
+    "DEFAULT_TEMPERATURE_K",
+    "AnisotropyConfig",
+    "BCConfig",
+    "BCKind",
+    "ConcentrationLinearOptions",
+    "FaceBCConfig",
+    "FaceName",
+    "FieldBCConfig",
+    "GridConfig",
+    "ImexOptions",
+    "ImplicitOptions",
+    "MaterialsConfig",
+    "MechanicalCouplingConfig",
+    "OptimizationConfig",
+    "OutputConfig",
+    "PhaseInteractionParams",
+    "PhaseSpeciesParams",
+    "PhysicsConfig",
+    "SimConfig",
+    "SolverConfig",
+    "SubcycleOptions",
+    "TimeConfig",
+    "resolve_initial_condition",
+    "resolve_temperature",
+]

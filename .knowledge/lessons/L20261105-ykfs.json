@@ -1,0 +1,31 @@
+{
+  "id": "L20261105-ykfs",
+  "date_found": "2026-11-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EOS.EOS_functions",
+    "file": "libs/ticonstit/src/ticonstit/EOS/EOS_functions.py",
+    "symbol": "EOS_functions.Gruneisen_eos",
+    "line_hint": "fract_up, fract_down and the energy term P = ... (Gamma0 + a*chi)*E; regression tests libs/ticonstit/tests/unit/eos/test_gruneisen_eos.py"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Wiring the EOS into the tifem explicit VPF route for the Zhang et al. 2023 demos (fem/25, fem/26) on 2026-11-05: the transcribed paper eqs. 29-30 disagreed with Gruneisen_eos."
+  },
+  "symptom": "Every Gruneisen EOS user got wrong pressures. The energy term was Gamma0*(1+chi)*E instead of (Gamma0 + a*chi)*E, the compression numerator used Gamma0/2*chi^2 instead of a/2*chi^2, the S2/S3 signs in the denominator were flipped, and the declared parameter `a` was unpacked as `_a` and never read. On demo 01 (Taylor impact, 2 us smoke) the fix moves p from -1.02..2.58 GPa to -1.16..2.48 GPa and peeq max from 0.590 to 0.596.",
+  "root_cause": "Gruneisen_eos was a mis-transcription of the LS-DYNA *EOS_GRUNEISEN / Zhang 2023 eqs. 29-30 form (Gamma0 substituted for the volume-correction coefficient a in two places, S2/S3 signs inverted), and no unit test compared it against the published closed form, so the unused `a` parameter and the wrong terms went unnoticed.",
+  "fix": "Gruneisen_eos now computes p = beta*rho0*C0^2*chi + (Gamma0 + a*chi)*E + PSH with beta = 1 in tension and, in compression, (1 + (1 - Gamma0/2)*chi - (a/2)*chi^2) / (1 - (S1 - 1)*chi - S2*chi^2/(chi+1) - S3*chi^3/(chi+1)^2)^2; unit tests in libs/ticonstit/tests/unit/eos/test_gruneisen_eos.py pin it.",
+  "prevention": "Before any EOS form is used, give it a unit test against a published closed-form value covering both the compression and the tension branch with a != 0 (and nonzero S2/S3), and check that every declared parameter is actually read (an underscore-prefixed unpack of a material parameter is a red flag).",
+  "references": {
+    "commit": "71ad36b4c",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Branch zhang2023-demos. Reference: Zhang et al. 2023 eqs. 29-30 (S2 = S3 = PSH = 0) and the LS-DYNA *EOS_GRUNEISEN form. Consumer wiring in e15845439 (EOS in the explicit VPF route; demos fem/25, fem/26)."
+}

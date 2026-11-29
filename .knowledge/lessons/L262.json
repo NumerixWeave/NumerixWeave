@@ -1,0 +1,30 @@
+{
+  "id": "L262",
+  "date_found": "2026-09-09",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-09",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Sim_managers.wiring.coupled_newton_trial",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/coupled_newton_trial.py",
+    "symbol": "CoupledNewtonTrial.attempt",
+    "line_hint": "Correction evaluation budget"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Investigation of array 492077 BiCGSTAB ZeroDivisionError in the finite-difference Jacobian action."
+  },
+  "symptom": "All four GMRES variants exhausted the 60-residual budget in every one of 383 attempted corrections; none was accepted.",
+  "root_cause": "Two Newton steps with 15 inner iterations each can spend 60 residuals on finite-difference Jacobian actions alone, excluding setup, cycle boundaries, line search and fresh certification.",
+  "fix": "Attempt one safeguarded Newton step, cap inner iterations using the residual budget and the solver action count, reserve evaluations for non-Krylov work, and expose JVP and residual counts. Keep the hard cap and the unchanged final coupled acceptance gate.",
+  "prevention": "Production trial tests require strict merit reduction within budget and certification after at most two separately bounded attempts, as well as exact checkpoint restore on budget rejection.",
+  "references": {
+    "commit": "pending (base 46859bcec0d276dc79769e180e9b4ab4668faeb9)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

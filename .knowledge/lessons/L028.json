@@ -1,0 +1,33 @@
+{
+  "id": "L028",
+  "date_found": "2026-06-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "_build_cohesive_element",
+    "line_hint": "cohesive block fail-loud resolution"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "review #426 high finding"
+  },
+  "symptom": "Misconfigured cohesive runs could skip interface construction and continue as bulk-only simulations.",
+  "root_cause": "The component factory debug-logged and skipped unresolved cohesive blocks instead of treating a configured-but-missing block as an invalid setup.",
+  "fix": "Resolve the configured block from El_dict or mesh surfaces, assert it is not part of the bulk element types, and raise when a configured cohesive block or law cannot be resolved.",
+  "prevention": "cohesive operator seam tests and real-mesh review checks pin configured cohesive runs to fail loud.",
+  "references": {
+    "commit": "98db5d90",
+    "issue": "#426",
+    "pr": "#447",
+    "plan": ""
+  },
+  "related": [
+    "L027",
+    "L042"
+  ]
+}

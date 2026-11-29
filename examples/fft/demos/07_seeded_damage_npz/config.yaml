@@ -1,0 +1,127 @@
+version: "1.0"
+name: sim07_seeded_damage_npz
+
+grid:
+  dims: [32, 32, 16]
+  spacing: 0.0625
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_viscosity: 0.0
+    # Seeded from an NPZ voxel array instead of an analytic pattern (contrast
+    # with demo 01's pfczm-pattern penny seed). ``damage_seed.npz`` is built
+    # by make_damage_seed.py: a smooth planar notch, normal along x (the
+    # loading axis), spanning half of y so it terminates in a finite crack
+    # tip. The array is (nx, ny, nz) = grid.dims exactly, so no resampling
+    # is needed (see InitialDamageVoxelConfig / initial_damage.py).
+    initial_damage:
+      - type: voxel
+        path: ./damage_seed.npz
+        field: damage
+        clip: true
+
+materials:
+  # Same elastic K/G as demo 01/02 (~7.3x E contrast matrix:inclusion), but
+  # Gc is calibrated much lower here (demo 01/02 use Gc=4.7 / 1.7, tuned for
+  # their own pfczm-pattern seed). pf_type=spall drives damage off the
+  # TENSILE VOLUMETRIC energy (see sim_data_bridge._update_history_domain_spall);
+  # under this demo's strain-controlled eps_xx ramp (eps_yy=eps_zz=0 held
+  # fixed, so tr(eps) ~ eps_xx directly) the AT1 elastic threshold
+  # Y_c ~ 3*Gc/(8*ell) needs to be this small for the seeded notch to clear
+  # it and visibly grow within an 8-step, small-strain ramp.
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: { K: 17.3e3, G: 8.0e3 }
+    PF_model: { pf_type: spall, params: { Gc: 0.3, ell: 0.125, kappa: 1.0e-3 } }
+  - id: 1
+    phase: inclusion
+    type: Elastic
+    Elastic: { K: 5.77e3, G: 1.0e3 }
+    PF_model: { pf_type: spall, params: { Gc: 0.1, ell: 0.1875, kappa: 1.0e-3 } }
+
+microstructure:
+  type: random_spheres
+  params:
+    nphases: 2
+    volume_fraction: 0.10
+    r_min: 1.0
+    r_max: 3.0
+    seed: 42
+
+loading:
+  control: strain
+  # Monotonic uniaxial tension ramp along x, normal to the seeded notch
+  # plane (Mode I opening). Steps 1-3 stay purely elastic (below the AT1
+  # threshold, seeded damage holds at its d=0.9 floor); the flaw starts
+  # growing from step 4 on and reaches local d=1.0 by step 6 — see
+  # README.md "How to inspect" for the expected growth curve.
+  components:
+    - field: eps_xx
+      value: { type: ramp, start: 0.0, end: 0.003, t_start: 0.0, t_end: 1.0 }
+    - field: eps_yy
+      value: 0.0
+    - field: eps_zz
+      value: 0.0
+    - field: eps_xy
+      value: 0.0
+    - field: eps_yz
+      value: 0.0
+    - field: eps_zx
+      value: 0.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 8
+    dt: 0.125
+  fft:
+    backend: pytorch
+    mechanical_scheme: rotated
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-6
+    atol: 1.0e-7
+    maxiter: 250
+  damage:
+    type: staggered_iteration
+    max_stagger: 1
+    stagger_tol: 1.0e-4
+    phi_solver:
+      # AT1 needs the lower bound in its elastic stage, so the phase solve must
+      # be bound-constrained (fista here; pdas_cg is the default). The unbounded
+      # cg solve is accepted only for model: at2_miehe and is refused for this
+      # deck. Irreversibility is carried by the bounds.
+      # rtol is loosened vs demo 01/02's 1.0e-3 (and maxiter raised) because
+      # this demo's flaw is actively growing rather than sitting below
+      # threshold: FISTA's own inner projected-gradient residual settles
+      # around 1e-3..5e-3 once the crack-tip active set starts moving each
+      # step (see README.md "How to inspect" for the observed residuals).
+      type: fista
+      rtol: 5.0e-3
+      maxiter: 300
+      preconditioner: none
+
+output:
+  directory: results/sim07_seeded_damage_npz
+  frequency: 1
+  format: npz
+  fields: [stress, strain, damage]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

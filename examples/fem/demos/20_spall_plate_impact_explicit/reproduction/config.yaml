@@ -1,0 +1,157 @@
+# =============================================================================
+# Demo 20 — FINE-MESH REPRODUCTION (Zhang 2021, Int. J. Mech. Sci. 205, 106568)
+#   OFHC Copper spall plate-impact, Johnson-Cook with elastic bulk (no EOS),
+#   single-field spall phase-field, explicit forward-Euler.
+#
+#   NOT a CI test — run manually on GPU/HPC. See README.md.
+#   Generate the mesh first (b=8.2 um => need h_z < b/2 = 4.1 um):
+#     uv run python gen_mesh.py --lz 0.82e-3 --hz 2e-6 \
+#         --out meshes/ofhc_A3_hz2um.inp
+#
+# Parameters below are the Zhang-2021 OFHC set (Tables I-III). The shock /
+# spall response is genuinely runnable at these values: eta_t = 3.33e-3 us
+# (= 3.33e-9 s, confirming the TIME-units invariant) and b = 8.2 um give an
+# explicit dt ~ 0.06 ns at h_z = 2 um -> O(1e4) steps (tractable).
+#
+# DEFAULT EXPERIMENT = A3 (Table I): impact 246 m/s, flyer 0.42 mm,
+#   specimen 0.82 mm, measured spall strength 1.3 GPa. Swap the four marked
+#   values for A6 / B7 / B13 (see README experiment table) + regenerate mesh.
+#
+# LOADING MODEL (3D, symmetric impact): genuine 3D HEX8 block with lateral
+# roller BCs (u_x=0 on x faces, u_y=0 on y faces => uniaxial strain, the central
+# plate-impact stress state). The flyer is a V/2 velocity PULSE on the impact
+# face (rise -> hold for t_pulse=2*t_flyer/c -> release), so no explicit flyer or
+# contact is needed. Smoke run gives free-surface velocity ~ 2*(V/2) = V (the
+# expected free-surface doubling). See README §"Loading model".
+# Remaining things to confirm: TSL=Exponential (Table III) and the OFHC
+# hardening law (Table II gives only yield). See README.
+# =============================================================================
+
+name: demo20_ofhc_spall_A3
+
+mesh:
+  file: meshes/ofhc_A3_hz2um.inp     # gen_mesh.py --lz 0.82e-3 --hz 2e-6
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0                  # mesh already in SI metres
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall
+    solver_approach: explicit
+    pf_viscosity: 3.33e-9            # eta_t = 3.33e-3 us  (Zhang 2021 Table III, TIME units)
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      # G = 46.6 GPa (Table II): E=125.5e9, nu=0.347 -> G=46.6 GPa and an elastic
+      # bulk K = E/(3(1-2nu)) = 136.7 GPa, within 0.2 % of the paper's EOS reference
+      # rho0*C0^2 = 8924*3910^2 = 136.4 GPa. No EOS here: the Mie-Gruneisen version of
+      # this experiment is demo fem/25 (Zhang 2023 Fig. 6).
+      E: 125.5e9
+      nu: 0.347
+      rho: 8924.0                    # rho0 = 8.924 g/cm^3 (Table II)
+    Plastic:
+      # Table II gives only yield 0.23 GPa for OFHC -> treat as ~perfectly
+      # plastic (A = yield, no hardening / rate / thermal terms). CONFIRM if
+      # the paper used a fuller hardening law.
+      A: 0.23e9
+      B: 0.0
+      n: 1.0
+      C: 0.0
+      m: 1.0
+      edot0: 1.0
+      T_ref: 300.0
+      T_melt: 1356.0
+    Thermal:
+      thermal_expansion: 17.0e-6
+      specific_heat: 385.0
+      QT_factor: 0.9
+      conductivity: 400.0
+    PF_model:
+      pf_type: spall
+      params:
+        model: zhang_spall_pfczm
+        Gf: 4500.0                   # G_f = 4.5 kJ/m^2  (Table III)
+        ft: 1.3e9                    # f_t = 1.3 GPa     (Table III)
+        b: 8.2e-6                    # b = 8.2 um        (Table III); need h_z < 4.1 um
+        volumetric_tangent: elastic_bulk   # K = 136.7 GPa (no EOS)
+        kappa: 1.0e-8
+        eta_d: 1.0e-9                # PF spatial regularizer (NOT pf_viscosity eta_t)
+        # NOTE: Table III lists TSL = "Exponential". zhang_spall_pfczm encodes
+        # the traction-separation law via the UniPF_Frac degradation omega(d)
+        # coefficients (a1, ...). CONFIRM the model reproduces the exponential
+        # TSL (or pass the matching a1) for a faithful softening curve.
+
+boundary_conditions:
+  # Symmetric flyer-plate impact -> a velocity PULSE on the impact face
+  # (specimen starts at rest). Same-material symmetric impact gives impact-face
+  # particle velocity V/2; it holds for the flyer round-trip t_pulse = 2*t_f/c,
+  # then releases -> a finite compressive pulse that reflects off the free
+  # surface into tension (spall). +z = into the specimen.
+  #   A3: V/2 = 123 m/s, t_pulse = 2*0.42e-3/3910 = 2.15e-7 s.
+  #   A6:  V/2 = 57,  t_pulse = 7.88e-7   B7:  69 / 1.565e-6   B13: 79 / 1.586e-6
+  dirichlet:
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: tabular            # piecewise-linear v_z(t): rise -> hold -> release
+        table:
+          - [0.0,      0.0]      # at rest
+          - [5.0e-9,   123.0]    # fast rise to V/2 (~5 ns)
+          - [2.15e-7,  123.0]    # hold for t_pulse
+          - [2.20e-7,  0.0]      # release (flyer back-surface unloading)
+          - [1.0e-6,   0.0]      # remain unloaded to end of run
+    # Lateral confinement: u_x=0 on x-faces, u_y=0 on y-faces => UNIAXIAL STRAIN
+    # (models the central region of a wide plate in a genuine 3D mesh).
+    - field: displacement
+      region: x_min
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: x_max
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: y_min
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: y_max
+      components: [y]
+      value: 0.0
+
+solver:
+  time:
+    total: 1.0e-6                    # ~1 us: t_spall ~ 2*specimen/c = 2*0.82e-3/3910 ~ 0.42 us + margin
+    dt: auto                         # P1-6 min(dt_mech, dt_damage); ~0.06 ns at h_z=2um here
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+
+# solver.damage intentionally ABSENT (explicit = single forward-Euler pass).
+
+output:
+  directory: results/demo20_A3
+  mode: step_count
+  frequency: 100                     # tune for free-surface velocity trace resolution
+  format: vtu
+  fields: [displacement, velocity, stress, strain, phase_field, peeq, temperature]
+
+debug:
+  step_diagnostics_csv: results/demo20_A3/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

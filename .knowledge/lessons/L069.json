@@ -1,0 +1,30 @@
+{
+  "id": "L069",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "workflow regions and boundary conditions step",
+    "file": "gui/src/workflows/steps/regions_bcs_step.ts",
+    "symbol": "renderBcRegions",
+    "line_hint": "BCConfig schema editor remains available when the list is empty"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Repeated live clicks on the empty boundary-condition area produced no state transition"
+  },
+  "symptom": "The Regions/BCs step could target existing legacy BC entries but showed only an inert paragraph when no BC existed, leaving no way to create or parameterize the first BC.",
+  "root_cause": "The curated step implemented only a region selector over pre-existing entries and returned early for an empty list instead of rendering BCConfig's schema arrays.",
+  "fix": "Embed the injected boundary_conditions schema with Add/Remove and field/value/component controls, then rebind every region input, including newly added rows, to loaded mesh node sets.",
+  "prevention": "A regions/BCs regression starts from no boundary_conditions, adds a Dirichlet row, selects a node-set target, edits field and value, and checks the resulting nested config.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

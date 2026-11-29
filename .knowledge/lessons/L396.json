@@ -1,0 +1,32 @@
+{
+  "id": "L396",
+  "date_found": "2026-10-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.block_ops",
+    "file": "libs/tisolvers/src/tisolvers/eigen/block_ops.py",
+    "symbol": "kahan_add / _sum_parts / _compress_column / _metric_column / _gram_reduce / _residual_certificate",
+    "line_hint": "compensated (Kahan) reductions behind every orthogonality, Gram and residual certificate"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Phase C of the CFP-1 ADR observed bit-identical form (d) results with and without compensation under fast math; the follow-up agent ran every compensated kernel in child processes per fast_math setting at N = 2^20 against math.fsum and naive/Kahan emulations, and inspected the optimized LLVM IR of _sum_parts (3 fsub with fast_math off, 0 with it on)."
+  },
+  "symptom": "Under Taichi's default fast_math=True every compensated reduction in tisolvers.eigen behaved as a plain naive sum: tail/tenths chunk sums were 64-110 ulp off math.fsum (relative error 1.4e-14 to 1.5e-14, matching the naive emulation exactly), the orthogonality certificate reported 1.8e-15 against a true 1.42e-14, and a crafted cancellation input (B = 2^54) lost the result entirely (relative error 0.25-0.5). With fast_math=False the same kernels matched the Kahan emulation bitwise.",
+  "root_cause": "fast_math marks float adds reassoc/ninf/nsz, so LLVM folds the Kahan correction ((t + y) - t) - y to zero and removes the fsub chain. The compensation existed in source only. Lesson L392 concluded that no global fast_math change was required, but that conclusion covered NaN classification by exponent bits only, not compensated arithmetic.",
+  "fix": "kahan_add passes the new sum, the (update - total) difference and the correction through an integer OR with a runtime zero the compiler cannot prove (rank < 0 cast to u64, no new field), so the fsub chain survives; the 256-term chunk partials run 8 interleaved Kahan lanes to hide the added latency. Active only when fast_math is on; strict-mode kernels compile exactly as before. Measured cost 0.94-1.01x warm CPU wall on the N=2048 diffusion/tangent fixtures. A select-based hide was folded by loop unswitching; a single guarded sequential chain cost +40%; 4 lanes +7-17%.",
+  "prevention": "tools/eigen/check_compensated_reductions.py runs the library's own kernels per fast_math setting and compares with fsum, naive and Kahan emulations; libs/tisolvers/tests/unit/eigen/test_compensated_reductions.py pins <= 2.3e-16 relative error under default fast math on adversarial input and agreement between the strict and fast settings. Any new compensated or cancellation-sensitive arithmetic in a Taichi kernel must be checked against the optimized IR or a per-setting child-process probe, not assumed from source. CUDA/NVPTX not yet verified (offline gate).",
+  "references": {
+    "commit": "71cd0a9ec",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L392"
+  ]
+}

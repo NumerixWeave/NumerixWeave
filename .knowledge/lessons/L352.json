@@ -1,0 +1,31 @@
+{
+  "id": "L352",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "NW-ENERGY-01 Waves 1-3 audit repair",
+    "package": "tisolvers and tifft",
+    "module": "energy_minimization and nonlinear.lbfgs_mixed_box",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/energy_minimization.py and libs/tisolvers/src/tisolvers/nonlinear/lbfgs_mixed_box.py",
+    "symbol": "RepeatAssembly and MixedProjectedLBFGS.solve",
+    "line_hint": "independent audit repair"
+  },
+  "found_by": {
+    "type": "Independent Waves 1-3 audit",
+    "trigger": "Terminal local-repeat failure charged a gradient that was never assembled."
+  },
+  "symptom": "Terminal local-repeat failure charged a gradient that was never assembled.",
+  "root_cause": "The solver added worst-case declared certificate costs unconditionally.",
+  "fix": "Return actual repeat objective/gradient work in the identity-bound certificate. Reserve declared worst-case budget, validate actual counts against it, and charge completed work only.",
+  "prevention": "Concrete backend local-repeat failure checks two objective attempts but exactly one total gradient assembly and preserved rollback.",
+  "references": {
+    "commit": "",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Manual append-only fallback authorized for this repair. Pinned akms-failure-memory package unavailable; launcher check and ci-check report identity_pin. JSON syntax validated; no package validation claimed."
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-tkzt",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "related": [],
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.PFF.pf_drive",
+    "file": "libs/ticonstit/src/ticonstit/PFF/pf_drive.py",
+    "symbol": "resolve_pf_drive_spec (eos_energy default 'cold'); ticonstit.EOS.EOS_functions.cold_tensile_energy",
+    "line_hint": "the eos_energy default in resolve_pf_drive_spec; cold_tensile_energy in libs/ticonstit/src/ticonstit/EOS/EOS_functions.py"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-07, examples/fem/demos/01_taylor_impact (Taylor impact, owner decision D33): spall damage at the hot, compressed impact end of the rod."
+  },
+  "symptom": "Spall damage (Phi > 0.9 on 27 % of nodes) at the hot, compressed impact end of the Taylor rod, where a spall drive should give nothing.",
+  "root_cause": "The default cold spall drive psi+ = K (ln J + 1/J - 1) is a function of J alone. In plastically heated material J > 1 while the Grueneisen thermal pressure keeps p >= 0, so thermal dilatation reads as tensile strain energy: about 9 MJ/m^3 on the mushroom rim (above the AT1 onset 3 Gc/(16 ell) = 3 MJ/m^3) where the full EOS-pressure path integral -int H(-p) p d ln J (Zhang 2023; eq. 18 in the ticonstit docstrings, eq. 19 in the fem/01 config) stays below 0.9 MJ/m^3.",
+  "fix": "drive: {eos_energy: full} on the spall driver in examples/fem/demos/01_taylor_impact/config.yaml (commit b71740f1d, together with F-bar and the 3 us wall ramp).",
+  "prevention": "Use eos_energy: full whenever plastic work heats the EOS internal energy (any EOS route with Taylor-Quinney heating); the cold form is valid only when thermal pressure is negligible. Whether to change the 'cold' default is the owner's call.",
+  "references": {
+    "commit": "b71740f1d",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D33, branch d33-fem01"
+  }
+}

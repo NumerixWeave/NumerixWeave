@@ -1,0 +1,219 @@
+[project]
+name = "numerixweave-workspace"
+version = "0"
+description = "NumerixWeave — monorepo for Taichi-based computational mechanics (workspace root, not published)"
+requires-python = ">=3.11, <3.14"
+
+# --------------------------------------------------------------------------- #
+# uv workspace                                                                #
+# --------------------------------------------------------------------------- #
+# This root pyproject.toml is the uv workspace manifest. It is not a package
+# that gets published. Each member under libs/, apps/, and bundles/ is its
+# own publishable distribution.
+
+[tool.uv.workspace]
+members = [
+    "libs/ticonstit",
+    "libs/nw-capabilities",
+    "libs/nw-flowtrace",
+    "libs/tisolvers",
+    "libs/tiprpo",
+    "apps/tifem",
+    "apps/tifft",
+    "apps/tipf",
+    "bundles/numerixweave",
+]
+
+# Intra-workspace dependencies resolve to the local copy during development.
+# These sources never reach wheel metadata: a built wheel carries only the
+# member's own PEP 508 requirement (`nw-ticonstit>=0.18.0,<0.19`), resolved
+# from PyPI. The bound policy is in MONOREPO_LAYOUT.md section 8.
+[tool.uv.sources]
+# Keys are distribution names: `nw-` + the import name (`nw-tifem` installs
+# `import tifem`). Member paths and import names keep the short form.
+nw-ticonstit = { workspace = true }
+nw-tisolvers = { workspace = true }
+nw-tiprpo    = { workspace = true }
+nw-tifem     = { workspace = true }
+nw-tifft     = { workspace = true }
+nw-tipf      = { workspace = true }
+
+# nw-capabilities is the import-light contract leaf (providers depend on base
+# only; FastAPI/Uvicorn stay behind the server extra).
+nw-capabilities = { workspace = true }
+
+# nw-flowtrace is a workspace member that is not published. TiFEM's capability preview
+# imports it when it is installed (a source checkout); no extra of any member pulls it in.
+# The frozen first-party member removes the private sibling-checkout requirement;
+# see lesson L059.
+nw-flowtrace = { workspace = true }
+
+# PyTorch indices — used by any member that depends on torch/torchvision/torchaudio.
+# macOS (darwin) falls through to default PyPI for MPS support. This routing is
+# workspace-only: wheel consumers get torch from PyPI unless they pick an index
+# themselves (docs/installation.md).
+torch = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cpu",   marker = "sys_platform == 'win32'" },
+]
+torchvision = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cpu",   marker = "sys_platform == 'win32'" },
+]
+torchaudio = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cpu",   marker = "sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+# --------------------------------------------------------------------------- #
+# Shared dev / docs tooling                                                   #
+# --------------------------------------------------------------------------- #
+[dependency-groups]
+dev = [
+    "pytest>=8.3.4",
+    "pytest-cov>=7.0",
+    "pytest-timeout>=2.4.0",
+    "pytest-json-report>=1.5.0",
+    "pytest-html>=4.1.1",
+    # apps/tifem/tests/capabilities/test_documents.py validates documents against their
+    # JSON schemas and skips without it.
+    "jsonschema>=4.26",
+    # libs/nw-capabilities/tests drive the FastAPI app through httpx (ASGITransport and
+    # Starlette's TestClient); no member declares it and the notebooks group is the only
+    # other path that pulls it in.
+    "httpx>=0.28.1",
+    # The demo meshes in examples/meshes.json are generated, most of them with gmsh,
+    # so the tests that read them need it. Same floor as the tifem/tifft `mesh` extra.
+    "gmsh>=4.13.1",
+    # tisolvers tests cover its scipy extra; `uv sync --all-packages` does not
+    # install member extras.
+    "scipy>=1.15.3",
+    # Pinned (not floored): ruff's default ruleset expands between releases, so
+    # an unpinned floor lets `uvx`/`uv` silently pull a newer ruff whose new
+    # rules change the lint/format baseline. Pin so the self-check is
+    # reproducible. Bump deliberately (and re-baseline) rather than drift.
+    "ruff==0.15.10",
+    "mypy>=1.8",
+]
+docs = [
+    "mkdocs>=1.6.1",
+    "mkdocs-material>=9.7.1",
+    "mkdocs-monorepo-plugin>=1.1.0",
+    "pymdown-extensions>=10.20",
+    "mkdocstrings[python]>=0.24.0",
+    "mkdocs-mermaid2-plugin>=1.1.0",
+    "mkdocs-minify-plugin>=0.8.0",
+]
+notebooks = [
+    "ipykernel",
+    "jupyter",
+]
+
+# --------------------------------------------------------------------------- #
+# Workspace-wide tool configuration                                           #
+# --------------------------------------------------------------------------- #
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["site", "docs/_build"]
+# Exclusions also apply to files named on the command line (the PR check passes
+# the changed files one by one). Ruff reads this switch from the configuration of
+# the directory it runs in, not from the member that owns the file.
+force-exclude = true
+# Per-package codegen exclusions live in the owning member's pyproject.toml
+# because ruff resolves the nearest pyproject per file (workspace-root
+# `[tool.ruff]` is NOT inherited by members). See
+# `libs/ticonstit/pyproject.toml` for the
+# `Microstructure/thermodynamics/generated/` exclusion.
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "C4", "UP", "SIM", "RUF"]
+ignore = [
+    "E501",   # line too long (handled by line-length)
+    "UP042",  # `class X(str, Enum)` stays: StrEnum changes what str() and format() return
+    "E741",   # ambiguous variable names — Taichi idioms: `for I in ti.grouped(...)`
+    "B008",   # function calls in argument defaults
+    "B905",   # zip without explicit strict
+    "SIM105", # contextlib.suppress
+    # RUF001/2/3 ("ambiguous unicode" in strings / docstrings / comments) flag
+    # σ, ε, ξ, α, ∇, ×, −, ℂ and friends as possible homoglyphs. In a
+    # computational-mechanics codebase those characters are the correct
+    # notation, and "fixing" them means replacing σ with a Latin `o` — a
+    # regression, not a repair. The rule is ignored uniformly so it does not
+    # depend on which file a symbol happens to land in. Homoglyph
+    # review belongs in code review, not in a rule with a ~99% false-positive
+    # rate on this tree.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# `**/`-anchored so the same rule applies whether ruff resolves this file as
+# the nearest config or a member pulls it in with `extend`.
+#
+# E402 in tests: the suites that reach into a module by path (importlib
+# `spec_from_file_location`, sys.path bootstrap, `ti.init` before the module
+# under test is imported) must import after that setup. That is the shape of
+# the test, not a mistake.
+"**/tests/**/*.py" = ["B011", "S101", "E402"]
+# A package `__init__.py` is a re-export surface: imports there exist to be
+# re-exported (and, in the tipf skeleton, to probe availability inside
+# try/except ImportError), so "imported but unused" is the wrong question.
+"**/__init__.py" = ["F401"]
+"examples/**/*.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "ticonstit",
+    "tisolvers",
+    "tiprpo",
+    "tifem",
+    "tifft",
+    "tipf",
+    "nw_capabilities",
+]
+
+[tool.pytest.ini_options]
+# Monorepo: each member exposes its own tests/ dir at the same package
+# name. Use importlib import mode so pytest namespaces by path instead of
+# inserting tests/ onto sys.path — avoids the `tests.conftest` collision
+# between apps/tifem/tests and libs/ticonstit/tests when both are
+# collected in one session.
+# --strict-markers: an undeclared marker fails collection instead of silently
+# selecting nothing. docs/testing_strategy.md section 8 lists this as the
+# MECHANICAL enforcement leg of the tier strategy and section 2 states it is
+# already set; it was not. A marker typo without it is a test that reports
+# green while running nothing.
+addopts = "--import-mode=importlib --strict-markers"
+testpaths = ["libs", "apps", "tests"]
+python_files = "test_*.py"
+python_functions = "test_*"
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "unit: unit-level test (single function/kernel)",
+    "integration: integration test (multiple components)",
+    "regression: regression test (fails before fix, passes after)",
+    "e2e: end-to-end test",
+    "gpu: requires GPU backend",
+    "gui: marks tests that require GUI dependencies",
+    "requires_display: marks tests that require a display server (skip in CI)",
+    "requires_gmsh: marks tests that require gmsh to be installed",
+    "requires_pyvista: marks tests that require pyvista to be installed",
+    "requires_meshio: marks tests that require meshio to be installed",
+    "yld_audit: memory-heavy Yld residual audit; the compile-bound lane runs it as its own job",
+    "metal: opt-in Metal f32 smoke lane; skipped unless macOS arm64 and TI_BACKEND=metal or NW_METAL_LANE=1",
+]
+filterwarnings = [
+    "ignore:.*locale.getdefaultlocale.*:DeprecationWarning:taichi._lib.utils",
+]

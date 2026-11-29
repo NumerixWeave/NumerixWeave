@@ -1,0 +1,30 @@
+{
+  "id": "L038",
+  "date_found": "2026-06-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-06-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_forward_euler_pff",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_forward_euler_pff.py",
+    "symbol": "ExplicitForwardEulerPFFStrategy",
+    "line_hint": "minus sign for explicit phase-field gradient flow"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "tests/plan_tests/test_P1-4.py sign-guard unit test"
+  },
+  "symptom": "A plus-sign explicit phase-field update healed cracks instead of advancing damage, and the clamp/irreversibility projection masked the error.",
+  "root_cause": "PF_R writes +dPi/dphi, while viscous gradient flow requires phidot = -dPi/dphi; using +R reverses the descent direction.",
+  "fix": "Use phi <- phi0 - dt * (R / Mass_phi) before irreversibility and clamping.",
+  "prevention": "tests/plan_tests/test_P1-4.py keeps the explicit PFF sign guard live.",
+  "references": {
+    "commit": "dadbe8e6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

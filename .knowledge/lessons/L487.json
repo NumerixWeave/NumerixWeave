@@ -1,0 +1,30 @@
+{
+  "id": "L487",
+  "date_found": "2026-10-20",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-10-21",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.post.mesh.vtu_assembler",
+    "file": "libs/tiprpo/src/tiprpo/post/mesh/vtu_assembler.py",
+    "symbol": "VTUAssembler.assemble",
+    "line_hint": "vtu_name / _make_vtu_filename"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifem/tests/unit/io/test_vtu_assembler.py::test_vtu_files_named_by_time_and_step (stable-prep unit cut, Gate 1; the same assertion sat in tests/unit/manager/test_tcr405.py on main)"
+  },
+  "symptom": "VTUAssembler wrote step_<i>.vtu numbered by enumeration index instead of time_<t:.12e>_step_<step>.vtu, and the GP cloud likewise; ParaView series lost the physical time and the dump step id in the file names.",
+  "root_cause": "The 2026-05-07 relocation of tifem.IOPost.AssembleVTU into tiprpo (3ce0c2217) carried a copy that predated the same-day naming fix 17690e308; the consumer-side test pinning the name stayed in tifem and was not run against the lib.",
+  "fix": "Restored _format_time_token / _make_vtu_filename on VTUAssembler (time-stamped name when the step meta has a time, step_<step:06d> otherwise, _gp suffix for the point cloud).",
+  "prevention": "test_vtu_files_named_by_time_and_step (tifem) and test_requested_derived_field_is_written (tiprpo regression) read the time-stamped name. When relocating a module across members, diff the copy against the source HEAD and move the tests that pin its behaviour with it.",
+  "references": {
+    "commit": "9857a4967",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

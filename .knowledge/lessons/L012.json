@@ -1,0 +1,33 @@
+{
+  "id": "L012",
+  "date_found": "2026-06-24",
+  "date_found_precision": "approximate",
+  "date_fixed": "2026-06-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.utils.eig3",
+    "file": "libs/tisolvers/src/tisolvers/utils/eig3.py",
+    "symbol": "sym_eig3",
+    "line_hint": "near-double-root 3x3 eigensolver"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "libs/tisolvers/tests/test_eig3.py and hp-multigrid block-Jacobi review"
+  },
+  "symptom": "A high-dynamic-range near-double-root 3x3 block produced an orthonormal eigenbasis that did not diagonalize the matrix, leading to huge inverse-sqrt error and solver divergence.",
+  "root_cause": "The old eigenvector construction solved each vector independently with cross-products/Gram-Schmidt, which mis-assigned vectors in clustered spectra.",
+  "fix": "Use Eberly's robust symmetric 3x3 eigensolver: compute a best-separated extreme eigenvector, solve the middle vector in its orthogonal complement, and form the third by cross product.",
+  "prevention": "libs/tisolvers/tests/test_eig3.py checks reconstruction/orthonormality on diag(c,1,c), diag(1,c,c), exact double roots, and the block inverse-sqrt consumer.",
+  "references": {
+    "commit": "40ef13c5",
+    "issue": "",
+    "pr": "#571",
+    "plan": ""
+  },
+  "related": [
+    "L018",
+    "L035"
+  ]
+}

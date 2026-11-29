@@ -1,0 +1,137 @@
+{
+  "specs": [
+    {
+      "id": "mesh.inspect",
+      "title": "Inspect a mesh",
+      "description": "Answers what is in a mesh file without the client parsing it.",
+      "safety": "read_only",
+      "requires_capability": "operation.invoke",
+      "input_schema": {
+        "schema_id": "https://numerixweave.invalid/schemas/mockapp/mesh-inspect-input",
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      },
+      "output_schema": {
+        "schema_id": "https://numerixweave.invalid/schemas/mockapp/mesh-inspect-output",
+        "version": {
+          "major": 1,
+          "minor": 0,
+          "patch": 0
+        }
+      }
+    },
+    {
+      "id": "case.export",
+      "title": "Export a case bundle",
+      "safety": "mutates_workspace",
+      "available": false,
+      "unavailable_reason": "export needs the optional archive extra, which is not installed"
+    }
+  ],
+  "request": {
+    "operation_id": "mesh.inspect",
+    "app_id": "mockapp",
+    "input": {
+      "handle": "mesh:beam.msh"
+    }
+  },
+  "result": {
+    "operation_id": "mesh.inspect",
+    "ok": true,
+    "inspection": {
+      "resource": {
+        "handle": "mesh:beam.msh",
+        "kind": "mesh",
+        "label": "beam.msh",
+        "media_type": "model/gmsh",
+        "byte_length": 481232
+      },
+      "facts": [
+        {
+          "label": "Nodes",
+          "value": 12480
+        },
+        {
+          "label": "Elements",
+          "value": 10240
+        },
+        {
+          "label": "Bounding box diagonal",
+          "value": 141.42,
+          "unit": "mm"
+        },
+        {
+          "label": "Minimum edge length",
+          "value": 0.75,
+          "unit": "mm"
+        },
+        {
+          "label": "Mesh units",
+          "value": "mm",
+          "pointer": "/mesh/units"
+        }
+      ],
+      "tables": [
+        {
+          "title": "Element types",
+          "columns": [
+            {
+              "key": "type",
+              "label": "Type"
+            },
+            {
+              "key": "count",
+              "label": "Count"
+            },
+            {
+              "key": "volume",
+              "label": "Volume",
+              "unit": "mm^3"
+            }
+          ],
+          "rows": [
+            [
+              "hex8",
+              10240,
+              1000000.0
+            ],
+            [
+              "quad4",
+              2048,
+              0.0
+            ]
+          ]
+        }
+      ],
+      "references": [
+        {
+          "title": "Referenced by this case",
+          "pointer": "/mesh/path",
+          "note": "the document field this mesh came from"
+        },
+        {
+          "title": "Seed point cloud used to build this mesh",
+          "handle": {
+            "handle": "pc:beam_seed.ply",
+            "kind": "point_cloud",
+            "media_type": "application/octet-stream",
+            "byte_length": 90112
+          },
+          "note": "kind is unknown to this contract version and must survive intact"
+        }
+      ],
+      "preview": {
+        "kind": "thumbnail",
+        "handle": {
+          "handle": "preview:beam.msh#thumb",
+          "kind": "file",
+          "media_type": "image/png",
+          "byte_length": 20481
+        }
+      }
+    }
+  }
+}

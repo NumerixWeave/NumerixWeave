@@ -1,0 +1,30 @@
+{
+  "id": "L222",
+  "date_found": "2026-08-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "CompositeBoxelConfig._validate_pf_family",
+    "line_hint": "composite-only phase-field family validation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Pass 12 re-review ran the complete POC and composite-boxel unit suite and reproduced test_deck_block_rejects_bad_pf accepting xi=0"
+  },
+  "symptom": "A composite-boxel deck accepted non-AT1 phase-field parameters such as xi=0 or model=at2_miehe and rejected them only later at runtime normalization.",
+  "root_cause": "PFParams intentionally supports multiple pure-material families, but CompositeBoxelConfig reused it without a composite-specific family constraint.",
+  "fix": "Add a CompositeBoxelConfig after-validator that requires model='canonical' and xi=1 while leaving global PFParams semantics unchanged.",
+  "prevention": "apps/tifft/tests/unit/domains/test_combo_pf_boxel.py rejects composite xi=0, xi=2, and at2_miehe at deck validation and proves non-composite canonical and Wu families remain accepted.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L499",
+  "date_found": "2026-10-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.tests.unit.criteria.test_j2, test_criteria_properties, ticonstit.tests.unit.plasticity.test_nixon_rate_hardening",
+    "file": "libs/ticonstit/tests/unit/criteria/test_j2.py",
+    "symbol": "test_hydrostatic_exact_zero_and_derivative_free (vectors row 2), check_zero_and_hydrostatic_value_is_exact_zero, TestRateLawInAssociativeBlock.test_gate_equals_zero_increment_flow_and_zero_rate_sensitivity",
+    "line_hint": "exact-equality assertions (assert_array_equal against zeros, or between two kernels) on CUDA"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "athena job 270107 (R32 compile-bound lane, 2026-10-24, CUDA stage; the lane exports TI_ARCH=cuda so the tests' ti.init(arch=ti.cpu) pins run on the GPU): test_j2 f64 fast-path normal 2.8554539e-5 instead of 0; test_criteria_properties nixon-f32 q = 3.997 Pa at an SI hydrostatic stress of 1.25e8 Pa instead of 0; test_nixon_rate_hardening f32 sample/flow 1148.85046 vs 1148.85059. Job 271125 (2026-10-25) reran the three files with TI_FAST_MATH=0: bit-identical failures."
+  },
+  "symptom": "Three ticonstit unit files are green on x64 (macOS arm64 and Linux) and red on CUDA, with differences of half to one ulp of the operand: 1 ulp of 1148 in f32, 0.5 ulp of 1.25e8 Pa in f32, and in f64 a normal of 2.9e-5 at a state whose deviator should be exactly zero. Fast-math off changes nothing.",
+  "root_cause": "Backend rounding, not fast-math. The f64 number is an exact fingerprint: 2.8554539e-5 = 1.5 * 42 * 2**-54 / sqrt(1.5e-20) to six digits, i.e. the CUDA code computes sigma_i - 126 * fl(1/3) with the product left unrounded (division by 3 turned into a reciprocal multiply and fused with the subtraction), so the deviator keeps |sigma| * 2**-54 per component where x64 cancels to exactly 0; MechBase._vm_and_normal then divides that residual by its sqrt(1.5e-20) floor, a 1.2e10 amplification. The f32 cases are the same half-to-one-ulp residual at their own scale (f32 ulp of 1.25e8 Pa is 8 Pa). TI_FAST_MATH=0 is honoured by ti.init (ti.cfg.fast_math False, checked) and does not stop the fusion.",
+  "fix": "Keep each dtype's own precision and anchor the floor to the operand magnitude, three ulps: test_criteria_properties |q| <= 3 * eps(dtype) * max|sigma| per row (the zero-stress row stays exact, f64 row 8e-8 Pa, f32 row 45 Pa against the observed 4 Pa); test_nixon_rate_hardening sample/flow rtol = 3 * eps(dtype), atol 0 (observed 1.1e-7, budget 3.6e-7 in f32); test_j2 rows 0, 1, 3 of the normals and the hessian stay exactly zero (they were exact on CUDA), row 2 (the fast path) gets atol = 1.5 * 3 * eps * |sigma| / sqrt(1.5e-20) = 2.6e-4 against the observed 2.9e-5. Verified green on CPU locally; Linux CUDA proof is the class-D CUDA script of the private cluster kit.",
+  "prevention": "An exact-zero or exact-equality assertion on a Taichi result is an x64 property, not a numerical one: CUDA fuses multiply-add and rewrites constant divisions regardless of fast_math, so two evaluations of the same expression, or a cancellation that is exact on the CPU, differ by up to an ulp of the operands. Budget k ulps of the OPERAND magnitude (3 * eps(dtype) * max|input|), never a dtype-agnostic rtol: rtol 1e-5 on an f64 test throws away ten orders of resolution and still fails a floor-amplified quantity such as a normal at the apex. When a floor divides the residual, multiply the budget by the amplification (1.5 / sqrt(floor)). Use ti.f32 eps for f32 lanes even when the kernel returns f64.",
+  "references": {
+    "commit": "10deb0f71",
+    "issue": "",
+    "pr": "",
+    "plan": "R32 compile-bound lane follow-up (jobs 270107, 271125)"
+  },
+  "related": [
+    "L126",
+    "L497"
+  ]
+}

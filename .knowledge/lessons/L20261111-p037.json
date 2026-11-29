@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-p037",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "ComponentFactory.build",
+    "line_hint": "Element context assignment after successful mesh loading"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Existing Updated Lagrangian failure-path integration test, supported-formulation control using object() and a deliberately missing mesh."
+  },
+  "symptom": "ComponentFactory.build raised an unwrapped AttributeError while assigning sim.element instead of its documented RuntimeError for failed mesh loading.",
+  "root_cause": "The standalone element-context repair mutated the supplied simulation handle before completing mesh loading, masking the earlier construction-stage failure for a minimal caller handle.",
+  "fix": "Load or validate the mesh first, preserving its wrapped failure, then assign missing element context before domain/material bindings.",
+  "prevention": "Run the existing ComponentFactory failure-path guard and complete standalone component factory integration tests together.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-a1dp"
+  ]
+}

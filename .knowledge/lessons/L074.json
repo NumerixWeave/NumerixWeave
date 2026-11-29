@@ -1,0 +1,33 @@
+{
+  "id": "L074",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "GUI workflow catalog adapter",
+    "file": "apps/tifem/src/tifem/gui/workflows/adapters/tifem_adapter.py",
+    "symbol": "_scaffold_defaults/build_tifem_workflow_catalog_model",
+    "line_hint": "seed name + solver.time onto every real card's default_patch"
+  },
+  "found_by": {
+    "type": "E2E live telemetry",
+    "trigger": "Instrumented GUI Validate returned 'name: Field required' and 'solver: Field required' — no curated step exposed name, and no workflow seeded a solver, so no GUI-authored config could validate."
+  },
+  "symptom": "Every workflow picked in the GUI produced a config missing the required top-level SimConfig.name and SolverConfig (Field required), so validation never passed regardless of user input.",
+  "root_cause": "tifem workflow cards' default_patch seeded only physics (analysis_type/damage); name and solver were left to the user, but no curated step exposed them and no schema default exists (SimConfig.name and SolverConfig.time.total/dt are required).",
+  "fix": "_scaffold_defaults appends name (workflow id) + solver.time.total='1.0' + solver.time.dt ('auto' for explicit_dynamic, else '1.0') to every real card's default_patch (via dataclasses.replace in build_tifem_workflow_catalog_model); the raw/expert fallback stays unscaffolded. Values are strings (default_patch is string-typed) and Pydantic coerces them. mechanical/newmark default from their factories. Committed gui_workflow_catalog.json regenerated.",
+  "prevention": "apps/tifem GUI catalog/scenario tests pass; a picked qs_tl_powerlaw_plastic config validates end to end with 0 name/solver Field-required errors. Frontend name input (L-shell) lets users override the seeded name.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "723",
+    "plan": ""
+  },
+  "related": [
+    "L072",
+    "L073"
+  ]
+}

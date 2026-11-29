@@ -1,0 +1,35 @@
+{
+  "id": "L289",
+  "date_found": "2026-09-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-12",
+  "date_fixed_precision": "approximate",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Operators",
+    "file": "apps/tifft/src/tifft/Operators/Frequencies.py",
+    "symbol": "the spectral phase-field gradient operator (suspected)",
+    "line_hint": "not localised; the z=0 / z=65 domain boundary planes"
+  },
+  "found_by": {
+    "type": "offline analysis",
+    "trigger": "Five of six capture argmaxes in job 146582 landed on z=0 or z=65 of a 64x64x66 grid; tested the distribution directly from a retained equation.npz."
+  },
+  "symptom": "The limiting natural-map residual concentrates on the outer z planes. Measured across the captures of job 146582: max norm on a skin plane in 6 of 6 distinct states, always material 0, both faces represented; 54-63% of the largest 2000 components on the skins. The two skin planes are 3.03% of the volume and carry 81-95% of all voxels above 1e-6. Excluding them would move the equation from 0.80-0.99 of tolerance to 0.14-0.36 -- a 3.0-6.4x apparent improvement bought by dropping 3% of the domain from the norm. The same population is where job 146734's replay fixture is limited: material 0 at voxel [26,50,0], outside the correction support.",
+  "root_cause": "NOT the operator and NOT the periodic wrap. Both were suspected and both are now excluded by measurement.\n\nOPERATOR EXONERATED. The active primary-phi operator is the global spectral D* diag(k0) D assembled by SimData.PF_LHS_Het, established four ways, the decisive one numerical: the dispatched action matches a pure spectral twin to 4.5e-16 relative while differing from a seven-point stencil twin by >1e-2. Translation consistency under a full-state cyclic shift with the dof map REBUILT by the production builder: 2.98e-16 worst case over four shifts, skins no worse than interior. Constants annihilated exactly (max|A.1| = 0.0) on a heterogeneous z-skinned microstructure, skin planes included; self-adjoint to 5.8e-16; plane-wave symbol to 2.77e-15. The operator has no boundary term, no free surface, no Neumann face and no position-dependent branch.\n\nPERIODIC WRAP EXONERATED, which reverses the original suspicion. Wrap jump divided by the mean interior neighbour jump: k0 and crack_prefactor jump 11.32 on x and 10.80 on y but IDENTICALLY 0.000 on z (both z=0 and z=65 are 4096/4096 material 0, exactly as the generator intended). The two badly discontinuous wraps produce no concentration at all -- the x faces are quieter than x-interior (1.2e-10 against a 4.09e-10 median). The seamless wrap is loud and the discontinuous wraps are quiet, which is the opposite of what a wrap-artifact predicts.\n\nMOST OF THE 71.5x IS AN ACTIVE-SET SELECTION EFFECT. 90.2% of interior voxels sit clipped at the irreversibility lower bound, so complementarity zeroes their natural map however large the force; on the skins only 5.5% are clipped. Interior forces are 730x LARGER than skin forces while interior residuals are 100x smaller. The skins are largely where the KKT residual is permitted to be nonzero at all.",
+  "fix": "None yet -- and deliberately no norm or gate was touched. The interior-only maximum is REPORTED by the POC driver boundary_operator_checks.py under the key interior_only_max_abs_REPORTED_NOT_APPLIED and is never applied anywhere. What the investigation delivered is exclusion: the POC driver boundary_operator_checks.py (--translation, --manufactured, --equation) and apps/tifft/tests/integration/pff/test_primary_phase_operator_periodicity.py.",
+  "prevention": "Identify the operator that is ACTUALLY active before theorising about it -- the presence of a compact_fd_neumann code path elsewhere in the tree is not evidence that this case uses it, and in fact that path is itself periodic (its 'Neumann' refers to the active-set boundary, voxels outside a fiber family, not to lattice faces) and belongs to the fiber channels, a separate damage field. Establish identity numerically, not by reading wiring: a compact stencil cannot match a spectral symbol to 1e-13.\n\nOn a box-constrained problem, never read a residual map without the active set beside it. A region can look like a hot spot purely because it is the only region still free. Control for it: restrict to free voxels of a single material before comparing.\n\nAnd do not drop boundary components from a maximum norm to obtain acceptance. Here that would have manufactured a 3-6x improvement while answering nothing.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "",
+    "pr": ""
+  },
+  "related": [
+    "L287",
+    "L288",
+    "L292"
+  ],
+  "notes": "STILL OPEN, narrowed: why FREE MATERIAL-0 voxels on a skin plane are 3.6x to 16.4x louder than free material-0 voxels in the interior, after both confounders are controlled. The excess is a boundary LAYER, not a single-plane spike -- it decays with distance from the face (4.04e-08, 2.23e-08, ..., 9.20e-10 at distance 4) over roughly ell/h = 2.56 voxels, the phase-field regularisation length.\n\nSurviving candidate, offered as a candidate and NOT a conclusion: the skin is a 1-voxel-thick soft AT1 slab (xi=1, k0 18.6x below interior, no cohesive smearing, 0% covered by the reduced correction) against a Wu PF-CZM composite interior (xi=1.985), asked to be resolved by a phase field whose own length is 2.56 voxels. That is a discretisation-adequacy question about the CROP, not a boundary-condition or operator defect. The simplest version of the story was tested directly on the host oracle at the true 64x64x66 size and FAILED: a 1-voxel soft k0 layer does not amplify the spectral gradient action (skin/interior 0.25, and 0.26 for the same layer on x).\n\nTwo methodological corrections worth keeping. (a) The 12 captures are only 6 distinct states: each NNN_stagger_budget is byte-for-byte the equation of the following NNN+1_load_step_rejected, so the two trigger types are NOT independent evidence and counting 12 double-counts. (b) The local/gradient split proposed as the decisive measurement is degenerate: local_share = |local|/(|local|+|gradient|) is 0.5000000 to seven digits everywhere, because on the free set the residual IS the cancellation of the two legs. The informative quantity is the magnitudes and the free fraction, not the share.\n\nThe experiment that would separate the surviving candidate from material-0 physics is a crop with a 3-4 voxel matrix skin -- same materials, same wrap, resolved against ell. Not proposed as a run; it needs owner authorisation per INV-GPU-2.\n\nCluster jobs: athena 146582.\n\nFix status: OPEN — no fix had landed when this was recorded; date_fixed 2026-09-12 is the record date, not a fix date. (The registry's 'open' precision predates the schema's exact/approximate set.)"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L223",
+  "date_found": "2026-08-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "POC J-FFT configuration validation",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py",
+    "symbol": "validate_displacement_jfft_compatibility and validate_poc_sim_config_compatibility",
+    "line_hint": "early CLI checks and realized post-crop grid dimensions"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Pass 12 re-review traced the POC's model_construct probe and showed that hardcoded even dimensions masked green_jacobi odd-grid rejection"
+  },
+  "symptom": "displacement_jfft with green_jacobi and an odd cropped grid passed the POC compatibility probe and could reach Taichi initialization even though the authoritative SimConfig contract rejects odd dimensions.",
+  "root_cause": "The POC called a private SimConfig validator through duck-typed model_construct data and hardcoded grid.dims=(2,2,2) before the real HDF5 dimensions were known.",
+  "fix": "Extract a public typed compatibility helper used by SimConfig and the POC, run dimension-independent checks at parse time, and re-run it with realized post-crop dimensions before Taichi initialization or solver construction.",
+  "prevention": "The POC case-runner test test_run_poc_case.py covers early newton and spectral rejection, even green_jacobi dimensions, odd helper dimensions, and an odd real crop failing before Taichi or build_stack; schema tests retain full SimConfig coverage.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

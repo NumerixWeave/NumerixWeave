@@ -1,0 +1,33 @@
+{
+  "id": "L20261105-behz",
+  "date_found": "2026-11-05",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-05",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Models.kks",
+    "file": "apps/tipf/src/tipf/Models/kks.py",
+    "symbol": "KKSModel.initialize (after the case initializer, e.g. tipf.initialization.cases CASE_5); consumers ticonstit.Microstructure.multiphase.gibbs_simplex prefactor and ticonstit.Microstructure.multiphase.antitrapping Antitrapping",
+    "line_hint": "per-phase ti.max(phi, 0.0) clamp after initial_case_function; sqrt(phi_a*phi_b) pair weights in gibbs_simplex.py prefactor and antitrapping.py"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Demo V&V job 294092 (athena, CUDA x64): examples pf/02a and pf/02b had non-finite c and phis from the first dump t000000, while the macOS arm64 runs were finite. The implicit test test_strategy_parity_vs_explicit_50x_cfl also appeared to show Newton stagnation on every step, which was a NaN trial residual."
+  },
+  "symptom": "NaN in phis after the first advance, spreading into c through the anti-trapping current: 1560 x 3 cells in the 2-D demo pf/02a and 1560 x 17 planes x 3 in the 3-D demo pf/02b, from t000000 on CUDA only. In the 50x-CFL implicit KKS test the NaN showed up as Newton stagnation on every step.",
+  "root_cause": "The case initializer closes the simplex with phi_last = 1 - (phi_0 + phi_1). Where the tanh profiles saturate, a reassociating backend (CUDA; likely NVPTX reassociation, cf. L504 on CUDA FMA contraction despite fast_math=False) evaluates it as (1 - phi_0) - phi_1 = -2**-54 in 1560 cells. The initial state was not projected onto the simplex, and the KKS pair weights take sqrt(phi_a * phi_b) (gibbs_simplex prefactor, Antitrapping), which returns NaN for the negative product. On arm64 the closure gave exactly 0.0, so it was finite by luck.",
+  "fix": "ticonstit clamps the pair product, sqrt(max(phi_a * phi_b, 0)), in gibbs_simplex prefactor and Antitrapping (ticonstit 0.6.0 -> 0.7.0; tipf/tifft/tifem require ticonstit>=0.7.0). tipf KKSModel.initialize clamps every phase at 0 after the case initializer, without renormalisation: the clamped amount (2**-54) is below half an ulp of 1, so the f64 sum stays 1 and the arm64 fields are bit-identical. dump_label_handoff also takes the lowest phase index within LABEL_TIE_ATOL=1e-9 of the cell maximum so mirror-symmetric ties no longer flip on ulp noise, and the 50x-CFL implicit test no longer demands stagnation on every step. Tests: ticonstit sqrt-guard unit tests, tipf CASE_5 demo-grid init and injected-residue unit tests, a -1e-17 regression step, handoff tie tests.",
+  "prevention": "Never take sqrt, log or pow of a product or difference of phase fractions without a clamp. Project initial and post-step states onto the simplex. A closure 1 - sum(...) is exact only to an ulp and its sign is backend-dependent, so a finite run on one backend proves nothing. Tests that check one field can hide NaN in others: assert finiteness of every state field (phis, c, c_i), and treat a solver that 'stagnates' on every step as a possible NaN residual first.",
+  "references": {
+    "commit": "b4116a23b",
+    "issue": "",
+    "pr": "",
+    "plan": "branch pf-cuda-fixes; demo V&V job 294092"
+  },
+  "related": [
+    "L504"
+  ],
+  "notes": "Also affected: libs/ticonstit/src/ticonstit/Microstructure/multiphase/gibbs_simplex.py (prefactor), libs/ticonstit/src/ticonstit/Microstructure/multiphase/antitrapping.py (Antitrapping), apps/tipf/src/tipf/initialization/cases.py (CASE_5), apps/tipf/src/tipf/Sim_managers/handoff.py (LABEL_TIE_ATOL)."
+}

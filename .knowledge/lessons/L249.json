@@ -1,0 +1,30 @@
+{
+  "id": "L249",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "Math.fft_pytorch",
+    "file": "apps/tifft/src/tifft/Math/fft_pytorch.py",
+    "symbol": "FFT3D_PyTorch._do_fft",
+    "line_hint": "MPS spatial-axis layout"
+  },
+  "found_by": {
+    "type": "native MPS FFT execution",
+    "trigger": "First rank-five tensor FFT in the Metal/f32 POC."
+  },
+  "symptom": "MPSGraph aborts the process: transform axis 0 is invalid for rank 5 because transforms support only the last four dimensions.",
+  "root_cause": "The FFT backend uses spatial-first tensor layout (nx,ny,nz,3,3), which CPU/CUDA support directly but MPS does not.",
+  "fix": "For MPS only, move spatial axes to the last three positions with a view, FFT those axes, then restore the original layout. CPU/CUDA retain the original transform.",
+  "prevention": "Native MPS tests compare scalar, vector and matrix tensors on a rectangular odd grid against CPU Fourier coefficients and verify inverse roundtrips. The independent view probe measured maximum absolute error 2.13e-6.",
+  "references": {
+    "commit": "0b0236c8 (base); poc_lit anisotropic cohesive extension",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

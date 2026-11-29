@@ -1,0 +1,34 @@
+name: Dependency graph
+
+# Runs on pull requests into `dev` and `main`, on pushes to `main` and on manual
+# dispatch. Also runnable locally with `python tools/check_dependency_graph.py`.
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  check:
+    name: Enforce INV-DG-1/2/3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run dep-graph checker
+        run: python tools/check_dependency_graph.py
+      - name: Run checker tests
+        run: |
+          # Only the dependency-graph checker's own test runs here. This job
+          # deliberately has no `uv sync` — it is a fast, isolated INV-DG gate
+          # on a bare interpreter — so it cannot run the rest of `tools/tests`,
+          # which shells out to scripts needing pydantic and the workspace
+          # packages. Those run in ci.yml's `tools/tests` job, which does a
+          # full `uv sync --all-packages`. Running them here instead failed
+          # the job on missing deps while INV-DG itself was passing.
+          pip install pytest tomli pyyaml
+          pytest tools/tests/test_check_dependency_graph.py -q

@@ -1,0 +1,30 @@
+{
+  "id": "L506",
+  "date_found": "2026-11-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.minres",
+    "file": "libs/tisolvers/src/tisolvers/linear/minres.py",
+    "symbol": "MINRESSolver.solve",
+    "line_hint": "the beta_new_sq breakdown check after the Lanczos step, and the beta_new == 0 return before the 1/beta_new rescale"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "stable-prep local member suite pass 2026-11-01: apps/tipf/tests/unit/integrators/test_time_integrators.py::test_nonzero_dirichlet_lifting_recovers_exact_imex_state raised 'IMEX implicit substep did not converge (status=4, iters=1, residual=7.559...)'; identical on main, so pre-existing since 2026-10-06."
+  },
+  "symptom": "MINRES on an identity-like operator (IMEX Helmholtz with stiff_coeff=0) returned status 4 after one iteration with x still zero and residual = ||b||; IMEXIntegrator raised on the non-convergence.",
+  "root_cause": "The status-4 breakdown branch (beta_new_sq <= 0 or NaN) returned before the current iteration's x update. An exactly zero beta_new is the lucky breakdown (the Krylov subspace is invariant and this iteration's update is the exact solution), not a failure. The branch was wrong since the monorepo scaffold but hidden by rounding: beta_new_sq used to come out ~4e-32. b84abb232 (Kahan-fold reductions under fast math, 2026-10-06) made the dot products exact, so beta_new_sq became exactly 0.0 and the latent bug surfaced. Hand bisection over the 46 tisolvers/tipf source commits since ce63be17e: parent 8282f5d1b passes, b84abb232 fails.",
+  "fix": "Only a negative or NaN beta_new_sq breaks down early. A zero one completes the x update, then returns 0 if the recomputed true residual meets the tolerance and 4 otherwise, before the 1/beta_new rescale. Regression test libs/tisolvers/tests/unit/linear/test_minres.py::test_minres_lucky_breakdown_takes_the_update (A = 2I, b = 1: status 0, 1 iteration, x == 0.5).",
+  "prevention": "In Krylov solvers, treat an exactly zero Lanczos/Arnoldi norm as convergence of the current step (finish the update, then check the true residual), never as a breakdown that skips it. When reductions become more accurate (compensated sums, exact dot products), re-test the exact-arithmetic edge cases (identity and scaled-identity operators) that rounding noise used to mask.",
+  "references": {
+    "commit": "4e05777f4",
+    "issue": "",
+    "pr": "",
+    "plan": "stable-prep promotion, local member suite pass 2026-11-01"
+  },
+  "related": []
+}

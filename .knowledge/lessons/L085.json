@@ -1,0 +1,30 @@
+{
+  "id": "L085",
+  "date_found": "2026-07-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "docs",
+    "package": "NumerixWeave",
+    "module": "AutViam_C phase context",
+    "file": "private/plan-phase-context-summary",
+    "symbol": "Conventions",
+    "line_hint": "raw tensorial Voigt order [xx, yy, zz, xy, xz, yz]"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Pre-dispatch comparison of generated Phase 1 context against the aniso_blocks reference plan, lines 491-495"
+  },
+  "symptom": "All generated phase summaries silently swapped the xz and yz slots, advertising [xx, yy, zz, xy, yz, xz] while the authoritative plan fixed [xx, yy, zz, xy, xz, yz].",
+  "root_cause": "The Plan-2-Tasks generator hard-coded a shear ordering from memory instead of deriving the exact tuple from the plan's convention section.",
+  "fix": "Corrected every aniso_blocks phase context summary to the authoritative raw tensorial order and added a registry pointer to the Phase 1 convention source.",
+  "prevention": "The planned P1-2 convention-freeze regression must assert the complete order and seeded swapped-shear variants; future task generation must copy mathematical conventions from cited plan lines rather than reconstruct them.",
+  "references": {
+    "commit": "pending",
+    "issue": "#736",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L318",
+  "date_found": "2026-09-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app constitutive wiring",
+    "package": "tifft",
+    "module": "tifft.domains.local_czm_fields and tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/domains/local_czm_fields.py and apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "attach_local_czm_fields and apply_bulk_degradation_by_phase_to_local_czm",
+    "line_hint": "pair-slot resolution and per-phase bulk degradation gather"
+  },
+  "found_by": {
+    "type": "woven integration review",
+    "trigger": "The 96-cubed Chen21 transfer contains separate warp/matrix and weft/matrix pair domains, while the laminate attachment API hard-coded yarn phase 1 and matrix phase 0."
+  },
+  "symptom": "A weft/matrix pair was rejected as not containing yarn phase 1, or a generalized caller could silently install the warp degradation and stiffness in the historical yarn slot.",
+  "root_cause": "The local-CZM record was designed for a two-phase laminate and treated the slot labels yarn and matrix as fixed physical phase IDs instead of storing the actual two phases of each pair descriptor.",
+  "fix": "Resolve the two compact slots from every pair descriptor, preserve matrix in its historical slot when present, retain deterministic plus/minus order for yarn/yarn pairs, store both actual phase IDs on the record, and gather bulk degradation by those IDs.",
+  "prevention": "A unit fixture contains weft/matrix and warp/weft pairs with distinct tensors and degradation fields, and asserts both the resolved stiffness assignment and lattice gather.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": "96-cubed periodic woven-cell Chen21 transfer"
+  },
+  "related": [
+    "L312"
+  ],
+  "notes": "The field names yarn and matrix remain for compatibility; yarn_phase_id and matrix_phase_id now describe the physical phases occupying those slots."
+}

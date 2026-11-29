@@ -1,0 +1,35 @@
+{
+  "id": "L292",
+  "date_found": "2026-09-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.reduced_cohesive_correction",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/reduced_cohesive_correction.py",
+    "symbol": "ReducedCohesiveCorrection.attempt",
+    "line_hint": "composite_opening_a1 / yarn_opening_a1 aliased into coefficient_snapshots"
+  },
+  "found_by": {
+    "type": "owner review",
+    "trigger": "Review of the recovery branch at 1769c1da against the ff508d17 review point, reading the snapshot order in `attempt` against the opening derivative's stated reference."
+  },
+  "symptom": "None visible in isolation: the correction ran, accepted, and improved the trajectory. The measurable effect is on the TANGENT. With a fixture whose refresh moves a1 (8797.32 -> 9564.94, 8.7e-2 relative, 24/24 records), the analytic JVP checked against central differences of the production residual converges at exactly second order -- 4.595e-03, 4.560e-05, 4.560e-07, 4.560e-09 over h = 1e2..1e-1, ratios 100.8/100.0/100.0. With the buffers aliased it does not converge at all: a flat 5.7e-03 relative plateau, ratios 0.61/0.99/1.00. So the correction was solving with a tangent wrong at the half-percent level wherever the first refresh moved a1 -- on job 146734 that was 536260 of 546605 coupled-state records.",
+  "root_cause": "`composite_opening_a1[mat_id]` and `yarn_opening_a1[mat_id]` were set to the SAME snapshot field objects registered in `coefficient_snapshots`. `attempt` deliberately re-takes the guard baseline AFTER the first refresh (L282, so the guard measures drift under Newton rather than under the preceding FISTA pass) -- and that re-take silently moved the opening reference with it. The opening needs the opposite reference: every `evaluate` restores the candidate checkpoint and the production refresh computes each opening from that restored a1 before overwriting it, so the tangent must differentiate at a_in, not a_out(d0; a_in). Both the registration comment ('The candidate-entry a1 the opening is differentiated at') and the tangent comment ('differentiated at the candidate-ENTRY a1') state the intended semantics; the code did the other thing.",
+  "fix": "A dedicated `opening_snapshots` list with its own device buffers, taken once at candidate entry and never re-taken. The copy sequence is extracted into `take_candidate_snapshots()` and `rebaseline_guard()` so the two can only be re-aliased deliberately, and so tests exercise the same code path `attempt` does.",
+  "prevention": "Two reference states that are deliberately taken at DIFFERENT moments must not share a buffer, however similar their contents usually are. The existing JVP check `test_warp_reduced_operator_matches_refreshed_force` already encoded the correct semantics -- it snapshots once, pre-refresh -- so production disagreed with its own verification test and nothing failed, because the test hand-rolled the sequence instead of calling `attempt`. A verification test that reimplements the sequence it verifies cannot catch a regression in that sequence: make it call the same method. Both new tests were mutation-checked against the pre-fix behaviour and both fail under it, while test_warp_reduced_operator_matches_refreshed_force PASSES under the mutation -- it never calls rebaseline_guard. That is the concrete demonstration that a verification test which reimplements the sequence cannot catch a regression in it.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "plan": "owner review of 1769c1da",
+    "pr": ""
+  },
+  "related": [
+    "L282",
+    "L284",
+    "L275"
+  ],
+  "notes": "Impact quantified on the tangent (see symptom), NOT on the trajectory: this is still not a claim that L292 explains the remaining step-18 failure.\n\nWhy the obvious fixture could not see it: a1 = 4*K_eff(B)*G_c(B)/f_t(B)^2 with B = t_s^2/(t_n^2 + t_s^2). Under the pure mode-I load diag([0, 2e-3, 0]) with plane normal y, the orthotropic axis-aligned stress is diagonal, so t_L is parallel to n, t_s == 0 and B == 0 IDENTICALLY -- at every damage level. That is structural to mode-I loading, not a threshold, which is why raising strain to 2e-2 and damage to 2e-2 moved nothing. A mixed-mode strain (adding a shear component) is what makes a1 live.\n\nStill uncovered numerically: `local_tangent`'s composite_opening_a1 leg. On the combo fixture B_new is nonzero (0.091/0.128/0.121 on materials 4/5/9) but a1 is damage-independent to 1e-16, because for ISOTROPIC laminate constituents the acoustic tensor is coaxial with the (n, P_t) split, J = (w + 1/beta)(K_n n(x)n + K_s P_t), and the w factor cancels exactly out of B. Production's composite_interface family moves a1 only because its constituents are anisotropic tows; covering that leg needs a new anisotropic composite fixture. The yarn two-plane route shares the same take_candidate_snapshots/rebaseline_guard pair, so a re-aliasing regression is caught either way.\n\nCluster jobs: athena 146734, athena 146582."
+}

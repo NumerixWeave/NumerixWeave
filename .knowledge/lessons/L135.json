@@ -1,0 +1,35 @@
+{
+  "id": "L135",
+  "date_found": "2026-08-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-14",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.unified_manager / tifft.Sim_managers.strategies.macro_strain / tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/unified_manager.py and apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py and apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "_has_override_callables / UnifiedSimManager.__init__ damage completeness check / MacroStrainStrategy.execute / SimDataBridge._load_step_state_fields and begin_load_step_transaction",
+    "line_hint": "atomic damage hook completeness gate and exhaustive load-step carrier snapshot"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "R9-7 independent Sol-xhigh review Attempt 3 of base f401b3d266c5e2a341181890c08be2096bc494e6 plus stable composite 469b7577a6913829f6daf10c056c8129ecc3a863da2f094ce5c228b776924dfa"
+  },
+  "symptom": "A supported UnifiedSimManager damage override could be constructed without the fixed-load re-equilibration and begin/rollback/commit hooks, so a caller-supplied damage path ran with neither fixed-load re-equilibration nor whole-step atomicity while appearing wired. On the production bridge path a rejected load step also restored an incomplete carrier set: SimManager._strain_step_start, _strain_nr_step_start, _nk_F, and other manager/Newton workspace survived the rollback, so a later solve could be seeded from rejected-trial workspace. The hostile tests used a non-mutating rejection stand-in that would still pass with a hook missing, and no node exercised rollback after a raised exception.",
+  "root_cause": "The override gate and the damage-enabled completeness check enumerated only the original six provider callables, so the four new atomic hooks neither triggered override mode nor were required of an override, leaving a silent partial-wiring fallback. The transaction snapshot enumerated a hand-written list of SimData and bridge fields only, so carriers owned by SimManager and the lazily created Newton-Krylov solvers were outside the transaction boundary. The tests asserted against surrogates that never mutated those carriers, so neither gap could fail a test.",
+  "fix": "_has_override_callables and the damage-enabled _required set now include mech_reequilibrate, begin_load_step_fn, rollback_load_step_fn, and commit_load_step_fn, and MacroStrainStrategy.execute raises listing any missing hook before running a damage-enabled step; there is no silent fallback. _load_step_state_fields enumerates Taichi fields directly from vars(SimManager) and vars(nk) so same-class carriers are covered as they are added, deduplicating by field identity. begin_load_step_transaction additionally records _converged, _last_newton_iters, _last_residual, _nk, _nk_F, the Newton scalar and list state, and the torch FFT scratch tensors; rollback restores lazily created solvers to None when that was the pre-step state.",
+  "prevention": "apps/tifft/tests/strategies/test_rejected_load_step.py drives a real caller-owned override transaction with a mutating PFF surrogate, asserts the override path is taken (bridge is None) and that its macro load, phi, phi_prev, and snapshot handle are exactly restored, and adds a raised-exception rollback node that asserts bridge state equality after a PFF exception fired mid-mutation. apps/tifft/tests/plan_tests/tifft_ux/test_P7_2.py asserts that a damage-enabled strategy missing the atomic hook set raises rather than executing.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L001",
+    "L132",
+    "L133",
+    "L134"
+  ]
+}

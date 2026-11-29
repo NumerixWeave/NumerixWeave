@@ -1,0 +1,134 @@
+{
+  "admissibility_samples": [
+    {
+      "J_minus_det": 1.0199,
+      "J_minus_lemma": 1.0199,
+      "J_plus_det": 1.0199,
+      "J_plus_lemma": 1.0199,
+      "a_xyz": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "admissible": true,
+      "beta": 0.0,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 0.5099499999999998,
+      "J_minus_lemma": 0.5099499999999999,
+      "J_plus_det": 1.0279944444444442,
+      "J_plus_lemma": 1.0279944444444444,
+      "a_xyz": [
+        0.00011146039170662321,
+        -0.00848499233147555,
+        -0.0034800418416852563
+      ],
+      "admissible": true,
+      "beta": 0.007864580385201296,
+      "volume_average_residual": 0.0
+    },
+    {
+      "J_minus_det": 1.5298500000000004,
+      "J_minus_lemma": 1.5298500000000002,
+      "J_plus_det": 1.0118055555555554,
+      "J_plus_lemma": 1.0118055555555556,
+      "a_xyz": [
+        0.004656551385051379,
+        0.004765765802978773,
+        0.006302556228510189
+      ],
+      "admissible": true,
+      "beta": -0.007864580385201294,
+      "volume_average_residual": 0.0
+    }
+  ],
+  "derived": {
+    "F_bar_asymmetry": 0.034641016151377546,
+    "J_bar": 1.0199,
+    "beta_hi": 0.015729160770402588,
+    "beta_lo": -0.9909371285353631,
+    "c_minus": 0.015625,
+    "eta": 0.9933778558231418,
+    "m_beta_xyz": [
+      0.007856715033703202,
+      -0.5980973670631646,
+      -0.8013849334377265
+    ],
+    "macro_J_valid": true,
+    "normal_unit_xyz": [
+      0.0,
+      -0.6,
+      -0.8
+    ],
+    "q_xyz": [
+      0.007804686733993529,
+      -0.5941366800666731,
+      -0.79607804686734
+    ],
+    "sigma0_pair": 802.469135802469
+  },
+  "fixture": "thick_plus",
+  "inputs": {
+    "F_bar": [
+      [
+        1.02,
+        0.01,
+        0.0
+      ],
+      [
+        0.0,
+        1.01,
+        0.02
+      ],
+      [
+        0.01,
+        0.0,
+        0.99
+      ]
+    ],
+    "a_seed_xyz": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "c_plus": 0.984375,
+    "material_minus": {
+      "E": 500.0,
+      "lam": 432.0987654320987,
+      "model": "neo_hookean_logj",
+      "mu": 185.18518518518516,
+      "nu": 0.35,
+      "parameterization": "E_nu",
+      "sigma0": 802.469135802469
+    },
+    "material_plus": {
+      "E": 80.0,
+      "lam": 32.0,
+      "model": "neo_hookean_logj",
+      "mu": 32.0,
+      "nu": 0.25,
+      "parameterization": "E_nu",
+      "sigma0": 96.0
+    },
+    "normal_raw_xyz": [
+      0.0,
+      -3.0,
+      -4.0
+    ]
+  },
+  "intentional_degeneracy": "the EXACT complete swap of thin_plus \u2014 (+,\u2212,c\u207a,n) \u2194 (\u2212,+,1\u2212c\u207a,\u2212n) with the same F\u0304 \u2014 so it is not an independent geometry. It certifies the swap invariance itself, and inherits thin_plus's n_x \u2261 0 degeneracy.",
+  "local_solver_options": {
+    "abs_tol": 0.0,
+    "max_iter": 20,
+    "rel_tol": 1e-10,
+    "selective_backprojection": true,
+    "warm_start": true
+  },
+  "may_certify": [
+    "c_plus_asymmetry",
+    "complete_phase_swap",
+    "extreme_fraction_upper_interval"
+  ],
+  "plan_section": "F0.3"
+}

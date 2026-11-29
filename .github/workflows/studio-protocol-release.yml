@@ -1,0 +1,46 @@
+name: Studio protocol release gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      studio_ref:
+        description: Immutable public NW_Studio tag or commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  protocol-release:
+    name: Producer-side Studio protocol verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check out the public Studio consumer revision
+        uses: actions/checkout@v4
+        with:
+          repository: NumerixWeave/NW_Studio
+          ref: ${{ inputs.studio_ref }}
+          path: .studio-protocol-consumer
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Resolve exact producer and consumer revisions
+        id: revisions
+        shell: bash
+        run: |
+          echo "numerixweave=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "studio=$(git -C .studio-protocol-consumer rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify repository separation and byte-identical protocol artifacts
+        run: >-
+          python tools/check_studio_separation.py
+          --studio-root .studio-protocol-consumer
+          --numerixweave-ref "${{ steps.revisions.outputs.numerixweave }}"
+          --studio-ref "${{ steps.revisions.outputs.studio }}"

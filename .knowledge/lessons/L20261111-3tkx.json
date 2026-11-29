@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-3tkx",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._checkpoint_load",
+    "line_hint": "Accepted-time Dirichlet values and their previous values"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Changed-permutation restart after an accepted explicit cutback was compared against an uninterrupted run. The comparison was repeated with boundary-value reconstruction removed."
+  },
+  "symptom": "A reopened explicit checkpoint with ramped motion can produce a different next predictor and final displacement.",
+  "root_cause": "A checkpoint archives nodal and material fields but does not contain the time-dependent constraint buffers. The first resumed predictor computes a boundary acceleration using the initialized boundary values instead of those at the accepted checkpoint time.",
+  "fix": "Rebuild held Dirichlet buffers at the accepted time and at the previous step time before advancing, and restore the saved timestep mirror. Permit this only for the bounded grouped explicit route with deterministic held constraints.",
+  "prevention": "Replay a run after a failed material attempt and cutback, reverse material-card order, change permutation and compare original-order nodal and Gauss-point state to the uninterrupted run.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-6k72"
+  ]
+}

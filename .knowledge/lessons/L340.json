@@ -1,0 +1,30 @@
+{
+  "id": "L340",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.safeguarded_anderson",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/safeguarded_anderson.py",
+    "symbol": "TensorAndersonMixer",
+    "line_hint": "slot-stacked history, integer-slot kernels"
+  },
+  "found_by": {
+    "type": "local run",
+    "trigger": "CPU smoke32 mechanics preflight of the single-sweep route: the Anderson stage spent 696 s on 485 residual evaluations whose own cost summed to a few seconds."
+  },
+  "symptom": "Each Anderson iteration of the mechanical stage cost 1-8 s on a 32x32x16 cell while the residual evaluation and the Gamma0 action together cost ~0.03 s; the cost fell over the first dozens of iterations and never went away.",
+  "root_cause": "The first TensorAndersonMixer wrapped AndersonMixer with nine scalar channels. AndersonMixer passes each history slot field to its Gram kernels as a ti.template() argument, so Taichi compiles a new kernel for every distinct (channel, slot, slot, slot, slot) combination a rotating window produces -- thousands for nine channels at depth 5. The existing one- or two-channel damage route never exposed it at a noticeable scale.",
+  "fix": "TensorAndersonMixer now keeps slot-stacked (depth+1, *dims) matrix fields and passes slot indices as integers, so every kernel compiles once; it shares AndersonMixer's host decision through the extracted check_anderson_window / solve_anderson_coefficients. Measured per-iteration observe+propose: 5-8 s early / ~0.5 s late -> ~0.035 s.",
+  "prevention": "A device kernel that takes one of N rotating buffers as a ti.template() argument is a compile per buffer combination; index a stacked field with an integer instead. Time a solver's first 20 iterations separately from its steady state before reading any cost from it.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

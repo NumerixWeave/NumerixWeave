@@ -1,0 +1,30 @@
+{
+  "id": "L20261114-habq",
+  "date_found": "2026-11-13",
+  "date_fixed": "2026-11-14",
+  "location": {
+    "area": "repo",
+    "module": "test process (ad hoc snapshot of the tracked tree)",
+    "file": "private/agent-instructions-snapshot-recipe",
+    "symbol": "git ls-files -z | xargs -0 tar -cf -",
+    "line_hint": "Snapshot recipe for running tests from a copy of the checkout",
+    "package": "test process"
+  },
+  "found_by": {
+    "type": "test-process review",
+    "trigger": "A snapshot of the tracked tree used to run tests in isolation was missing files that were present in the checkout."
+  },
+  "symptom": "The snapshot tarball was silently incomplete: files after the first xargs batch were absent, and the unpacked tree failed with missing modules or ran a smaller set of tests.",
+  "root_cause": "xargs splits a long file list into several tar invocations, each writing its own stream to the same pipe. A tar reader stops at the first end-of-archive marker, so only the first batch was unpacked, and no command failed.",
+  "fix": "Feed the whole list to one tar: git ls-files -z | tar --null -T - -cf -.",
+  "prevention": "Build a snapshot with a single tar invocation reading the list from -T -, and compare the file count of the snapshot with git ls-files | wc -l before trusting a run made from it.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact"
+}

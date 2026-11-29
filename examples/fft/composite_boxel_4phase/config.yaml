@@ -1,0 +1,115 @@
+version: "1.0"
+name: composite_boxel_4phase
+
+# Four-phase linear-elastic composite-boxel deck. Pair HDF5s are the
+# committed ComBoNormal outputs under the four_phase_slabs fixture.
+# combo_normal_torch.py is frozen (sha256
+# 42efdb317d242e5005b0c3830e2e0c6767ef1ce64cc0af0e013b7cca81d4bd67)
+# and is not invoked from this example.
+#
+# grid.dims must match the assembled coarse shape (4, 3, 2).
+# Relative pair / label paths resolve against this file's directory
+# when run.py passes config_dir.
+
+grid:
+  dims: [4, 3, 2]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    type: Elastic
+    Elastic: { E: 100.0, nu: 0.25, rho: 1.0 }
+  - id: 1
+    type: Elastic
+    Elastic: { E: 200.0, nu: 0.30, rho: 1.0 }
+  - id: 2
+    type: Elastic
+    Elastic: { E: 50.0, nu: 0.20, rho: 1.0 }
+  - id: 3
+    type: Elastic
+    Elastic: { E: 150.0, nu: 0.28, rho: 1.0 }
+
+microstructure:
+  type: composite_boxel_bundle
+  params:
+    phase_ids: [0, 1, 2, 3]
+    fine_phase_labels:
+      path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/labels.npz
+      dataset: phases
+      axis_order: xyz
+    block_shape: [2, 2, 2]
+    pair_results:
+      - plus_phase: 0
+        minus_phase: 1
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_0_to_1.h5
+      - plus_phase: 0
+        minus_phase: 2
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_0_to_2.h5
+      - plus_phase: 0
+        minus_phase: 3
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_0_to_3.h5
+      - plus_phase: 1
+        minus_phase: 2
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_1_to_2.h5
+      - plus_phase: 1
+        minus_phase: 3
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_1_to_3.h5
+      - plus_phase: 2
+        minus_phase: 3
+        path: ../../../libs/tiprpo/tests/_fixtures/composite_boxel/four_phase_slabs/combo_2_to_3.h5
+    invalid_pair_policy: error
+    multiphase_policy: voigt
+
+loading:
+  control: strain
+  components:
+    - { field: eps_xx, value: 0.0 }
+    - { field: eps_yy, value: 0.0 }
+    - { field: eps_zz, value: 0.0 }
+    - { field: eps_xy, value: 0.0 }
+    - { field: eps_yz, value: 0.0 }
+    - { field: eps_zx, value: 0.0 }
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-10
+    atol: 1.0e-12
+    maxiter: 400
+
+output:
+  directory: results/composite_boxel_4phase
+  frequency: 1
+  format: npz
+  fields:
+    - stress
+    - strain
+    - combo_kind
+    - combo_pair_code
+    - combo_c_plus
+    - combo_normal
+    - physical_phase_fractions
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

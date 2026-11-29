@@ -1,0 +1,68 @@
+name: Ruff
+
+# Runs on pull requests into `dev` and `main` (changed files against the exact-blob
+# history baseline), and on pushes to `main` and manual dispatch (repository-wide audit).
+#
+# Ruff is pinned (`ruff@0.15.10`, matching the `dev` group in pyproject.toml)
+# so the baseline is reproducible: an unpinned `uvx ruff` pulls the latest
+# release, whose expanded default ruleset silently shifts the error count.
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  lint:
+    name: format + lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v3
+      - name: Ruff changed Python files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mapfile -d '' files < <(git diff --name-only -z --diff-filter=ACMR "$BASE_SHA" "$HEAD_SHA" -- '*.py')
+          if (( ${#files[@]} == 0 )); then
+            echo "No changed Python files."
+            exit 0
+          fi
+          # see lesson L205
+          baseline_file=.github/ruff-history-baseline.tsv
+          if git cat-file -e "$BASE_SHA:$baseline_file" 2>/dev/null; then
+            git show "$BASE_SHA:$baseline_file" > "$RUNNER_TEMP/ruff-history-baseline.tsv"
+            baseline_file="$RUNNER_TEMP/ruff-history-baseline.tsv"
+          fi
+          declare -A accepted_blobs=()
+          while IFS=$'\t' read -r blob path; do
+            [[ -z "$blob" || "$blob" == \#* ]] && continue
+            accepted_blobs["$path"]="$blob"
+          done < "$baseline_file"
+
+          check_files=()
+          for file in "${files[@]}"; do
+            blob=$(git rev-parse "$HEAD_SHA:$file")
+            if [[ "${accepted_blobs[$file]:-}" == "$blob" ]]; then
+              echo "Accepted unchanged historical blob: $file"
+            else
+              check_files+=("$file")
+            fi
+          done
+
+          if (( ${#check_files[@]} == 0 )); then
+            echo "All changed Python files match the pinned historical baseline."
+            exit 0
+          fi
+          uvx ruff@0.15.10 format --check "${check_files[@]}"
+          uvx ruff@0.15.10 check "${check_files[@]}"
+      - name: Ruff repository audit
+        if: github.event_name != 'pull_request'
+        run: |
+          uvx ruff@0.15.10 format --check .
+          uvx ruff@0.15.10 check .

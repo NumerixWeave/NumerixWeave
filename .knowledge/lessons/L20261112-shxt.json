@@ -1,0 +1,32 @@
+{
+  "id": "L20261112-shxt",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.bc_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/bc_factory.py",
+    "symbol": "_planar_quad_areas",
+    "line_hint": "Face geometry used by mean-face radiation"
+  },
+  "found_by": {
+    "type": "source review with regression probe",
+    "trigger": "Use planar vertices (0,0,0), (1,1,0), (0,1,0), and (2,0,0) in that order to form a self-crossed exterior quad."
+  },
+  "symptom": "The setup accepted the invalid face and assigned area 0.5. Planarity and an absolute diagonal area alone could also admit concave faces.",
+  "root_cause": "A positive diagonal cross-product magnitude confirms a nonzero algebraic area, but does not establish that the boundary corners form a convex, consistently oriented cycle.",
+  "fix": "Require each cyclic corner cross product to align strictly with the first face normal, together with finite positive area and scale-aware planarity.",
+  "prevention": "Reject the exact crossed quad and a concave quad, while checking the exact area of a skew trapezoid in both windings. Exercise planar and warped geometries through the authored radiation setup.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus red065f950af61d3da094cfc5043f4f43944d00e2841034518547560fb95bf3992a and corrected0dfc9d0596af1792cc78e8daaba6e0a4e6f7bacfe01311aa1c6464ad4e6bb86d",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261112-vdh3"
+  ]
+}

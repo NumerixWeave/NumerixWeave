@@ -1,0 +1,32 @@
+{
+  "id": "L400",
+  "date_found": "2026-10-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "libs",
+    "package": "tisolvers",
+    "module": "utils.reductions / linear.fgmres / linear.gmres_fused_v2 / utils.signed_reduction",
+    "file": "libs/tisolvers/src/tisolvers/utils/reductions.py",
+    "symbol": "kahan_add_as, opaque_as, finite_as, isnan_as, SignedCompensatedReduction",
+    "line_hint": "compensated folds and nonfinite checks outside tisolvers.eigen, compiled under Taichi's default fast math"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "After lesson L396 (fast math folds the Kahan compensation in tisolvers.eigen) the owner asked for a read-only scan of the whole library for the same pattern before extracting a shared module. The scan found compensated sums in tisolvers.linear and tisolvers.utils (FGMRES, the fused GMRES, energy blocks, partials, SignedCompensatedReduction) with no fast-math guard, and that FGMRES reported success on a NaN right-hand side because its NaN test (x != x) is folded to False under fast math."
+  },
+  "symptom": "Under the default ti.init (fast_math=True) every unguarded Kahan or Neumaier correction outside eigen/ compiles to a plain sum (the same bits as no compensation), so the documented compensated accuracy was never delivered on the production backends; FGMRES and GMRESFusedV2 could return converged (info 0) for a rhs containing NaN, and the device stopping decision could pass a nonfinite residual norm. All tests passed because the test suite pinned fast math off or compared against tolerances the plain sum also met.",
+  "root_cause": "LLVM's fast-math flags permit reassociation, which turns ((t + y) - t) - y into 0, and 'no NaNs' assumptions, which turn x != x into False; Taichi enables these flags by default on every backend. Guards existed only in eigen.block_ops (L396), and the same helpers had been re-implemented without them elsewhere.",
+  "fix": "One shared module, tisolvers/utils/reductions.py: the guarded Kahan step in f64 and f32 (kahan_add_as with an opaque integer-OR barrier and a u32 runtime zero), guarded Neumaier steps for SignedCompensatedReduction, and IEEE-bit nonfinite tests finite_as / isnan_as (exponent-bit test, independent of NaN assumptions). FGMRES, GMRESFusedV2 and the device stopping decision use finite_as; a NaN rhs now returns info 2 instead of success. The suite runs the strict and the default fast-math configurations (TISOLVERS_TEST_FAST_MATH) with IEEE-bit tests for the nonfinite checks and a strict-vs-fast characterization of every fold (evidence file shared_reductions_fold_baseline.json). Steps 0-4 of the migration were bitwise-neutral refactors; steps 5-7 are the behaviour fixes.",
+  "prevention": "Never implement a compensated sum or a NaN/inf test inline in a Taichi kernel: import kahan_add_as / opaque_as / finite_as / isnan_as from tisolvers.utils.reductions, which carry the guards, and run the new code under both TISOLVERS_TEST_FAST_MATH settings. A review item for any new kernel: 'does its correctness depend on an expression fast math may fold?'. The integration dropped a parallel duplicate (utils/compensated.py) so there is one copy to keep correct.",
+  "references": {
+    "commit": "d1a9e5605",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L396"
+  ]
+}

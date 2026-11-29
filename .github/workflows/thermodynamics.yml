@@ -1,0 +1,26 @@
+name: Thermodynamics codegen drift check
+
+# Temporarily manual-only. The same check is runnable locally with
+# `python tools/check_thermodynamics_generated.py`.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  check:
+    name: Drift check (generated/_MANIFEST.json + sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install codegen deps
+        # The regenerator itself remains taichi-free. The companion test also
+        # imports the generated module through ticonstit, so install the
+        # workspace package and its declared runtime dependencies.
+        run: pip install sympy pytest -e libs/ticonstit
+      - name: Run thermodynamics drift checker
+        run: python tools/check_thermodynamics_generated.py
+      - name: Run checker companion tests
+        run: pytest tools/tests/test_check_thermodynamics_generated.py -q

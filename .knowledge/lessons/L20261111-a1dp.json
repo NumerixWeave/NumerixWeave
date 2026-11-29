@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-a1dp",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "ComponentFactory.build",
+    "line_hint": "Standalone simulation element context before domain binding"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Immutable source snapshot08 factory integration test with a standalone simulation namespace."
+  },
+  "symptom": "Standalone ComponentFactory raised AttributeError for sim.element when canonical domain bindings were constructed.",
+  "root_cause": "The factory returned an element implementation in ComponentSet but only UnifiedSimManager assigned it to sim. New canonical bindings require that implementation before operators materialize.",
+  "fix": "Assign the factory-created element to sim when no existing implementation is present, preserving the manager-owned implementation.",
+  "prevention": "Run standalone factory domain ownership and call-order tests alongside real manager permutation tests and canonical binding tests.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3pks"
+  ]
+}

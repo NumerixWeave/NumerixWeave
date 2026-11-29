@@ -1,0 +1,33 @@
+{
+  "id": "L20261106-z9aq",
+  "date_found": "2026-11-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies._pf_helper; tifem.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_pf_helper.py and apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "solve_phase_field (solve_kwargs); PFFSubSolver._linear_solve_kwargs",
+    "line_hint": "the solve_kwargs pass-through to run_box_solve in solve_phase_field and the phi_solver read in PFFSubSolver._linear_solve_kwargs; tests apps/tifem/tests/integration/pff/test_pf_helper.py::test_solve_phase_field_passes_the_solve_keywords and apps/tifem/tests/unit/pff/test_pf_damage_sub_solve.py::test_history_cg_keywords_come_from_phi_solver"
+  },
+  "found_by": {
+    "type": "code audit",
+    "trigger": "D17 audit, 2026-11-06: fem/14 logged 72 unconverged FISTA box solves in its first 10 us (residuals up to 1.8e-3 against the 1e-6 floor); each was warned about and passed through."
+  },
+  "symptom": "solver.damage.phi_solver.rtol and maxiter had no effect: FISTA always ran its 100-iteration default, and fem/14 produced 72 unconverged box solves in its first 10 us with residuals up to 1.8e-3 against the 1e-6 floor, each warned and accepted.",
+  "root_cause": "The configured phi_solver knobs were never forwarded. solve_phase_field called the box solvers (FISTA, PDAS-CG, VI, hybrid) without the phi_solver keywords, so their defaults (max_iter=100, tol=1e-6) applied, and the history-path CG read rtol/maxiter from DamageSolverConfig, which has neither field, so getattr fell back to the CG defaults. Nothing failed loudly: a missing attribute and an unused keyword both look like a valid default.",
+  "fix": "4808922d8: SolverSet.damage_solve_kwargs spells phi_solver.rtol / maxiter in each solver's own keywords and solve_phase_field passes them to FISTA, PDAS-CG, VI, hybrid; PFFSubSolver._linear_solve_kwargs takes the history CG rtol/maxiter from phi_solver. A box solve that does not converge is retried once from its start iterate and then raises PhaseFieldSolveError; solver.damage.on_stagger_failure (accept_best default, accept_last, raise) governs an exhausted stagger.",
+  "prevention": "A config knob is not wired until a test asserts that its value reaches the solver call; do not read solver settings with a getattr default from a config class that may lack the field. Never pass an unconverged inner solve through on a warning alone.",
+  "references": {
+    "commit": "4808922d8",
+    "issue": "",
+    "pr": "",
+    "plan": "D17 audit (PF non-convergence policy), branch pf-policy"
+  },
+  "related": [
+    "L20261106-y014"
+  ],
+  "notes": "L20261106-y014 recorded these dead knobs as an open note; this lesson closes it."
+}

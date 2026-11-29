@@ -1,0 +1,30 @@
+{
+  "id": "L341",
+  "date_found": "2026-09-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.PFF.ModalAmorDamage",
+    "file": "libs/ticonstit/src/ticonstit/PFF/ModalAmorDamage.py",
+    "symbol": "ModalAmorModes (tow eigen basis) / sve96_chen21 s2_split tow d law",
+    "line_hint": "closed_flags on the traceful eigenmodes of the P0 transversely isotropic tow C"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Designing fiber rupture as 'degrade the tow's fiber-axis eigenmode' for the s2_split route (boxdamage fiber-rupture modal-Amor ADR, section 1.1); the eigenbasis was recomputed on the P0 warp card."
+  },
+  "symptom": "On the P0 tow (E1 = 195.6 GPa, E2 = E3 = 165.2 GPa) no stiffness eigenmode is the fiber axis: the eigenmode with the largest overlap with a(x)a is 39.3 deg off it, nearly traceless and CLOSED under uniaxial fiber tension, so degrading it would act under fiber compression plus transverse tension. Meanwhile today's s2_split tow d, driven by the modal psi+ (the dilatational mode 0 shared with transverse tension), nucleates along the fibers at sigma_aa = 431 MPa: the route already 'breaks fibers' at a matrix-scale tow toughness.",
+  "root_cause": "The TI normal block couples eps_aa with the transverse dilatation (eps_bb+eps_cc)/sqrt2, so both traceful eigenmodes of C are mixtures of the two; the literal 'fiber eigenmode' reading only works when E1/E2 is large (legacy materials_poc.json, 7.5 deg). Under s2_split the single bulk d on a pure tow voxel therefore owns the fiber-tension energy through the open dilatational mode, with the tow Gc (0.04 N/mm) as its toughness.",
+  "fix": "Fiber mode taken as the C-orthogonal AXIAL mode w0 = q/sqrt(E_a), q = C:(a(x)a), E_a = C_aaaa, with the modal split of the complement C - q q^T/E_a (AxialModalAmorBasis / axial_modal_amor_basis_from_c4, FiberModalAmorDamage). Opt-in --fiber-modal-rupture pure gives phi_F its own AT1 field driven by <s>_+^2/(2E_a); d keeps the five complement modes (H_d = 0 under uniaxial fiber stress).",
+  "prevention": "Before assigning a physical mechanism to a stiffness eigenmode, compute the eigenbasis on the ACTUAL card and check the mode's overlap with the intended strain direction and its opening sign under the load that should open it. Tow runs under s2_split carry fiber tension on d (431 MPa class) unless --fiber-modal-rupture pure is on; pair/multiphase boxels still do until Phase 2 (T10).",
+  "references": {
+    "commit": "cb937b17",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

@@ -1,0 +1,33 @@
+{
+  "id": "L20261127-841b",
+  "date_found": "2026-11-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.SimManager.SimData",
+    "file": "apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "SimData._apply_C_deps_domain_plastic, SimData._dispatch_small_strain_tangent, _FastMathOffForF32",
+    "line_hint": "the launch of the plastic tangent-action kernel (cached consistent tangent C:deps) in the small-strain Jacobian action"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tifft/tests/integration/backends/test_anisotropic_backend_portability.py, cell f32-cuda of the Hill48 two-orientation deck, failed on the CUDA lane (job 327542, 2026-11-25) with Taichi fast_math on. f64 on CUDA, f32 with fast_math off and f32 on CPU were all within bounds."
+  },
+  "symptom": "With default_fp=f32, arch=cuda and fast_math on, the stress field differed from the f64 CPU reference by 6.9e-3 (scaled; bound 1e-5), the homogenized stress by 2.6e-5 and peeq by 6.5e-2. The outer Newton-Krylov solve of load step 2 stopped after 2 iterations instead of 3, at residual 4.5e-4 instead of 8.2e-5.",
+  "root_cause": "The plastic tangent-action kernel SimData._apply_C_deps_domain_plastic was compiled with fast math at f32, while the stress-update kernel was already compiled without it. The stress update was cleared by a material-point replay (job 328985: bitwise equal to the fast-math-off replay). A kernel bisection on CUDA (job 329050) that switched fast math off for one kernel group at a time named this single kernel: with only it off the stress error is 4.9e-6; with every other group off and it on the error is still 3.4e-3. The fast-math rewrite of the tangent contraction perturbs the Jacobian action enough that the Krylov/Newton iteration takes a different path and meets the outer stopping test one iteration early. Not proved: the outer relative stopping tolerance of 1e-6 may sit below f32 noise for this deck, in which case the fix pins a good iteration path rather than removing the sensitivity.",
+  "fix": "_dispatch_small_strain_tangent launches the plastic tangent action inside _FastMathOffForF32(self.default_fp), as the stress kernel already is. Verified on CUDA (job 329836, 2026-11-27): the test file is green with fast math on and off; at f32 with fast math on the stress field error is 4.9e-6, the homogenized stress error 2.1e-6, Newton iterations [2, 4].",
+  "prevention": "At f32, every kernel on the constitutive path of an implicit solve is compiled without fast math: the stress update and the tangent/Jacobian action, not the stress update alone. When a precision/backend cell fails only with fast math on, bisect by kernel group (fast math off for one group at a time) and replay the material point before suspecting the material law. The portability test runs the f32 cell with fast math on and off (NW_BACKEND_FAST_MATH=both).",
+  "references": {
+    "commit": "35e3f62ae",
+    "issue": "892",
+    "pr": "1181",
+    "plan": ""
+  },
+  "related": [
+    "L504",
+    "L505"
+  ]
+}

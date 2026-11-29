@@ -1,0 +1,110 @@
+{
+  "meta": {
+    "name": "Plate with Hole",
+    "description": "Stress concentration analysis around a circular hole in a rectangular plate.",
+    "version": "1.0.0",
+    "schema_version": 1,
+    "unit_system": "SI",
+    "created_at": "2026-01-24T00:00:00",
+    "modified_at": "2026-01-24T00:00:00"
+  },
+  "analysis_type": "static_mechanics",
+  "mesh_state": {
+    "source": "generated",
+    "path": null,
+    "template_name": "plate_with_hole",
+    "template_params": {
+      "width": 100.0,
+      "height": 50.0,
+      "hole_radius": 10.0,
+      "mesh_size": 2.0
+    },
+    "physical_groups": {
+      "left": {
+        "name": "left",
+        "kind": "node",
+        "description": "Left edge nodes (fixed)",
+        "entities": null
+      },
+      "right": {
+        "name": "right",
+        "kind": "face",
+        "description": "Right edge (applied traction)",
+        "entities": null
+      },
+      "hole": {
+        "name": "hole",
+        "kind": "face",
+        "description": "Hole boundary",
+        "entities": null
+      },
+      "domain": {
+        "name": "domain",
+        "kind": "element",
+        "description": "All elements",
+        "entities": null
+      }
+    },
+    "node_count": 0,
+    "element_count": 0,
+    "element_type": "tri6",
+    "dimension": 2
+  },
+  "materials": [
+    {
+      "kind": "linear_elastic",
+      "name": "Steel",
+      "youngs_modulus": {
+        "si_value": 210000000000.0,
+        "dimension": "pressure",
+        "display_unit": "gigapascal"
+      },
+      "poissons_ratio": 0.3,
+      "density": null
+    }
+  ],
+  "boundary_conditions": [
+    {
+      "kind": "fixed",
+      "set_ref": {
+        "name": "left",
+        "kind": "node",
+        "description": null,
+        "entities": null
+      },
+      "dofs": [0, 1],
+      "values": [
+        {"si_value": 0.0, "dimension": "length", "display_unit": "m"},
+        {"si_value": 0.0, "dimension": "length", "display_unit": "m"}
+      ]
+    },
+    {
+      "kind": "traction",
+      "set_ref": {
+        "name": "right",
+        "kind": "face",
+        "description": null,
+        "entities": null
+      },
+      "traction": [
+        {"si_value": 100000000.0, "dimension": "stress", "display_unit": "megapascal"},
+        {"si_value": 0.0, "dimension": "stress", "display_unit": "megapascal"},
+        {"si_value": 0.0, "dimension": "stress", "display_unit": "megapascal"}
+      ]
+    }
+  ],
+  "named_sets": [],
+  "solver_settings": {
+    "solver_type": "newton",
+    "max_iterations": 50,
+    "tolerance": 1e-6,
+    "time_steps": 1,
+    "total_time": 1.0
+  },
+  "output_settings": {
+    "output_directory": "./output",
+    "output_frequency": 1,
+    "output_format": "vtk",
+    "fields_to_output": ["displacement", "stress", "strain"]
+  }
+}

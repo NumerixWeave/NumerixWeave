@@ -1,0 +1,33 @@
+{
+  "id": "L220",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "cross-repository",
+    "package": "nw-capabilities and NumerixWeave-Studio",
+    "module": "OpenAPI artifact verification",
+    "file": "tools/check_studio_separation.py",
+    "symbol": "combined Studio separation and protocol-sync gate",
+    "line_hint": "append-only correction and supersession of L215"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "RW4-B round-two verification audited the pre-remediation Studio workflow and the actual callers of check:protocol-sync"
+  },
+  "symptom": "L215 incorrectly stated that neither Studio artifact had previously been compared to its source and that combined verification already supplied the real NumerixWeave authority. In fact, Studio CI already regenerated and diffed api.generated.ts, while no automated caller yet compared Studio's vendored OpenAPI copy with the real NumerixWeave artifact.",
+  "root_cause": "The round-one review inspected the generated-client script and unit test without accounting for the existing CI regeneration step, then L215 recorded the same incomplete audit and described a planned manual invocation as if combined automation already performed it.",
+  "fix": "This append-only entry explicitly corrects and supersedes L215: generated-client drift was already CI-gated before RW4-B, the script-local temporary regeneration remains a useful local improvement, and only the cross-repository vendored OpenAPI copy lacked automation. The existing explicit two-checkout separation gate now verifies declared refs and invokes Studio's real protocol-sync command against NumerixWeave's authoritative artifact.",
+  "prevention": "When recording drift lessons, audit workflow callers as well as scripts and tests. The combined gate requires explicit checkout roots and refs, validates both real OpenAPI documents, compares their bytes, propagates the Studio command status, and fails closed for missing, inaccessible, malformed, self-inconsistent, or drifted inputs without requiring a cross-repository credential.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L219",
+    "L216"
+  ]
+}

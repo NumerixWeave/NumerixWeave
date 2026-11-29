@@ -1,0 +1,30 @@
+{
+  "id": "L20261118-1ard",
+  "date_found": "2026-11-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.config.schema; ticonstit.PFF.UniPF_Frac",
+    "file": "apps/tifft/src/tifft/Sim_managers/config/schema.py and libs/ticonstit/src/ticonstit/PFF/UniPF_Frac.py",
+    "symbol": "PhiSolverConfig.type, SimConfig._validate_unconstrained_phase_solver; K_MASS_FLOOR (tangent mass floor 1e-10)",
+    "line_hint": "the default of PhiSolverConfig.type and the model validator _validate_unconstrained_phase_solver on SimConfig; the K_mass floor in UniPF_Frac.py"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Measuring a new preconditioner on demos 01 and 02 with the phase solve switched to the then schema default phi_solver.type: cg (history irreversibility)."
+  },
+  "symptom": "With phi_solver.type: cg on canonical AT1 decks, damage went to about -1e3 within two load steps and to about -1e36 by the third, and the phase CG hit its 5000-iteration cap. On canonical xi=0 decks with the default rational degradation, damage reached about 11.",
+  "root_cause": "cg performs one unbounded linear solve of the linearised phase equation per stagger pass. That is the exact phase update only when the local energy Gc/(c_alpha*ell)*alpha(d) + H*omega(d) is quadratic and convex in d, i.e. AT2 with omega = (1-d)^2. AT1 and Wu PF-CZM need the lower bound d >= 0 in the elastic stage (alpha'' = 0, so the unbounded minimiser is about 1 - a0/(2H), hugely negative for small H). A rational omega has negative curvature, so the floored tangent mass (floor 1e-10) is not the Hessian and one step overshoots past 1. The schema default selected this solver for every model. A stale comment in demo 07 blamed a set_rhs bug that had already been removed.",
+  "fix": "SimConfig refuses cg unless every phase-field family resolves to quadratic AT2, checked against the coefficients resolved by ticonstit.PFF.normalize_pf_params (canonical defaults are a1 = 1, not 2), and the default phase solver is pdas_cg (bound-constrained). Commit ac213cd35; tests 73052e463; docs b83697c1f.",
+  "prevention": "An unbounded or linear phase solver is valid only for families whose local energy is quadratic: gate it at the schema against the resolved coefficients, and pin each solver/model pair with a closed-form reference (homogeneous AT2: d = H'/(H' + Gc/(2*ell)), H' = (1-kappa)*H). A default must be valid for every model the schema accepts.",
+  "references": {
+    "commit": "ac213cd35, 73052e463, b83697c1f",
+    "issue": "",
+    "pr": "",
+    "plan": "branch tifft_cg_phase_fix"
+  },
+  "related": []
+}

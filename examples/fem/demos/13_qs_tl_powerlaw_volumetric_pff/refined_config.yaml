@@ -1,0 +1,121 @@
+# =============================================================================
+# Sim 4 — 3D Implicit Quasi-Static, Small-Strain,
+#          Linear Elastic + Power-Law Plasticity,
+#          Phase-Field Fracture driven by the VOLUMETRIC (tensile) component
+# =============================================================================
+# Flow stress:   sigma_y(eps_p) = sigma0 + K * eps_p^n       (PowerLawSimple)
+# PFF driver:    pf_type = "spall" — the SPALL adapter in
+#                  thirdparty/ticonstit/.../PFF/decomposition_adapter.py
+#                uses `StrainEnergyDecomposition.volumetric_energy_tensile`,
+#                i.e. 0.5*K*<trace(eps)>_+^2 (Macaulay bracket on the positive
+#                hydrostatic strain).  This is exactly "phase field driven by
+#                the volumetric component" in the requested sense.
+# Strategy:      quasi_static + damage -> QuasiStaticStrategy + PFFSubSolver
+#                (staggered alternating minimization, outer Newton on u,
+#                inner box-constrained FISTA on phi).
+# =============================================================================
+
+name: sim04_qs_tl_powerlaw_volumetric_pff
+
+mesh:
+  # Replace with your own mesh. Requires physical volume tag 0 and
+  # point_sets named {bottom, top}.
+  file: meshes/refined_notched_bar.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall                     # volumetric-tensile energy drives phi
+    solver_approach: damage_solver     # box-constrained irreversibility
+    pf_viscosity: 0.0
+
+materials:
+  - id: 0
+    regions: [0]
+    type: PowerLawSimp                 # rate- and T-independent power-law hardening (ticonstit name)
+    Elastic:
+      E: 210.0e9
+      nu: 0.30
+      rho: 7850.0
+    Plastic:
+      sigma0: 250.0e6
+      K: 500.0e6
+      n: 0.25
+    Thermal:
+      # Required by ticonstit SM_factory even when physics.thermal is disabled.
+      # Nominal mild-steel values; not consumed because the sim is isothermal.
+      thermal_expansion: 12.0e-6       # alpha_T [1/K]
+      specific_heat: 460.0             # Cp [J/(kg*K)]
+      QT_factor: 0.0                   # no adiabatic heating
+      conductivity: 45.0               # k [W/(m*K)]
+    PF_model:
+      pf_type: spall
+      params:
+        Gc: 2.7e3                      # critical energy release rate [J/m^2]
+        ell: 3.750e-06                  # length scale [m]  (~2*h_min is typical)  # refined: was 1.5e-05
+        kappa: 1.0e-8                  # residual stiffness for numerical stability
+        xi: 1.0                        # AT1 (elastic stage via Y0; use xi=0 for AT2/Miehe)
+        m: 2.0                         # degradation g(d) = (1-d)^2 / ...
+        eta_d: 0.0                     # no viscous regularization (pure QS)
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: bottom                   # fully clamped bottom face
+      components: [x, y, z]
+      value: 0.0
+    - field: displacement
+      region: top                      # monotonic tensile pull along y
+      components: [y]
+      value:
+        type: ramp
+        start: 0.0
+        end: 1.0e-5                    # 1% nominal strain over the 1 mm scaled specimen height
+        t_start: 0.0
+        t_end: 1.0
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 100                       # finer resolution for PFF load-drop capture
+    dt: 0.01
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 250
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant            # bounded 2-step CPU traces on 2026-05-03 showed EW's geometric eta decay saturating CG late in warm step 1; constant eta=1e-3 removes the 200-iter cap hits and lowers the 20-Newton residual.
+    nk_eta_constant: 1e-3
+    nk_krylov_maxiter: 500
+  damage:
+    type: staggered_iteration
+    max_stagger: 10
+    stagger_tol: 1.0e-6
+    phi_solver:
+      type: fista                      # box-constrained accelerated projected gradient
+      rtol: 1.0e-7
+      maxiter: 500
+      preconditioner: diagonal
+
+output:
+  directory: results/sim04_qs_tl_powerlaw_volumetric_pff
+  frequency: 5
+  format: vtu
+  fields: [displacement, stress, phase_field, peeq, strain]
+
+optimization:
+  ti_type: f64

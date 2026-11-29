@@ -1,0 +1,33 @@
+{
+  "id": "L066",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "Tauri command registration",
+    "file": "gui/src-tauri/src/lib.rs",
+    "symbol": "run",
+    "line_hint": "restart and telemetry commands registered together"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Instrumented pnpm tauri dev launch while reproducing Materials and BC interaction failures"
+  },
+  "symptom": "The GUI could not compile or open because Rust encountered a literal <<<<<<< HEAD marker in the invoke-handler command list; the failure registry was also invalid JSON for the same reason.",
+  "root_cause": "A merge committed unresolved conflict markers where one branch added telemetry commands and another added restart_backend, and both branches independently appended a different L064 registry entry.",
+  "fix": "Register restart_backend and both telemetry commands, preserve the telemetry lesson as L064, preserve the workspace-root lesson as L065, and remove all conflict markers.",
+  "prevention": "Rust compilation rejects conflict markers in lib.rs, JSON validation rejects them in the registry, and the quick self-check requires both gates before wrapping up GUI changes.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L064",
+    "L065"
+  ]
+}

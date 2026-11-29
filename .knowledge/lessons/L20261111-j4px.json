@@ -1,0 +1,32 @@
+{
+  "id": "L20261111-j4px",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.capabilities.authoring_data.domain_receipts",
+    "file": "apps/tifem/src/tifem/capabilities/authoring_data/domain_receipts.py",
+    "symbol": "_verify_rate_form_composition",
+    "line_hint": "Compare isotropic moduli independently of density"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "A receipt-composition regression supplied equal E/nu but different densities, matching the independently tested grouped dynamics fixture."
+  },
+  "symptom": "Receipt validation rejected a same-elastic-moduli two-material case because its densities differ.",
+  "root_cause": "The comparison used whole ElasticParams equality, which includes the mirrored density as well as stiffness parameters.",
+  "fix": "Compare Young modulus and Poisson ratio after validating both isotropic models; keep distinct plastic-card and material-type checks.",
+  "prevention": "Require distinct-density equal-moduli receipt inputs to pass, and unequal-modulus or identical-plasticity inputs to fail.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-ke81"
+  ]
+}

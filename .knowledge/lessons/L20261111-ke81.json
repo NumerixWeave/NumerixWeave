@@ -1,0 +1,30 @@
+{
+  "id": "L20261111-ke81",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.capabilities.authoring_data.domain_receipts",
+    "file": "apps/tifem/src/tifem/capabilities/authoring_data/domain_receipts.py",
+    "symbol": "verify_passed_receipt",
+    "line_hint": "Decode normalized configuration before verifying effective defaults"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Exercised a JSON round trip for a full normalized rate-form fixture with a Newton tolerance of 1e-10."
+  },
+  "symptom": "A valid full normalized JSON configuration was rejected with 'Receipt needs a full normalized SimConfig including effective defaults'.",
+  "root_cause": "PyYAML's implicit scalar rules do not parse every valid JSON exponent literal as a float. The direct comparison of parsed input and Pydantic's normalized model then compared strings against numbers.",
+  "fix": "Decode valid JSON with the JSON decoder and fall back to PyYAML for YAML input before comparing normalized model values.",
+  "prevention": "Verify a JSON receipt with scientific-notation configuration values and bound config, mesh, card, ownership, and JUnit fingerprints in test_domain_route_audit.py.",
+  "references": {
+    "commit": "2888052e9764da3c843006842f554e7443d770a3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

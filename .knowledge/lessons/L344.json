@@ -1,0 +1,31 @@
+{
+  "id": "L344",
+  "date_found": "2026-09-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "transactional incremental-energy state ownership",
+    "package": "tifft",
+    "module": "energy_minimization and energy_reference_backend",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/energy_minimization.py and apps/tifft/src/tifft/Sim_managers/strategies/energy_reference_backend.py",
+    "symbol": "TransactionalEnergyEvaluator and CompositeEnergyReferenceBackend",
+    "line_hint": "owner-qualified handles, exact accepted-anchor validation, local-settlement failure propagation and final certification"
+  },
+  "found_by": {
+    "type": "Wave 2 independent state-purity review",
+    "trigger": "Two evaluator instances could share a namespace, a backend accepted a different anchor with matching metadata, and invalid local condensation status could be collapsed or evaluated past the failure."
+  },
+  "symptom": "A handle from a sibling evaluator could collide with local snapshot identity, constructor-time accepted fields could be restored under a different anchor identity, or a nonsmooth/singular local branch could lose its exact stop status before global assembly.",
+  "root_cause": "Namespace and metadata equality were treated as ownership, while the transaction contract requires one evaluator instance and one exact accepted physical anchor. Local validity was not enforced at the earliest boundary.",
+  "fix": "Every handle now carries a per-evaluator owner UUID; the concrete backend binds to the exact accepted anchor identity and history generation; invalid local settlement raises LocalSettlementError with the original status before global assembly; certification rejects value-only evaluations and repeats the full valid local state.",
+  "prevention": "Transaction tests exchange handles between same-namespace evaluator instances, vary anchor identity and generation independently, propagate a real backend's exact local failure status, and reject value-only certification. The rule is: candidate provenance is exact identity, not matching metadata.",
+  "references": {
+    "commit": "",
+    "issue": "NW-ENERGY-01",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Caught before the Wave 2 packet was committed; recorded manually because the pinned failure-memory package was unavailable in this environment."
+}

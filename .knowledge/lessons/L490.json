@@ -1,0 +1,32 @@
+{
+  "id": "L490",
+  "date_found": "2026-10-22",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-22",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.implicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/implicit_dynamic.py",
+    "symbol": "ImplicitDynamicStrategy.initialize",
+    "line_hint": "MechanicalSubSolver construction"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Verifying hourglass-stabilised HEX8 free vibration through UnifiedSimManager with analysis_type: implicit_dynamic: after strategy.initialize() the sub-solver's _lumped_mass was None and its Taichi mass mirror all zeros."
+  },
+  "symptom": "Every implicit-dynamic run through ImplicitDynamicStrategy solved the Newmark effective residual with zero mass: no inertia, so the 'dynamic' response was a sequence of quasi-static solves under the time-dependent BCs. Unit tests passed because they mock MechanicalSubSolver or call _initialize_implicit directly.",
+  "root_cause": "ImplicitDynamicStrategy.initialize constructed MechanicalSubSolver but never called its initialize(), the only writer of _lumped_mass and the mass mirror for implicit dynamics (SinglePhysicsStrategy and the staggered strategy do call it). _implicit_dynamic_step deliberately does not re-sync the mirror on the hot path, so the zeros persisted.",
+  "fix": "ImplicitDynamicStrategy.initialize calls self._mech_sub.initialize() right after constructing the sub-solver.",
+  "prevention": "tests/unit/manager/test_implicit_dynamic_strategy.py::test_initialize_loads_the_lumped_mass_through_the_sub_solver; tests/integration/time_integration/test_hex8_hourglass_dynamics.py::test_implicit_free_vibration_follows_the_newmark_mode runs a real manager through the strategy and matches the exact Newmark modal response to 3.6e-13, which a massless run cannot. A dynamics route needs at least one end-to-end test against an analytic oscillation, not only mocked wiring tests.",
+  "references": {
+    "commit": "19d0a0a17",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L489"
+  ]
+}

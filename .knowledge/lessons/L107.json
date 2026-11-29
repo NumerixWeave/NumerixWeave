@@ -1,0 +1,30 @@
+{
+  "id": "L107",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Stress_models.HillPlasticity",
+    "file": "libs/ticonstit/src/ticonstit/Stress_models/HillPlasticity.py",
+    "symbol": "HillPlasticity.stress_update",
+    "line_hint": "unconverged delegated return classification and rollback"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Selected anisotropic-plasticity review finding"
+  },
+  "symptom": "An unconverged delegated Hill return with a transactionally reset zero multiplier was reported as elastic and returned the delegated pre-step stress instead of the legacy elastic trial stress.",
+  "root_cause": "The wrapper inferred plastic classification only from dlam greater than zero and restored the trial state only for its explicit max_iter-zero override.",
+  "fix": "Preserve plastic classification on any unconverged delegated return and restore elastic trial stress, unchanged peeq, and zero multiplier for every such failure.",
+  "prevention": "test_legacy_delegated_zero_multiplier_failure_restores_trial_state forces the delegate to return unconverged with dlam zero and checks the complete legacy result contract.",
+  "references": {
+    "commit": "040fea9d",
+    "issue": "#733",
+    "pr": "#744",
+    "plan": ""
+  },
+  "related": []
+}

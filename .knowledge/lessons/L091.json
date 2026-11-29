@@ -1,0 +1,30 @@
+{
+  "id": "L091",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_coupled_return / AssociativeAnisotropicPlasticityBlock.__init__",
+    "line_hint": "fixed Newton and backtracking caps with host range validation"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "P3-3 focused Taichi CPU compilation of scalar solver-control template arguments"
+  },
+  "symptom": "The coupled return failed to compile when scalar max-iteration and line-search controls were annotated as ti.template arguments to an @ti.func.",
+  "root_cause": "Taichi 1.7.4 does not treat scalar expression arguments to an ordinary @ti.func as compile-time template controls, so the attempted annotations were invalid; fully static-unrolling both maximum loops also produced excessive kernel IR.",
+  "fix": "Use ordinary bounded Taichi range loops with fixed caps of 128 Newton iterations and 64 backtracks, guard them with host-validated runtime controls, and retain ti.static only for small component loops.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity_newton.py compiles multiple solver configurations and the constructor rejects controls above the fixed caps.",
+  "references": {
+    "commit": "1ac4dff1",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

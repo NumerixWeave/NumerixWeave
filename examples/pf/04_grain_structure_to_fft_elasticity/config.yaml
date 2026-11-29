@@ -1,0 +1,77 @@
+version: "1.0"
+name: grain_structure_to_fft_elasticity
+
+grid:
+  dims: [32, 32, 4]
+  spacing: 1.0
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  damage:
+    enabled: false
+    model: none
+
+materials:
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: {K: 17.3, G: 8.0}
+  - id: 1
+    phase: grain_a
+    type: Elastic
+    Elastic: {K: 24.0, G: 11.0}
+  - id: 2
+    phase: grain_b
+    type: Elastic
+    Elastic: {K: 31.0, G: 14.0}
+
+microstructure:
+  type: voxel_file
+  params:
+    type: voxel_file
+    path: ./results/tifft_input/microstructure_from_tipf.npz
+
+loading:
+  control: strain
+  components:
+    - {field: eps_xx, value: 0.0}
+    - {field: eps_yy, value: 0.0}
+    - {field: eps_zz, value: 0.0}
+    - {field: eps_xy, value: 0.001}
+    - {field: eps_yz, value: 0.0}
+    - {field: eps_zx, value: 0.0}
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    scheme: standard
+    laplacian_scheme: standard
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-7
+    atol: 1.0e-9
+    maxiter: 300
+
+output:
+  directory: ./results/tifft_elasticity
+  mode: step_count
+  frequency: 1
+  format: vti
+  fields: [stress, strain, phase_indicator]
+
+optimization:
+  ti_type: f64
+  torch_device: cpu
+
+debug:
+  print_solver_diagnostics: false

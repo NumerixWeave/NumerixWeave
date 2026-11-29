@@ -1,0 +1,30 @@
+{
+  "id": "L457",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen profiling",
+    "module": "profile_site.sitecustomize",
+    "file": "tools/eigen/profile_site/sitecustomize.py",
+    "symbol": "save_profiles",
+    "line_hint": "Yappi context-zero filtering"
+  },
+  "found_by": {
+    "type": "profiling artifact audit",
+    "trigger": "Athena172394 main-thread pstats identical to aggregate while nonzero communication contexts had substantial wall time"
+  },
+  "symptom": "The file named ctx0-MainThread.pstats includes other threads and overstates main-thread self/wait costs; CPU-clock captures were mislabeled as wall clock.",
+  "root_cause": "Yappi1.7.6 get_func_stats tests if ctx_id, so ctx_id=0 does not install a filter and returns aggregate stats. Capture metadata also used unconditional wall-clock names.",
+  "fix": "Pass filter={ctx_id:thread.id} explicitly, including zero; label thread timing as profile_clock_seconds and use the selected clock in metadata. For pinned172394 preserve raw files and derive main function counts/self/cumulative times from stopped aggregate minus every saved nonzero context, rejecting inconsistent subtraction.",
+  "prevention": "tools/tests/test_eigen_profile_report.py checks that context-zero excludes a unique worker function and that offline aggregate-minus-context reconstruction yields the expected main self time. Do not sum nested CPU or overlapping thread wall values.",
+  "references": {
+    "commit": "7a7009cb07e4edd7d2bfd67a610a331bdf993aee",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

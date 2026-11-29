@@ -1,0 +1,32 @@
+{
+  "id": "L367",
+  "date_found": "2026-09-23",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-23",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "device energy increments",
+    "package": "tifft",
+    "module": "Sim_managers.strategies.energy_device_backend",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/energy_device_backend.py",
+    "symbol": "CompositeEnergyDeviceBackend._reduce_change",
+    "line_hint": "signed reduction"
+  },
+  "found_by": {
+    "type": "Athena CUDA regression and local reproduction",
+    "trigger": "Array 159398 task 0 expected signed cancellation witness 60 but returned 58."
+  },
+  "symptom": "The CUDA signed energy-increment reduction returned 58 instead of 60 for a cancellation witness, failing before the V0 projected-L-BFGS trajectory.",
+  "root_cause": "Floating-point atomics within each partial slot lost low-order signed terms before the compensated cross-slot fold. The compensated final fold could not recover information already rounded away.",
+  "fix": "Write one signed term per voxel and use persistent device-resident Neumaier reductions within fixed groups and again across groups. No floating-point atomics or full-field host transfers remain in this sum.",
+  "prevention": "Keep an actual assembled cancellation witness in the tifft backend test and independent severe-cancellation tests for the generic tisolvers reducer. Require CUDA qualification before claiming device closure.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L361"
+  ]
+}

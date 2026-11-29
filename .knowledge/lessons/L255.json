@@ -1,0 +1,30 @@
+{
+  "id": "L255",
+  "date_found": "2026-09-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.damage_channels",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/damage_channels.py",
+    "symbol": "FiberDamageChannel._minimiser_energy",
+    "line_hint": "LBFGS-B energy phase-operator accounting"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Review of Anderson work accounting for the fiber LBFGS-B energy and gradient closures."
+  },
+  "symptom": "SimDataBridge.anderson_work_snapshot underreported fiber LBFGS-B phase-operator work by one application for every energy evaluation, so production work diagnostics and budgets omitted the energy path's compact gradient launch.",
+  "root_cause": "FiberDamageChannel._minimiser_energy called grad.apply directly without incrementing _phase_op_count, while the gradient closure and QP operator wrapper incremented the same counter before their operator applications.",
+  "fix": "Increment _phase_op_count immediately before the energy closure's grad.apply call. The energy reduction, gradient operator, and damage physics are unchanged.",
+  "prevention": "apps/tifft/tests/integration/domains/test_fiber_channel_lbfgs_b.py::TestClosures::test_work_snapshot_counts_energy_and_gradient_operator_applications asserts that the production bridge snapshot advances once for energy and once again for gradient; the physical-pair regression remains green.",
+  "references": {
+    "commit": "pending (base 46859bcec0d276dc79769e180e9b4ab4668faeb9)",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

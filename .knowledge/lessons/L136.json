@@ -1,0 +1,34 @@
+{
+  "id": "L136",
+  "date_found": "2026-08-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.SimManager.SimManager / tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/SimManager/SimManager.py and apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimManager.step / SimDataBridge.mech_step / SimDataBridge.commit_load_step_transaction / SimDataBridge._load_step_state_fields",
+    "line_hint": "small-strain plastic commit timing across PFF outer staggers; SimData transaction carrier enumeration"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "R9-7 Attempt 4 independent Sol-xhigh review, non-blocking follow-up findings A and D (phase 9 gate record of the aniso_blocks plan)"
+  },
+  "symptom": "For a composite with one small-strain-plastic domain and one PFF-damaged domain, each PFF outer stagger of a single load step re-committed the plastic start-of-increment reference (strain_t/stress_t/peeq_t): SimManager.step called sd.commit_small_strain_state() on every converged call regardless of whether it was the scheduled macro increment (stag 0) or a later fixed-load re-equilibration. On a constructed 2-stagger scenario (mat0 PowerLawSimp plastic, mat1 Elastic+SPALL, 4^3 grid, stagger 1 = a damage-driven fixed-load re-equilibration that partially unloads the plastic domain) the buggy code locked in peeq_t = 0.00789031136387424 after stagger 0 and left it unchanged after stagger 1's elastic unload (plastic strain is irreversible once committed); an independent one-shot bisection return-map re-integration of the SAME final converged strain from a true zero start gives peeq = 0.0033150174966974123 -- less than half -- proving the buggy code over-predicted accumulated plastic strain by re-linearizing the return map from an intermediate (not the true start-of-increment) state and re-applying the full physical dt once per stagger instead of once per load step. A related, separately verified maintainability gap: SimDataBridge._load_step_state_fields hand-enumerated ~30 SimData Taichi fields while the SimManager/NewtonKrylov carriers already used vars(); a newly added SimData field would silently fall outside the load-step transaction.",
+  "root_cause": "SimManager.step unconditionally called sd.commit_small_strain_state() after every converged solve with no way to distinguish 'the scheduled macro increment of a new load step' from 'a later stagger of the same load step still being iterated to convergence.' SimDataBridge.mech_step (used by both mech_step at stag 0 and mech_reequilibrate at every later stagger) forwarded straight into SimManager.step with no gating, so every stagger advanced the committed reference and set_time_increment(dt) effectively re-applied the full physical dt once per stagger. The finite-strain sibling had the identical defect one call site later: SimDataBridge.mech_step called sd.rollover_history() unconditionally on every converged finite-strain-plastic solve. Separately, _load_step_state_fields's SimData carrier list was maintained by hand instead of structurally, unlike the SimManager/nk carriers a few lines below it in the same method.",
+  "fix": "SimManager.step gained a commit_plastic_state keyword-only parameter (default True, preserving the historical single-call-per-increment contract for every direct/non-bridge caller and the non-staggered no-damage load path) that gates the sd.commit_small_strain_state() call. SimDataBridge.mech_step now computes commit_plastic_state = self._load_step_transaction_snapshot is None -- True only when no PFF load-step transaction is active -- and forwards it into SimManager.step and uses it to gate the sibling sd.rollover_history() call in the finite-strain branch. Because begin_load_step_transaction() opens the transaction BEFORE the stagger loop's first mech_step call and it stays open through every mech_reequilibrate call, every stagger inside a damage-enabled load step now runs with commit_plastic_state=False: the constitutive start-of-increment reference stays pinned at the true load-step-start value across every stagger, and each stagger's return map integrates the FULL local strain change since load-step start over the FULL physical dt from that fixed reference. SimDataBridge.commit_load_step_transaction() performs the ONE deferred commit (sd.commit_small_strain_state() and, when applicable, sd.rollover_history()) after the stagger loop's last accepted stagger, symmetric with the already-fixed damage_prev pinning (L134). A single mech_step call made outside any transaction (the no-damage strategy arm, or any direct caller) still commits immediately, unchanged. Separately, SimDataBridge._load_step_state_fields now enumerates SimData's Taichi carriers via vars(sd) with an explicit, verified exclusion set (Xis/Xis_imag: written once at construction, never again; A_avg: recomputed by get_A_avg() before every live PF-preconditioner use; G_over_L/G_times_L: populated only by get_Coeff_avg(), which was confirmed by repo-wide search to have zero callers anywhere in apps/tifft today, so -- unlike the review finding's assumption -- these two are not actually recomputed before use, they are simply inert at their construction-time value, same as Xis).",
+  "prevention": "apps/tifft/tests/plan_tests/aniso/test_R9_8.py::test_plastic_pff_stagger_pins_reference_and_commits_once drives a real 2-phase (plastic + PFF-elastic) SimDataBridge through begin_load_step_transaction / mech_step / a damage jump / mech_reequilibrate / commit_load_step_transaction, asserts strain_t/peeq_t stay exactly zero (pinned) after EACH stagger before the final commit, and asserts the post-commit peeq_t/stress_t match an independent bisection oracle applied once to the final converged strain from a true zero start. test_single_call_outside_transaction_still_commits_immediately guards the non-regression contract for direct/non-damage callers. test_load_step_transaction_auto_covers_new_simdata_field attaches a fresh SimData Taichi field at runtime and asserts it appears in _load_step_state_fields() and round-trips through rollback without any bridge code change. test_load_step_transaction_excludes_documented_static_simdata_fields pins the exclusion set to exactly Xis/Xis_imag/A_avg/G_over_L/G_times_L.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L133",
+    "L134",
+    "L135"
+  ]
+}

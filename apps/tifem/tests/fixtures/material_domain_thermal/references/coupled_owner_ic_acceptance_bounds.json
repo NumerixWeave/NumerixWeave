@@ -1,0 +1,16 @@
+{
+  "purpose": "Independent reference bounds fixed before any owner-temperature candidate executes.",
+  "source_constitutive_absolute_flow_residual_scale": "1e-6 times flow stress for f64; scalar reference uses a tighter root.",
+  "justification": "The existing uniform control differs from the independent scalar-plus-FE reference by 4.563e-7 K and 1.745e-9 J per owner-step. The positive monotone loading bounds absolute return-map error on the scale of 1e3 Pa and incremental plastic error by flow residual divided by at least 3 mu. Bounds below allow multiple accepted steps of error accumulation and remain much smaller than the authored thermal-softening and heat contrasts.",
+  "initial_temperature_at_nodes_and_gp_absolute_K": 2e-12,
+  "initial_active_sensible_heat_absolute_J": 5e-14,
+  "independent_accepted_equivalent_stress_absolute_Pa": 6000.0,
+  "independent_accepted_PEEQ_absolute": 5e-08,
+  "independent_accepted_temperature_absolute_K": 5e-05,
+  "independent_owner_heat_per_step_absolute_J": 5e-08,
+  "independent_total_sensible_heat_absolute_J": 2e-07,
+  "conditional_discrete_heat_conservation_absolute_J": 2e-12,
+  "setup_matched_physical_initial_state_temperature_atol_K": 2e-12,
+  "paired_warm_observations": "Match actual accepted temperature trajectories and operation counts after two warmups; output/checkpoint and setup projection outside measured windows.",
+  "not_tuned_to_candidate": true
+}

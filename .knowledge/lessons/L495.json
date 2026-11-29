@@ -1,0 +1,34 @@
+{
+  "id": "L495",
+  "date_found": "2026-10-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "test",
+    "package": "tifft and ticonstit",
+    "module": "tests.integration.backends.test_anisotropic_backend_portability",
+    "file": "apps/tifft/tests/integration/backends/test_anisotropic_backend_portability.py and libs/ticonstit/tests/integration/backends/test_anisotropic_backend_portability.py",
+    "symbol": "_REQUESTED_ARCH (module-level os.environ.pop)",
+    "line_hint": "_REQUESTED_ARCH = os.environ.pop(\"TI_ARCH\", None) above `import taichi` (tifft :72, ticonstit :90); never restored"
+  },
+  "found_by": {
+    "type": "gpu_run",
+    "trigger": "athena job 269563 (R32 compile-bound lane, 2026-10-23: four packed one-GPU arms, one pytest process per arm, TI_ARCH=cuda TI_BACKEND=cuda in the job env). The read-only investigation of the tifft arm's compile OOM (2026-10-24) found the pop while listing import-time side effects; confirmed against Taichi 1.7.4 taichi/lang/misc.py init(): `env_arch = os.environ.get(\"TI_ARCH\")` overrides the `arch` kwarg whenever the variable is set."
+  },
+  "symptom": "Two of the four arms silently ran on the CPU although the job env said CUDA. In ticonstit_a and tifft the backend-portability file was collected first; every later `ti.init(arch=ti.cpu, ...)` in those processes then honoured its kwarg, so the P10-8 `Fatal Python error: Aborted` on test_anisotropic_plasticity.py (205 green tests before it) was reported as a CUDA abort and tifft's 10 passes as CUDA passes, while ticonstit_b and tifem (no portability file) really ran on CUDA and hit the misaligned-address fault (#934). The `-q` logs carried no `[Taichi] Starting on arch=` line, so nothing in the evidence contradicted the job env until the pop was found.",
+  "root_cause": "Taichi reads TI_ARCH at every `ti.init` and lets it override the `arch` argument (misc.py:445-449), which is how the lane pins the backend for test files that init with `arch=ti.cpu`. The portability file pops the variable at import so that its own `_init_runtime(arch=<cell>)` cells can choose the backend per cell, and never puts it back. pytest imports every collected module before the first test runs, so the pop executes before any test in the process, and it is process-global: from then on each `ti.init(arch=ti.cpu)` of every other file in that process selects x64. The pop is deliberate for the file and wrong for the process.",
+  "fix": "The compile-bound lane script of the private cluster kit (98b602c04) runs one pytest process per file, with TI_ARCH and TI_BACKEND exported per process and stage (`cuda`, `x64`), so a module-level environment change can only affect its own file; pytest runs with `-v -s`, which keeps each test's `[Taichi] Starting on arch=` line in the log, and `/usr/bin/time -v` records peak RSS per file. The ledger entry for 269563, issue #909 (reopened: the abort is a Linux x64 abort) and the project memory were corrected. The pop itself is unchanged: the file needs the raw value for its cell selection, and a session-fixture snapshot/restore is the follow-up.",
+  "prevention": "Never mutate os.environ at import time in a test module: read the variable into a constant without popping it, or snapshot and restore it in a fixture (monkeypatch), because pytest collects every module before running any test and the change outlives the file. Run backend lanes one process per file with the arch pinned per process. Backend attribution comes from the log, not from the job env: keep the `Starting on arch=` line (`-s`) or print `ti.lang.impl.current_cfg().arch` per test, and quote that line when a crash is assigned to CUDA or x64. See also L492 (TI_ARCH put into the job env for #909) and L494 (the P10-8 abort this mis-attributed).",
+  "references": {
+    "commit": "98b602c04",
+    "issue": "#909",
+    "pr": "",
+    "plan": "R32 compile-bound lane (jobs 269563 and 270107)"
+  },
+  "related": [
+    "L126",
+    "L492",
+    "L494"
+  ]
+}

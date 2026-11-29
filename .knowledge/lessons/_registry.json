@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "_field_spec": {
+    "id": "Stable append-only id. Legacy ids are Lnnn; new ids are dated, L<YYYYMMDD>-<4 Crockford base32 chars> (validation.id_style = \"dated\"). Never renumber or rewrite an existing id.",
+    "date_found": "YYYY-MM-DD. Use the first confirmed failure/report date when known.",
+    "date_found_precision": "exact or approximate.",
+    "date_fixed": "YYYY-MM-DD. Use the fixing commit date when migrated from history.",
+    "date_fixed_precision": "exact or approximate.",
+    "location": {
+      "area": "app, lib, tool, docs, or repo",
+      "package": "Workspace package or tool area.",
+      "module": "Import/module path when applicable.",
+      "file": "Repo-relative file path.",
+      "symbol": "Function, class, method, kernel, validator, or module.",
+      "line_hint": "Short stable phrase or current location hint."
+    },
+    "found_by": {
+      "type": "test failure, E2E demo, issue, user report, review, CI, lint, development, or migration",
+      "trigger": "Concrete test, demo, issue, review, or observed symptom."
+    },
+    "symptom": "Observable wrong behavior.",
+    "root_cause": "Mechanism that made the failure happen.",
+    "fix": "Applied code or process change.",
+    "prevention": "Regression test, guard, validator, CI gate, or review check that prevents recurrence.",
+    "references": {
+      "commit": "Fixing commit short hash, or pending.",
+      "issue": "Issue id if relevant.",
+      "pr": "Pull request id if relevant.",
+      "plan": "Plan/review path if relevant."
+    },
+    "related": "List of related Lnnn ids."
+  }
+}

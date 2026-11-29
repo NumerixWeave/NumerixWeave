@@ -1,0 +1,30 @@
+{
+  "id": "L065",
+  "date_found": "2026-07-13",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-13",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "gui",
+    "module": "workspace",
+    "file": "gui/src-tauri/src/workspace.rs",
+    "symbol": "select_python",
+    "line_hint": "workspace root and python path sync"
+  },
+  "found_by": {
+    "type": "user report",
+    "trigger": "Sidecar failing to spawn with Os { code: 2, kind: NotFound } due to stale root path."
+  },
+  "symptom": "When selecting a new python environment, the backend process failed to spawn with \"No such file or directory\" if the workspace root had been moved.",
+  "root_cause": "The folder picker updated the saved python executable path but did not update the saved workspace root directory. The spawn command then failed because current_dir pointed to the old, non-existent root path.",
+  "fix": "Update select_python to walk up from the selected python folder and discover the new workspace root using find_workspace_root, then persist both the new root and python path together.",
+  "prevention": "Ensure workspace update routines keep ws.root and ws.python in sync when the environment location changes.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

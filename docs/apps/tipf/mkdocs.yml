@@ -1,0 +1,89 @@
+# MkDocs config for the active source-derived tipf documentation.
+
+site_name: tipf Documentation
+site_description: Source-derived phase-field application documentation
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+exclude_docs: |
+  README.md
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.arithmatex:
+      generic: true
+  - toc:
+      permalink: true
+  - tables
+
+plugins:
+  - search
+  - minify:
+      minify_html: true
+
+nav:
+  - Home: index.md
+  - Package Manual: document.md
+  - Overview:
+      - Profiles: _profiles.md
+  - Architecture:
+      - Overview: architecture/overview.md
+  - Workflows:
+      - Entry Points: workflows/entrypoints.md
+      - Boundary Conditions: workflows/boundary-conditions.md
+      - Strategy and Integrator Selection: workflows/strategies-integrators.md
+      - Mechanical Coupling: workflows/mechanical-coupling.md
+      - Debug Toolkit: workflows/debug-toolkit.md
+  - Reference:
+      - Data Types & Symbols: glossary/data-types-and-symbols.md
+      - Artifacts: glossary/artifacts.md
+      - Units & Frames: conventions/units-and-frames.md
+      - Config Reference: api/config-reference.md
+      - Models Registry: api/models-registry.md
+      - API Stability: api/stability.md
+  - Theory:
+      - Model and Implementation: theory/model_and_implementation.md
+      - Steinbach to Nestler Formulation: theory/steinbach_to_nestler_formulation.md
+      - Steinbach Energy Density: theory/steinbach_energy_density.md
+      - Multi-Phase Multi-Component Steinbach: theory/multiphase_multicomponent_steinbach.md
+      - KKS, Anisotropy and Antitrapping: theory/kks_anisotropy_antitrapping.md
+      - Isoderivatives: theory/isoderivatives.md
+      - Data Structures: theory/data_structures.md
+  - Validation:
+      - Verification Map: validation/verification-map.md
+  - Planning:
+      - Capability Roadmap: capability_roadmap.md

@@ -1,0 +1,35 @@
+{
+  "id": "L273",
+  "date_found": "2026-09-10",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-10",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.sim_data_bridge",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/sim_data_bridge.py",
+    "symbol": "SimDataBridge._update_history_domain_composite_cohesive / _update_history_domain_yarn_cohesive",
+    "line_hint": "primary opening degradation coefficient"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Matched fiber_m2-on jobs 492353/492354 and frozen CPU-f64 refresh replay; user selected current a1 as candidate state on 2026-09-10."
+  },
+  "symptom": "Current crop failed step0 despite converged inner mechanics; refresh regenerated a single-composite contact cycle. Historical matched crop passed step0.",
+  "root_cause": "Accepted-history rewrite used accepted a1 for primary opening while mechanics used current a1. Frozen controls isolate the opening read from the accepted latch floor; preserving one-refresh independence imposed a different discrete update from the working candidate-coefficient route.",
+  "fix": "Use current a1 in the two primary opening reads, retain accepted B/H and latch inputs, align the existing reduced fixed-coefficient derivative with current a1. User explicitly selected the candidate-state contract without an additional internal solver.",
+  "prevention": "Seeded history test varies trial a1 and asserts immutable accepted anchors, accepted latch floor, and replay from the same full candidate. Retain matched crop step0 fresh coupled certificates and require separate prefix/CUDA qualification.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L267",
+    "L268",
+    "L271"
+  ],
+  "notes": "CPU-f64 two-read patch passes full step0 at h=1 in 15 staggers, fresh mechanics 9.70485477e-7 and damage KKT 9.39958853e-5. Does not establish postpeak or CUDA recovery; original seed-bound diagnostic remains. Prior one-refresh trial-a1 independence is deliberately superseded, not silently retained."
+}

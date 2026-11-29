@@ -1,0 +1,30 @@
+{
+  "id": "L20261127-tzm9",
+  "date_found": "2026-11-27",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem tests",
+    "file": "apps/tifem/tests/unit/gtn/test_gtn_stress_nucleation_material.py",
+    "symbol": "module fixtures ending in ti.reset(): unit/elements/test_hw_pk1_direction.py::_taichi (module autouse), integration/pff/test_eos_energy_route_equivalence.py::route, integration/gtn/test_generalized_gtn_explicit.py::system",
+    "line_hint": "fixture teardown after yield"
+  },
+  "found_by": {
+    "type": "CI run",
+    "trigger": "macOS member matrix (tools/macos_local_ci.py, PR-tier selection via tools/ci/pr_member_tests.sh) on main 72a6738a0, 2026-11-27: tifem 22 failed, 2119 passed."
+  },
+  "symptom": "22 consecutive tests in unrelated later files (unit/io/test_checkpoint_restart.py, unit/io/test_output.py, unit/io/test_vtu_assembler.py, unit/manager/test_bc_factory.py) failed with TaichiRuntimeError: Cannont create field, maybe you forgot to call ti.init() first? The same files passed when run alone.",
+  "root_cause": "Four test fixtures ended with ti.reset() and no ti.init(). tifem tests rely on one session-wide runtime (conftest.py::taichi_initialized), so a bare reset leaves every later test without a runtime until some other fixture initialises Taichi. The failure depends on collection order (unit/gtn runs right before unit/io). It is invisible in per-file runs such as the cluster decks, and no hosted CI run had included the files (added 2026-11-12 in commits bdf5c3315 and e91770463; last hosted CI 2026-11-03).",
+  "fix": "PR #1195 (commit ad5ea80f7 on main): the unit modules use the shared fresh_taichi_cpu_runtime fixture; the two integration fixtures (route, system) re-init the suite defaults after their reset.",
+  "prevention": "In tifem tests never end a fixture with a bare ti.reset(); use fresh_taichi_cpu_runtime or fresh_taichi_cpu_runtime_per_test, or re-init the suite defaults after the reset. Run the member-level selection (one pytest process per member), not only per-file runs, before a promotion. ticonstit, tisolvers and tifft are protected by per-test autouse re-init guards; tifem has none.",
+  "references": {
+    "commit": "ad5ea80f7",
+    "issue": "",
+    "pr": "1195",
+    "plan": ""
+  },
+  "related": []
+}

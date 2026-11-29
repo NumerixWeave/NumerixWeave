@@ -1,0 +1,33 @@
+{
+  "id": "L082",
+  "date_found": "2026-07-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.stencils.divergence",
+    "file": "apps/tipf/src/tipf/stencils/divergence.py",
+    "symbol": "antitrapping_face_divergence_2d_row",
+    "line_hint": "conservative total-flux face reconstruction with exterior-Neumann override, wired into KKSModel.compute_c's 2D branch"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "apps/tipf/tests/plan_tests/tipf_boundary_conditions/test_grad_P1-2.py::{01a,02a} 2D Neumann conservation goldens turned red during P6-5 verification (green at the phase-6 base commit 77104bf5)"
+  },
+  "symptom": "2D KKS runs with a nonzero antitrapping current and a homogeneous-Neumann c face leaked total species mass (~1e-6 relative per step vs a ~1e-16-conserving base) after P6-3/P6-4 rewired compute_c's antitrapping term through a conservative face divergence for 3D only and removed the legacy 2D all-Neumann zero-boundary mechanism.",
+  "root_cause": "A gradient-only antitrapping term at a Neumann face silently drops the antitrapping current's own contribution to the boundary flux; that contribution is not physically zero even when the diffusive gradient is clamped to zero, so a gradient-only (rather than total conservative-flux) Neumann implementation leaves the domain open for species even though it looks locally zero-flux.",
+  "fix": "Added antitrapping_face_divergence_2d_row (2D analogue of the existing 3D antitrapping_face_divergence_3d_row): averages the node-centered antitrapping current onto axis faces, overrides the antitrapping contribution to zero on exterior Neumann faces, and sums with the conservative diffusion divergence in KKSModel.compute_c's 2D branch -- the same conservative-total-flux architecture the 3D branch already used.",
+  "prevention": "The former strict-xfail known-gap test in test_grad_P1-2 is now a passing conservation assertion (2D Neumann conserves to 1.38e-16 / 1.90e-16, vs ~1e-6 relative leak pre-fix), plus a new direct 2D manufactured-convergence fit; the full before/after species-balance table is kept with the plan's evidence.",
+  "references": {
+    "commit": "ef0382b9",
+    "issue": "#715",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L080"
+  ],
+  "notes": "Discovered and fixed in-phase (Phase 6) with explicit user approval rather than deferred to Phase 7; the P1-2/02a fixture goldens were regenerated as a plan-sanctioned correction (both old and new conserve; new conforms to the conservative-flux architecture)."
+}

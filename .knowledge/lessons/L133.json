@@ -1,0 +1,34 @@
+{
+  "id": "L133",
+  "date_found": "2026-08-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-14",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_deformation_gradient / macro_strain",
+    "file": "apps/tifft/src/tifft/Sim_managers/strategies/macro_deformation_gradient.py and apps/tifft/src/tifft/Sim_managers/strategies/macro_strain.py",
+    "symbol": "MacroDeformationGradientStrategy.execute / MacroStrainStrategy.execute",
+    "line_hint": "mechanical non-convergence guard before schedule advance, output, or PFF"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "R9-7 independent Sol-xhigh review Attempt 1 of candidate digest dfec9f2196fbec00426d918243e91df0e8d9fbc40efb4892ac9bd4eb43a1c60d"
+  },
+  "symptom": "After a bridge-rejected mechanical step rolled state back, the finite-strain strategy advanced barF_prev and both strategies continued to later load targets; a failed Fxx=1.1 trial followed by target 1.2 could commit only Fxx=1.1 while reporting 1.2, and a failed 0.1 strain increment followed by another 0.1 could commit only 0.1 toward a reported 0.2 schedule.",
+  "root_cause": "The strategy iterators treated every returned diagnostics dictionary as an accepted step and never inspected its converged flag, so bridge-level transactional rollback was disconnected from load-schedule, time/output, and PFF orchestration acceptance.",
+  "fix": "Both strategies now raise immediately when mechanical diagnostics explicitly report non-convergence; finite-strain barF_prev advances only after acceptance, and small-strain rejection stops before field/output emission, later increments, or PFF/FISTA work.",
+  "prevention": "apps/tifft/tests/strategies/test_rejected_load_step.py drives two-target finite- and small-strain schedules across the production strategy/bridge callback boundary, rejects the first step, and asserts committed macro fields/history remain unchanged with no later target, output, gather, or PFF call.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L001",
+    "L132",
+    "L134"
+  ]
+}

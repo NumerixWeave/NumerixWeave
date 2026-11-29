@@ -1,0 +1,30 @@
+{
+  "id": "L20261108-x7dm",
+  "date_found": "2026-11-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.bc_loads.radiation",
+    "file": "apps/tifem/src/tifem/bc_loads/radiation.py and examples/fem/demos/11_impdyn_tl_evp_thermorad/run.py",
+    "symbol": "RadiationBC._assemble_radiation_flux / RadiationBC._apply_linearized_tangent; demo 11 rad_bc.compute_face_areas",
+    "line_hint": "out_fext[node] -= flux_per_node; out_y[node] -= tangent_per_node"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "2026-11-08, owner decision D41: once plastic heat reached the nodes, a black-body cube test starting at 900 K heated to 1074 K instead of cooling."
+  },
+  "symptom": "Radiating surfaces heated the body and the radiative tangent removed conductance; masked until the plastic-heat fix first moved the nodal temperature.",
+  "root_cause": "Under the thermal residual R = K T - Q - f_ext, RadiationBC added the loss q_rad A to f_ext (a heat input) and its tangent with the wrong sign; set_bc_from_surface also leaves face_area at the 1 m^2 default, so demo 11 radiated over wrong areas.",
+  "fix": "assemble_fext adds -q_rad A and apply_Kext adds d f_ext/dT = -h_rad A (the operator subtracts it); demo 11's run.py calls compute_face_areas. Commit 73b09e55c.",
+  "prevention": "For any boundary load, write down the residual sign convention and test a closed-form decay: apps/tifem/tests/integration/thermal/test_radiation_cooling.py checks the cube against the linearised backward-Euler cooling recursion to 1e-10 and its face areas.",
+  "references": {
+    "commit": "73b09e55c",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D41 (demo-11 thermal coupling); branch d41-heat-source"
+  },
+  "related": []
+}

@@ -1,0 +1,30 @@
+{
+  "id": "L462",
+  "date_found": "2026-10-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-10-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tool",
+    "package": "eigen diagnostics",
+    "module": "make_gpu_recovery_source_manifest",
+    "file": "tools/eigen/make_gpu_recovery_source_manifest.py",
+    "symbol": "verify_manifest",
+    "line_hint": "complete executable source inventory before numerical initialization"
+  },
+  "found_by": {
+    "type": "cross-track source review and CPU regression",
+    "trigger": "An external manifest containing only a nonempty subset of source hashes passes byte verification, omitting code that will run after the gate."
+  },
+  "symptom": "An external manifest containing only a nonempty subset of source hashes passes byte verification, omitting code that will run after the gate.",
+  "root_cause": "Verification checked only entries supplied by the manifest and did not compare against the exported executable source inventory.",
+  "fix": "Require exact equality between the manifest names and all .py/.c/.cpp/.h/.sh sources recursively under the committed solver/eigen roots; reject omitted, added, mismatched and escaping source paths before GPU identity.",
+  "prevention": "CPU tests reject an omitted solver source and an unexpected added executable source; committed-blob tests distinguish dirty working bytes from exact Git source authority.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

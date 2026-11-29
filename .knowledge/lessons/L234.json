@@ -1,0 +1,33 @@
+{
+  "id": "L234",
+  "date_found": "2026-09-03",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-03",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tiprpo",
+    "module": "tiprpo.pre.microstructure.interface_area",
+    "file": "libs/tiprpo/src/tiprpo/pre/microstructure/interface_area.py",
+    "symbol": "_PASSIVE_TOL",
+    "line_hint": "the active/passive axis threshold feeding _cut_volume_and_area"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "PR-B adversarial review (boxdamage Phase 0) swept near-axis normals n = (1, e, e) on the POC spacing against an independent polygon-clip oracle: e = 1e-8 gave eta_Gamma 14 % high silently, e <= 1e-9 gave exactly 0 (which the attach then reported as 'boxel has no interface (c_plus=...)')."
+  },
+  "symptom": "interface_area_density returned a silently wrong (up to 14 %) or exactly zero area for normals that are numerically axis-aligned but carry off-axis residues in the 1e-11..1e-8 band -- the band a float eigensolve of a voxelized interface routinely produces. All 20 shipped tests passed because they probed near-corner c_plus, never near-axis normals.",
+  "root_cause": "The plane-box vertex sum divides by prod(active n_i) and forms signed differences of <d - sum n_i h_i>_+^m terms that cancel; its conditioning is governed by n_i h_i / d, not by roundoff on n_i. The passive-axis threshold was set at 1e-12 by a 'roundoff' argument, so components at 1e-9..1e-7 were treated as active and the result was cancellation noise; the non-negativity clamp then turned negative noise into an exact 0.",
+  "fix": "Set the passive threshold by conditioning (1e-6: worst relative error < 1e-8 for the reduced formula, while the discarded component is itself a 1e-6 geometric effect), so near-axis normals take the exact reduced-dimension formula.",
+  "prevention": "TestNearAxisNormals sweeps n = (1, e, e) and (1, e, 0) over e in [1e-12, 1e-4] on the anisotropic POC spacing against the exact face area and the polygon-clip oracle, and pins that just below the threshold the reduced formula is selected bit-identically to the axis-aligned call. Rule: thresholds that switch between an ill-conditioned general formula and an exact degenerate formula must be set from the general formula's conditioning, not from float epsilon.",
+  "references": {
+    "commit": "c62ef9ed",
+    "issue": "",
+    "pr": "#843",
+    "plan": ""
+  },
+  "related": [
+    "L229",
+    "L233"
+  ]
+}

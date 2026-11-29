@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-rran",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.allocation.thermal_support",
+    "file": "apps/tifem/src/tifem/Sim_managers/allocation/thermal_support.py",
+    "symbol": "ThermalSupport.from_domains",
+    "line_hint": "Native thermal element rows and canonical checkpoint ordering"
+  },
+  "found_by": {
+    "type": "storage contract review and actual manager reproduction",
+    "trigger": "Construct a partially active Fourier column with material permutation enabled. Compare the native thermal row-to-element device field with the active entries of DomainManager.perm2orig."
+  },
+  "symptom": "Native thermal matrix rows used original elements [0, 1, 4] while the active execution permutation was [0, 4, 1]. The original-order checkpoint wire was valid, but the new compact assembly blocks did not meet the required execution ordering.",
+  "root_cause": "One original-sorted element list served both as the canonical archive membership and as the native execution order. Compact connectivity and all thermal element matrix accesses inherited that single order.",
+  "fix": "Bind the native thermal element rows and compact connectivity from permuted active membership. Precompute explicit native and canonical mappings. Use native IDs to expand output and map K_thermal, M_thermal and Thermal_PreC to and from original-sorted v2 checkpoint rows. Preserve original-order Heat_Source and T_GP fields and stable nodal numbering.",
+  "prevention": "Use a non-self-inverse native order to test both map directions. Save and reload real compact thermal archives across opposite permutations with distinct matrices and nonzero row sentinels. Read an older v2 archive with unchanged identity and compare the resumed trajectory and warm observations.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus old bfa35a7c2a25e38bcd29e4aefa480d32bc53a47954583dd105f3f4fc09059f9b and corrected prototype 762299bd83cd369192d5de4b17d5591c75727208c7e510a8ee6f43d3a1294259",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-vap2",
+    "L20261111-yccf"
+  ]
+}

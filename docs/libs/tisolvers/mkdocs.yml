@@ -1,0 +1,77 @@
+# MkDocs configuration for the active source-derived tisolvers documentation.
+
+site_name: tisolvers Documentation
+site_description: Source-derived Taichi-field solver library documentation
+site_author: Shmuel Osovski
+site_url: https://numerixweave.github.io/NumerixWeave/
+
+repo_name: NumerixWeave/NumerixWeave
+repo_url: https://github.com/NumerixWeave/NumerixWeave
+
+docs_dir: .
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.arithmatex:
+      generic: true
+  - toc:
+      permalink: true
+  - tables
+
+plugins:
+  - search
+  - minify:
+      minify_html: true
+
+nav:
+  - Home: index.md
+  - Package Manual: document.md
+  - Overview:
+      - Profiles: _profiles.md
+  - Workflows:
+      - Entry Points: workflows/entrypoints.md
+      - Flexible GMRES: fgmres.md
+      - Diagonal-Majorized Damage FISTA: diagonal_damage_fista.md
+      - Arc-length path following: arc_length.md
+      - Device Symmetric Eigenpairs: device-eigensolvers.md
+  - Architecture:
+      - Overview: architecture/overview.md
+      - SA Setup on Device (design): design/sa-setup-on-device.md
+  - Reference:
+      - Data Types & Symbols: glossary/data-types-and-symbols.md
+      - Artifacts: glossary/artifacts.md
+      - Units & Frames: conventions/units-and-frames.md
+      - Public API: api/public-api.md
+      - Stability Policy: api/stability.md
+  - Validation:
+      - Verification Map: validation/verification-map.md

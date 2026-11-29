@@ -1,0 +1,33 @@
+{
+  "id": "L20261111-m1c9",
+  "date_found": "2026-11-11",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-11",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.operator_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/operator_factory.py",
+    "symbol": "_stateless_elastic_models",
+    "line_hint": "Classify a constant elastic interface only when the card declares its family."
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Ran the existing ComponentFactory compatibility suite with legacy material adapters that omit the constitutive family discriminator."
+  },
+  "symptom": "Five existing cases failed with Orientation field wiring failed: 'types.SimpleNamespace' object has no attribute 'type', before generic orientation or material wiring could complete.",
+  "root_cause": "Orientation setup reused the constant-elastic classifier to select stricter ownership validation for known anisotropic cards. The classifier read the family attribute unconditionally although the existing adapter route does not need to declare one.",
+  "fix": "Require an explicit Elastic discriminator through a safe attribute lookup. Cards without a declared family remain unclassified and use the existing generic orientation setup.",
+  "prevention": "Run the unchanged ComponentFactory domain ownership and per-material moduli fixtures alongside concrete anisotropic owner-validation cases.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-a1dp",
+    "L20261111-p037"
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "L127",
+  "date_found": "2026-08-06",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-06",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.LogStrainHill / ticonstit.LogStrainJ2",
+    "file": "libs/ticonstit/src/ticonstit/LogStrainHill.py and libs/ticonstit/src/ticonstit/LogStrainJ2.py",
+    "symbol": "LogStrainHill.constitutive_numpy / LogStrainJ2.constitutive_numpy, nested ln2 / exp2 / dln2_d2",
+    "line_hint": "the three spectral helpers inside each constitutive_numpy twin"
+  },
+  "found_by": {
+    "type": "diagnostic probe",
+    "trigger": "Phase-8 recovery task R8-4; a reference-equivariance probe (r8_4_reference_equivariance.py), written to check the host reference before reading a manager-vs-reference disagreement as a production defect"
+  },
+  "symptom": "On an isotropic (exact-J2 Hill) card a rotated cell did not reproduce the identity cell. At the first_yield state, whose trial be has an exactly repeated eigenvalue, constitutive_numpy lost equivariance under a 37-degree rotation by 4.69e-01 relative in PK1 stress and 1.80e-04 absolute in ep. It surfaced as a manager-vs-reference disagreement in R8-4's manager matrix that looked like a production defect: the manager returned the correct isotropic peeq 1.039575e-03 and the reference returned 1.041668e-03.",
+  "root_cause": "Both constitutive_numpy twins built the Hencky log, its exponential, and the dlog/d(be) tangent with np.linalg.eig, the general non-symmetric solver, and then formed spectral sums of the shape sum_k f(lambda_k) v_k v_k^T. Those sums are only correct for an ORTHONORMAL eigenbasis. On a degenerate spectrum np.linalg.eig returns an arbitrary, not necessarily orthonormal, basis of the repeated eigenspace, so the reconstruction is wrong. first_yield has F = diag(1.00209, 0.99896, 0.99896), giving an eigenvalue gap of exactly 0.0 and an eigenvector orthonormality defect of 0.0 where the well-separated states measure 1e-14 or better. The error is 4.87e-05 in the Hencky log alone and is amplified to 46.9% through the return map. np.linalg.eigh has no such failure mode and was equivariant to 2.46e-16 at every state tested.",
+  "fix": "Added one nested spec(A) helper in each constitutive_numpy that returns np.linalg.eigh(0.5 * (A + A.T)), and routed ln2, exp2 and dln2_d2 through it. The operands (be and its Hencky log) are symmetric by construction, so the explicit symmetrization is an exact no-op on well-formed input and only removes the dependence on which triangle eigh reads. Post-fix equivariance: first_yield 4.69e-01 -> 5.92e-13, elastic 8.90e-13 -> 5.37e-13, far_above_yield 7.74e-15 -> 3.47e-15, archived_history 1.18e-14 -> 5.34e-15.",
+  "prevention": "Any spectral decomposition of a symmetric tensor must use a symmetric solver. np.linalg.eig on a symmetric operand is a latent defect that is invisible until the spectrum degenerates, and near-identity deformations are exactly where repeated eigenvalues are most likely. The R8-4 reference-equivariance probe is the standing check: on an isotropic card a rotated cell must reproduce the identity cell, and it reports the eigenvalue gap and the eigenvector orthonormality defect beside the equivariance error so a degenerate-spectrum failure is self-identifying. Check the reference before reading a reference-vs-production disagreement as a production defect.",
+  "references": {
+    "commit": "b0b24829",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L012",
+    "L018",
+    "L109"
+  ],
+  "notes": "Fourth member of the same family: L012 (tisolvers.utils.eig3, near-double-root eigenbasis that fails to diagonalize), L018 (ticonstit.utils.tensor_spectral, arm64 ti.sym_eig on off-diagonal be_s), L109 (yld_common spectral core). Those three are the Taichi/C++ side; this is the numpy twin, which had been trusted as the reference against which the others were checked. Found during R8-4 but fixed outside it by owner direction: libs/ticonstit/src/ is in R8-4's forbidden_files, so the task reported the defect and did not repair it. The archived_history/rot37 manager-vs-reference row is NOT explained by this defect (eigen-gap 0.1, reference equivariant to 8.2e-16) and remained open at the time of this entry."
+}

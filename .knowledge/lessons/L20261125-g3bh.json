@@ -1,0 +1,33 @@
+{
+  "id": "L20261125-g3bh",
+  "date_found": "2026-11-25",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-25",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.criteria.nixon_j2j3",
+    "file": "libs/ticonstit/src/ticonstit/criteria/nixon_j2j3.py",
+    "symbol": "NixonCriterion.value_grad_hess_frozen_segment, NixonCriterion._project_deviatoric",
+    "line_hint": "the float32 central-difference Hessian and flow normal returned by the frozen-segment evaluation"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "libs/ticonstit/tests/integration/backends/test_anisotropic_backend_portability.py::test_backend_portability_cell[nixon-f32-cpu] failed on macOS arm64 (CPU, fast_math=True) in a local member-suite run on 2026-11-25. The same cell passed on Linux x64 (compile-bound lane job 325891)."
+  },
+  "symptom": "smoke_step.tangent: max|diff|=1.011e+01 scale=7.244e+04 scaled=1.395e-04 > rtol=4.468e-05. Every entry of the normal-normal 3x3 block of the consistent tangent was off by +1.2e-4 to +1.4e-4 relative, all other entries at or below 8e-6. With fast_math=False the scaled error was 2.68e-5.",
+  "root_cause": "The criterion is pressure-insensitive, so exactly H e = 0, e^T H = 0 and tr(n_p) = 0 with e = [1,1,1,0,0,0]. The f32 central-difference Hessian breaks this at the rounding level of the perturbed stress (about 1e-5 of max|H|). In the consistent tangent, A = I + dlam C H satisfies A e = e, so plasticity does not damp the hydrostatic part of the Hessian error: it passes through the bulk stiffness with a gain of about dlam * 3K * max|H| (about 7 at dlam = 0.009) into a uniform error of the normal-normal block. The size of the leak depends on instruction selection (fast_math, FMA contraction, backend), which is why x64 passed and arm64 failed. The test's derived tangent gate assumes the Hessian error is damped like H itself, which is false in the hydrostatic direction.",
+  "fix": "In f32 only, value_grad_hess_frozen_segment returns P H P and P n_p with P = I - e e^T/3 (NixonCriterion._project_deviatoric). The smoke tangent error is 2.27e-6 afterwards; f64 is unchanged and no tolerance was changed.",
+  "prevention": "A finite-difference Hessian of a pressure-insensitive criterion in reduced precision must be projected onto the deviatoric subspace (or built in deviatoric variables). Check D e = 3K e on the consistent tangent as an invariant. Yld2004 and Yld2011 also use f32 FD Hessians and were not checked for the same leak.",
+  "references": {
+    "commit": "628107272",
+    "issue": "",
+    "pr": "1146",
+    "plan": ""
+  },
+  "related": [
+    "L442",
+    "L499"
+  ]
+}

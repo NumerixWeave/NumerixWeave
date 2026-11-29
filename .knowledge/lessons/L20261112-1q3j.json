@@ -1,0 +1,35 @@
+{
+  "id": "L20261112-1q3j",
+  "date_found": "2026-11-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.sub_solvers.thermal",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/sub_solvers/thermal.py",
+    "symbol": "ThermalSubSolver._solve_checked_backward_euler",
+    "line_hint": "Projected CG and held-temperature trial validation"
+  },
+  "found_by": {
+    "type": "integration regression",
+    "trigger": "Drive five valid held-temperature Fourier steps, then limit actual CG to one iteration on the next full-support backward-Euler step."
+  },
+  "symptom": "CG returned info=1 and iterations=1 with residual 0.9483688027998909. The legacy step reported convergence, advanced time, and updated the nodal temperature by a 0.3588035327636888 K norm. Gauss temperatures were stale after the finite steps.",
+  "root_cause": "The legacy path imposed held values and projected the linear solve, but ignored its convergence result and applied the trial directly to accepted fields. The checked thermal path did not admit held boundaries or project the increment equation.",
+  "fix": "Seed held temperatures before archiving, assemble the full residual with these nonzero boundary values, and project the residual and increment operator onto the free DOFs. Keep the trial on device until CG converges and the existing norm verifies a finite candidate with zero increment on held nodes.",
+  "prevention": "Compare against a reduced finite-element backward-Euler solve with held-value RHS and end-step heat reaction. Inject real CG exhaustion, NaN and both infinities at active source points, and finite or nonfinite held increment corruption after a real converged solve. Require exact accepted-state preservation and retry, all-held zero-iteration behavior, and checkpoint bound-node validation before upload.",
+  "references": {
+    "commit": "f97ccbafded00c519c03bcfb1526dd0b37e439d2 plus prescribed BE prototype 2556e9b841043a4748cb306ab35a769fad233283040ce9a94eef3f9d888d4db3",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L101",
+    "L20261111-wehq",
+    "L20261112-m3gw",
+    "L20261112-6kta"
+  ]
+}

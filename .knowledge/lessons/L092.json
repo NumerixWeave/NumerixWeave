@@ -1,0 +1,30 @@
+{
+  "id": "L092",
+  "date_found": "2026-07-17",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-07-17",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.anisotropic_plasticity",
+    "file": "libs/ticonstit/src/ticonstit/bricks/anisotropic_plasticity.py",
+    "symbol": "_coupled_return",
+    "line_hint": "finite positive dt gate before flow resistance evaluation"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "P3-3 implementation audit of edot=dlam/dt before the first flow-resistance evaluation"
+  },
+  "symptom": "A zero, negative, NaN, or infinite time step could reach the rate-dependent flow calculation, produce invalid edot or flow values, and risk being misclassified as an elastic success.",
+  "root_cause": "The first flow-resistance call divided the zero trial multiplier by dt before validating that dt was finite and positive, while NaN comparisons could make the plastic gate false.",
+  "fix": "Validate finite positive dt before any rate division and route every invalid time step through complete fail-loud state reversion.",
+  "prevention": "libs/ticonstit/tests/bricks/test_anisotropic_plasticity_newton.py parameterizes zero, negative, NaN, and infinite dt and requires original stress/peeq, zero increments, and converged false.",
+  "references": {
+    "commit": "1ac4dff1",
+    "issue": "#733",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

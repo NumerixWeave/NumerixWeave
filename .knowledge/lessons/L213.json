@@ -1,0 +1,31 @@
+{
+  "id": "L213",
+  "date_found": "2026-08-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-08-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "nw-capabilities",
+    "module": "nw_capabilities.services.operations",
+    "file": "libs/nw-capabilities/src/nw_capabilities/services/operations.py",
+    "symbol": "OperationService.invoke",
+    "line_hint": "operation-specific timeout metadata"
+  },
+  "found_by": {
+    "type": "visual-gui-test",
+    "trigger": "Studio Inspector -> Flowtrace -> Show execution path returned API 504 at /api/validate"
+  },
+  "symptom": "The explicit TiFEM flowtrace preview failed after 10 seconds with `ApiRequestError: API 504 at /api/validate`, even though the operation declares a 180-second timeout and is expected to be slow.",
+  "root_cause": "OperationService validated and exposed provider operation metadata but invoked every operation through the global ServicePolicy provider_timeout_seconds value. It ignored the selected operation's timeout_seconds metadata, so the default 10-second provider subprocess budget killed flowtrace before its normal static analysis completed.",
+  "fix": "OperationService now validates a declared positive finite timeout_seconds value and applies it only to that operation's invoke_operation provider call. Operation discovery and operations without explicit budgets retain the global policy timeout.",
+  "prevention": "libs/nw-capabilities/tests/services/test_operations.py::test_operation_specific_timeout_is_used_only_for_its_invocation asserts that discovery keeps the 10-second policy while the selected budgeted operation receives 180 seconds. A live TiFEM flowtrace also completed with HTTP 200 after 79.745 seconds.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Flowtrace remained opt-in and provider-isolated; the fix does not lengthen document, catalog, health, or unbudgeted operation calls."
+}

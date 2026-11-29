@@ -1,0 +1,33 @@
+{
+  "id": "L239",
+  "date_found": "2026-09-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-09-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.wiring.damage_channels and tifft.Sim_managers.strategies.sub_solvers.phase_field",
+    "file": "apps/tifft/src/tifft/Sim_managers/wiring/damage_channels.py and apps/tifft/src/tifft/Sim_managers/strategies/sub_solvers/phase_field.py",
+    "symbol": "FiberDamageChannel._apply_mass / _apply_A_fused (tangent mass read from the live iterate); PFFSubSolver.solve (convergence decided on increments and inner flags)",
+    "line_hint": "fiber operator kernels (damage_channels.py, the FISTA hot loop) and the stagger convergence logic of PFFSubSolver.solve / MacroStrainStrategy.execute"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Owner review of adr_viscous_regularisation.md (2026-09-07): the implementation decides convergence by changes between iterates and by the linearised QP's flags, never by an independently evaluated nonlinear KKT residual; a damped map makes small increments without being stationary (E(d) = -d, mu = 2000: increment 5e-4 passes a 1e-3 test while R = -1). Implementing the certificate exposed that the fiber channel's operator drifted with FISTA's in-place iterate (test_damage_channels order-invariance test passing only because of that drift)."
+  },
+  "symptom": "Burst load steps exhausted 20 staggers with the fiber channel at its inner cap (study section 12) while every stopping rule reported on increments or on the linearised problem; with the operator frozen, one Picard QP per stagger moved the fiber damage by 1-4 % per pass toward a fixed point hundreds of passes away, and a second solve at the same state moved again (the old test asserted it would not).",
+  "root_cause": "Two conflated things: (1) FiberDamageChannel evaluated K_mass at rec.damage[k] inside the operator apply, and rec.damage IS the field FISTA overwrites every iteration, so the bounded QP was not a fixed quadratic (drifting, discontinuous at the 1e-10 floor switch), and its accidental 'nonlinear' behaviour hid that (2) one linearised QP per stagger is not the nonlinear channel subproblem, and nothing evaluated the residual of the freshly built system at the iterate to certify either the channel or the coupled state.",
+  "fix": "Freeze the tangent mass at the coefficient build (_kmass) and read it in the apply kernels; add the natural-map certificate N(d) = d - proj_[d_n,1](d - (A d - b)/a0) evaluated on the freshly built system before every bounded solve (DamageSolverConfig.kkt_tol: skip the solve when certified, stop the pff_lhs_mode=newton inner loop on it, converge the outer stagger only when every channel certifies the post-mechanics state); Armijo line search on the channel energy (ticonstit local_energy_density_local) with the QP iterate as trial direction; tau=auto measured at the current iterate; regenerated the e3 fiber golden; POC/manifest/CSV plumbing.",
+  "prevention": "test_fiber_channel_kkt.py (operator action bit-identical after the live field moved; natural map vs NumPy oracle; Picard is not the fixed point, the certified loop is, next solve skipped; Armijo monotone energy); test_phase_field_kkt_line_search.py (damped solver with tiny increments is NOT certified; entry state below tol not solved; non-descent direction reverted); test_macro_strain_kkt_criterion.py (every channel must certify); test_pf_kkt_line_search.py (channel 0 energy derivative equals the fresh residual); schema validator kkt_tol >= atol_state in a0 units; POC e2e test_phi_kkt_poc.py.",
+  "references": {
+    "commit": "870e2140",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L237",
+    "L238"
+  ]
+}

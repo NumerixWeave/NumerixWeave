@@ -1,0 +1,30 @@
+{
+  "id": "L20261107-mbc5",
+  "date_found": "2026-11-07",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-07",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.fe_operators.adapters",
+    "file": "apps/tifem/src/tifem/fe_operators/adapters.py",
+    "symbol": "PhaseFieldOperatorPartial.assemble_residual (fix: PhaseFieldOperatorPartial._force_field)",
+    "line_hint": "force = self._force_field(); force.fill(0.0); self.integrator.PF_R(); out_r.copy_from(force)"
+  },
+  "found_by": {
+    "type": "measurement",
+    "trigger": "2026-11-07, owner decision D36 (per-GP reaction bound for the forward-Euler damage step), measuring demo21 (examples/fem/demos/21_expanding_shell_coupled): the stored shear force norm was 0.446 / 0.855 / 1.224 at steps 30 / 60 / 90 against ~0.013 from a fresh PF_R."
+  },
+  "symptom": "The coupled shear (ASB) phase-field residual grew linearly with the step count on every coupled route (implicit FISTA included); demo-12 coupled results were built on the accumulated residual.",
+  "root_cause": "assemble_residual zeroed sim.Force_phi and copied out_r from it, but the coupled shear integrator's PF_R assembles into sim.Force_phi_shear, which nothing zeroed; PF_R accumulates, so the shear residual carried every earlier evaluation.",
+  "fix": "assemble_residual zeroes and copies the integrator's own _f_force through the new _force_field helper (sim.Force_phi only when the integrator has none). Commit 8168d898d on d36-reaction-bound (6bfc09a8a on impact-stack-r). apps/tifem/tests/regression/test_demo12_erosion_off_digest.py re-recorded in e77593f15 (Phi_shear up to 0.86 different, stress up to 0.85 GPa over the 3 us window).",
+  "prevention": "An operator that wraps an accumulating assembler must zero the assembler's own output field, not a fixed sim field. Test residual idempotence per driver: two residual evaluations at the same state give the same vector.",
+  "references": {
+    "commit": "8168d898d",
+    "issue": "",
+    "pr": "",
+    "plan": "owner decision D36 (per-GP reaction bound); branch d36-reaction-bound, same change 6bfc09a8a on impact-stack-r; digest re-record e77593f15"
+  },
+  "related": []
+}
