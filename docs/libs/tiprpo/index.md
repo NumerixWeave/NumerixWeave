@@ -1,5 +1,7 @@
 # tiprpo
 
+<img src="assets/logo.webp" alt="tiPRPO logo" class="nw-pkg-logo">
+
 `tiprpo` is NumerixWeave's shared preprocessing and postprocessing library.
 It owns mesh/voxel/microstructure inputs, damage-seeding utilities, output
 management, binary staging, manifests, and VTI/VTU/NPZ output used by

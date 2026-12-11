@@ -8,6 +8,8 @@ format:
 
 # tifem Documentation
 
+<img src="assets/logo.webp" alt="tiFEM logo" class="nw-pkg-logo">
+
 This page is the entry point of the tifem documentation. The package manual is
 [document.md](document.md).
 

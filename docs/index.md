@@ -1,5 +1,8 @@
 # NumerixWeave
 
+![The NumerixWeave family: engine, applications, libraries and the tools around them](assets/banner/banner-light.webp#only-light)
+![The NumerixWeave family: engine, applications, libraries and the tools around them](assets/banner/banner-dark.webp#only-dark)
+
 NumerixWeave is a family of Taichi-based numerical tools for computational
 mechanics research. The documentation is organized by workspace member and
 by developer workflow.
@@ -9,17 +12,17 @@ by developer workflow.
 Each package is installed under its distribution name, `nw-` + the import
 name: you install `nw-tifem` and `import tifem`.
 
-| Package | Distribution | Type | Description |
-|---|---|---|---|
-| [tiConstit](ticonstit-documentation/index.md) | `nw-ticonstit` | Library | Constitutive laws and point-wise stress updates: elastic, EVP, GTN, cohesive, EOS, thermal, phase-field fracture, and microstructure physics |
-| [tiSolvers](tisolvers-documentation/index.md) | `nw-tisolvers` | Library | Linear, nonlinear, multigrid, preconditioning, and constrained-damage solvers on Taichi fields |
-| [tiPRPO](tiprpo-documentation/index.md) | `nw-tiprpo` | Library | Shared preprocessing and postprocessing for voxel/mesh workflows, damage seeding, and VTI/VTU/NPZ output |
-| [tiDist](tidist-documentation/index.md) | `nw-tidist` | Library (experimental) | Multi-process runs of Taichi solvers: transports, partitions, halo and interface exchange, multi-rank test harness; used by the experimental distributed routes of tiFEM and tiPF |
-| [nw-capabilities](capabilities/studio-setup.md) | `nw-capabilities` | Library | Capability contracts for providers and clients, and the local capability service (`server` extra) that NumerixWeave Studio connects to |
-| [nw-flowtrace](nw-flowtrace-documentation/index.md) | `nw-flowtrace` | Library (workspace only, not published) | Static, runtime, and hybrid execution-flow tracing with evidence metadata |
-| [tiFEM](tifem-documentation/index.md) | `nw-tifem` | Application | FEM framework for small-strain and total-Lagrangian mechanics, dynamics, damage, and heat transfer |
-| [tiFFT](tifft-documentation/index.md) | `nw-tifft` | Application | FFT-Galerkin micromechanics and homogenization with a YAML-driven unified manager |
-| [tiPF](tipf-documentation/index.md) | `nw-tipf` | Application | Multi-phase finite-difference phase-field simulation with explicit, IMEX, and implicit strategies |
+| | Package | Distribution | Type | Description |
+|---|---|---|---|---|
+| <img src="assets/logos/ticonstit.webp" alt="" class="nw-table-logo"> | [tiConstit](ticonstit-documentation/index.md) | `nw-ticonstit` | Library | Constitutive laws and point-wise stress updates: elastic, EVP, GTN, cohesive, EOS, thermal, phase-field fracture, and microstructure physics |
+| <img src="assets/logos/tisolvers.webp" alt="" class="nw-table-logo"> | [tiSolvers](tisolvers-documentation/index.md) | `nw-tisolvers` | Library | Linear, nonlinear, multigrid, preconditioning, and constrained-damage solvers on Taichi fields |
+| <img src="assets/logos/tiprpo.webp" alt="" class="nw-table-logo"> | [tiPRPO](tiprpo-documentation/index.md) | `nw-tiprpo` | Library | Shared preprocessing and postprocessing for voxel/mesh workflows, damage seeding, and VTI/VTU/NPZ output |
+| <img src="assets/logos/tidist.webp" alt="" class="nw-table-logo"> | [tiDist](tidist-documentation/index.md) | `nw-tidist` | Library (experimental) | Multi-process runs of Taichi solvers: transports, partitions, halo and interface exchange, multi-rank test harness; used by the experimental distributed routes of tiFEM and tiPF |
+| <img src="assets/logos/nw-capabilities.webp" alt="" class="nw-table-logo"> | [nw-capabilities](capabilities/studio-setup.md) | `nw-capabilities` | Library | Capability contracts for providers and clients, and the local capability service (`server` extra) that NumerixWeave Studio connects to |
+| <img src="assets/logos/nw-flowtrace.webp" alt="" class="nw-table-logo"> | [nw-flowtrace](nw-flowtrace-documentation/index.md) | `nw-flowtrace` | Library (workspace only, not published) | Static, runtime, and hybrid execution-flow tracing with evidence metadata |
+| <img src="assets/logos/tifem.webp" alt="" class="nw-table-logo"> | [tiFEM](tifem-documentation/index.md) | `nw-tifem` | Application | FEM framework for small-strain and total-Lagrangian mechanics, dynamics, damage, and heat transfer |
+| <img src="assets/logos/tifft.webp" alt="" class="nw-table-logo"> | [tiFFT](tifft-documentation/index.md) | `nw-tifft` | Application | FFT-Galerkin micromechanics and homogenization with a YAML-driven unified manager |
+| <img src="assets/logos/tipf.webp" alt="" class="nw-table-logo"> | [tiPF](tipf-documentation/index.md) | `nw-tipf` | Application | Multi-phase finite-difference phase-field simulation with explicit, IMEX, and implicit strategies |
 
 Supported Taichi backends and precisions per member (CPU/CUDA f64; Apple Metal
 experimental, f32 only, for tipf, tiprpo and parts of tisolvers) are listed in

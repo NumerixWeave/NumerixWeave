@@ -1,5 +1,7 @@
 # tipf Documentation
 
+<img src="assets/logo.webp" alt="tiPF logo" class="nw-pkg-logo">
+
 `tipf` is the phase-field application member. Its public surface is the
 validated `SimConfig` YAML shape, the `UnifiedSimManager` assembly path, the
 model registry under `tipf.Models.registry`, and the debug toolkit exposed by

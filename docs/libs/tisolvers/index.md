@@ -1,5 +1,7 @@
 # tisolvers Documentation
 
+<img src="assets/logo.webp" alt="tiSolvers logo" class="nw-pkg-logo">
+
 This page is the entry point of the tisolvers documentation. The package
 manual is [document.md](document.md).
 

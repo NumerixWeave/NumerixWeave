@@ -1,5 +1,7 @@
 # tidist
 
+<img src="assets/logo.webp" alt="tiDist logo" class="nw-pkg-logo">
+
 `tidist` (distribution `nw-tidist`, import `tidist`) runs a NumerixWeave simulation as R
 processes, one rank per GPU on CUDA. It holds the parts of a
 distributed run that carry no physics; the applications keep their fields, boundary

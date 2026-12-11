@@ -1,5 +1,7 @@
 # nw-flowtrace
 
+<img src="assets/logo.webp" alt="nw-flowtrace logo" class="nw-pkg-logo">
+
 `nw-flowtrace` builds an execution-flow model from repository source,
 configuration facts, and optional runtime evidence.
 
