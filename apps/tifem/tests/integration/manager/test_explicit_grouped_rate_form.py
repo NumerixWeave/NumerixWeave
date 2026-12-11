@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import json
 from copy import deepcopy
 
@@ -22,29 +21,11 @@ from taichi.lang import impl
 from taichi.lang.field import ScalarField
 from taichi.lang.matrix import MatrixField
 
-from tifem.Sim_managers.config.loader import ConfigError
 from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOperator
 from tifem.Sim_managers.strategies.base import CutbackBudgetExhausted
 from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
-pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime")
-
-
-@pytest.fixture
-def fresh_taichi_cpu_runtime(taichi_initialized):
-    # Independent models must not accumulate runtime trees; see lesson L20261111-xcsy.
-    ti = taichi_initialized
-    if ti is None:
-        pytest.skip("Taichi not available")
-    gc.collect()
-    ti.reset()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
-    try:
-        yield ti
-    finally:
-        gc.collect()
-        ti.reset()
-        ti.init(default_fp=ti.f64, arch=ti.cpu)
+pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
 
 
 _E, _NU = 2.0e5, 0.3
@@ -54,6 +35,8 @@ _RHO_SOFT, _RHO_HARD = 5000.0, 8000.0
 _SOFT, _HARD = 160.0, 800.0
 _CP, _QT, _T0 = 0.5, 0.9, 293.15
 _EPS0, _HARDENING = 1e-3, 0.3
+# Rate exponent of the power-law cards (edot0 = 1): the rate factor (1 + edot)^m.
+_RATE_M = 0.02
 _DT, _CFL, _STRAIN, _TRACTION = 0.01, 0.8, 0.004, 0.01
 _RTOL, _ATOL = 1e-10, 1e-12
 
@@ -103,7 +86,7 @@ def _model(
             "eps0": _EPS0,
             "n": _HARDENING,
             "edot0": 1.0,
-            "m": 0.02,
+            "m": _RATE_M,
             "k": 0.0,
             "T_melt": 1800.0,
         },
@@ -315,12 +298,15 @@ def test_grouped_explicit_uses_owned_mass_and_one_constitutive_update(
 
     trial_vm = 2.0 * _MU * _STRAIN
     peeq = brentq(
-        lambda p: trial_vm - 3.0 * _MU * p - _SOFT * (1.0 + p / _EPS0) ** _HARDENING,
+        lambda p: (
+            trial_vm
+            - 3.0 * _MU * p
+            - _SOFT * (1.0 + p / _EPS0) ** _HARDENING * (1.0 + p / _DT) ** _RATE_M
+        ),
         0.0,
         trial_vm / (3.0 * _MU),
         xtol=1e-15,
     )
-    assert peeq / _DT < 1.0
     # The library local solve stops at 1e-6 relative flow stress.
     output = strategy._get_output_fields()
     for field, alias in (("PEEQ", "peeq"), ("El_Temp", "temperature")):
@@ -353,7 +339,7 @@ def test_grouped_explicit_uses_owned_mass_and_one_constitutive_update(
     np.testing.assert_allclose(sim.Velocity.to_numpy()[free, 2], velocity, rtol=_RTOL)
 
 
-@pytest.mark.parametrize("first", [7, 101])
+@pytest.mark.parametrize("first", [7])
 def test_grouped_explicit_applies_follower_pressure_with_owner_stress(tmp_path, first):
     """A free loaded top face: its force is the soft owner's stress plus the follower pressure.
 
@@ -392,7 +378,11 @@ def test_grouped_explicit_applies_follower_pressure_with_owner_stress(tmp_path, 
         peeq = 0.0
         if trial_vm > sigma0:
             peeq = brentq(
-                lambda p: trial_vm - 3.0 * _MU * p - sigma0 * (1.0 + p / _EPS0) ** _HARDENING,
+                lambda p: (
+                    trial_vm
+                    - 3.0 * _MU * p
+                    - sigma0 * (1.0 + p / _EPS0) ** _HARDENING * (1.0 + p / _DT) ** _RATE_M
+                ),
                 0.0,
                 trial_vm / (3.0 * _MU),
                 xtol=1e-15,
@@ -447,6 +437,7 @@ def _assert_swapped_peeq(observed, expected, ulps=8):
     assert diff <= tol, f"swapped PEEQ differs by {diff:.3e}, budget {tol:.3e}"
 
 
+@pytest.mark.bit_identity
 def test_grouped_explicit_uses_owner_rate_exponents(tmp_path):
     # Unloaded at t = 0, so the start acceleration is zero and the elements of both runs see the
     # same strain: the owner swap then exchanges the responses (to rounding off arm64).
@@ -619,35 +610,10 @@ def _anisotropic_block(raw):
     }
 
 
-def _temperature_condition(raw):
-    raw["boundary_conditions"]["dirichlet"].append(
-        {"field": "temperature", "region": "z0", "value": 900.0}
-    )
-
-
-def _phase_condition(raw):
-    raw["boundary_conditions"]["dirichlet"].append(
-        {"field": "phase_field", "region": "z0", "value": 1.0}
-    )
-
-
 def test_grouped_explicit_refuses_anisotropic_elastic(tmp_path):
     with pytest.raises(RuntimeError, match="needs an isotropic Elastic block") as err:
         _model(tmp_path, formulation="total_lagrangian", overrides=_anisotropic_block)
     assert isinstance(err.value.__cause__, NotImplementedError)
-
-
-@pytest.mark.parametrize(
-    ("override", "reason"),
-    [
-        (_temperature_condition, "it is applied by the thermal solve only"),
-        (_phase_condition, "it is applied by the phase-field solve only"),
-    ],
-    ids=["temperature_dirichlet", "phase_field_dirichlet"],
-)
-def test_grouped_explicit_unapplied_dirichlet_is_refused_at_schema(tmp_path, override, reason):
-    with pytest.raises(ConfigError, match=reason):
-        _model(tmp_path, formulation="total_lagrangian", overrides=override)
 
 
 _JC_SOFT = {

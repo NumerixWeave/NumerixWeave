@@ -12,6 +12,7 @@ import warnings
 import numpy as np
 import pytest
 import taichi as ti
+from _helpers.lbfgs import require_device_history
 
 from tisolvers.nonlinear.lbfgs_adapt import LBFGSAdapter
 from tisolvers.utils.layout import Layout
@@ -37,7 +38,9 @@ else:
 # =============================================================================
 
 
-def create_quadratic_problem_adapter(n: int, condition_number: float = 10.0):
+def create_quadratic_problem_adapter(
+    n: int, condition_number: float = 10.0, history_backend="auto"
+):
     """Factory function to create a quadratic problem using the adapter interface."""
 
     # Create SPD matrix with controlled condition number
@@ -56,7 +59,9 @@ def create_quadratic_problem_adapter(n: int, condition_number: float = 10.0):
     layout = NonlinLayout(ndim=1, dims=(n,), kind="scalar")
 
     # Create solver
-    solver = LBFGSAdapter(layout, history_size=10, line_search="armijo")
+    solver = LBFGSAdapter(
+        layout, history_size=10, line_search="armijo", history_backend=history_backend
+    )
 
     # Create fields
     x = solver.build_field("x")
@@ -115,12 +120,14 @@ def create_quadratic_problem_adapter(n: int, condition_number: float = 10.0):
     return prob
 
 
-def create_rosenbrock_problem_adapter(n: int = 10):
+def create_rosenbrock_problem_adapter(n: int = 10, **options):
     """Factory function to create a Rosenbrock problem using the adapter interface."""
     assert n % 2 == 0, "n must be even for Rosenbrock"
 
     layout = NonlinLayout(ndim=1, dims=(n,), kind="scalar")
-    solver = LBFGSAdapter(layout, history_size=10, line_search="strong_wolfe", max_ls_evals=30)
+    solver = LBFGSAdapter(
+        layout, history_size=10, max_ls_evals=30, **({"line_search": "strong_wolfe"} | options)
+    )
 
     x = solver.build_field("x")
     g = solver.build_field("g")
@@ -699,3 +706,231 @@ def test_lbfgs_minimizes_a_quadratic_in_both_modes(mode):
     )
     assert result["iters"] > 1, "test problem was too easy to exercise the recursion"
     np.testing.assert_allclose(x.to_numpy(), t_np, rtol=1e-4, atol=1e-6)
+
+
+def test_iteration_guard_separates_lbfgs_direction_and_history():
+    from tisolvers.utils.transfer_guard import TransferGuard
+
+    problem = create_quadratic_problem_adapter(4, history_backend="host")
+    records = []
+    with TransferGuard(on_record=records.append):
+        result = problem.solver.solve(problem.x, problem.g, problem.loss, max_iters=3)
+
+    setup, first, second, warm, summary = records
+    assert setup["type"] == "setup" and setup["iteration"] == 0
+    assert [first["iteration"], second["iteration"]] == [1, 2]
+    assert result["iters"] == summary["iterations"] == 3
+    assert first["solve_id"] == second["solve_id"] == summary["solve_id"]
+    for row, count, size in ((first, 1, 4), (second, 6, 36)):
+        direction = row["sections"]["two_loop"]["scalar_read"]
+        assert (direction["count"], direction["bytes"]) == (count, size)
+        indexed = row["sections"]["two_loop"]["indexed_read"]
+        expected_indexed = 0 if row is first else 3
+        assert (indexed["count"], indexed["bytes"]) == (expected_indexed, 8 * expected_indexed)
+        history = row["sections"]["history_update"]["scalar_read"]
+        assert (history["count"], history["bytes"]) == (7, 44)
+        assert row["kinds"]["scalar_read"]["seconds"] >= direction["seconds"] + history["seconds"]
+    for name, mean in summary["section_mean_host_wait_seconds"].items():
+        assert (
+            mean
+            == sum(
+                sum(
+                    m["seconds"]
+                    for k, m in row["sections"][name].items()
+                    if k != "kernel_arg_upload"
+                )
+                for row in (first, second, warm)
+            )
+            / 3
+        )
+        assert summary["steady_state_iterations"] == 1
+        assert summary["section_steady_state_mean_host_wait_seconds"][name] == sum(
+            v["seconds"] for k, v in warm["sections"][name].items() if k != "kernel_arg_upload"
+        )
+        assert summary["section_steady_state_mean_backlog_seconds"][name] == sum(
+            v["backlog_seconds"] for v in warm["sections"][name].values()
+        )
+
+
+def test_device_iteration_guard_and_host_agreement():
+    from tisolvers.utils.transfer_guard import TransferGuard
+
+    require_device_history()
+    host, device = [create_quadratic_problem_adapter(16, 50, b) for b in ("host", "device")]
+
+    def solve(p):
+        return p.solver.solve(p.x, p.g, p.loss, tol=1e-9)
+
+    expected = solve(host)
+    records = []
+    with TransferGuard(on_record=records.append):
+        actual = solve(device)
+    assert actual["iters"] == expected["iters"] > 10
+    assert actual["status"] == expected["status"]
+    for key in ("f", "grad_norm"):
+        np.testing.assert_allclose(actual[key], expected[key], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(device.x.to_numpy(), host.x.to_numpy(), rtol=1e-10, atol=1e-12)
+    assert len(records[1:-1]) == actual["iters"]
+    for row in records[1:-1]:
+        if row["iteration"] > 1:
+            assert row["sections"]["two_loop"]["kernel_arg_upload"]["count"] > 0
+        for section in ("two_loop", "history_update"):
+            for kind in ("scalar_read", "indexed_read", "kernel_return", "to_numpy"):
+                assert row["sections"][section][kind]["count"] == 0
+
+
+@pytest.mark.parametrize("fast_math", [False, True])
+def test_device_history_breakdowns(fast_math, taichi_suite_init):
+    taichi_suite_init(default_fp=ti.f64, fast_math=fast_math)
+    require_device_history()
+    problem = create_quadratic_problem_adapter(2, history_backend="device")
+    solver = problem.solver
+    solver.x, solver.g, solver.loss = problem.x, problem.g, problem.loss
+    solver.finalize()
+    solver.reset()
+    solver.q.fill(1)
+    solver.p.fill(2)
+    solver._update_history(solver.q, solver.p)
+    for s, y in [(0, 1), (1, 0), (1, -1), (1e-8, 1e-8), (np.nan, 1), (1, np.nan)]:
+        solver.q.fill(s)
+        solver.p.fill(y)
+        solver._update_history(solver.q, solver.p)
+        assert solver.curvature_ok_flag[None] == 0
+        assert (solver.m_size[None], solver.head[None], solver.gamma_last[None]) == (1, 1, 0.5)
+    solver.rho[solver.M - 1] = np.nan
+    solver.g.fill(1)
+    solver._compute_direction(depth_bound=solver._accepted_steps)
+    np.testing.assert_array_equal(solver.p.to_numpy(), [-0.5, -0.5])
+    solver._accepted_steps = 0
+    solver._compute_direction()
+    np.testing.assert_array_equal(solver.p.to_numpy(), [-0.5, -0.5])
+    solver.p.fill(1)
+    result = solver._gTp_and_sd_fallback(solver.g)
+    assert result.used_sd and result.slope == -2
+    solver.p.fill(np.inf)
+    result = solver._gTp_and_sd_fallback(solver.g)
+    assert result.used_sd and math.isnan(result.slope)
+    solver.p.fill(np.nan)
+    result = solver._gTp_and_sd_fallback(solver.g)
+    assert not result.used_sd and math.isnan(result.slope)
+    solver.max_ls_evals = 0
+    assert solver.step()["ls_failed"]
+    assert (solver.m_size[None], solver.head[None], solver.gamma_last[None]) == (0, 0, 1.0)
+
+
+@pytest.mark.parametrize("line_search", ["armijo", "strong_wolfe"])
+def test_rosenbrock_history_backends(line_search):
+    require_device_history()
+    results = []
+    for backend in ("host", "device"):
+        p = create_rosenbrock_problem_adapter(2, history_backend=backend, line_search=line_search)
+        p.set_x(np.zeros(2) if line_search == "armijo" else np.array([-1.2, 1.0]))
+        result = p.solver.solve(p.x, p.g, p.loss, max_iters=200, tol=1e-9)
+        results.append((result, p.get_x()))
+    (host, x), (device, y) = results
+    assert host["status"] == device["status"] and host["status"].startswith("converged")
+    assert abs(host["iters"] - device["iters"]) <= 1 and host["iters"] > 10
+    np.testing.assert_allclose(
+        [host["f"], host["grad_norm"]], [device["f"], device["grad_norm"]], rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(x, y, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("kind", ["scalar", "vector", "matrix"])
+@pytest.mark.parametrize("mode,gamma", [("kahan", "(sTy)/(yTy)"), ("pairwise", "(sTs)/(sTy)")])
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
+def test_quadratic_history_backends(kind, mode, gamma, dtype, taichi_suite_init):
+    taichi_suite_init(default_fp=dtype)
+    require_device_history()
+    n = 16
+    layout = Layout(ndim=1, dims=(n,), kind=kind, vec_dim=2, mat_dim=2)
+
+    def run(backend):
+        solver = LBFGSAdapter(
+            layout,
+            dtype=dtype,
+            history_size=3,
+            reduction_mode=mode,
+            gamma_rule=gamma,
+            history_backend=backend,
+        )
+        x, g = solver.build_field("x"), solver.build_field("g")
+        solver.place_fields(x, g)
+        loss = ti.field(dtype, shape=())
+
+        @ti.kernel
+        def objective():
+            for i in range(n):
+                val = x[i] * x[i]
+                if ti.static(kind == "scalar"):
+                    loss[None] += 0.5 * (1 + i) * val
+                else:
+                    loss[None] += 0.5 * (1 + i) * val.sum()
+
+        @ti.kernel
+        def gradient():
+            for i in range(n):
+                g[i] = (1 + i) * x[i]
+
+        solver.set_objective(objective, gradient)
+        solver.finalize()
+        shape = {"scalar": (n,), "vector": (n, 2), "matrix": (n, 2, 2)}[kind]
+        x.from_numpy(np.random.default_rng(81).uniform(0.2, 1, size=shape))
+        result = solver.solve(x, g, loss, max_iters=180, tol=1e-5 if dtype == ti.f32 else 1e-9)
+        return result, x.to_numpy()
+
+    host, x = run("host")
+    device, y = run("device")
+    assert host["status"].startswith("converged") and device["status"] == host["status"]
+    assert host["iters"] > 10 and abs(host["iters"] - device["iters"]) <= (
+        3 if dtype == ti.f32 else 1
+    )
+    # Partial sums can round differently across atomic orders and compensated folds.
+    rtol, atol = (1e-4, 1e-5) if dtype == ti.f32 else (1e-10, 1e-12)
+    np.testing.assert_allclose(
+        [host["f"], host["grad_norm"]], [device["f"], device["grad_norm"]], rtol=rtol, atol=atol
+    )
+    np.testing.assert_allclose(x, y, rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("boxed", [False, True])
+def test_solve_rebinds_fields(boxed):
+    from tisolvers.nonlinear.lbfgs_box import LBFGSBoxAdapter
+
+    require_device_history()
+
+    def run(backend):
+        cls = LBFGSBoxAdapter if boxed else LBFGSAdapter
+        solver = cls(Layout(ndim=1, dims=(2,), kind="scalar"), history_backend=backend)
+        loss = ti.field(ti.f64, shape=())
+        lower = ti.field(ti.f64, shape=2)
+        pairs = [(ti.field(ti.f64, shape=2), ti.field(ti.f64, shape=2)) for _ in range(2)]
+        solver.finalize()
+        lower.fill(-2.0)
+
+        @ti.kernel
+        def energy(x: ti.template()):
+            for i in x:
+                loss[None] += 0.5 * (i + 1) * x[i] ** 2
+
+        @ti.kernel
+        def gradient(x: ti.template(), g: ti.template()):
+            for i in x:
+                g[i] = (i + 1) * x[i]
+
+        results = []
+        for (x, g), values in zip(pairs, ([0.4, 0.3], [0.8, 0.1]), strict=True):
+            x.from_numpy(np.array(values))
+            solver.set_objective(lambda x=x: energy(x), lambda x=x, g=g: gradient(x, g))
+            result = solver.solve(x, g, loss, *([lower] if boxed else []), max_iters=3)
+            assert result["iterations" if boxed else "iters"] >= 2
+            results.append((result["status"], result["f"], x.to_numpy(), g.to_numpy()))
+        return results, pairs[0][0].to_numpy()
+
+    host, first_host = run("host")
+    device, first_device = run("device")
+    for expected, actual in zip(host, device, strict=True):
+        assert actual[0] == expected[0]
+        for left, right in zip(actual[1:], expected[1:], strict=True):
+            np.testing.assert_allclose(left, right, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(first_device, first_host, rtol=1e-10, atol=1e-12)

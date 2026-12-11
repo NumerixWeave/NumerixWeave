@@ -8,7 +8,6 @@ import pytest
 import taichi as ti
 from _helpers.aniso_sym_ref import (
     VOIGT_INDICES,
-    R_from_axis_angle,
     R_from_quaternion,
     is_rotation,
     r4_vec_from_tensor4,
@@ -24,7 +23,6 @@ from ticonstit.utils.math_utils import (
     R4_rotate,
     R4_to_voigt6_direct,
     R4_to_voigt6_direct_np,
-    R_to_quat,
     from_voigt,
     mult_mat_Voigt,
     mult_voigt,
@@ -44,13 +42,11 @@ _TOL_TI = 1e-12
 def init_taichi():
     gc.collect()
     ti.init(default_fp=ti.f64, arch=ti.cpu)
-    global _c_in, _m_out, _q_in, _R_out, _R_in, _q_out
+    global _c_in, _m_out, _q_in, _R_out
     _c_in = ti.Vector.field(81, ti.f64, shape=())
     _m_out = ti.Matrix.field(6, 6, ti.f64, shape=())
     _q_in = ti.Vector.field(4, ti.f64, shape=())
     _R_out = ti.Matrix.field(3, 3, ti.f64, shape=())
-    _R_in = ti.Matrix.field(3, 3, ti.f64, shape=())
-    _q_out = ti.Vector.field(4, ti.f64, shape=())
     yield
     gc.collect()
     ti.reset()
@@ -300,21 +296,10 @@ def _k_quat_to_R():
     _R_out[None] = quat_to_R(_q_in[None])
 
 
-@ti.kernel
-def _k_R_to_quat():
-    _q_out[None] = R_to_quat(_R_in[None])
-
-
 def _q2R(q):
     _q_in.from_numpy(np.asarray(q, dtype=float))
     _k_quat_to_R()
     return _R_out.to_numpy()
-
-
-def _R2q(R):
-    _R_in.from_numpy(np.asarray(R, dtype=float))
-    _k_R_to_quat()
-    return _q_out.to_numpy()
 
 
 _QUATS = [
@@ -331,26 +316,6 @@ def test_quat_to_R_matches_oracle(q):
     R_ti = _q2R(q)
     assert np.allclose(R_ti, R_from_quaternion(q), atol=_TOL_TI)
     assert is_rotation(R_ti)
-
-
-@pytest.mark.parametrize(
-    "axis, ang",
-    [
-        ([1, 0, 0], 0.0),  # trace>0 branch
-        ([0, 0, 1], 1.3),
-        ([1, -2, 0.5], 0.7),
-        ([1, 1, 1], 2.9),  # near-pi, equal diagonal -> z pivot
-        ([1, 0, 0], np.pi),  # x pivot, w=0 edge
-        ([0, 1, 0], np.pi),  # y pivot, w=0 edge
-        ([0, 0, 1], np.pi),  # z pivot, w=0 edge
-    ],
-)
-def test_R_to_quat_roundtrip(axis, ang):
-    R = R_from_axis_angle(axis, ang)
-    q = _R2q(R)
-    assert q[0] >= -1e-15  # canonical hemisphere
-    assert abs(np.linalg.norm(q) - 1.0) < _TOL_TI
-    assert np.allclose(_q2R(q), R, atol=_TOL_TI)
 
 
 def test_quat_double_cover():

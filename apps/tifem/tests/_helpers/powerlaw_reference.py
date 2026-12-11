@@ -56,7 +56,7 @@ def initial_state(peeq, temperature):
 
 def rate_factor(rate, plastic):
     """Return the authored PowerLaw rate factor with its lower and upper caps."""
-    return np.clip((rate / plastic.edot0) ** plastic.m, 1.0, 1e8)
+    return np.clip((1.0 + np.maximum(rate, 0.0) / plastic.edot0) ** plastic.m, 1.0, 1e8)
 
 
 def _consistency(dp, q_trial, shear, peeq, plastic, thermal_factor, dt):

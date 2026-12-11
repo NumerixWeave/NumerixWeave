@@ -9,8 +9,8 @@ on the top face or a nodal body force on every node:
   force and the lumped mass from a second, separately built model of the bar); a start from
   ``a_0 = 0`` misses the velocity by ``dt a_0 / 2`` and fails;
 * the thermo-mechanical stagger with an inert thermal coupling gives the plain run bitwise;
-* every explicit route (plain, grouped, phase field, forward-Euler phase field, GTN, the stagger
-  and ``SinglePhysicsStrategy``) starts from ``a_0 = f_ext / M`` on the free DOFs of the
+* every explicit route (plain, grouped, phase field, forward-Euler phase field, GTN and the stagger)
+  starts from ``a_0 = f_ext / M`` on the free DOFs of the
   stress-free bar and from zero on the held ones; mixed (mesh-selected) elements have no
   explicit route, which is refused at build;
 * the start evaluation of ``f_int(u_0)`` commits no history: from a stretched start state,
@@ -18,7 +18,10 @@ on the top face or a nodal body force on every node:
   allocated state field after the start equals the one before it bitwise (the acceleration and
   the force excepted);
 * a restart does not evaluate the start again: it takes the checkpointed acceleration and
-  continues the uninterrupted run.
+  continues the uninterrupted run;
+* the guard's device clones and its host copies (the path it falls back to when the device has
+  no room) leave the same state, bit for bit, through the start and the first steps; when the
+  start evaluation raises, the clone tree is freed and the state is restored.
 """
 
 from __future__ import annotations
@@ -171,7 +174,6 @@ ROUTES = {
         None,
         "StaggeredMultiPhysicsStrategy",
     ),
-    "single_physics": ([_POWERLAW], None, {}, False, None, "SinglePhysicsStrategy"),
 }
 
 
@@ -235,6 +237,8 @@ def _manager(tmp_path, route_id, load, *, restart=None, dirichlet=None):
     held = {"field": "displacement", "region": "z0", "components": ["x", "y", "z"], "value": 0.0}
     raw = {
         "name": "explicit_start_acceleration",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": str(_write_bar(tmp_path / "bar.inp", len(materials))),
             "element_type": "hex8",
@@ -259,10 +263,6 @@ def _manager(tmp_path, route_id, load, *, restart=None, dirichlet=None):
     if restart is not None:
         raw["restart"] = restart
     manager = UnifiedSimManager(config=SimConfig(**raw))
-    if expected == "SinglePhysicsStrategy":
-        from tifem.Sim_managers.strategies.single_physics import SinglePhysicsStrategy
-
-        manager.strategy = SinglePhysicsStrategy(manager.config, manager.components)
     assert type(manager.strategy).__name__ == expected
     return manager
 
@@ -381,7 +381,7 @@ def test_plain_explicit_follows_the_consistent_velocity_verlet_chain(tmp_path, l
 
 
 @pytest.mark.parametrize("load", ["traction", "body_force"])
-def test_inert_stagger_starts_and_steps_like_plain_explicit(tmp_path, load):
+def test_inert_stagger_starts_and_steps_like_plain_explicit(tmp_path, load, bit_identity_cpu):
     plain = _history(_manager(tmp_path / "plain", "plain_powerlaw", load))
     stagger = _history(_manager(tmp_path / "stagger", "staggered", load))
     assert np.abs(plain[0]["Acceleration"]).max() > 0.0
@@ -611,3 +611,120 @@ def test_mesh_selected_mixed_elements_have_no_explicit_route(tmp_path):
     }
     with pytest.raises(NotImplementedError, match="quasi-static mechanics"):
         UnifiedSimManager(config=SimConfig(**raw))
+
+
+def _spy_guard_modes(monkeypatch, *, force_host):
+    """Record the path of every ``StartStateGuard.take``; force the host path if asked."""
+    from tifem.Sim_managers.strategies._initial_state import StartStateGuard
+
+    modes = []
+    take = StartStateGuard.take
+
+    def recording_take(self):
+        take(self)
+        modes.append(self.mode)
+
+    monkeypatch.setattr(StartStateGuard, "take", recording_take)
+    if force_host:
+        monkeypatch.setattr(StartStateGuard, "_plan", lambda self: ("host", "forced", None))
+    return modes
+
+
+def _guarded_start_and_steps(tmp_path, route_id):
+    """Initialise, stretch the start state, run the guarded start again, take NSTEPS steps."""
+    manager = _manager(tmp_path, route_id, "traction")
+    strategy = manager.strategy
+    strategy.initialize()
+    stepper = _stepper(strategy)
+    sim = stepper._sim
+    u = sim.Displacement.to_numpy()
+    u[:, 2] = _STRETCH * sim.position.to_numpy()[:, 2]
+    sim.Displacement.from_numpy(u)
+    # From the stretched state the evaluation moves the history, so the restore has work to do.
+    stepper._start_acceleration()
+    for step in range(1, NSTEPS + 1):
+        strategy._step_count = step
+        result = strategy._step()
+        strategy._time = result.time
+    fields = manager.components.fields
+    return {name: fields.get(name).to_numpy().tobytes() for name in sorted(fields.field_names)}
+
+
+@pytest.mark.parametrize("route_id", ["plain_powerlaw", "forward_euler_phase_field"])
+def test_device_clones_and_host_copies_give_the_same_state_bitwise(
+    tmp_path, monkeypatch, fresh_taichi_cpu_runtime_per_test, route_id, bit_identity_init_kwargs
+):
+    """The host-copy path is the guard's earlier behaviour; the device path must match it."""
+    ti = fresh_taichi_cpu_runtime_per_test
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, cpu_max_num_threads=1, **bit_identity_init_kwargs)
+
+    device_modes = _spy_guard_modes(monkeypatch, force_host=False)
+    device = _guarded_start_and_steps(tmp_path / "device", route_id)
+    monkeypatch.undo()
+    host_modes = _spy_guard_modes(monkeypatch, force_host=True)
+    host = _guarded_start_and_steps(tmp_path / "host", route_id)
+
+    assert device_modes == ["device", "device"]
+    assert host_modes == ["host", "host"]
+    assert device.keys() == host.keys()
+    differing = [name for name in device if device[name] != host[name]]
+    assert differing == []
+
+
+def test_the_clone_tree_is_freed_when_the_start_evaluation_raises(tmp_path):
+    from tisolvers.utils.snode_trees import snode_trees_in_use
+
+    manager = _manager(tmp_path, "plain_powerlaw", "traction")
+    strategy = manager.strategy
+    stepper = _stepper(strategy)
+    fields = manager.components.fields
+    evaluate = stepper._evaluate_start_force
+    before = {}
+    trees_while_guarded = []
+
+    def failing():
+        before.update({n: fields.get(n).to_numpy().copy() for n in fields.field_names})
+        evaluate()
+        sim = stepper._sim
+        sim.PEEQ.from_numpy(sim.PEEQ.to_numpy() + 1.0)
+        trees_while_guarded.append(snode_trees_in_use())
+        raise RuntimeError("injected start failure")
+
+    stepper._evaluate_start_force = failing
+    with pytest.raises(RuntimeError, match="injected start failure"):
+        strategy.initialize()
+    assert snode_trees_in_use() == trees_while_guarded[0] - 1
+    # The guard keeps the force and the acceleration, which the caller owns.
+    for name in sorted(fields.field_names - {"Acceleration", "Force"}):
+        np.testing.assert_array_equal(fields.get(name).to_numpy(), before[name], err_msg=name)
+
+
+def test_the_clone_tree_is_freed_when_the_force_snapshot_after_the_take_raises(
+    tmp_path, monkeypatch
+):
+    """A failure between ``take`` and the evaluation (the ``Force`` snapshot) must still release."""
+    from tifem.Sim_managers.strategies._initial_state import StartStateGuard
+    from tisolvers.utils.snode_trees import snode_trees_in_use
+
+    manager = _manager(tmp_path, "plain_powerlaw", "traction")
+    strategy = manager.strategy
+    stepper = _stepper(strategy)
+    original_take = StartStateGuard.take
+    trees = {}
+
+    def failing_to_numpy():
+        raise RuntimeError("injected force snapshot failure")
+
+    def take_then_break_force_read(self):
+        trees["before"] = snode_trees_in_use()
+        original_take(self)
+        trees["guarded"] = snode_trees_in_use()
+        # The read that follows the take is the one that fails; earlier reads are untouched.
+        monkeypatch.setattr(stepper._sim.Force, "to_numpy", failing_to_numpy, raising=False)
+
+    monkeypatch.setattr(StartStateGuard, "take", take_then_break_force_read)
+    with pytest.raises(RuntimeError, match="injected force snapshot failure"):
+        strategy.initialize()
+    assert trees["guarded"] == trees["before"] + 1
+    assert snode_trees_in_use() == trees["before"]

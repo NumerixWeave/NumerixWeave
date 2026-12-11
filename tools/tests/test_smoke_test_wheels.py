@@ -168,6 +168,13 @@ class TestArtifactChecks:
         _wheel(dist)
         assert _problems(dist) == []
 
+    def test_taichi_fork_is_not_a_first_party_requirement(self, dist: Path) -> None:
+        """numerixweave-engine needs nw-engine, which is released apart from this repository."""
+        _wheel(
+            dist, name="numerixweave-engine", version="0.1.0", requires=["nw-engine>=0.1.0,<0.2"]
+        )
+        assert _problems(dist) == []
+
     def test_plain_torch_requirement_passes(self, dist: Path) -> None:
         _wheel(dist, requires=["torch>=2.6.0", "mlx>=0.18 ; sys_platform == 'darwin'"])
         assert _problems(dist) == []
@@ -366,6 +373,35 @@ def _done(code: int, stdout: str = "", stderr: str = "") -> subprocess.Completed
     return subprocess.CompletedProcess([], code, stdout=stdout, stderr=stderr)
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+def test_only_engine_bundle_requires_a_backend(tmp_path: Path) -> None:
+    uv = str(shutil.which("uv"))
+    builds = (
+        ["bundles/numerixweave-engine"],  # outside the uv workspace: built by path
+        ["--package", "nw-ticonstit"],
+    )
+    for target in builds:
+        cmd = [uv, "build", *target, "--no-sources", "--wheel", "--out-dir", str(tmp_path)]
+        subprocess.run(cmd, cwd=REPO_ROOT, check=True, capture_output=True)
+    reports = {r.name: r for r in map(stw.inspect_wheel, tmp_path.glob("*.whl"))}
+    assert sorted(reports) == ["numerixweave-engine", "nw-ticonstit"]
+
+    def base(name: str) -> list[str]:
+        """Names of the base (non-extra) requirements of a built wheel."""
+        names = [stw._REQ_NAME.match(r) for r in reports[name].requires if "extra ==" not in r]
+        return [stw.canonical(m.group(1)) for m in names if m]
+
+    assert "nw-engine" in base("numerixweave-engine") and "taichi" not in base(
+        "numerixweave-engine"
+    )
+    for requirement in reports["nw-ticonstit"].requires:
+        assert stw.canonical(stw._REQ_NAME.match(requirement).group(1)) not in {
+            "taichi",
+            "nw-engine",
+        }
+
+
 @pytest.mark.e2e
 @pytest.mark.slow
 @pytest.mark.skipif(os.environ.get("NW_WHEEL_SMOKE") != "1", reason="set NW_WHEEL_SMOKE=1")
@@ -375,10 +411,24 @@ def test_build_install_and_run_from_wheels(tmp_path: Path) -> None:
     dist = tmp_path / "dist"
     build = [uv, "build", "--all-packages", "--offline", "--no-build-logs", "--out-dir", str(dist)]
     subprocess.run(build, cwd=REPO_ROOT, check=True)
+    subprocess.run(
+        [
+            uv,
+            "build",
+            "bundles/numerixweave-engine",
+            "--offline",
+            "--no-sources",
+            "--out-dir",
+            str(dist),
+        ],
+        cwd=REPO_ROOT,
+        check=True,
+    )
     pinned = tmp_path / "pinned.txt"
     lines: set[str] = set()
     for package, extra in (("nw-tifem", ["--extra", "mesh"]), ("nw-tifft", []), ("nw-tipf", [])):
-        export = [uv, "export", "--frozen", "--offline", "--package", package, *extra]
+        export = [uv, "export", "--frozen", "--offline", "--package", package]
+        export += extra
         export += ["--no-dev", "--no-hashes", "--no-emit-workspace", "--no-header"]
         export += ["--no-annotate"]
         out = subprocess.run(export, cwd=REPO_ROOT, check=True, capture_output=True, text=True)

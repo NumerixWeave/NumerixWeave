@@ -38,9 +38,10 @@ and 0.25 (tension) are held fixed throughout the GTN update; no damage evolution
 solver runs here. Pre-output-split history must differ from the degraded assembly
 stress and match the independent reference.
 
-The ordinary FEM EVP factory still validates anisotropic selectors but returns
-legacy `EVP_Uni`; selecting a Hill card there cannot certify a live anisotropic
-small-strain return. The legacy control names this unresolved boundary plainly.
+The ordinary FEM EVP and classical GTN returns are isotropic J2, so `SimConfig`
+refuses a non-J2 material-level `Criterion` on an ordinary `Plastic` or classical
+`GTN` card at validation (issue #1082). The legacy control therefore runs J2 and
+does not demonstrate anisotropic small-strain FEM integration.
 The registered finite-strain and generalized-GTN paths are selected through their
 existing family entries, not a new family or an example-owned integrator.
 

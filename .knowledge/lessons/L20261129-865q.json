@@ -1,0 +1,33 @@
+{
+  "id": "L20261129-865q",
+  "date_found": "2026-11-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py",
+    "symbol": "QuasiStaticStrategy._step",
+    "line_hint": "the accepted flag before _archive_state at the end of _step; policy solver.damage.on_stagger_failure (schema.py DamageSolverConfig)"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Phase-field monotonicity check of quasi-static demo dumps (fem/03 on a notched mesh, fem/15, fem/18): phi fell between dumps from the first step whose stagger stopped converging."
+  },
+  "symptom": "phi decreased between output dumps by up to 0.28 on thousands of nodes (demo 03), 0.073 on 1124 nodes (demo 15) and on 882 nodes (demo 18), starting exactly where stagger steps stopped converging; no error, only the stagger-exhausted warnings.",
+  "root_cause": "on_stagger_failure accept_best/accept_last (and every single-pass step with max_stagger 1) keeps the step and the run loop continues from it, but _step archived only steps with converged=True. A kept step was therefore never committed: Phi0 (the irreversibility lower bound), History0 and the plastic old state stayed at the last converged step, so the next step could heal damage and re-run plasticity from a stale baseline.",
+  "fix": "c657f167d: QuasiStaticStrategy._step archives every accepted step (stagger converged, or stagger exhausted / single pass with converged mechanical solves and no failed Newton pass); StepResult.converged stays False for kept steps. raise, failed Newton steps and the strict grouped history route are unchanged.",
+  "prevention": "A strategy that keeps a step must commit it: tie the archive to the same decision that lets the run loop continue, not to the convergence flag reported to callers. Regression tests: apps/tifem/tests/integration/pff/test_qs_kept_stagger_commit.py, TestQuasiStaticCoupled.test_kept_unconverged_stagger_step_is_archived.",
+  "references": {
+    "commit": "c657f167d",
+    "issue": "",
+    "pr": "1228",
+    "plan": ""
+  },
+  "related": [
+    "L20261107-6h2v"
+  ],
+  "notes": "Supersedes the prevention of L20261107-6h2v (max_stagger 1 now commits each step). StaggeredMultiPhysicsStrategy (quasi-static thermo-mechanical stagger) still archives only converged steps and has no on_stagger_failure policy; its exhausted stagger includes the displacement criterion, so it was left unchanged."
+}

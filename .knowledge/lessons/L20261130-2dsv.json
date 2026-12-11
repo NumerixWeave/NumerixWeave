@@ -1,0 +1,34 @@
+{
+  "id": "L20261130-2dsv",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EVP_Uni; ticonstit.Stress_models.PlasticityModels (JohnsonCook, PowerLawModel, VoceHardeningModel); ticonstit.generated.plasticity (johnson_cook, swift_voce); ticonstit.GTN.generalized_palette",
+    "file": "libs/ticonstit/src/ticonstit/EVP_Uni.py and libs/ticonstit/src/ticonstit/Stress_models/PlasticityModels.py and libs/ticonstit/src/ticonstit/generated/plasticity/johnson_cook.py and libs/ticonstit/src/ticonstit/generated/plasticity/swift_voce.py and libs/ticonstit/src/ticonstit/GTN/generalized_palette.py",
+    "symbol": "constitutive_model._rate_factor, _radial_return_multiplier, _Cut_Plane_Visco_impl; JohnsonCook/PowerLawModel/VoceHardeningModel get_H/get_dH/eval_components_params; generated JohnsonCook (registered JohnsonCookGenerated) and SwiftVoce get_H/get_dH; GeneralizedPowerLawHardening, GeneralizedCarrierHardening",
+    "line_hint": "_rate_factor: r = min(max(H, 1), 1e8); before the fix H = 1 + C ln(max(edot/edot0, 1e-12)) or (max(edot/edot0, 1e-12))^m; the generated Johnson-Cook carrier follows its law spec laws/plasticity/johnson_cook.yaml"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "After failed local returns were made visible (lesson L20261130-b0ey), the explicit phase-field fem demos counted millions of silently failed EVP_Uni returns (5.1e7 in demo 01, 4.2e5 in demo 21, 3.6e8 in demo 26), each returning the trial stress. A dump of 512 failing states reproduced 512/512 in a scalar copy of the return."
+  },
+  "symptom": "At explicit time steps (dt up to about 1e-6 s) the J2 radial return of EVP_Uni stalls after its first Newton iteration at points that have already flowed and keeps the trial stress (relative residual = trial overstress, up to 0.4); simulation_failed_flag is set but explicit runs continued. The cut-plane return fails the same way up to dt = 1e-5 s.",
+  "root_cause": "EVP_Uni floors every carrier's rate factor at 1 (overstress convention), and the classical laws 1 + C ln(edot/edot0) and (edot/edot0)^m are below 1 under the reference rate, so the factor has a kink at dlambda = edot0 dt. Newton started from a zero increment, where the slope left of the kink excludes the rate term (and _rate_factor dropped dH where H = 1). At a flowed point the hardening slope is finite, so the first step landed hundreds of times past the root, where the rate term raises the flow stress by 10-20 %; six line-search halvings could not return. In f32 a root within an ulp of the kink stopped just above tol_res. GTN_Uni and the J2 bricks use the factor without a clamp, so there it fell below 1 at low rate and became negative at the 1e-12 floor for C > 0.036 (GTN: a point loaded below yield lost plastic strain; J2 brick: the returned stress dropped by up to 0.74 of the flow stress at onset).",
+  "fix": "One rule for every rate law with a reference rate, with x = edot/edot0: log laws 1 + C ln(1 + x), power laws (1 + x)^m, each with its exact derivative. The factor is 1 at zero rate, never below 1 and smooth for x >= 0; it is C ln 2 (or 2^m - 1) above the classical one at the reference rate and the same for x >> 1, and the quasi-static strength is unchanged. The 1e-12 floors on the ratio are removed; max(edot, 0) keeps a round-off negative rate out of the log and the power. EVP_Uni keeps its [1, 1e8] clamp as a guard for laws outside the rule and passes dH at H = 1. With line_iter_max = 6 unchanged, the 512 dumped states and an overstress sweep (PEEQ 1e-4..0.3, dt 5e-9..2.5e-3 s) converge for every law in both returns, f64 and f32. ef703d5fb carries the laws, the generated carriers, the law spec and EVP_Uni. 7d72c4cca: the porous hardening adapters take the same forms without a rate floor (GeneralizedPowerLawHardening (1 + max(rate, floor)/edot0)^m, the porous Johnson-Cook adapter no longer floors the rate at edot0; both default to a zero floor), and GeneralizedCarrierHardening loses its floor_at_reference_rate option. 567f4b03e recomputes the generated Johnson-Cook carrier's source_hash for the smooth H.",
+  "prevention": "A rate law must not have a kink inside the range a return map searches: give every rate factor H(0) = 1, H >= 1 and a finite slope at zero rate rather than clamping a classical form. Sweep a return map at points that have already flowed (not only virgin points) over explicit time steps and overstress 1e-6..1, in f64 and f32, with the default line-search budget, and require zero unconverged points; count failed local returns in explicit runs instead of letting them continue silently. A clamp applied by the caller must pass the slope at its boundary when the law is smooth there. Regression tests: libs/ticonstit/tests/integration/evp/test_evp_rate_factor_below_reference.py (test_rate_factor_and_slope_match_closed_form, test_flow_stress_slope_matches_finite_difference, test_flowed_point_converges_at_explicit_time_steps), libs/ticonstit/tests/integration/gtn/test_gtn_rate_factor_below_reference.py, libs/ticonstit/tests/unit/gtn/test_generalized_carrier_hardening.py (test_johnson_cook_adapter_uses_its_own_smooth_rate_factor_without_a_floor, test_adapter_rate_factor_and_slope_match_finite_differences).",
+  "references": {
+    "commit": "ef703d5fb; 7d72c4cca; 567f4b03e",
+    "issue": "",
+    "pr": "1300",
+    "plan": "owner decision 2026-11-30: smooth log/power rate factor; rejected alternative: 40 line-search halvings; branch fix/smooth-rate-factor-below-reference"
+  },
+  "related": [
+    "L20261130-9z9j",
+    "L20261130-b0ey"
+  ],
+  "notes": "The change moves every rate-dependent reference: test references and schema docs (4aadd35cc), the quasi-static series-bar references (0572600f3), the explicit grouped first-step closed form (b92e79a76) and the fem/12 erosion-off digest (128befcd8) were re-recorded in the same pull request."
+}

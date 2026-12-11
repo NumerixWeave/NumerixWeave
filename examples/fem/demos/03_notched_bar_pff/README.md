@@ -10,7 +10,10 @@ This demo simulates a **single-edge notched bar under tension** using **phase-fi
 
 - **Geometry**: Single-edge notched tensile specimen (quasi-2D extrusion)
 - **Loading**: Monotonic displacement-controlled tension applied to the top surface
-- **Fracture Model**: Phase-field fracture with Miehe et al. (2010) SPALL volumetric+ driving force
+- **Fracture Model**: the AT2 phase-field law of Miehe et al. (2010), `model: at2_miehe`
+  (`alpha = d^2`, `omega = (1-d)^2`, `c_alpha = 2`), driven by the SPALL volumetric+ energy. The
+  damage is solved with the bounded FISTA route (`solver_approach: damage_solver`, irreversibility
+  as the lower bound), not with Miehe's history field
 - **Crack Behavior**: Mode-I tensile crack nucleates at the notch tip and propagates horizontally
 - **Load-Displacement Response**: Exhibits snap-back behavior typical of brittle fracture
 - **Benchmark Reference**: Miehe, Welschinger & Hofacker (2010) — "Thermodynamically consistent phase-field models of fracture"
@@ -63,7 +66,7 @@ config produces.
 
 ### Basic Execution
 ```bash
-cd examples/demos/03_notched_bar_pff
+cd examples/fem/demos/03_notched_bar_pff
 python run.py
 ```
 
@@ -96,6 +99,7 @@ paraview results/notched_pff/
   and tifem refuses a `HyperElastic` material on a phase-field route.
 
 ### Phase-Field Parameters (Brittle Fracture)
+- Law: AT2 (`model: at2_miehe`): no elastic threshold, damage grows from the first load step
 - Fracture toughness: Gc = 2700.0 J/m²
 - Length scale (regularization): ell = 0.015e-3 mm = 15 μm
 - Damage constraint: κ = 1.0e-8 (residual stiffness)

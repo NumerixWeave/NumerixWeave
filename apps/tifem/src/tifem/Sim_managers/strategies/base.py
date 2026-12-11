@@ -18,7 +18,13 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from tifem.Sim_managers.strategies._material_trial import grouped_failure_flags, reset_failure_flags
+from tifem.Sim_managers.strategies._inner_solve_report import describe_newton, newton_summary
+from tifem.Sim_managers.strategies._material_trial import (
+    first_failed_flag,
+    grouped_failure_flags,
+    raises_on_failed_trial,
+    reset_failure_flags,
+)
 from tifem.Sim_managers.strategies.state_registry import StateRegistry
 from tisolvers.utils.partials import InvalidResidual
 
@@ -103,7 +109,9 @@ class StepResult:
     ``solver_failed`` marks a mechanical Newton solve that did not converge: on a strategy with
     ``_supports_cutback`` the step is rolled back and retried with a smaller dt
     (``solver.time.cutback``). ``converged`` alone also covers softer outcomes (an exhausted PF
-    stagger under ``on_stagger_failure: accept_best``) that keep the step.
+    stagger under ``on_stagger_failure: accept_best``) that keep the step. ``metadata['newton']``
+    (``_inner_solve_report.newton_summary``) carries the Newton status, reason, iterations,
+    residual and tolerance that the cut-back warning and ``CutbackBudgetExhausted`` quote.
     """
 
     step: int
@@ -140,6 +148,38 @@ _CUTBACK_LANDING_RTOL: float = 1.0e-9
 # host scalars, so it never synchronises the device; the first step (JIT included) always logs.
 _PROGRESS_INTERVAL_S: float = 60.0
 _wall_clock = time.monotonic
+
+
+def mechanical_failure_text(result: StepResult) -> str:
+    """Why the mechanical solve of ``result`` failed, with the Newton status when known.
+
+    Reads ``metadata['newton']``, else the mechanical sub-solver metadata of a transient
+    coupled step (``metadata['solver_diagnostics']['mechanical']``).
+    """
+    metadata = result.metadata or {}
+    summary = metadata.get("newton")
+    if summary is None:
+        mech = (metadata.get("solver_diagnostics") or {}).get("mechanical")
+        if isinstance(mech, Mapping) and mech.get("status") is not None:
+            summary = newton_summary(
+                status=mech.get("status"),
+                reason=mech.get("reason"),
+                iterations=result.iterations,
+                residual_norm=result.residual_norm,
+                tol=mech.get("tol"),
+            )
+    detail = describe_newton(summary)
+    return "the mechanical solve did not converge" + (f" ({detail})" if detail else "")
+
+
+#: Newton statuses that end a solve as converged: the tolerance met, or (``NewtonKrylov`` given
+#: the residual round-off scale) a residual at its round-off floor that no iteration can lower.
+CONVERGED_NEWTON_STATUSES = frozenset({"converged", "converged_at_floor"})
+
+
+def newton_converged(status: Any) -> bool:
+    """Whether a Newton status counts as converged (see ``CONVERGED_NEWTON_STATUSES``)."""
+    return status in CONVERGED_NEWTON_STATUSES
 
 
 def newton_failed(converged: bool, status: Any) -> bool:
@@ -695,11 +735,37 @@ class SolveStrategyBase(ABC):
         operators = getattr(self._components, "fe_operators", {})
         return grouped_failure_flags(operators.get("mechanical"))
 
+    def _reset_material_flags(self) -> tuple:
+        """Reset and return the mechanical operator's material failure flags (empty if none),
+        for a route that reads them itself (``_read_material_failure``)."""
+        operators = getattr(self._components, "fe_operators", None)
+        flags = grouped_failure_flags(operators.get("mechanical")) if operators else ()
+        if flags:
+            reset_failure_flags(flags)
+        return flags
+
+    def _read_material_failure(self, flags: tuple) -> str | None:
+        """Describe the first set flag of ``flags``, or ``None``; one scalar read."""
+        if not flags:
+            return None
+        import taichi as ti
+
+        status = self.__dict__.get("_material_flag_status")
+        if status is None:
+            status = self._material_flag_status = ti.field(ti.i32, shape=())
+        index = first_failed_flag(flags, status)
+        if index is None:
+            return None
+        return self._material_trial_failure(index) or "the local return map failed"
+
     def _material_trial_failure(self, flag_index: int) -> str | None:
         operator = self._components.fe_operators["mechanical"]
         flag_names = tuple(operator.trial_state_fields())
         if 0 <= flag_index < len(flag_names):
             name = flag_names[flag_index]
+            if name == "return_map_failure":
+                report = operator.local_failure_report()
+                return "the local return map failed" + (f" ({report})" if report else "")
             if name == "kinematic_failure":
                 return "the stateless total-Lagrangian trial had invalid kinematics or nonfinite response"
             if name.startswith("material_failure_id_"):
@@ -785,19 +851,25 @@ class SolveStrategyBase(ABC):
             and callable(getattr(updater, "snapshot_state", None))
         ]
 
-    def _run_material_trial(self, run):
-        """Restore accepted fields after failure. See lesson L20261111-ners."""
+    def _run_material_trial(self, run, *, step: bool = False):
+        """Restore accepted fields after failure. See lesson L20261111-ners.
+
+        A grouped operator raises on a failed trial. A single-material operator reports a
+        failed local return as an unconverged solve (``solver_failed`` for a ``step``), the
+        outcome its route gives an unconverged Newton solve, from the restored start state.
+        """
         flags = self._mechanical_trial_flags()
         mixed = bool(self._element_blocks())
         if not flags and not mixed:
             return run()
+        raises = raises_on_failed_trial(self._components.fe_operators["mechanical"])
         snapshot = self._step_snapshot(checked_material_trial=bool(flags))
         snapshot.take()
         try:
             if flags:
                 reset_failure_flags(flags)
             result = run()
-            if isinstance(result, StepResult) and result.solver_failed:
+            if raises and isinstance(result, StepResult) and result.solver_failed:
                 raise RuntimeError(
                     f"Grouped mechanical solve did not converge at t={result.time:.6g}, "
                     f"dt={result.dt:.6g}"
@@ -806,23 +878,81 @@ class SolveStrategyBase(ABC):
                 snapshot.restore()
             return result
         except InvalidResidual as error:
+            # The description reads the failure counters, which the restore resets.
+            failure = self._material_trial_failure(error.flag_index) if flags else None
             snapshot.restore()
             if not flags:
                 raise
+            if not raises:
+                return self._local_failure_result(failure, step=step)
             raise RuntimeError(
-                self._material_trial_failure(error.flag_index)
+                failure
                 or f"Grouped constitutive return map failed in material group {error.flag_index}"
             ) from error
         except Exception:
             snapshot.restore()
             raise
 
+    def _local_failure_result(self, failure: str | None, *, step: bool) -> Any:
+        """Unconverged result of a solve stopped by a failed local return (single material)."""
+        failure = failure or "the local return map failed"
+        logger.warning(
+            "Step %d: %s at t=%.6e s, dt=%.6e s; the step is not accepted",
+            self._step_count,
+            failure,
+            self._time,
+            self._dt,
+        )
+        if not step:
+            from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
+
+            return SubSolveResult(
+                converged=False,
+                residual_norm=float("inf"),
+                metadata={"status": "material_failure", "material_failure": failure},
+            )
+        return StepResult(
+            step=self._step_count,
+            time=self._step_end_time(),
+            dt=self._dt,
+            converged=False,
+            residual_norm=float("inf"),
+            metadata={"material_failure": failure},
+            solver_failed=True,
+        )
+
     def _advance(self) -> StepResult:
         """One nominal step: ``_step()``, or the cut-back loop when the policy is active."""
         cfg = self._cutback_config()
         if cfg is None:
-            return self._run_material_trial(self._step)
+            result = self._run_material_trial(self._step, step=True)
+            if self._supports_cutback() and result.solver_failed:
+                self._stop_on_failed_step(result)
+            return result
         return self._step_with_cutback(cfg)
+
+    def _stop_on_failed_step(self, result: StepResult) -> None:
+        """Stop the run at a failed solve that no cut-back retries.
+
+        The strategy has not committed the step (``solver_failed`` steps are never archived),
+        and continuing from its uncommitted trial state would advance time from a state that
+        was never accepted, so the run stops instead. This includes a single-material step
+        that ``_run_material_trial`` reports failed after a local return failure. A
+        'stagnated' Newton solve is not ``solver_failed`` and is kept and committed as before.
+        """
+        metadata = result.metadata or {}
+        if metadata.get("material_failure"):
+            cause = str(metadata["material_failure"])
+        else:
+            cause = mechanical_failure_text(result)
+        if metadata.get("phase_field_failure"):
+            cause += f"; phase field: {metadata['phase_field_failure']}"
+        raise RuntimeError(
+            f"Implicit step failed at step {result.step} (t={result.time:.6g}, "
+            f"dt={result.dt:.6g}): {cause}. The step is not committed and the run stops "
+            "(solver.time.cutback.enabled: false). Set solver.time.cutback.enabled: true to "
+            "retry a failed step with a smaller dt."
+        )
 
     def _step_with_cutback(self, cfg: Any) -> StepResult:
         """Advance from ``time`` to ``time + dt`` (the nominal step), cutting dt on failure.
@@ -875,7 +1005,11 @@ class SolveStrategyBase(ABC):
                         dt=h_try,
                         converged=False,
                         residual_norm=float("inf"),
-                        metadata={"failed_material_group": error.flag_index},
+                        metadata={
+                            "failed_material_group": error.flag_index,
+                            # Read before the rollback, which resets the failure counters.
+                            "material_failure": self._material_trial_failure(error.flag_index),
+                        },
                         solver_failed=True,
                     )
                 except Exception:
@@ -890,9 +1024,9 @@ class SolveStrategyBase(ABC):
                     if h_new < dt_floor:
                         failed_group = result.metadata.get("failed_material_group")
                         failure = (
-                            phase_failure or "the mechanical solve did not converge"
+                            phase_failure or mechanical_failure_text(result)
                             if failed_group is None
-                            else self._material_trial_failure(failed_group)
+                            else result.metadata.get("material_failure")
                             or f"the return map failed in material group {failed_group}"
                         )
                         raise CutbackBudgetExhausted(
@@ -911,7 +1045,9 @@ class SolveStrategyBase(ABC):
                         "Step %d: %s at t=%.6e s, dt=%.6e s "
                         "(residual=%.6e, iterations=%d); rolled back, retrying with dt=%.6e s",
                         self._step_count,
-                        phase_failure or "mechanical solve did not converge",
+                        phase_failure
+                        or result.metadata.get("material_failure")
+                        or mechanical_failure_text(result),
                         self._time,
                         h_try,
                         result.residual_norm,
@@ -954,6 +1090,13 @@ class SolveStrategyBase(ABC):
             residual_norm=result.residual_norm,
             metadata=metadata,
         )
+
+    def _report_inner_solve_caps(self, *, aborted: bool) -> None:
+        """Log the run total of capped inner solves (the strategy's and its mechanical sub-solver's)."""
+        for owner in (self, getattr(self, "_mech_sub", None)):
+            log = getattr(owner, "__dict__", {}).get("_inner_cap_log")
+            if log is not None:
+                log.report_total(aborted=aborted)
 
     @abstractmethod
     def _step(self) -> StepResult:
@@ -1284,6 +1427,7 @@ class SolveStrategyBase(ABC):
         wall_start = _wall_clock()
         progress_at = (wall_start, step)  # (wall, first step not yet in a progress line)
         first_step = step
+        completed = False
         try:
             while True:
                 if n_steps is not None and step >= n_steps:
@@ -1349,7 +1493,9 @@ class SolveStrategyBase(ABC):
                 step,
                 self._time,
             )
+            completed = True
         finally:
+            self._report_inner_solve_caps(aborted=not completed)
             self._close_step_diagnostics()
             self._output_mgr.close()
             if self._element_dump_mgr is not None:

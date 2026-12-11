@@ -425,14 +425,11 @@ class TestOrientationConfigPalette:
         assert np.allclose(mgr.K_by_mat.to_numpy(), np.array([10.0, 11.0]))
 
     def test_dense_quaternion_fallback_validation_at_load(self):
-        """Dense per-voxel f64 Quat fallback validates + normalizes at load via quat_to_R."""
+        """Dense per-voxel f64 quaternion fallback validates + normalizes at load via quat_to_R."""
         import taichi as ti
 
         from ticonstit.orientation import quat_normalize_and_canonicalize
-        from ticonstit.utils.math_utils import Quat, quat_to_R
-
-        # Quat is the f64 vector type (NOT tm.vec4=f32)
-        assert Quat.dtype == ti.f64
+        from ticonstit.utils.math_utils import quat_to_R
 
         # Non-unit quaternion is normalized (and canonicalized) at load.
         q_raw = [0.0, 0.0, 0.0, 5.0]  # 5·(unit z-axis quaternion)
@@ -441,8 +438,8 @@ class TestOrientationConfigPalette:
 
         # quat_to_R (the unguarded in-kernel primitive) produces a proper R for
         # the validated/normalized f64 quaternion. Drive it through a Taichi
-        # field round-trip so the f64 Quat is exercised in-kernel.
-        q_field = Quat.field(shape=(1,))
+        # field round-trip so an f64 quaternion (not the f32 tm.vec4) is exercised in-kernel.
+        q_field = ti.Vector.field(4, ti.f64, shape=(1,))
         R_field = ti.Matrix.field(3, 3, ti.f64, shape=(1,))
         q_field.from_numpy(np.asarray(q, dtype=np.float64).reshape(1, 4))
 

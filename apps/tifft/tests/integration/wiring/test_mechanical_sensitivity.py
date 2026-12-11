@@ -185,6 +185,7 @@ def test_a_surrogate_jacobian_policy_is_refused_rather_than_solved_against(bridg
         object.__setattr__(bridge._mech_solver_cfg, "composite_jacobian_policy", "exact")
 
 
+@pytest.mark.bit_identity
 def test_a_later_mech_step_is_bitwise_what_it_would_have_been(make_single_material_bridge):
     """Comparability guarantee: the default route does not shift."""
     strain = np.diag([2.0e-4, -6.0e-5, -6.0e-5])

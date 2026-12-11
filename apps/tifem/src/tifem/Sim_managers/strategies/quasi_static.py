@@ -3,8 +3,7 @@
 Each load step applies the BC increment, solves equilibrium with the configured
 ``tisolvers`` nonlinear solver (the strategy only wires residual, J*v and
 Dirichlet projection, INV-IMP-4), staggers with the phase field when damage is
-enabled, and archives state only once converged. ``MechanicalSubSolver`` is the
-composable counterpart for multi-physics strategies (TCR-404, asserted by a test).
+enabled, and archives state only once converged.
 """
 
 from __future__ import annotations
@@ -17,6 +16,11 @@ from unittest.mock import Mock
 
 import numpy as np
 
+from tifem.Sim_managers.strategies._inner_solve_report import (
+    describe_newton,
+    newton_summary,
+    record_inner_cap_hits,
+)
 from tifem.Sim_managers.strategies._material_trial import grouped_failure_flags
 from tifem.Sim_managers.strategies._pf_helper import (
     SHEAR,
@@ -27,7 +31,7 @@ from tifem.Sim_managers.strategies._pf_helper import (
     solve_phase_field,
     update_history,
 )
-from tifem.Sim_managers.strategies.base import SolveStrategyBase, StepResult
+from tifem.Sim_managers.strategies.base import SolveStrategyBase, StepResult, newton_converged
 from tifem.Sim_managers.strategies.base import newton_failed as is_newton_failure
 from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
 from tifem.utils.field_ops import elementwise_max_field, negate_field
@@ -225,12 +229,17 @@ class QuasiStaticStrategy(SolveStrategyBase):
         return True
 
     def _step(self) -> StepResult:
-        """Execute one load step: Newton solve, PF stagger, archive on convergence."""
+        """Execute one load step: Newton solve, PF stagger, archive of the accepted state."""
         step = self._step_count + 1
         diag_step = self._step_count if self._step_count > 0 else step
         t = self._step_end_time()
 
         self._update_bcs(t)
+        # Every stagger pass of this load step is judged against one reference: the load
+        # predictor's plain-start norm, else the first pass's starting residual. A later pass
+        # starts near equilibrium, so its own ||R0|| would put rtol * ||R0|| below the round-off
+        # floor of the residual and leave only atol, and Newton would stall at a converged
+        # state. A cut-back retry or a restart runs _step afresh and takes a new reference.
         r_ref = self._predict_load_step()
 
         converged = False
@@ -243,11 +252,14 @@ class QuasiStaticStrategy(SolveStrategyBase):
         newton_failed = False
         phase_failure = None
         dphi_s = dphi_sh = 0.0
+        newton_failure: dict[str, Any] | None = None
+        floor_summary: dict[str, Any] | None = None
+        stagger_met = False
 
         for stagger_iter in range(n_stagger):
-            newton_converged, newton_iters, r_norm = self._newton_solve(
-                r_ref=r_ref if stagger_iter == 0 else None
-            )
+            newton_converged, newton_iters, r_norm = self._newton_solve(r_ref=r_ref)
+            if r_ref is None:
+                r_ref = self._last_newton_diagnostics.get("reference_norm")
             total_newton += newton_iters
             step_diag_rows.extend(
                 {
@@ -259,6 +271,20 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 for row in self._last_newton_diagnostics.get("rows", [])
             )
 
+            diag = self._last_newton_diagnostics
+            if diag.get("status") == "converged_at_floor":
+                floor_summary = newton_summary(
+                    status="converged_at_floor",
+                    reason=diag.get("reason"),
+                    iterations=newton_iters,
+                    residual_norm=r_norm,
+                    tol=diag.get("tol"),
+                    residual_floor=diag.get("residual_floor"),
+                )
+                logger.info(
+                    "Step %d, stagger %d: %s", step, stagger_iter, describe_newton(floor_summary)
+                )
+
             if not newton_converged:
                 newton_failed = (
                     newton_failed
@@ -267,12 +293,21 @@ class QuasiStaticStrategy(SolveStrategyBase):
                         newton_converged, self._last_newton_diagnostics.get("status")
                     )
                 )
+                diag = self._last_newton_diagnostics
+                summary = newton_summary(
+                    status=diag.get("status", "max_iters"),
+                    reason=diag.get("reason"),
+                    iterations=newton_iters,
+                    residual_norm=r_norm,
+                    tol=diag.get("tol"),
+                )
+                if newton_failure is None:
+                    newton_failure = summary
                 logger.warning(
-                    "Newton did not converge at step %d, stagger %d (r_norm=%.6e after %d iters)",
+                    "Newton did not converge at step %d, stagger %d: %s",
                     step,
                     stagger_iter,
-                    r_norm,
-                    newton_iters,
+                    describe_newton(summary),
                 )
 
             # Coupled mode converges on max(dphi_s, dphi_sh) so a divergent
@@ -299,13 +334,16 @@ class QuasiStaticStrategy(SolveStrategyBase):
                     self._enforce_irreversibility(SHEAR)
                     if max(dphi_s, dphi_sh) < self._stagger_tol:
                         converged = newton_converged
+                        stagger_met = True
                         break
                 else:
                     if dphi_s < self._stagger_tol:
                         converged = newton_converged
+                        stagger_met = True
                         break
             else:
                 converged = newton_converged
+                stagger_met = True
                 break
 
         if self._strict_pf_history and not converged:
@@ -321,13 +359,25 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 converged=False,
                 iterations=total_newton,
                 residual_norm=r_norm,
-                metadata={} if phase_failure is None else {"phase_field_failure": phase_failure},
+                metadata={
+                    **({} if newton_failure is None else {"newton": newton_failure}),
+                    **({} if phase_failure is None else {"phase_field_failure": phase_failure}),
+                },
                 solver_failed=True,
             )
 
-        if not converged and self._pf_op is not None and newton_converged and n_stagger > 1:
-            # Stagger exhausted with a converged mechanical solve: the last iterate stays (a
+        # A step is kept (the run loop goes on from it, no cut-back) unless a Newton pass failed
+        # in the sense of newton_failed(): a converged step, a stagger that ends without meeting
+        # stagger_tol, and a 'stagnated' Newton solve (residual at its round-off floor) are all
+        # kept. A kept step is committed (phase-field lower bound, drive history, plastic state
+        # and displacement advance) and still reported as unconverged when it is. Archiving
+        # follows the same predicate as solver_failed, so the two cannot disagree.
+        # see lesson L20261129-865q
+        accepted = not newton_failed
+        if not stagger_met and self._pf_op is not None and accepted and n_stagger > 1:
+            # Stagger exhausted with a kept mechanical solve: the last iterate stays (a
             # quasi-static step re-solves from it); on_stagger_failure='raise' stops instead.
+            # A single pass per step (max_stagger: 1) is kept without this check.
             residual = max(dphi_s, dphi_sh)
             policy = getattr(self.config.solver.damage, "on_stagger_failure", "accept_best")
             if policy == "raise":
@@ -353,9 +403,9 @@ class QuasiStaticStrategy(SolveStrategyBase):
             converged=converged,
         )
 
-        # Archive only a converged state; trial plastic history stays in the
-        # current fields until the step is accepted (see lesson L20261107-6h2v).
-        if converged:
+        # After a failed mechanical solve the trial plastic history stays in the current fields
+        # and is not committed. see lesson L20261107-6h2v
+        if accepted:
             self._archive_state()
 
         return StepResult(
@@ -365,6 +415,11 @@ class QuasiStaticStrategy(SolveStrategyBase):
             converged=converged,
             iterations=total_newton,
             residual_norm=r_norm,
+            metadata=(
+                {"newton": newton_failure}
+                if newton_failure is not None
+                else ({} if floor_summary is None else {"newton": floor_summary})
+            ),
             solver_failed=newton_failed,
         )
 
@@ -437,11 +492,19 @@ class QuasiStaticStrategy(SolveStrategyBase):
 
     def _newton_callbacks(self, constraints: Any) -> tuple[Any, Any, Any]:
         """Return the ``(assemble_tangent, eval_residual, projected_jvp)`` FE callbacks."""
-        # A small-strain operator keeps its first tangent unless forced; a plastic tangent is
-        # state-dependent, so it is rebuilt at every iterate. see lesson L491
-        from tifem.Sim_managers.config.predicates import has_plasticity
+        # A small-strain operator keeps its first tangent unless forced; a plastic or
+        # phase-field-degraded tangent is state-dependent, so it is rebuilt at every iterate.
+        # see lesson L491
+        from tifem.Sim_managers.config.predicates import (
+            has_plasticity,
+            mechanical_tangent_policy,
+        )
 
-        tangent_policy = {"force": True} if has_plasticity(self.config) else None
+        tangent_policy = (
+            {"force": True}
+            if has_plasticity(self.config)
+            else mechanical_tangent_policy(self.config)
+        )
 
         def assemble_tangent() -> None:
             self._sim.dt = 1.0
@@ -472,8 +535,10 @@ class QuasiStaticStrategy(SolveStrategyBase):
     def _newton_solve(self, r_ref: float | None = None) -> tuple[bool, int, float]:
         """Run the nonlinear solve; return ``(converged, iterations, final ||R||)``.
 
-        ``r_ref`` replaces ``||R0||`` as the relative-tolerance reference (the load
-        predictor passes the plain-start norm). Requires ``components.solvers.nonlinear``.
+        ``r_ref`` replaces ``||R0||`` as the relative-tolerance reference (the load-step
+        reference of ``_step``). The reference and tolerance used are kept in
+        ``_last_newton_diagnostics`` (``reference_norm``, ``tol``). Requires
+        ``components.solvers.nonlinear``.
         """
         nonlinear = getattr(self.components.solvers, "nonlinear", None)
         if nonlinear is None:
@@ -491,10 +556,12 @@ class QuasiStaticStrategy(SolveStrategyBase):
 
         Applies Dirichlet state, projects constrained DOFs out of R and J*v,
         sets ``sim.dt = 1.0`` (rate-independent quasi-static contract) and uses
-        ``tol = max(atol, rtol * ||R0||)``, ``||R0||`` replaced by ``r_ref`` when given.
+        ``tol = max(atol, rtol * ||R0||)``, ``||R0||`` replaced by ``r_ref`` when given. A start
+        already below ``tol`` is converged in zero iterations, without calling the solver.
         """
         constraints = self._get_constraints()
         self._last_newton_diagnostics = {}
+        self._newton_reference = (None, None)
 
         if constraints is not None:
             constraints.apply_state(self._sim.Displacement, None)
@@ -506,12 +573,13 @@ class QuasiStaticStrategy(SolveStrategyBase):
         r0_norm = self._compute_residual_norm()
         r_tol_ref = r0_norm if r_ref is None else r_ref
         tol = max(self._atol, self._rtol * max(r_tol_ref, 1.0e-30))
+        self._newton_reference = (float(r_tol_ref), float(tol))
 
         # r0 < max(atol, rtol r0) reduces to r0 < atol when r_ref is None
         if r0_norm < tol:
             self._store_last_newton_diagnostics(
                 status="converged",
-                iters=1,
+                iters=0,
                 final_residual=r0_norm,
                 total_krylov_iters=0,
                 rows=[
@@ -526,7 +594,7 @@ class QuasiStaticStrategy(SolveStrategyBase):
                     )
                 ],
             )
-            return True, 1, r0_norm
+            return True, 0, r0_norm
 
         nonlinear.set_residual(eval_residual)
         nonlinear.set_jacobian_vector_product(projected_jvp)
@@ -565,6 +633,9 @@ class QuasiStaticStrategy(SolveStrategyBase):
             nonlinear.step = wrapped_step
             wrapped_step_installed = True
 
+        set_residual_scale = getattr(nonlinear, "set_residual_scale", None)
+        if callable(set_residual_scale):
+            set_residual_scale(self._residual_scale_callback(constraints))
         try:
             result = nonlinear.solve(
                 self._sim.Displacement,
@@ -574,6 +645,8 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 verbose=False,
             )
         finally:
+            if callable(set_residual_scale):
+                set_residual_scale(None)
             if wrapped_step_installed:
                 if had_instance_step:
                     nonlinear.step = original_instance_step
@@ -587,6 +660,7 @@ class QuasiStaticStrategy(SolveStrategyBase):
             r_norm = float(result.get("F_norm", self._compute_residual_norm()))
             iters = int(result.get("iters", 0))
             status = result.get("status", "max_iters")
+            record_inner_cap_hits(self, result, where=f"Step {self._step_count}")
             if not history_rows and iters > 0:
                 history_rows.append(
                     self._make_solver_diag_row(
@@ -605,8 +679,10 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 final_residual=r_norm,
                 total_krylov_iters=int(result.get("total_krylov_iters", 0)),
                 rows=history_rows,
+                reason=result.get("reason"),
+                residual_floor=result.get("residual_floor"),
             )
-            converged = status == "converged"
+            converged = newton_converged(status)
             return converged, iters, r_norm
 
         # Test stubs may return a namespace with converged/iterations/residual_norm.
@@ -666,6 +742,17 @@ class QuasiStaticStrategy(SolveStrategyBase):
             rows=history_rows,
         )
         return converged, 0, r_norm
+
+    def _residual_scale_callback(self, constraints: Any) -> Any:
+        """``NewtonKrylov``'s residual-scale callback, or ``None`` when the operator has no scale.
+
+        The scale is the operator's ``||sum_e |f^e| + |f_ext|||_2`` over the free DOFs, set
+        up by ``solver.mechanical.residual_floor_factor``.
+        """
+        residual_scale = getattr(self._mech_op, "residual_scale", None)
+        if not callable(residual_scale) or not isinstance(residual_scale(constraints), float):
+            return None
+        return lambda: residual_scale(constraints)
 
     def _get_constraints(self) -> Any:
         """Return the Dirichlet constraint policy, or None if BCs are absent."""
@@ -815,15 +902,22 @@ class QuasiStaticStrategy(SolveStrategyBase):
         final_residual: float,
         total_krylov_iters: int,
         rows: list[dict[str, Any]],
+        reason: str | None = None,
+        residual_floor: float | None = None,
     ) -> None:
-        """Cache diagnostics from the latest Newton solve."""
+        """Cache diagnostics from the latest Newton solve, with its reference and tolerance."""
         rows_with_status = [{**row, "nk_exit_flag": status} for row in rows]
+        reference, tol = getattr(self, "_newton_reference", (None, None))
         self._last_newton_diagnostics = {
             "status": status,
+            "reason": None if reason is None else str(reason),
             "iters": int(iters),
             "F_norm": float(final_residual),
             "total_krylov_iters": int(total_krylov_iters),
             "rows": rows_with_status,
+            "reference_norm": reference,
+            "tol": tol,
+            "residual_floor": None if residual_floor is None else float(residual_floor),
         }
 
     @staticmethod
@@ -987,7 +1081,7 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 sim.Displacement.from_numpy(u + du)
 
     def _solve_phase_field(self, field_tag: FieldTriplet = SPALL) -> float:
-        """Solve the PF problem for one driver; return ``max|dphi|``."""
+        """Solve the PF problem for one driver; return ``max|dphi|`` of the field within ``[Phi0, 1]``."""
         op = self._pf_op_shear if field_tag == SHEAR else self._pf_op
         solvers = self.components.solvers
         # See lesson L20261111-e5et.

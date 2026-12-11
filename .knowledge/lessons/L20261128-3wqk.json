@@ -1,0 +1,30 @@
+{
+  "id": "L20261128-3wqk",
+  "date_found": "2026-11-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.minres",
+    "file": "libs/tisolvers/src/tisolvers/linear/minres.py",
+    "symbol": "MINRESSolver._update_w_and_x",
+    "line_hint": "fused direction update kernel (w_value)"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Diff review of the MINRES speed-ups that fuse the x update into the direction update."
+  },
+  "symptom": "With f32 fields under an f64 default_fp (the inner solve of tifft's PDAS-VI), the fused MINRES iteration no longer matched the previous unfused iteration bit for bit, although the change was meant to be bitwise neutral.",
+  "root_cause": "The fused kernel computed the new direction in default_fp (f64), stored it into the f32 field w, and added phi times the unrounded f64 value to x. The unfused code adds phi times the stored, f32-rounded w. The CPU bitwise pins covered f64 fields only, so the difference did not show.",
+  "fix": "The new direction is cast to w's dtype with ti.cast before it is stored and before it updates x, so x sees what a stored w holds. New pins compare f32 MINRES under f64 default_fp against the frozen previous iteration for kahan and pairwise reductions with identity and diagonal preconditioners (red before the cast, green after).",
+  "prevention": "When a kernel fuses two steps that were separated by a store, round the intermediate to the stored dtype before the second step. Bitwise-equivalence pins for a fusion must include a field dtype narrower than default_fp.",
+  "references": {
+    "commit": "34bb4dbde",
+    "issue": "",
+    "pr": "1266",
+    "plan": "multi-GPU plan, tisolvers MINRES speed-ups"
+  },
+  "related": []
+}

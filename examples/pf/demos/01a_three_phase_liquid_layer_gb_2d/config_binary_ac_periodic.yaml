@@ -1,8 +1,7 @@
 version: "2.0"
 name: 01a_binary_allen_cahn_periodic
 
-# Task P2-4 (tipf_graduation Phase 2): the periodic 32x32 binary Allen-Cahn
-# config the comparison harness (`python -m tipf.compare`) uses for its
+# The periodic 32x32 binary Allen-Cahn config the comparison harness (`python -m tipf.compare`) uses for its
 # explicit_fd-vs-imex_fd smoke. It reuses the same binary_allen_cahn physics
 # as config_binary_ac.yaml in this folder (single order-parameter, double-well
 # + gradient-energy, non-conserved dynamics -- see
@@ -12,7 +11,7 @@ name: 01a_binary_allen_cahn_periodic
 #     operator also supports the 01a sibling's homogeneous-Neumann policy. The
 #     explicit_fd strategy runs the same periodic grid, so the two strategies
 #     are compared on the same BC.
-#   * grid = 32x32 (the P2-4 smoke size) instead of 60x30.
+#   * grid = 32x32 instead of 60x30.
 # n_cells_interface=4 leaves the analytic tanh interface mildly under-resolved
 # so real relaxation dynamics occur (an exactly-resolved interface would sit at
 # the model's analytic equilibrium and barely move), giving the harness a
@@ -50,9 +49,9 @@ materials:
   phase_species: {}
 
 time:
-  # dt = 5e7 is ~2.4e-3 x the explicit diffusion CFL (the binary model
-  # nondimensionalises dx to 1.0 via length_factor, so the stiff diffusivity
-  # L*kappa gives CFL ~ 2e10): comfortably stable for explicit_fd and still a
+  # dt = 5e7 is ~1.7e-3 x the forward-Euler limit of the 9-point Laplacian,
+  # 2 / (L (16 kappa / 3 + 2 W)) = 3.0e10 with kappa = 12 and W = 3/2 (the
+  # binary model nondimensionalises dx to 1.0): comfortably stable for explicit_fd and still a
   # real (multi-iteration) MINRES substep for imex_fd. This dt is chosen so the
   # comparison harness's explicit_fd-vs-imex_fd residual -- which is the pure
   # backward-Euler(imex)-vs-forward-Euler(explicit) TIME-integration difference

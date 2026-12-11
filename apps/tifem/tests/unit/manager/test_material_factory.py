@@ -88,7 +88,7 @@ def pff_material():
         Plastic=JohnsonCookParams(A=350.0, B=525.0, n=0.45),
         PF_model=PFModelParams(
             pf_type="asb",
-            params=PFParams(Gc=0.05, ell=0.05, kappa=1e-8),
+            params=PFParams(Gc=0.05, ell=0.05, xi=1.0, a1=1.0, a2=0.0, kappa=1e-8),
         ),
     )
 

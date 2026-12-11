@@ -190,7 +190,9 @@ def _configs(n: int = len(MATERIALS)) -> list[MaterialConfig]:
             id=mat_id,
             type="Elastic",
             Elastic=BulkShearElasticParams(K=10.0, G=4.0),
-            PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=gc, ell=ELL)),
+            PF_model=PFModelParams(
+                pf_type="spall", params=PFParams(Gc=gc, ell=ELL, xi=1.0, a1=1.0, a2=0.0)
+            ),
         )
         for mat_id, gc in MATERIALS[:n]
     ]

@@ -55,7 +55,14 @@ def _material() -> dict[str, Any]:
         "PF_model": {
             "pf_type": "coupled",
             "params": {
-                "asb": {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4},
+                "asb": {
+                    "model": "canonical",
+                    "Gc": 1.0e9,
+                    "ell": 5.0e-4,
+                    "xi": 1.0,
+                    "a1": 1.0,
+                    "a2": 0.0,
+                },
                 "spall": {
                     "model": "zhang_spall_pfczm",
                     "Gf": 1.0e9,
@@ -92,6 +99,8 @@ def _config(mode: str, mesh_file: str, erosion: dict[str, Any] | None) -> dict[s
         damage["erosion"] = erosion
     return {
         "name": "erosion",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": mesh,
         "physics": {
             "mechanics": {

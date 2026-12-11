@@ -191,9 +191,3 @@ def plastic_work_vol_tensile_increment(sigma_m_degraded, wt, d_eps_p_vol, J):
     it by ``wt``, which is undone here. Zero for isochoric flow (``d eps_p,v = 0``).
     """
     return J * ti.max(sigma_m_degraded / wt, 0.0) * d_eps_p_vol
-
-
-@ti.func
-def gtn_plastic_work_increments(sigma_m, q, dEp, dEq):
-    """GTN split of ``W_p = p dEp + q dEq`` into ``(deviatoric q dEq, tensile <sigma_m>+ dEp)``."""
-    return q * dEq, ti.max(sigma_m, 0.0) * dEp

@@ -8,7 +8,7 @@ result of a test run.
 | Import and unified manager initialization | `apps/tifem/tests/integration/manager/test_unified_sim_manager_wiring.py`. |
 | Config schema and migration | `apps/tifem/tests/unit/manager/test_config_loader.py`, migration and legacy wrapper tests. |
 | Component/factory wiring | `test_component_factory.py`, `test_material_factory.py`, `test_operator_factory.py`, `test_solver_factory.py`. |
-| Solve strategies | `test_strategy_base.py`, `test_strategy_orchestrator.py`, `test_single_physics_strategy.py`, `test_staggered_multiphysics_strategy.py`, quasi-static/explicit/implicit tests. |
+| Solve strategies | `test_strategy_base.py`, `test_strategy_orchestrator.py`, `test_staggered_multiphysics_strategy.py`, quasi-static/explicit/implicit tests. |
 | Sub-solvers and solver contracts | `apps/tifem/tests/integration/manager/test_sub_solvers.py`, `apps/tifem/tests/integration/solvers/test_solver_contracts.py`. |
 | FE operators and integrators | FE operator, integrator, block-Jacobi, thermal, phase-field, and regression tests under `apps/tifem/tests`. |
 | Boundary conditions and loads | `apps/tifem/tests/unit/bc_loads/`, radiation tests, thermal BC tests. |

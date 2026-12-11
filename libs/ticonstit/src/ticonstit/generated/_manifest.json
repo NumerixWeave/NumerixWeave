@@ -11,7 +11,7 @@
       "exports": "Name of the Python class exported by the submodule that implements the law.",
       "parameters": "Object describing required/optional material-parameter names, passed to register_plasticity(required=..., optional=...).",
       "tests": "List of permanent test file paths that pin this generated law (catalog, provenance, equivalence, or derivative coverage).",
-      "_generated_carrier_notes": "NAME-COLLISION: the generated Johnson-Cook registers under the distinct name 'JohnsonCookGenerated' (class 'JohnsonCook' in johnson_cook.py) because the hand-written ticonstit.Stress_models.PlasticityModels.JohnsonCook already owns 'JohnsonCook'; the auto-register loop is idempotent by name guard, so reusing the name would silently skip the generated carrier. CONTRACTS: kinematic carriers (ArmstrongFrederick, Chaboche) register in the 'plasticity' bucket with target_contract 'KinematicHardening_v1' (a backstress surface, not the isotropic VoceHardeningModel contract). ZerilliArmstrong uses 'IsotropicHardeningCoupled_v1' (its get_R takes (peeq, edot, T), coupled thermal-rate kinetics that do not factorise into H*Q)."
+      "_generated_carrier_notes": "NAMES: the generated Johnson-Cook registers as 'JohnsonCookGenerated' (class 'JohnsonCook' in johnson_cook.py) and owns the formulas; 'JohnsonCook' is ticonstit.Stress_models.PlasticityModels.JohnsonCook, its deprecated key-renaming subclass. The auto-register loop is idempotent by name guard, so the two names must stay distinct. CONTRACTS: kinematic carriers (ArmstrongFrederick, Chaboche) register in the 'plasticity' bucket with target_contract 'KinematicHardening_v1' (a backstress surface, not the isotropic VoceHardeningModel contract). ZerilliArmstrong uses 'IsotropicHardeningCoupled_v1' (its get_R takes (peeq, edot, T), coupled thermal-rate kinetics that do not factorise into H*Q)."
     }
   },
   "laws": [
@@ -28,15 +28,14 @@
         "optional": ["K", "n", "p0", "edot0", "m", "alpha", "T_ref"]
       },
       "tests": [
-        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py",
-        "libs/ticonstit/tests/integration/generated/test_swift_voce_equivalence.py"
+        "libs/ticonstit/tests/unit/generated/test_hardening_catalog.py"
       ]
     },
     {
       "name": "JohnsonCookGenerated",
       "kind": "plasticity",
       "source": "johnson_cook.py",
-      "source_hash": "596bd918bb02c7c8ae47fad17ac3e1d3033296d143519019e5b7f3f2b92b264f",
+      "source_hash": "5079617d7ec5c848b01fdb48426ac082550eee4856580870d4befec1a600ad29",
       "generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)",
       "target_contract": "IsotropicHardening_v1",
       "exports": "JohnsonCook",

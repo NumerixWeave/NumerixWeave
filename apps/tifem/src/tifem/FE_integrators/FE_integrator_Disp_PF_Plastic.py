@@ -21,6 +21,7 @@ import taichi as ti
 from ticonstit.bricks.damage_coupling import PFDamageCoupling
 
 from ..Elements.Kinematics import TLCorotated
+from ._abs_force import AbsForceMixin
 from ._block_jacobi_assembly import (
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
@@ -39,6 +40,7 @@ from ._tl_dump_mixin import _TLDumpMixin
 
 @ti.data_oriented
 class MechanicalPFIntegrator(
+    AbsForceMixin,
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
     PFIntegratorBase,
@@ -49,6 +51,8 @@ class MechanicalPFIntegrator(
     PlasticHeatSourceMixin,
 ):
     """Mechanical + phase-field integrator (plastic); small-strain or corotational TL kinematics."""
+
+    ABS_FORCE_SCATTER = True
 
     #: This class's corotational residual has a consistent TL tangent at fixed phase field.
     CONSISTENT_TL_TANGENT_REFUSAL = ""
@@ -191,7 +195,7 @@ class MechanicalPFIntegrator(
             Cep_mid = self._tl_mid_alg_tangent(
                 Dv, sigv_mid_prev, peeq_in, temp_in, phi_at_gp, phi_at_gp, 1.0
             )
-            Cep_end = self._kinematics.update_Cep_from_MID(Cep_mid, R_half)
+            Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
             if ti.static(self._compose_pf_degradation):
                 # Degrade the SPATIAL tangent before the push to the material frame: the push is linear
                 # and the split affine, so the order matters. Cold start: Sim.Stress is zero before the
@@ -203,9 +207,13 @@ class MechanicalPFIntegrator(
                     phi_at_gp,
                     phi_at_gp,
                 )
-            C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+            C_mat = self._push_store_tangent(Cep_end, F)
             sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
             S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
+            if ti.static(self._geometric_stiffness):
+                # Pull-back stress modulus of the degraded PK2, the material-side partner of
+                # K_geo (as on the plain plastic route; this route has only the symmetric part).
+                C_mat = C_mat + self._kinematics.pullback_stress_modulus(S_pk2, F, True)
             self._tl_Cmat[element, GPi] = C_mat
             self._tl_Spk2[element, GPi] = S_pk2
 
@@ -300,9 +308,12 @@ class MechanicalPFIntegrator(
                     phi_at_gp,
                     phi_at_gp,
                 )
-            C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+            C_mat = self._push_store_tangent(Cep_end, F)
             sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
             S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
+            if ti.static(self._geometric_stiffness):
+                # Same pull-back stress modulus as the algorithmic kernel.
+                C_mat = C_mat + self._kinematics.pullback_stress_modulus(S_pk2, F, True)
             self._tl_Cmat[element, GPi] = C_mat
             self._tl_Spk2[element, GPi] = S_pk2
 
@@ -480,6 +491,9 @@ class MechanicalPFIntegrator(
                 ti.atomic_add(self.Sim.Force[node].x, Forc_mat[i * 3])
                 ti.atomic_add(self.Sim.Force[node].y, Forc_mat[i * 3 + 1])
                 ti.atomic_add(self.Sim.Force[node].z, Forc_mat[i * 3 + 2])
+                if ti.static(self._track_abs_force):
+                    for c in ti.static(range(3)):
+                        ti.atomic_add(self._abs_force[node][c], ti.abs(Forc_mat[i * 3 + c]))
 
     @ti.kernel
     def Mat_Vec_Ku(self, x: ti.template(), Ax: ti.template()):
@@ -536,7 +550,7 @@ class MechanicalPFIntegrator(
                 Cep_mid = self._tl_mid_alg_tangent(
                     Dv, sigv_mid_prev, peeq_in, temp_in, phi_at_gp, phi_at_gp, 1.0
                 )
-                Cep_end = self._kinematics.update_Cep_from_MID(Cep_mid, R_half)
+                Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
                 if ti.static(self._compose_pf_degradation):
                     # Degrade before the push (see _tl_store_cmat_kernel).
                     Cep_end = self._compose_degraded_spatial_tangent(
@@ -545,15 +559,18 @@ class MechanicalPFIntegrator(
                         phi_at_gp,
                         phi_at_gp,
                     )
-                C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+                C_mat = self._push_store_tangent(Cep_end, F)
+                S_pk2 = ti.Matrix.zero(self.float_ti, 3, 3)
+                if ti.static(self._geometric_stiffness):
+                    # Off-toggle path skips the PK2 conversion, the pull-back modulus and get_G (#338).
+                    sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
+                    S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
+                    C_mat = C_mat + self._kinematics.pullback_stress_modulus(S_pk2, F, True)
 
                 B = self.Sim.element.get_B(GPi, Nodes_xyz)
                 BNL = self.Sim.element.get_BNL(GPi, Nodes_xyz, D2)
                 K_gp = self._tl_material_tangent(C_mat, B, BNL, vol0)
                 if ti.static(self._geometric_stiffness):
-                    # Off-toggle path skips the PK2 conversion and get_G (#338).
-                    sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
-                    S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
                     G = self.Sim.element.get_G(GPi, Nodes_xyz)
                     K_gp = K_gp + self._tl_geometric_tangent(S_pk2, G, vol0)
                 K_local += K_gp

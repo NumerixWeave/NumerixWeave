@@ -136,6 +136,84 @@ def test_invalid_or_unrepresentable_transform_fails_and_reuse_resets(bad, mode):
     assert orth.rank[None] == 2
 
 
+# Column scale rule, pinned on every schedule (fused is the CPU default, per
+# column the CUDA default). Values are built from bits, as above.
+SCHEDULES = ["compress_device_fused", "compress_device_columns", "compress_device_reference"]
+REFUSED_SCALE_BITS = {
+    "smallest_subnormal": 0x0000_0000_0000_0001,
+    "two_pow_minus_1030": 0x0000_1000_0000_0000,
+    "two_pow_minus_1024": 0x0004_0000_0000_0000,  # reciprocal overflows
+    "smallest_finite_reciprocal": 0x0004_0000_0000_0001,  # 2**-1024 + 2**-1074
+    "largest_subnormal": 0x000F_FFFF_FFFF_FFFF,
+}
+SMALLEST_NORMAL_BITS = 0x0010_0000_0000_0000
+SIGN_BIT = 0x8000_0000_0000_0000
+
+
+def _column_from_bits(n, entries):
+    """``(n, 1)`` f64 column with ``{row: bits}`` set and every other entry +0.0."""
+    column = np.zeros((n, 1), dtype=np.uint64)
+    for row, bits in entries.items():
+        column[row, 0] = np.uint64(bits)
+    return column.view(np.float64)
+
+
+@pytest.mark.parametrize("mode", SCHEDULES)
+@pytest.mark.parametrize("name", list(REFUSED_SCALE_BITS))
+def test_subnormal_column_scale_is_refused_before_acceptance(name, mode):
+    """A non-zero subnormal scale raises ``invalid`` and the column is never accepted.
+
+    The column holds the scale itself, a negative copy of it and a smaller
+    subnormal, so the maximum has to ignore sign and order the subnormals.
+    """
+    bits = REFUSED_SCALE_BITS[name]
+    a = _column_from_bits(12, {2: bits, 7: bits | SIGN_BIT, 9: bits >> 1})
+    out = compress(a, mode)
+    assert out["invalid"] == 1
+    assert out["rank"] == 0
+    assert not out["orth"].transform.to_numpy().any()
+
+
+@pytest.mark.parametrize("mode", SCHEDULES)
+def test_smallest_normal_column_scale_is_accepted(mode):
+    a = _column_from_bits(12, {4: SMALLEST_NORMAL_BITS | SIGN_BIT, 8: 0x1})
+    out = compress(a, mode)
+    assert out["invalid"] == 0
+    assert out["rank"] == 1
+    assert out["basis"][4, 0] == -1.0
+    # 1 / 2**-1022 = 2**1022, exactly.
+    assert out["transform"].view(np.uint64)[0, 0] == np.uint64(0x7FD0_0000_0000_0000)
+
+
+@pytest.mark.parametrize("mode", SCHEDULES)
+def test_signed_zero_column_counts_as_zero(mode):
+    a = np.zeros((12, 2), dtype=np.uint64)
+    a[::2, 0] = np.uint64(SIGN_BIT)  # -0.0
+    a[3, 1] = np.ones(1).view(np.uint64)[0]
+    out = compress(a.view(np.float64), mode)
+    assert out["invalid"] == 0
+    assert out["rank"] == 1
+    assert accepted_columns(out["transform"]) == [1]
+
+
+@pytest.mark.parametrize("mode", SCHEDULES)
+@pytest.mark.parametrize(
+    "bad",
+    [0x7FF8_0000_0000_0000, 0xFFF8_0000_0000_0001, 0x7FF0_0000_0000_0000, 0xFFF0_0000_0000_0000],
+    ids=["nan", "negative_nan", "inf", "neg_inf"],
+)
+@pytest.mark.parametrize("partner", [0x0, 0x0000_1000_0000_0000, 0x7FEF_FFFF_FFFF_FFFF])
+def test_nonfinite_column_scale_is_refused_whatever_the_rest(bad, partner, mode):
+    """NaN and infinity raise ``invalid`` with zero, subnormal or largest-finite company."""
+    a = np.zeros((12, 2), dtype=np.uint64)
+    a[5, 0] = np.uint64(bad)
+    a[6, 0] = np.uint64(partner)
+    a[1, 1] = np.ones(1).view(np.uint64)[0]
+    out = compress(a.view(np.float64), mode)
+    assert out["invalid"] == 1
+    assert out["rank"] == 0
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_zero_columns_are_rank_deficient(mode):
     out = compress(np.zeros((10, 2)), mode)

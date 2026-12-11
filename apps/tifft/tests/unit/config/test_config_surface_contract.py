@@ -30,13 +30,18 @@ _VOIGT = ("eps_xx", "eps_yy", "eps_zz", "eps_xy", "eps_yz", "eps_zx")
 def _deck(**overrides) -> dict:
     deck = {
         "name": "surface_contract",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "grid": {"dims": (4, 4, 4), "spacing": 0.25},
         "materials": [
             {
                 "id": i,
                 "type": "Elastic",
                 "Elastic": {"K": 17.3e3, "G": 8.0e3},
-                "PF_model": {"pf_type": "spall", "params": {"Gc": 1.0, "ell": 0.5}},
+                "PF_model": {
+                    "pf_type": "spall",
+                    "params": {"Gc": 1.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+                },
             }
             for i in (0, 1)
         ],

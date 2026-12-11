@@ -169,3 +169,34 @@ def test_newmark_step_does_not_revalidate_mass_on_the_hot_path():
 
     with pytest.raises(RuntimeError, match="Implicit-dynamic Taichi fallback requires"):
         sub_solver._implicit_dynamic_step(t=0.0, dt=1.0e-3)
+
+
+@pytest.mark.parametrize(
+    ("converged", "status", "committed", "failed"),
+    [
+        (True, "converged", True, False),
+        (False, "stagnated", True, False),  # kept without a cut-back, so committed
+        (False, "failed", False, True),
+    ],
+)
+def test_a_kept_step_is_committed_and_a_failed_one_is_not(converged, status, committed, failed):
+    from tifem.Sim_managers.strategies.implicit_dynamic import ImplicitDynamicStrategy
+    from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
+
+    strategy = ImplicitDynamicStrategy(
+        config=_make_implicit_dynamic_config(), components=_make_mock_components()
+    )
+    strategy._mech_sub = MagicMock()
+    strategy._mech_sub.step.return_value = SubSolveResult(
+        converged=converged,
+        iterations=3,
+        residual_norm=1e-9,
+        metadata={"status": status, "reason": "why", "tol": 1e-10},
+    )
+    strategy._step_count = 1
+    result = strategy._step()
+
+    assert strategy._mech_sub.swap_state.called is committed
+    assert result.solver_failed is failed
+    assert result.converged is converged
+    assert result.metadata["newton"]["status"] == status

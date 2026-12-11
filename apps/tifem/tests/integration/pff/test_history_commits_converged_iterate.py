@@ -29,7 +29,16 @@ PF_MODEL = {
     "pf_type": "spall",
     # Gc large enough that damage stays negligible; it would not change the homogeneous
     # kinematics anyway (g(phi) scales a uniaxial stress state uniformly).
-    "params": {"Gc": 1.0e9, "ell": 0.5, "kappa": 1.0e-8, "xi": 0.0, "m": 2.0, "eta_d": 0.0},
+    "params": {
+        "Gc": 1.0e9,
+        "ell": 0.5,
+        "a1": 1.0,
+        "a2": 0.0,
+        "kappa": 1.0e-8,
+        "xi": 0.0,
+        "m": 2.0,
+        "eta_d": 0.0,
+    },
 }
 DAMAGE = {
     "enabled": True,

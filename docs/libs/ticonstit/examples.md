@@ -97,7 +97,8 @@ objects = build_material_objects([{
     "type": "Elastic",
     "Elastic": {"model": "isotropic", "E": 210e9, "nu": 0.3, "rho": 7800.0},
     "PF_model": {"pf_type": "spall",
-                 "params": {"Gc": 1.0, "ell": 0.01, "kappa": 1e-6, "xi": 1.0}},
+                 "params": {"Gc": 1.0, "ell": 0.01, "kappa": 1e-6, "xi": 1.0,
+                            "a1": 2.0, "a2": -0.5}},
 }])
 
 cm = objects[3]

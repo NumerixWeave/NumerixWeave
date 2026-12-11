@@ -244,12 +244,11 @@ def test_eos_path_integral_load_unload():
 
 def test_plastic_work_increments():
     from ticonstit.PFF.pf_drive import (
-        gtn_plastic_work_increments,
         plastic_work_dev_increment,
         plastic_work_vol_tensile_increment,
     )
 
-    out = ti.field(ti.f64, shape=6)
+    out = ti.field(ti.f64, shape=4)
 
     @ti.kernel
     def run():
@@ -258,9 +257,6 @@ def test_plastic_work_increments():
         out[1] = plastic_work_vol_tensile_increment(200e6, 0.5, 2e-3, 1.0)
         out[2] = plastic_work_vol_tensile_increment(-200e6, 0.5, 2e-3, 1.0)
         out[3] = plastic_work_vol_tensile_increment(200e6, 0.5, 0.0, 1.0)
-        dev, vol = gtn_plastic_work_increments(300e6, 900e6, 1e-3, 2e-3)
-        out[4] = dev
-        out[5] = vol
 
     run()
     got = out.to_numpy()
@@ -268,8 +264,6 @@ def test_plastic_work_increments():
     assert got[1] == pytest.approx(400e6 * 2e-3, rel=1e-14)
     assert got[2] == 0.0
     assert got[3] == 0.0  # isochoric flow does no volumetric work
-    assert got[4] == pytest.approx(900e6 * 2e-3, rel=1e-14)
-    assert got[5] == pytest.approx(300e6 * 1e-3, rel=1e-14)
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +277,11 @@ def test_effective_flow_stress_is_undegraded_and_matches_the_return_map():
     from ticonstit.Mat_Obj_builder import build_material
 
     spall = {"model": "zhang_spall_pfczm", "Gf": 2.7e3, "ft": 0.85e9, "b": 5e-4}
-    model = build_material(_jc_material({"asb": {"Gc": 1e3, "ell": 5e-4}, "spall": spall}))
+    model = build_material(
+        _jc_material(
+            {"asb": {"Gc": 1e3, "ell": 5e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0}, "spall": spall}
+        )
+    )
     out = ti.field(ti.f64, shape=4)
 
     @ti.kernel
@@ -350,7 +348,10 @@ def test_builder_attaches_resolved_drives():
     spall = {"model": "zhang_spall_pfczm", "Gf": 2.7e3, "ft": 0.85e9, "b": 5e-4}
     model = build_material(
         _jc_material(
-            {"asb": {"Gc": 1e3, "ell": 5e-4}, "spall": {**spall, "volumetric_tangent": "eos"}},
+            {
+                "asb": {"Gc": 1e3, "ell": 5e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+                "spall": {**spall, "volumetric_tangent": "eos"},
+            },
             eos=True,
         )
     )
@@ -363,7 +364,7 @@ def test_builder_attaches_resolved_drives():
     cold = build_material(
         _jc_material(
             {
-                "asb": {"Gc": 1e3, "ell": 5e-4},
+                "asb": {"Gc": 1e3, "ell": 5e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0},
                 "spall": {**spall, "volumetric_tangent": "eos", "drive": {"eos_energy": "cold"}},
             },
             eos=True,
@@ -375,7 +376,14 @@ def test_builder_attaches_resolved_drives():
     full = build_material(
         _jc_material(
             {
-                "asb": {"Gc": 1e3, "ell": 5e-4, "drive": {"elastic": True, "plastic_work": "full"}},
+                "asb": {
+                    "Gc": 1e3,
+                    "ell": 5e-4,
+                    "xi": 1.0,
+                    "a1": 1.0,
+                    "a2": 0.0,
+                    "drive": {"elastic": True, "plastic_work": "full"},
+                },
                 "spall": {
                     **spall,
                     "volumetric_tangent": "elastic_bulk",
@@ -392,6 +400,9 @@ def test_builder_attaches_resolved_drives():
     with pytest.raises(ValueError, match="pressure-dependent"):
         build_material(
             _jc_material(
-                {"asb": {"Gc": 1e3, "ell": 5e-4}, "spall": {**spall, "drive": {"plastic": True}}}
+                {
+                    "asb": {"Gc": 1e3, "ell": 5e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+                    "spall": {**spall, "drive": {"plastic": True}},
+                }
             )
         )

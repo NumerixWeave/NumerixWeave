@@ -97,7 +97,7 @@ HP = [
 ]
 FLOORS = [1e-7, 4e-8]
 MATS = [orc.base_material(), orc.base_material(q1=1.3, q2=0.85, kw=0.5, fNs=0.002)]
-# Per-card elastic matrices and Johnson-Cook rows (floor at each row's edot0).
+# Per-card elastic matrices and Johnson-Cook rows (zero rate floor).
 ELASTIC = [orc.C_RAW, 1.15 * orc.C_RAW]
 JC = [
     {
@@ -144,8 +144,9 @@ def signature(dtype=ti.f64, criterion="hill48"):
 def voce_components(p, alpha, rate, T, ws, floor):
     R = ws * (p["sigma0"] + p["Q_inf"] * (1 - math.exp(-p["b"] * alpha)))
     Ra = ws * p["Q_inf"] * p["b"] * math.exp(-p["b"] * alpha)
-    H = 1.0 if p["m"] == 0 else (max(rate, floor) / p["edot0"]) ** p["m"]
-    Hr = p["m"] * H / rate if p["m"] != 0 and rate >= floor else 0.0
+    base = 1.0 + max(rate, floor) / p["edot0"]
+    H = 1.0 if p["m"] == 0 else base ** p["m"]
+    Hr = p["m"] * H / (base * p["edot0"]) if p["m"] != 0 and rate >= floor else 0.0
     Q = math.exp(-p["alpha"] * (T - p["T_ref"]))
     return np.array([R, H, Q, Ra, Hr, -p["alpha"] * Q])
 
@@ -279,9 +280,7 @@ def runtime():
     OBJ["zero"] = (adapter, adapter.make_params(zero).as_vector(ti.f64), zero, 0.0)
     # Johnson-Cook rows, per-card elastic matrices and the shipping Hill48 criterion row,
     # through the host card builder.
-    jc = GeneralizedCarrierHardening(
-        JohnsonCook(JC[0]), rate_floor=JC[0]["edot0"], floor_at_reference_rate=True
-    )
+    jc = GeneralizedCarrierHardening(JohnsonCook(JC[0]))
     hill = Hill48Criterion(tuple(HILL[0].values()))
     jpot = GeneralizedAnisotropicGTNPotential(hill, card, ti.f64)
     jcore = GeneralizedGTNTangentReturn(jpot, jc, orc.C_RAW, max_iter=60, parameter_payload=True)
@@ -471,14 +470,15 @@ def test_host_validation_rejects_bad_data_before_device_upload(which):
             with pytest.raises(ValueError):
                 palette.validate_ids(bad, 0, 0, 0)
     elif which == "floor":
-        with pytest.raises(ValueError, match="positive rate_floor"):
+        # A zero floor is valid (the rate factor is 1 at zero rate); a negative one is not.
+        with pytest.raises(ValueError, match="finite and nonnegative"):
             GeneralizedGTNPalette(
                 palette.core,
                 [support.card(MATS[0])],
                 ConstitutiveParamPalette(signature(), HILL),
                 HP,
                 OBJ["orient"],
-                rate_floors=[0.0, FLOORS[1]],
+                rate_floors=[-1.0, FLOORS[1]],
             )
     elif which == "hardening_overflow":
         bad = [dict(HP[0], sigma0=1e40)]
@@ -703,11 +703,12 @@ def test_supported_hardening_carriers_device_components_against_independent_form
         if key == "power":
             R = 0.9 * p["sigma0"] * (1 + 0.25 / p["eps0"]) ** p["n"]
             Ra = 0.9 * p["sigma0"] * p["n"] * (1 + 0.25 / p["eps0"]) ** (p["n"] - 1) / p["eps0"]
-            H = (max(rate, floor) / p["edot0"]) ** p["m"]
-            Hr = p["m"] * H / rate if rate >= floor else 0.0
+            base = 1.0 + max(rate, floor) / p["edot0"]
+            H = base ** p["m"]
+            Hr = p["m"] * H / (base * p["edot0"]) if rate >= floor else 0.0
             Q = 1 - (350.0 / p["T_melt"]) ** p["k"]
             Qt = -p["k"] * (350.0 / p["T_melt"]) ** (p["k"] - 1) / p["T_melt"]
-            H0 = (floor / p["edot0"]) ** p["m"]
+            H0 = (1.0 + floor / p["edot0"]) ** p["m"]
         elif key == "simp":
             R = 0.9 * (p["sigma0"] + p["K"] * ((0.25 + p["p0"]) ** p["n"] - p["p0"] ** p["n"]))
             Ra = 0.9 * p["K"] * p["n"] * (0.25 + p["p0"]) ** (p["n"] - 1)
@@ -722,7 +723,7 @@ def test_supported_hardening_carriers_device_components_against_independent_form
 
 def test_power_law_adapter_rejects_boolean_floor_and_log_rate_carrier():
     # Johnson-Cook's logarithmic rate factor goes through GeneralizedCarrierHardening; the
-    # power-law adapter would replace it with (rate/edot0)^m, so it refuses the carrier.
+    # power-law adapter would replace it with (1 + rate/edot0)^m, so it refuses the carrier.
     with pytest.raises(ValueError, match="finite and nonnegative"):
         GeneralizedPowerLawHardening(VoceHardeningModel(HP[0]), rate_floor=True)
     jc = JohnsonCook(
@@ -840,7 +841,7 @@ def jc_oracle_mat(ids, hist):
         MATS[g],
         C=ELASTIC[g],
         hardening=laws.from_card("JohnsonCook", JC[h]),
-        floor=JC[h]["edot0"],
+        floor=0.0,
         T=hist["T"],
     )
     p = orc.hill_matrix(*[HILL[c][name] for name in ("F", "G", "H", "L", "M", "N")])

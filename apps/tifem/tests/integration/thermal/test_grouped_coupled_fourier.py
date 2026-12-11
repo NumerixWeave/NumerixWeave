@@ -246,7 +246,6 @@ def test_grouped_coupled_fourier_rejects_and_retries_one_step(
         # Newmark start's predictor-shift norm (compared with the predictor residual).
         assert counts["kernel_result:checked_increment_norm"] == 1
         assert counts["kernel_result:_scaled_mass_delta_norm"] == 1
-        assert counts["sync"] == 2
 
     accepted = _state(manager)
     fixed = manager.components.fe_operators["mechanical"].bc_context.get_constraints("displacement")

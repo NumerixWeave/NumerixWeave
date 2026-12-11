@@ -60,9 +60,9 @@ def _zhang_pressure(J, E):
 
 
 @pytest.fixture(scope="module")
-def model():
+def model(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
 
     from ticonstit import EVP_Uni
     from ticonstit.EOS.EOS_functions import EOS_functions

@@ -169,13 +169,37 @@ def test_dt_min_bounds_the_cuts(tmp_path):
     assert [dt for _t, dt, _ok in s.attempts] == [0.25, 0.125]
 
 
-def test_disabled_policy_keeps_the_unconverged_step(tmp_path):
-    s = _ScriptedStrategy(_config(tmp_path, {"enabled": False}), dt_ok=0.1)
+def test_disabled_policy_stops_the_run_at_a_failed_step_and_commits_nothing(tmp_path):
+    s = _ReportingStrategy(
+        _config(tmp_path, {"enabled": False}), dt_ok=0.1, metadata={"newton": _NEWTON}
+    )
     s.initialize()
-    (result,) = _march(s, 1)
-    assert result.solver_failed and not result.converged
+    with pytest.raises(RuntimeError, match=r"failed at step 1 \(t=0.25, dt=0.25\)") as excinfo:
+        _march(s, 1)
+    text = str(excinfo.value)
+    assert "Newton status 'failed' (line search failed to reduce ||F||)" in text
+    assert "solver.time.cutback.enabled: true" in text
     assert s.attempts == [(0.0, 0.25, False)]
-    np.testing.assert_array_equal(s.sim.Displacement.data, 1e7)
+    np.testing.assert_array_equal(s.sim.Displacement0.data, 0.0)  # nothing committed
+
+
+class _StagnatingStrategy(_ScriptedStrategy):
+    """Every step ends 'stagnated': unconverged, kept (not solver_failed) and committed."""
+
+    def _step(self):
+        result = super()._step()
+        self.sim.Displacement0.from_numpy(self.sim.Displacement.to_numpy())
+        result.converged, result.solver_failed = False, False
+        result.metadata = {"newton": {**_NEWTON, "status": "stagnated"}}
+        return result
+
+
+def test_disabled_policy_keeps_and_commits_a_stagnated_step(tmp_path):
+    s = _StagnatingStrategy(_config(tmp_path, {"enabled": False}), dt_ok=1.0)
+    s.initialize()
+    results = _march(s, 2)
+    assert [r.converged for r in results] == [False, False]
+    np.testing.assert_array_equal(s.sim.Displacement0.data, 0.5)
 
 
 def test_unsupported_strategy_never_cuts(tmp_path):
@@ -184,3 +208,82 @@ def test_unsupported_strategy_never_cuts(tmp_path):
     s.initialize()
     (result,) = _march(s, 1)
     assert result.solver_failed and len(s.attempts) == 1
+
+
+_NEWTON = {
+    "status": "failed",
+    "reason": "line search failed to reduce ||F||",
+    "iterations": 7,
+    "residual_norm": 3.2e-4,
+    "tol": 1.0e-6,
+}
+
+
+class _ReportingStrategy(_ScriptedStrategy):
+    """A failed step carries the Newton outcome the way the strategies report it."""
+
+    def __init__(self, config, dt_ok, metadata):
+        super().__init__(config, dt_ok)
+        self.failure_metadata = metadata
+
+    def _step(self):
+        result = super()._step()
+        if result.solver_failed:
+            result.metadata = dict(self.failure_metadata)
+        return result
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"newton": _NEWTON},
+        # A transient coupled step keeps the mechanical sub-solver metadata instead.
+        {"solver_diagnostics": {"mechanical": {**_NEWTON, "iterations": None}}},
+    ],
+)
+def test_cutback_warning_and_exhausted_budget_name_the_newton_status_and_reason(
+    tmp_path, caplog, metadata
+):
+    s = _ReportingStrategy(_config(tmp_path, {"max_cuts": 1}), 1e-9, metadata)
+    s.initialize()
+    with caplog.at_level("WARNING"), pytest.raises(CutbackBudgetExhausted) as excinfo:
+        _march(s, 1)
+    for text in (caplog.text, str(excinfo.value)):
+        assert "Newton status 'failed' (line search failed to reduce ||F||)" in text
+        assert "tol = 1.000000e-06" in text
+    assert "||R|| = " in caplog.text
+    assert "rolled back, retrying" in caplog.text
+
+
+def test_capped_inner_solves_warn_first_then_count_and_report_on_abort(tmp_path, caplog):
+    from tifem.Sim_managers.strategies._inner_solve_report import (
+        INNER_CAP_CONFIG_KEY,
+        record_inner_cap_hits,
+    )
+
+    s = _ScriptedStrategy(_config(tmp_path), dt_ok=1.0)
+    capped = {"iters": 4, "krylov_cap_hits": 3, "krylov_maxiter": 500, "krylov_method": "cg"}
+    with caplog.at_level("WARNING"):
+        for k in range(5):
+            record_inner_cap_hits(s, capped, where=f"Step {k + 1}")
+        record_inner_cap_hits(s, {"iters": 2, "krylov_cap_hits": 0}, where="Step 6")
+        record_inner_cap_hits(s, {"iters": 2}, where="Step 7")  # no counter: ignored
+    warnings = [r.getMessage() for r in caplog.records]
+    assert len(warnings) == 3  # the first three solves; the rest are counted
+    assert "Step 1: the inner cg solve of Newton-Krylov stopped at its iteration cap" in warnings[0]
+    assert f"({INNER_CAP_CONFIG_KEY} = 500) in 3 of 4 Newton iterations" in warnings[0]
+    assert "counted and reported at the end of the run" in warnings[2]
+
+    caplog.clear()
+
+    def abort():
+        raise RuntimeError("abort")
+
+    s._step = abort
+    with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="abort"):
+        s.execute()
+    (total,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Run ")]
+    assert total == (
+        f"Run aborted: the inner cg solve of Newton-Krylov stopped at its iteration cap "
+        f"({INNER_CAP_CONFIG_KEY} = 500) in 15 of 22 Newton iterations (5 Newton solves)."
+    )

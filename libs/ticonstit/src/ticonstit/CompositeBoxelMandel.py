@@ -4,13 +4,23 @@
 ``C_box = C - eta X J^-1 X^T`` with ``X = C N``, ``J = K + eta N^T C N``; the laminate
 ``C_eff = c+C+ + c-C- - (dC N) K_lam^-1 (dC N)^T``, ``K_lam = N^T (C+/c+ + C-/c-) N``.
 tifft per-boxel storage is Pattern-2: ``diag(1/s) C_M diag(s)``.
+
+``acoustic_mandel_ti`` and ``mandel_to_pattern2_ti`` choose their path when the kernel is
+compiled (``_nw_engine.select_path``): the NW_Engine ``tensors.acoustic`` and
+``tensors.mandel_to_voigt`` helpers for a qualified (dtype, backend), else the Taichi
+reference below. Pattern-2 is the engine's ``voigt`` form (shear columns doubled, used
+with tensorial strain), not ``voigt_gamma``. The qualified set is empty, so the reference
+is the default; a differentiated kernel always takes it. The paths agree to rounding, not
+bitwise.
 """
 
 # No ``from __future__ import annotations``: Taichi functions below.
 
 import numpy as np
 import taichi as ti
+from taichi.lang.expr import Expr
 
+from . import _nw_engine
 from .CompositeCohesive import identity_like_normal_ti, interface_secant_stiffness
 from .utils.elastic_tensor import VOIGT_INDICES
 
@@ -37,6 +47,47 @@ __all__ = [
 
 MANDEL_SCALE = (1.0, 1.0, 1.0, 2.0**0.5, 2.0**0.5, 2.0**0.5)
 _SQRT2 = 2.0**0.5
+
+ACOUSTIC_OPERATION = "tensors.acoustic"
+MANDEL_TO_VOIGT_OPERATION = "tensors.mandel_to_voigt"
+
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+QUALIFIED = frozenset()
+
+# The inline tensor helpers exist from this engine capabilities version on.
+MIN_CAPABILITIES_VERSION = 10
+
+
+def _tensor_engine_ready() -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and nw.CAPABILITIES_VERSION >= MIN_CAPABILITIES_VERSION
+
+
+def selected_path(operation: str, dtype) -> str:
+    """``"native"`` or ``"reference"`` for ``operation`` on ``dtype`` in the kernel being
+    compiled.
+
+    The choice is fixed per compilation. An engine older than ``MIN_CAPABILITIES_VERSION``
+    takes the reference, and raises ``RuntimeError`` when the native path is forced.
+    """
+    ready = _tensor_engine_ready()
+    path = _nw_engine.select_path(
+        operation,
+        QUALIFIED if ready else frozenset(),
+        dtype=str(dtype),
+        arch=_nw_engine.current_arch_name(),
+        differentiated=_nw_engine.compiling_differentiated_kernel(),
+    )
+    if path == _nw_engine.NATIVE and not ready:
+        raise RuntimeError(
+            f"native {operation} was requested but needs NW_Engine capabilities version "
+            f">= {MIN_CAPABILITIES_VERSION}"
+        )
+    return path
+
+
+def _use_native(operation, value):
+    return selected_path(operation, Expr(value).element_type()) == _nw_engine.NATIVE
 
 
 def mandel_basis(n: np.ndarray) -> np.ndarray:
@@ -162,16 +213,23 @@ def mandel_to_sym_ti(v):
 def mandel_to_pattern2_ti(C6):
     """``P2[a, b] = C_M[a, b] s_b / s_a`` — the tifft per-boxel storage convention."""
     P = C6 * 0.0
-    for a in ti.static(range(6)):
-        for b in ti.static(range(6)):
-            P[a, b] = C6[a, b] * ti.static(MANDEL_SCALE[b] / MANDEL_SCALE[a])
+    if ti.static(_use_native(MANDEL_TO_VOIGT_OPERATION, C6)):
+        P = ti.nw.tensors.mandel_to_voigt(C6)
+    else:
+        for a in ti.static(range(6)):
+            for b in ti.static(range(6)):
+                P[a, b] = C6[a, b] * ti.static(MANDEL_SCALE[b] / MANDEL_SCALE[a])
     return P
 
 
 @ti.func
 def acoustic_mandel_ti(C6, n):
-    N = mandel_basis_ti(n)
-    return N.transpose() @ C6 @ N
+    # The static branch is resolved at compile time; the reference compiles as without it.
+    if ti.static(_use_native(ACOUSTIC_OPERATION, C6)):
+        return ti.nw.tensors.acoustic(C6, n)
+    else:
+        N = mandel_basis_ti(n)
+        return N.transpose() @ C6 @ N
 
 
 @ti.func

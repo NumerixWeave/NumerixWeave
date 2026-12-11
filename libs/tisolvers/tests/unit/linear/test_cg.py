@@ -99,6 +99,7 @@ def _run_plain_cg(rtol: float = 1e-10, atol: float = 1e-14, maxiter: int = 500):
 class TestCGPrecondWorkspace:
     """Plain CG allocates no preconditioner workspace; PCG allocates it eagerly or lazily."""
 
+    @pytest.mark.bit_identity
     def test_plain_cg_is_deterministic_on_spd(self):
         info1, iters1, rnorm1, x1 = _run_plain_cg(rtol=1e-10, atol=1e-14, maxiter=500)
         info2, iters2, rnorm2, x2 = _run_plain_cg(rtol=1e-10, atol=1e-14, maxiter=500)

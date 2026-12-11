@@ -244,6 +244,7 @@ def test_f64_default_scalar_parameters_unchanged(name):
             assert actual == expected, f"{name}.{attr}: {actual!r} != {expected!r}"
 
 
+@pytest.mark.usefixtures("bit_identity_cpu")
 def test_f64_kernel_output_is_bit_for_bit_unchanged():
     """f64 PK2 is byte-identical to the direct law; the f32 build computes in single precision."""
     F_np = np.array([[1.02, 0.01, 0.00], [0.00, 0.99, 0.02], [0.01, 0.00, 1.01]], dtype=np.float64)

@@ -23,7 +23,8 @@ transitional carrier** matching the MechDSL lawgen carrier contract (see its
 module docstring and the
 `"generated_by": "hand-authored transitional carrier (contract: mechdsl-lawgen)"`
 entry in `_manifest.json`), pending the `mechdsl-lawgen` emitter superseding it. Generated
-code here must import only Taichi and the Python standard library — never
+code here must import only Taichi, the Python standard library and
+`ticonstit.param_rows` (the typed parameter rows of the carrier contract) — never
 `mechdsl` or `sympy` — which is verified both by `rg` and by
 `tools/check_dependency_graph.py`.
 
@@ -41,14 +42,19 @@ hardening. Each is stamped
 kinematic-carrier contract) is logged on Project #3.
 
 * **Isotropic** (`R·H·Q` surface, mirroring SwiftVoce):
-  * `johnson_cook.py` — Johnson–Cook `R = A + B·p^n_JC`, log rate factor,
-    homologous-temperature softening. Registered under the **distinct** name
-    `JohnsonCookGenerated` to avoid colliding with the hand-written
-    `ticonstit.Stress_models.PlasticityModels.JohnsonCook` (`JohnsonCook`); the
-    auto-register loop is idempotent by name-guard, so a reused name would
-    silently *skip* the generated carrier.
-    Its constructor applies the `constraints` listed in `johnson_cook.yaml`
-    (the hand-written law's bounds), so a regenerated carrier must keep them.
+  * `johnson_cook.py` — Johnson–Cook `R = A + B·p^n_JC`, smooth log rate factor
+    `1 + C_JC·ln(1 + edot/edot_ref)`, homologous-temperature softening. Registered as
+    `JohnsonCookGenerated`. It **owns** the Johnson–Cook formulas:
+    `ticonstit.Stress_models.PlasticityModels.JohnsonCook` (registry name `JohnsonCook`,
+    keys `n`, `C`, `edot0`, `m`) is a deprecated subclass that only renames keys and has no
+    formula of its own; a test pins the two bitwise. The auto-register loop is idempotent by
+    name guard, so the two names must stay distinct.
+    Its constructor applies the `constraints` listed in `johnson_cook.yaml`, and it carries
+    the typed-row interface of `ticonstit.param_rows` (`PARAM_NAMES` in the fixed order
+    `A, B, n_JC, C_JC, edot_ref, m_JC, T_ref, T_melt`, `make_params`, `default_param_row`,
+    `default_params`, device `eval_components_params`), which the GTN palette, the generalized
+    GTN adapters, the Full palette and the anisotropic blocks read. Every parameter must be
+    finite. A regenerated carrier must keep all of this.
   * `tabulated_isotropic.py` — piecewise-linear `R(p)` over a `(p, sigma_y)`
     table; `get_dR` returns the local segment slope (flat outside the range).
   * `zerilli_armstrong.py` — BCC/FCC dislocation-mechanics flow stress. Its
@@ -65,3 +71,31 @@ kinematic-carrier contract) is logged on Project #3.
 
 The catalog is pinned by `tests/unit/generated/test_hardening_catalog.py` (imports,
 re-exports, registration, source-hash consistency).
+
+The hardening regularisation of the hand-authored carriers `johnson_cook.py`,
+`zerilli_armstrong.py` and `swift_voce.py` was edited in place to match the generator's
+current rule: a fractional power of the plastic strain uses the base
+`(ti.max(p + c, 0.0) + 1e-12)`, and `get_dR` is the exact derivative of `get_R`. Their
+`source_hash` stamps are unchanged; they fingerprint the law formula, not the file.
+
+The rate factors of `johnson_cook.py` and `swift_voce.py` were also edited in place, to the
+rule the hand-written laws in `Stress_models/PlasticityModels.py` follow: with
+`x = edot/edot_ref`, the log law uses `1 + C·ln(1 + x)` and the power law `(1 + x)^m`, so
+the factor is 1 at `edot = 0`, never below 1 and smooth for `edot >= 0`, and `get_dH` is
+its exact derivative. `johnson_cook.yaml` states the new `H`; `swift_voce.yaml` declares
+`H = 1` and does not describe the carrier's optional rate factor, so its stamp (the SHA-256
+of `"R = " + R`) is unchanged. The stamp of `johnson_cook.py` is the SHA-256 of the spec's
+three role expressions, `"R = <R>; H = <H>; Q = <Q>"`, and was recomputed from the new `H`
+(the same recipe reproduces the `tabulated_isotropic.py` stamp).
+
+### What "generated" means for `johnson_cook.py`
+
+The emitter cannot reproduce this carrier today (the spec's `kind`, `constraints` and the
+carrier's clamps, typed rows and finite checks are outside what it emits). Until it can, the
+source of truth is `laws/plasticity/johnson_cook.yaml` together with the committed
+`johnson_cook.py`, and every hand edit to the carrier is recorded in this file in the commit
+that makes it. The typed-row interface and the finite checks were added by hand on
+2026-11-30; they import `ticonstit.param_rows`, the one package module a generated carrier
+may import besides Taichi and the standard library. The rule that the hand-written
+Johnson–Cook law and its generated twin change in the same pull request is now: the
+`JohnsonCook` alias has no formula of its own.

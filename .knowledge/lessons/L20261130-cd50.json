@@ -1,0 +1,34 @@
+{
+  "id": "L20261130-cd50",
+  "date_found": "2026-11-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.staggered",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/staggered.py",
+    "symbol": "StaggeredMultiPhysicsStrategy._step",
+    "line_hint": "_exhausted_stagger after the quasi-static stagger loop; policy solver.thermal.on_stagger_failure (schema.py ThermalSolverConfig)"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Follow-up of L20261129-865q: the quasi-static thermo-mechanical stagger had the same keep-but-do-not-commit pattern; reproduced on a cooled free HEX8 bar with a rate-form plastic card and solver.damage.max_stagger 2."
+  },
+  "symptom": "Every step reported converged=False with residual_norm 0.0, so the run loop logged no warning; Displacement0, Stress0, Strain0, EigTemp0 and Temperature0 stayed at the last converged step while the run continued from the unconverged fields.",
+  "root_cause": "StaggeredMultiPhysicsStrategy._step returned converged=False after max_stagger passes and archived only converged steps. The strategy has no cut-back, so the run loop simply went on from the kept iterate: a kept step was never committed and the next rate-form increment and archive comparison started from stale archives. The displacement change is this route's mechanical convergence test (one linear solve per pass), so the kept state was also not in equilibrium, and nothing said so.",
+  "fix": "6e9404747 (PR #1260): new solver.thermal.on_stagger_failure (raise | accept_last, default raise). raise stops the run naming step, pass count, each field change against its tolerance key, and the policy key. accept_last commits the last pass with _archive_state like a converged step, warns, and reports converged=False; a last pass whose mechanical linear solve failed (tisolvers info != 0) is not committed and is reported solver_failed.",
+  "prevention": "Every exit of a stagger loop must either stop the run or commit the state the run continues from, decided by one explicit policy; never return an unconverged step with residual 0.0 (the run loop treats it as silent). Regression tests: test_accept_last_commits_every_kept_step and test_default_raises_at_the_first_exhausted_step_without_cutback in apps/tifem/tests/integration/thermal/test_stagger_displacement_convergence.py, and TestStaggeredStep in apps/tifem/tests/integration/manager/test_staggered_multiphysics_strategy.py.",
+  "references": {
+    "commit": "6e9404747",
+    "issue": "",
+    "pr": "1260",
+    "plan": ""
+  },
+  "related": [
+    "L20261129-865q",
+    "L20261107-6h2v"
+  ],
+  "notes": "Changes the default for existing quasi-static thermal configs from silently keep to raise. No shipped example config runs this route (demos 05 and 11 are implicit_dynamic, RMT explicit_dynamic). On a mixed-element mesh, SolveStrategyBase._run_material_trial restores every unconverged step, which would undo an accept_last commit; shared with the quasi-static damage route."
+}

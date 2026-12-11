@@ -6,6 +6,7 @@ before any Taichi kernel materializes.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Protocol
 
@@ -79,3 +80,21 @@ __all__ = [
     "FiniteStrainBehaviour_v1",
     "SpatialPorousBehaviour_v1",
 ]
+
+
+def component_name(component: object, *, role: str) -> str:
+    """Lower-case model name of a normalized behaviour component (``str``, mapping or object).
+
+    Reads ``model`` then ``name``; raises ``ValueError`` naming ``role`` when neither exists.
+    """
+    if isinstance(component, str):
+        return component.lower()
+    if isinstance(component, Mapping):
+        value = component.get("model", component.get("name"))
+        if value is not None:
+            return str(value).lower()
+    for attribute in ("model", "name"):
+        value = getattr(component, attribute, None)
+        if value is not None:
+            return str(value).lower()
+    raise ValueError(f"Normalized {role} component must expose a model or name.")

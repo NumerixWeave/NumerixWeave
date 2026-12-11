@@ -7,7 +7,6 @@ warp tow (axis e_x) and its x<->y permuted weft (axis e_y)."""
 
 import gc
 import math
-import platform
 
 import numpy as np
 import pytest
@@ -273,14 +272,12 @@ def test_non_tensile_fiber_states_have_exactly_zero_fiber_drive(state):
     eps = _uniaxial_strain(basis, state)
     _H_d, H_F, _s = fiber_modal_drives_host(basis, eps)
     H_F_split = fiber_modal_split_host(basis, eps, 0.5, 0.5)[3]
-    # Host numpy only, so the host CPU decides the rounding, not the Taichi arch.
-    if platform.machine().lower() in ("arm64", "aarch64"):
-        assert H_F == 0.0
-        assert H_F_split == 0.0
-        return
+    # Host numpy only, so the host BLAS decides the rounding, not the Taichi arch.
     # The fiber coefficient c0 = w0 . eps_m cancels to zero in exact arithmetic. eps_m comes
-    # from a linear solve and the dot product sums three nonzero terms, so on Linux x64 the
-    # cancellation leaves c0 ~ 3e-18 > 0, the mode classifies open and H_F = c0^2 / 2 ~ 6e-36.
+    # from a linear solve and the dot product sums three nonzero terms. Where the BLAS dot
+    # rounds every product (Accelerate on macOS) the cancellation is exact and H_F = 0; where
+    # it fuses a product into the sum (OpenBLAS on Linux x64 and arm64) it leaves
+    # c0 ~ 3e-18 > 0, the mode classifies open and H_F = c0^2 / 2 ~ 6e-36.
     # Each eps_m entry carries a few ulps of solve error and the dot product adds at most
     # 3 u (u = eps_machine / 2) of sum|w0||eps_m|, so |c0| <= 16 eps_machine sum|w0||eps_m|
     # with margin, and H_F <= (16 eps_machine sum|w0||eps_m|)^2 / 2. w0 carries the square

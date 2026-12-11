@@ -236,6 +236,9 @@ class DisplacementElasticJFFT:
             self.damage_scale = torch.empty(self.dims, dtype=self.torch_dtype, device=self.device)
             self.set_damage_scale(damage_scale)
 
+        self.field_apply_calls = 0
+        self._field_stencil = None
+        self._tensor_damage_stale = False
         self.apply_calls = 0
         self.damage_refreshes = 0
         self.last_damage_min = float("nan")
@@ -285,6 +288,10 @@ class DisplacementElasticJFFT:
         if not minimum > 0.0:
             raise ValueError(f"damage scale must be strictly positive, min={minimum:.6e}")
         self.damage_scale.copy_(tensor)
+        if getattr(self, "_field_stencil", None) is not None:
+            _torch_sync(self.damage_scale)
+            self._field_stencil.load_damage(self.damage_scale)
+            self._tensor_damage_stale = False
         self.last_damage_min = minimum
         self.last_damage_max = float(tensor.max().item())
 
@@ -305,16 +312,20 @@ class DisplacementElasticJFFT:
             else:
                 model = sim_data.materials[int(domain.mat_id)]
                 degradation = sim_data._select_degradation_func(model)
-            _fill_degradation_domain(
-                domain.voxel_indices,
-                self.damage_scale,
-                sim_data,
-                degradation,
-            )
-        ti.sync()
-        _torch_sync(self.damage_scale)
-        minimum = float(self.damage_scale.min().item())
-        maximum = float(self.damage_scale.max().item())
+            if self._field_stencil is not None:
+                self._field_stencil.fill_damage_domain(domain.voxel_indices, sim_data, degradation)
+            else:
+                _fill_degradation_domain(
+                    domain.voxel_indices, self.damage_scale, sim_data, degradation
+                )
+        if self._field_stencil is not None:
+            minimum, maximum = self._field_stencil.damage_bounds()
+            self._tensor_damage_stale = True
+        else:
+            ti.sync()
+            _torch_sync(self.damage_scale)
+            minimum = float(self.damage_scale.min().item())
+            maximum = float(self.damage_scale.max().item())
         if not math.isfinite(minimum) or not math.isfinite(maximum) or minimum <= 0.0:
             raise RuntimeError(
                 f"live degradation is not finite-positive (min={minimum}, max={maximum})"
@@ -326,6 +337,7 @@ class DisplacementElasticJFFT:
     def mean_stiffness(self, damaged=False) -> np.ndarray:
         """Arithmetic mean Pattern-2 stiffness, optionally weighted by ``g``."""
         if damaged:
+            self._sync_tensor_damage()
             weighted = self.C_p2 * self.damage_scale[..., None, None]
             mean = weighted.mean(dim=(0, 1, 2))
         else:
@@ -379,6 +391,7 @@ class DisplacementElasticJFFT:
         return self._eps
 
     def _stress_from_current_eps(self) -> torch.Tensor:
+        self._sync_tensor_damage()
         torch.bmm(self._C_flat, self._eps_col, out=self._stress_col)
         self._stress.mul_(self.damage_scale[..., None])
         return self._stress
@@ -421,8 +434,39 @@ class DisplacementElasticJFFT:
         self._adjoint_divergence(out, self._stress)
         self.apply_calls += 1
 
+    def enable_field_stencil(self):
+        from tifft.Operators.jfft_fields import JFFTFieldStencil
+
+        if self.device.type != "cuda" or self.dtype not in (ti.f32, ti.f64):
+            raise ValueError("Field-native JFFT stencil requires CUDA with FP32 or FP64")
+        if self._field_stencil is None:
+            self._field_stencil = JFFTFieldStencil(
+                self.dims,
+                self.spacing,
+                self.C_p2.cpu().numpy(),
+                self.damage_scale,
+                dtype=self.dtype,
+            )
+
+    def _sync_tensor_damage(self):
+        if self._tensor_damage_stale:
+            self._field_stencil.copy_damage_to_tensor(self.damage_scale)
+            ti.sync()
+            self._tensor_damage_stale = False
+
+    def close_field_stencil(self):
+        if self._field_stencil is not None:
+            self._sync_tensor_damage()
+            self._field_stencil.close()
+            self._field_stencil = None
+
     def apply(self, out_field, u_field) -> None:
         """tisolvers operator adapter ``apply(out, u)``."""
+        if self._field_stencil is not None:
+            self._field_stencil.apply(out_field, u_field)
+            self.field_apply_calls += 1
+            self.apply_calls += 1
+            return
         _copy_vector_field_to_ndarray(self._u_in, u_field)
         ti.sync()
         with torch.no_grad():
@@ -451,6 +495,9 @@ class DisplacementElasticJFFT:
         out.neg_()
 
     def rhs_from_macro_strain(self, out_field, macro_strain) -> None:
+        if self._field_stencil is not None:
+            self._field_stencil.rhs(out_field, self._macro_voigt(macro_strain))
+            return
         with torch.no_grad():
             self.rhs_from_macro_strain_torch(self._u_out, macro_strain)
         _torch_sync(self._u_out)
@@ -484,6 +531,9 @@ class DisplacementElasticJFFT:
 
     def commit_to_sim_data(self, sim_data, u_field, macro_strain) -> None:
         """Write ``SimData.strain/stress`` after a converged displacement solve (no plastic commit)."""
+        if self._field_stencil is not None:
+            self._field_stencil.commit(sim_data, u_field, self._macro_voigt(macro_strain))
+            return
         _copy_vector_field_to_ndarray(self._u_in, u_field)
         ti.sync()
         with torch.no_grad():
@@ -497,6 +547,9 @@ class DisplacementElasticJFFT:
 
     def energy(self, u_field, macro_strain=None) -> float:
         """Discrete elastic energy (unit voxel volume)."""
+        if self._field_stencil is not None:
+            macro = [0.0] * 6 if macro_strain is None else self._macro_voigt(macro_strain)
+            return self._field_stencil.energy(u_field, macro)
         _copy_vector_field_to_ndarray(self._u_in, u_field)
         ti.sync()
         with torch.no_grad():
@@ -523,6 +576,7 @@ class DisplacementElasticJFFT:
             "device": str(self.device),
             "dtype": str(self.torch_dtype),
             "apply_calls": int(self.apply_calls),
+            "field_apply_calls": int(self.field_apply_calls),
             "damage_refreshes": int(self.damage_refreshes),
             "damage_min": None if math.isnan(self.last_damage_min) else self.last_damage_min,
             "damage_max": None if math.isnan(self.last_damage_max) else self.last_damage_max,

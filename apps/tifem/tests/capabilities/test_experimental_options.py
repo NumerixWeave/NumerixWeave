@@ -30,9 +30,15 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 CLOSURE = "/materials/0/PF_model/deviatoric_spall_closure"
 PHI_SOLVER = "/solver/damage/phi_solver/type"
 THERMAL_SOLVER = "/solver/thermal/type"
+DECOMPOSITION = "/parallel/decomposition"
+TRANSPORT = "/parallel/transport"
 DAMAGE_PF_TYPE = "/physics/damage/pf_type"
 PF_TYPE = "/materials/0/PF_model/pf_type"
 MECHANICAL_DEGRADATION = "/materials/0/PF_model/mechanical_degradation"
+COHESIVE_TANGENT = "/mesh/cohesive_tangent"
+HOURGLASS_TANGENT = "/mesh/hourglass_tangent"
+NATIVE_GTN_TANGENT_STORE = "/optimization/native_gtn_tangent_store"
+NATIVE_GENERALIZED_GTN_LU = "/optimization/native_generalized_gtn_lu"
 SPLITS = {"spectral", "modal_amor"}
 
 #: Every experimental marker the TiFEM schema carries, with its marked values. A new marker
@@ -44,11 +50,20 @@ MARKED_VALUES = {
     CLOSURE: {"crack_normal"},
     PHI_SOLVER: {"hybrid"},
     THERMAL_SOLVER: {"implicit_mcv"},
+    TRANSPORT: {"nccl"},
+    COHESIVE_TANGENT: {"matrix_free"},
+    HOURGLASS_TANGENT: {"factored"},
 }
 #: Whole fields marked experimental (any non-default value).
 MARKED_FIELDS = {
     f"/materials/0/PF_model/params{sub}/dev_degradation_beta" for sub in ("", "/asb", "/spall")
-} | {"/composite_boxel"}
+} | {
+    "/composite_boxel",
+    DECOMPOSITION,
+    "/solver/mechanical/residual_floor_factor",
+    NATIVE_GTN_TANGENT_STORE,
+    NATIVE_GENERALIZED_GTN_LU,
+}
 EXPERIMENTAL = SupportMaturity.EXPERIMENTAL.value
 
 

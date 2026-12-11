@@ -255,6 +255,7 @@ class TestYarnPlaneLatch:
         np.testing.assert_allclose(a1[1:], a1_star(1.0, *law), rtol=1e-12)
         assert np.all(a1[1:] < a1[0])
 
+    @pytest.mark.bit_identity
     def test_pure_mode_i_path_is_byte_identical_to_the_candidate(self):
         """B_hist = 0 throughout -> a1 == a1*(0) at every stagger (the latch is inert)."""
         bridge = yarn.build_bridge()  # neutral default
@@ -421,6 +422,7 @@ class TestYarnPlaneMonotoneLatch:
                 )
             assert observed[0] == observed[1] == (expect, expect)
 
+    @pytest.mark.bit_identity
     def test_after_initiation_the_two_modes_agree_exactly(self):
         """Irreversibility is untouched: the locked branch is the same running max."""
         n = _yarn_plane(self._bridge("live"))[2].normal
@@ -509,6 +511,7 @@ class TestCompositePairMonotoneLatch:
         assert a1_star(B_live, *law) < a1_t
         assert float(coh.a1.to_numpy()[0]) == a1_t
 
+    @pytest.mark.bit_identity
     def test_the_locked_branch_and_the_initiation_gate_are_unchanged(self):
         recorded = {}
         for latch in ("live", "monotone"):

@@ -180,9 +180,9 @@ class Test3DDemoSmokes:
         assert phis.shape[-1] == 1 and phis.ndim == 4
         assert np.all(np.isfinite(phis))
         assert phis.min() >= 0.0 - 1e-12 and phis.max() <= 1.0 + 1e-12
-        # Dirichlet x faces held exactly across the whole run: x_min==1, x_max==0.
-        np.testing.assert_array_equal(phis[0, :, :, 0], 1.0)
-        np.testing.assert_array_equal(phis[-1, :, :, 0], 0.0)
+        # Dirichlet x faces held exactly across the whole run: x_min==0, x_max==1.
+        np.testing.assert_array_equal(phis[0, :, :, 0], 0.0)
+        np.testing.assert_array_equal(phis[-1, :, :, 0], 1.0)
         # Every fixed (non-free) node equals its prescribed value exactly.
         prescribed_r = prescribed.reshape(phis.shape)
         np.testing.assert_array_equal(phis[free_mask == 0], prescribed_r[free_mask == 0])

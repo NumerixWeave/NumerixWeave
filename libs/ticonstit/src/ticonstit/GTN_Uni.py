@@ -12,11 +12,10 @@ import taichi as ti
 
 from .bricks.damage_coupling import (
     DEFAULT_DEVIATORIC_SPALL_CLOSURE,
-    canonical_deviatoric_spall_closure,
-    deviatoric_spall_closure_slope,
-    resolve_deviatoric_spall_closure,
+    PFDegradationMixin,
     spall_closure_active,
 )
+from .generated.plasticity.johnson_cook import JohnsonCook as GeneratedJohnsonCook
 from .GTN import (
     FStarTvergaard,
     GursonGrowth,
@@ -38,6 +37,10 @@ from .Stress_models.PlasticityModels import (
 # ``chi_n`` default when the caller carries no stress-nucleation history: below any physical
 # ``sigma_bar + p`` (stress units), so the start-of-step state sets the threshold. Finite in f32.
 CHI_UNSET = -1.0e30
+
+# Iteration cap of the scalar rate-closure solve: Newton from the upper bracket end converges in a
+# few steps; the cap bounds the bisection fallback (about 50 halvings reach f64 round-off).
+_RATE_CLOSURE_MAX_ITER = 60
 
 # Per-element-group parameter palette: kernels gather ``param_field[group_ids[element]]``,
 # a branchless read whose IR is independent of ``n_groups``. Canonical column order:
@@ -69,7 +72,13 @@ _GTN_HARDENING_COL0 = _GTN_N_PARAMS + len(_GTN_MATERIAL_NAMES)
 
 # Hardening laws whose row is read at run time on the palette path (``eval_components_params``
 # with the gathered row). Any other law keeps its values compiled into the kernel.
-_RUNTIME_HARDENING_TYPES = (JohnsonCook, PowerLawModel, PowerLawSimp, VoceHardeningModel)
+_RUNTIME_HARDENING_TYPES = (
+    GeneratedJohnsonCook,
+    JohnsonCook,
+    PowerLawModel,
+    PowerLawSimp,
+    VoceHardeningModel,
+)
 
 
 class GTNParamPalette:
@@ -298,7 +307,7 @@ def _hook_has_stress_law(nucleation) -> bool:
 
 
 @ti.data_oriented
-class constitutive_model(MechBase):
+class constitutive_model(PFDegradationMixin, MechBase):
     """Unified GTN ductile-damage model; ``GTN_Update_Flag`` is ``"Implicit"`` or ``"Rate_Tangent"``."""
 
     # Dual-damage coupling mode as in EVP_Uni (plain bool for ti.static).
@@ -394,6 +403,8 @@ class constitutive_model(MechBase):
         else:
             self._tol_res_default = 1e-6
             self._tol_inc_default = 1e-10
+        # Relative residual at which the rate closure is solved to round-off.
+        self._rate_closure_rel = 1e-6 if self.float_ti == ti.f32 else 1e-14
         # Local return stopping tolerances: ``tol_res`` bounds the residuals (R1 and the
         # yield function Phi) and the plastic-onset test Phi_tr > tol_res; ``tol_inc`` bounds
         # the Newton increment norm and the porosity floor. ``None`` keeps the dtype default.
@@ -645,44 +656,9 @@ class constitutive_model(MechBase):
                 "0<theta<1 blended Picard; theta=1 is the Implicit/Aravas path)."
             )
 
-    def set_deviatoric_spall_closure(self, closure):
-        """Select the deviatoric spall closure (name or ``@ti.func``) before the first JIT, as in EVP_Uni."""
-        closure = canonical_deviatoric_spall_closure(closure)
-        self._dev_spall_closure = resolve_deviatoric_spall_closure(closure)
-        self._dev_spall_closure_slope = deviatoric_spall_closure_slope(closure)
-        self.deviatoric_spall_closure = closure
-
     def _pf_closure_active(self) -> bool:
         """Python bool: the deviatoric spall closure takes part in this model's stress update."""
         return spall_closure_active(self.has_asb, self.has_spall, self._pf_coupling_combined)
-
-    @ti.func
-    def _pf_deviatoric_weight(self, ws, wt, h):
-        """``ws`` after the deviatoric spall closure at mean stress ``h``, as in EVP_Uni."""
-        ws_eff = ws
-        if ti.static(
-            spall_closure_active(self.has_asb, self.has_spall, self._pf_coupling_combined)
-        ):
-            ws_eff = self._dev_spall_closure(ws, wt, h)
-        return ws_eff
-
-    @ti.func
-    def _pf_degradation_pair(self, d_s, d_t):
-        """Resolve (ws, wt) from (d_s, d_t), as in EVP_Uni."""
-        ws = 1.0
-        wt = 1.0
-        d_comb = 1.0 - (1.0 - d_t) * (1.0 - d_s)
-        if ti.static(self.has_asb):
-            d_eff_s = d_s
-            if ti.static(self._pf_coupling_combined):
-                d_eff_s = d_comb
-            ws = self.PF_ASB.degradation(d_eff_s)
-        if ti.static(self.has_spall):
-            d_eff_t = d_t
-            if ti.static(self._pf_coupling_combined):
-                d_eff_t = d_comb
-            wt = self.PF_Spall.degradation(d_eff_t)
-        return ws, wt
 
     @ti.func
     def _make_input(self, D, stress, peeq, f, El_Temp, dt):
@@ -1412,6 +1388,65 @@ class constitutive_model(MechBase):
         return out
 
     @ti.func
+    def _rate_closure(self, work, peeq0, f0, dt, T, yield_scale, gp: ti.template()):
+        """Lagged matrix flow stress and matrix strain increment ``(sigma_bar, d eps_M)``.
+
+        The implicit return's closure is ``(1 - f0) d eps_M sigma_bar = W`` with
+        ``W = p dEp + q dEq`` and ``sigma_bar = R(eps_M0) H(d eps_M / dt) Q(T)``. On
+        ``do_rate=0`` sigma_bar is ``R(eps_M0)`` and ``d eps_M`` follows directly. On
+        ``do_rate=1`` the equation is solved for ``d eps_M`` at the given ``W``, so the
+        residual of the return is a function of ``(dEp, dEq)`` alone and its Jacobian
+        (:meth:`_implicit_jacobian`) is exact. Lagging the rate one iterate instead is a
+        fixed-point iteration whose contraction factor is about
+        ``(dsigma_bar/dedot) / (3 mu dt)`` (times ``q / ((1 - f0) sigma_bar)``), above 1 at
+        explicit steps for any rate sensitivity.
+
+        With ``x = d eps_M`` and ``w = W / (1 - f0)``, ``phi(x) = x sigma_bar(x / dt) - w`` is
+        increasing because ``H >= H(0) > 0`` is non-decreasing; for ``w > 0`` the root lies in
+        ``[0, w / sigma_bar(0)]``. ``phi`` is convex for the shipped rate factors
+        (``1 + C ln(1 + x/x0)`` and ``(1 + x/x0)^m``), so Newton from the upper end decreases
+        monotonically to the root; a step leaving the bracket, or following a step that did not
+        halve ``|phi|``, is replaced by bisection. The loop stops at ``|phi| <= rel w``. The
+        boundary layer of ``H`` (width ``edot0 dt``) does not slow Newton here because
+        ``x H(x/dt)`` is nearly linear in ``x``. A negative ``w`` (an iterate with negative
+        plastic work) is a negative rate, where ``H = H(0)``. ``d eps_M`` is returned as
+        ``W / ((1 - f0) sigma_bar)`` with the solved sigma_bar, the formula of ``do_rate=0``.
+        """
+        zero = ti.cast(0.0, self.float_ti)
+        half = ti.cast(0.5, self.float_ti)
+        tiny = ti.cast(1e-300, self.float_ti)
+        one_m_f = ti.cast(1.0, self.float_ti) - f0
+        sb, _ = self._matrix_flow_stress(peeq0, zero, T, yield_scale, gp)
+        if ti.static(self.do_rate == 1):
+            w = work / one_m_f
+            if w > zero:
+                tol = ti.cast(self._rate_closure_rel, self.float_ti) * w
+                lo = zero
+                x = w / sb
+                hi = x
+                phi_prev = -w  # no previous step yet
+                for _it in range(_RATE_CLOSURE_MAX_ITER):
+                    sb_x, _ = self._matrix_flow_stress(peeq0, x / dt, T, yield_scale, gp)
+                    phi = x * sb_x - w
+                    if ti.abs(phi) <= tol:
+                        break
+                    if phi > zero:
+                        hi = x
+                    else:
+                        lo = x
+                    sb_e = self._matrix_rate_deriv(peeq0, x / dt, T, yield_scale, gp)
+                    x_new = x - phi / (sb_x + x * sb_e / dt)
+                    # Bisect when Newton leaves the bracket or the last step did not halve
+                    # |phi| (a slope that does not match the law would otherwise creep).
+                    slow = (phi_prev > zero) and (ti.abs(phi) > half * phi_prev)
+                    if (not ((x_new > lo) and (x_new < hi))) or slow:
+                        x_new = half * (lo + hi)
+                    phi_prev = ti.abs(phi)
+                    x = x_new
+                sb, _ = self._matrix_flow_stress(peeq0, x / dt, T, yield_scale, gp)
+        return sb, work / (one_m_f * sb + tiny)
+
+    @ti.func
     def _gtn_cosh_sinh_arg(self, p, sigbar):
         """Clamped ``arg = 3 q2 p / (2 sigma_bar)`` with ``(arg, cosh, sinh)`` built from ``ti.exp``.
 
@@ -1436,24 +1471,31 @@ class constitutive_model(MechBase):
         Signs (pinned against the reference oracle):
         ``p = p_tr - K dEp``, ``q = q_tr - 3 mu dEq``,
         ``R1 = dEp dPhi/dq - dEq dPhi/dp``, ``R2 = Phi(q, p, sigma_bar, f*) = 0``.
-        Per iterate: sigma_bar lagged at eps_M0,
-        ``d eps_M = (p dEp + q dEq) / ((1 - f0) sigma_bar)``,
-        ``df = (1 - f0) dEp + A d eps_M`` (growth + strain nucleation). With stress nucleation
+        Per iterate: hardening lagged at eps_M0, ``(sigma_bar, d eps_M)`` from
+        ``(1 - f0) d eps_M sigma_bar(eps_M0, d eps_M / dt) = p dEp + q dEq``, solved at the
+        iterate on ``do_rate=1`` (:meth:`_rate_closure`), and
+        ``df = (1 - f0) dEp + A d eps_M`` (growth + strain nucleation). The Newton matrix is the
+        exact Jacobian of :meth:`_implicit_jacobian`, rate term included. With stress nucleation
         on, ``df`` adds ``B(u) max(u - chi_eff, 0)`` with the end-of-step driver
         ``u = sigma_bar(eps_M0 + d eps_M) + p`` and ``chi_eff`` the running maximum before the
         step (see :meth:`_implicit_local_system`); ``out.chi`` returns the updated maximum.
         The cut is handled as an active set on the sign of ``u - chi_eff`` at each iterate.
+
+        Stop: ``|R1| < tol_res`` and ``|R2| < tol_res``, or a Newton increment below
+        ``tol_inc`` that is not larger than the previous increment (the first increment never
+        stops the loop). An increment estimates the error only where Newton contracts. With a
+        rate-dependent matrix the flow stress rises over a layer of width ``edot0 dt`` in
+        ``d eps_M``; across it exact Newton advances from the convex side with increments that
+        grow from one iterate to the next while the error is orders of magnitude larger, so an
+        absolute ``tol_inc`` would stop it on its first, tiny step.
         """
         one = ti.cast(1.0, self.float_ti)
-        two = ti.cast(2.0, self.float_ti)
         three = ti.cast(3.0, self.float_ti)
         half = ti.cast(0.5, self.float_ti)
         third = one / three
         zero = ti.cast(0.0, self.float_ti)
-        # GTN scalars come from the resolved param struct ``gp``.
-        q1 = gp.q1
-        c1p5 = three * half
         tiny = ti.cast(1e-300, self.float_ti)
+        # GTN scalars come from the resolved param struct ``gp``.
         fstar_fail = gp.fstar_fail
         ff_cap = gp.ff
 
@@ -1507,18 +1549,15 @@ class constitutive_model(MechBase):
         converged = not do_plastic
 
         itr = 0
+        inc_prev = zero
         while (not converged) and (itr <= max_iter):
             itr += 1
 
             p = p_tr - K_bulk * dEp
             q = q_tr - three * mu * dEq
-            # Inner-Newton Jacobian drops the hardening derivative (lagged hardening); the
-            # converged rate-factor consistency is carried by ``_get_Cep_implicit_impl``.
-            edot_est = d_eps_M / dt
-            sb, _ = self._matrix_flow_stress(peeq0, edot_est, El_Temp, yield_scale, gp)
-            one_m_f = one - f0
-            denom_w = one_m_f * sb
-            deM = (p * dEp + q * dEq) / (denom_w + tiny)
+            # Hardening lagged at eps_M0; the rate closure is solved at this iterate.
+            sb, deM = self._rate_closure(p * dEp + q * dEq, peeq0, f0, dt, El_Temp, yield_scale, gp)
+            edot_est = deM / dt
             A_val, _dA = self._eval_nuc_strain(peeq0, gp, inp.f_N_strain)
             B_val, _dB = self._eval_nuc_stress(sb, p, isnuc, gp, inp.f_N_stress)
             d_p = p - p_n
@@ -1526,29 +1565,27 @@ class constitutive_model(MechBase):
             d_f_growth = self.void_growth.void_growth(f0, dEp, Sij_tr, q, dEq * normal)
             d_f = d_f_growth + A_val * deM + B_val * d_p
             f = f0 + d_f
-            # Stress nucleation on: porosity and Jacobian from the cut, end-of-step driver.
-            J11 = zero
-            J12 = zero
-            J21 = zero
-            J22 = zero
+            # Stress nucleation on: porosity from the cut with the end-of-step driver.
             if ti.static(self.stress_nucleation):
-                _p, _q, _sb, _deM, f_s, _R1, _R2, J11, J12, J21, J22 = self._implicit_local_system(
-                    dEp,
-                    dEq,
-                    edot_est,
-                    p_tr,
-                    q_tr,
-                    Sij_tr,
-                    normal,
-                    peeq0,
-                    f0,
-                    chi_eff,
-                    El_Temp,
-                    yield_scale,
-                    isnuc,
-                    gp,
-                    inp.f_N_strain,
-                    inp.f_N_stress,
+                _p, _q, _sb, _deM, f_s, _R1, _R2, _J11, _J12, _J21, _J22 = (
+                    self._implicit_local_system(
+                        dEp,
+                        dEq,
+                        edot_est,
+                        p_tr,
+                        q_tr,
+                        Sij_tr,
+                        normal,
+                        peeq0,
+                        f0,
+                        chi_eff,
+                        El_Temp,
+                        yield_scale,
+                        isnuc,
+                        gp,
+                        inp.f_N_strain,
+                        inp.f_N_stress,
+                    )
                 )
                 f = f_s
 
@@ -1565,44 +1602,39 @@ class constitutive_model(MechBase):
 
             converged = (ti.abs(R1) < tol_res) and (ti.abs(R2) < tol_res)
             if not converged:
-                fst = self._eval_fstar(f, gp)
-                dfst_df = self._eval_dfstar(f, gp)
-                _arg, cosh_arg, sinh_arg = self._gtn_cosh_sinh_arg_gp(p, sb, gp)
-                sb2 = sb * sb
-                darg_dp = c1p5 * gp.q2 / sb
-
-                dp_dEp = -K_bulk
-                dq_dEq = -three * mu
-
-                a_qq = two / sb2
-                a_pp = two * q1 * fst * cosh_arg * (darg_dp * darg_dp)
-                a_pf = two * q1 * sinh_arg * darg_dp
-                a_qf = zero
-                dPhi_dfst = two * q1 * cosh_arg - two * q1 * q1 * fst
-
-                # B_val is 0 without a stress law; with one, J comes from the local system below.
-                ddeM_dEp = (p + dEp * dp_dEp) / (denom_w + tiny)
-                ddeM_dEq = (q + dEq * dq_dEq) / (denom_w + tiny)
-                df_dEp = one_m_f + A_val * ddeM_dEp + B_val * dp_dEp
-                df_dEq = A_val * ddeM_dEq + B_val * zero
-                dfst_dEp = dfst_df * df_dEp
-                dfst_dEq = dfst_df * df_dEq
-
-                d_dpdq_dEp = a_qf * dfst_dEp
-                d_dpdp_dEp = a_pp * dp_dEp + a_pf * dfst_dEp
-                dR1_dEp = dpdq + dEp * d_dpdq_dEp - dEq * d_dpdp_dEp
-
-                d_dpdq_dEq = a_qq * dq_dEq + a_qf * dfst_dEq
-                d_dpdp_dEq = a_pf * dfst_dEq
-                dR1_dEq = -dpdp + dEp * d_dpdq_dEq - dEq * d_dpdp_dEq
-
-                dR2_dEp = dpdp * dp_dEp + dPhi_dfst * dfst_dEp
-                dR2_dEq = dpdq * dq_dEq + dPhi_dfst * dfst_dEq
-                if ti.static(self.stress_nucleation):
-                    dR1_dEp = J11
-                    dR1_dEq = J12
-                    dR2_dEp = J21
-                    dR2_dEq = J22
+                # Exact Jacobian of (R1, R2) in (dEp, dEq), the one the consistent tangent uses.
+                (
+                    dR1_dEp,
+                    dR1_dEq,
+                    dR2_dEp,
+                    dR2_dEq,
+                    _dR1_dptr,
+                    _dR1_dqtr,
+                    _dR2_dptr,
+                    _dR2_dqtr,
+                    _dR1_dchi,
+                    _dR2_dchi,
+                    _dchi_dpn,
+                ) = self._implicit_jacobian(
+                    dEp,
+                    dEq,
+                    f,
+                    edot_est,
+                    p_tr,
+                    q_tr,
+                    p_n,
+                    sigbar_tr,
+                    peeq0,
+                    f0,
+                    El_Temp,
+                    dt,
+                    yield_scale,
+                    isnuc,
+                    inp.chi_n,
+                    gp,
+                    inp.f_N_strain,
+                    inp.f_N_stress,
+                )
 
                 # 2x2 solve  J . step = -R
                 detJ = dR1_dEp * dR2_dEq - dR1_dEq * dR2_dEp
@@ -1622,9 +1654,9 @@ class constitutive_model(MechBase):
                     cand_q = dEq + alpha * step_q
                     pc = p_tr - K_bulk * cand_p
                     qc = q_tr - three * mu * cand_q
-                    edc = d_eps_M / dt
-                    sbc, _ = self._matrix_flow_stress(peeq0, edc, El_Temp, yield_scale, gp)
-                    deMc = (pc * cand_p + qc * cand_q) / (one_m_f * sbc + tiny)
+                    sbc, deMc = self._rate_closure(
+                        pc * cand_p + qc * cand_q, peeq0, f0, dt, El_Temp, yield_scale, gp
+                    )
                     Ac, _ = self._eval_nuc_strain(peeq0, gp, inp.f_N_strain)
                     Bc, _ = self._eval_nuc_stress(sbc, pc, isnuc, gp, inp.f_N_stress)
                     d_pc = pc - p_n
@@ -1639,7 +1671,7 @@ class constitutive_model(MechBase):
                             self._implicit_local_system(
                                 cand_p,
                                 cand_q,
-                                edc,
+                                deMc / dt,
                                 p_tr,
                                 q_tr,
                                 Sij_tr,
@@ -1674,15 +1706,17 @@ class constitutive_model(MechBase):
                 inc_norm = ti.sqrt((new_p - dEp) * (new_p - dEp) + (new_q - dEq) * (new_q - dEq))
                 dEp = new_p
                 dEq = new_q
-                # Only increment-derived state is refreshed here, for the next iterate's rate factor.
+                # Matrix strain increment and rate at the accepted increments (output edot).
                 p_acc = p_tr - K_bulk * dEp
                 q_acc = q_tr - three * mu * dEq
-                edot_c = d_eps_M / dt
-                sigbar_acc, _ = self._matrix_flow_stress(peeq0, edot_c, El_Temp, yield_scale, gp)
-                d_eps_M = (p_acc * dEp + q_acc * dEq) / ((one - f0) * sigbar_acc + tiny)
+                _sb_acc, d_eps_M = self._rate_closure(
+                    p_acc * dEp + q_acc * dEq, peeq0, f0, dt, El_Temp, yield_scale, gp
+                )
                 edot_M = d_eps_M / dt
 
-                converged = (inc_norm < tol_inc) or converged
+                # Increment stop only on a step not larger than its predecessor (see docstring).
+                converged = ((inc_norm < tol_inc) and (inc_norm <= inc_prev)) or converged
+                inc_prev = inc_norm
 
         if (not converged) and do_plastic:
             ti.atomic_max(self.simulation_failed_flag[None], 1)
@@ -1903,6 +1937,8 @@ class constitutive_model(MechBase):
         edot_conv = zero
         phi_cur = Phi_tr
         it_count = 0
+        # Set where a corrector ends above tol_res; the update then reports converged = 0.
+        corrector_failed = False
         # Under newton_sbar the sigma_bar-Newton below is the corrector, so Picard is compiled out.
         if do_plastic and is_blended and ti.static(self.rate_tangent_corrector == "picard"):
             # Seed with the one-shot predictor; Phi and H are refreshed at each new dlambda.
@@ -1962,6 +1998,7 @@ class constitutive_model(MechBase):
                 H_iter = ti.select(H_i > tiny, H_i, tiny)
             # Non-convergence is a numerical failure; worst_phi is an atomic max, other diagnostics last-writer.
             if ti.abs(phi_cur) > tol_res:
+                corrector_failed = True
                 ti.atomic_max(self.rate_tangent_nonconv_flag[None], 1)
                 ti.atomic_max(
                     self.rate_tangent_worst_phi[None],
@@ -2030,6 +2067,7 @@ class constitutive_model(MechBase):
                 it_count = it_sb
                 # Non-convergence: same numerical-failure contract as the Picard path.
                 if ti.abs(phi_sb) > tol_res:
+                    corrector_failed = True
                     ti.atomic_max(self.rate_tangent_nonconv_flag[None], 1)
                     ti.atomic_max(
                         self.rate_tangent_worst_phi[None],
@@ -2103,6 +2141,10 @@ class constitutive_model(MechBase):
         # Negative-porosity overshoot: rejected without a failure flag (a smaller step is admissible).
         if f_inadmissible:
             converged_flag = 0
+        # A corrector above tol_res is reported through rate_tangent_nonconv_flag only, so the
+        # flag keeps meaning coalescence; converged = 0 lets the caller reject the step.
+        if corrector_failed:
+            converged_flag = 0
 
         # Adiabatic heating every step (non-EOS form): T += chi Wp / ((1 - f0) rho c_p), with
         # Wp = p dEp + q dEq the macroscopic work and (1 - f0) rho c_p the porous heat capacity;
@@ -2135,43 +2177,6 @@ class constitutive_model(MechBase):
         return out
 
     # Deprecated tuple-returning wrappers; use ``Stress_Update`` with a GTNInput struct.
-
-    @ti.func
-    def Stress_Update_GTN(
-        self,
-        D,
-        stress,
-        peeq,
-        f,
-        El_Temp,
-        dt,
-        d_s=0.0,
-        d_t=0.0,
-        max_iter=30,
-        tol_res=-1.0,
-        tol_inc=-1.0,
-        line_iter_max=6,
-        yield_scale=1.0,
-    ):
-        """Deprecated tuple wrapper; use ``Stress_Update``. ``tol_res``/``tol_inc`` = -1 select dtype defaults."""
-        inp = self._make_input_pf(D, stress, peeq, f, El_Temp, dt, d_s, d_t)
-        inp.yield_scale = yield_scale
-        inp.max_iter = max_iter
-        if tol_res > 0.0:
-            inp.tol_res = tol_res
-        if tol_inc > 0.0:
-            inp.tol_inc = tol_inc
-        inp.line_iter_max = line_iter_max
-        out = self.Stress_Update(inp)
-        return (
-            out.stress,
-            out.peeq,
-            out.f,
-            out.edot,
-            out.El_Temp,
-            out.VM,
-            out.plastic_strain_inc,
-        )
 
     # Each tangent has a param-routed ``_get_Cep_*_impl(..., gp, f_N_strain, f_N_stress)`` plus
     # ``get_Cep_*`` (scalar params) and ``get_Cep_*_elem`` (palette + per-GP f_N), so the tangent
@@ -2252,7 +2257,7 @@ class constitutive_model(MechBase):
         )
 
     @ti.func
-    def _implicit_return_sensitivities(
+    def _implicit_jacobian(
         self,
         dEp,
         dEq,
@@ -2273,21 +2278,21 @@ class constitutive_model(MechBase):
         f_N_strain,
         f_N_stress,
     ):
-        """Sensitivities of the converged Aravas return ``(p, q)`` to ``(p_tr, q_tr, p_n)``.
+        """Exact derivatives of the Aravas residual ``(R1, R2)`` at ``(dEp, dEq)``.
 
-        Implicit-function derivative of the system the return map converges to, at the
-        solution ``(dEp, dEq)`` with porosity ``f`` and matrix rate ``edot_M``:
-        ``R1 = dEp dPhi/dq - dEq dPhi/dp = 0``, ``R2 = Phi = 0`` with
-        ``p = p_tr - K dEp``, ``q = q_tr - 3 mu dEq`` and sigma_bar at ``peeq_n`` (hardening
-        lagged). ``J = d(R1, R2)/d(dEp, dEq)`` is exact, not the inner Newton matrix. On
-        ``do_rate=1`` sigma_bar also depends on ``edot_M = d eps_M / dt``, itself the fixed
-        point ``d eps_M = (p dEp + q dEq) / ((1 - f_n) sigma_bar)``; that third equation is
-        eliminated into a rank-one term on ``J`` and on the right-hand sides. ``p_n`` is the
+        ``R1 = dEp dPhi/dq - dEq dPhi/dp``, ``R2 = Phi`` with ``p = p_tr - K dEp``,
+        ``q = q_tr - 3 mu dEq``, porosity ``f`` and sigma_bar at ``peeq_n`` (hardening lagged).
+        On ``do_rate=1`` sigma_bar also depends on ``edot_M = d eps_M / dt``, where
+        ``d eps_M`` solves ``(1 - f_n) d eps_M sigma_bar = p dEp + q dEq`` (see
+        :meth:`_rate_closure`); that third equation is eliminated into a rank-one term on the
+        derivatives. The local Newton and the consistent tangent both use these derivatives,
+        so the tangent differentiates the system the return solves. ``p_n`` is the
         start-of-step mean stress; it acts only through the stress-nucleation threshold
         ``max(chi_n, sigbar_tr + p_n)`` (``sigbar_tr`` the zero-rate sigma_bar at ``peeq_n``)
         when the second argument is the larger, and only where the increment is not cut.
 
-        Returns ``(dp/dp_tr, dp/dq_tr, dq/dp_tr, dq/dq_tr, dp/dp_n, dq/dp_n)``.
+        Returns ``(J11, J12, J21, J22, dR1/dp_tr, dR1/dq_tr, dR2/dp_tr, dR2/dq_tr,
+        dR1/dchi, dR2/dchi, dchi/dp_n)`` with ``J = d(R1, R2)/d(dEp, dEq)``.
         """
         one = ti.cast(1.0, self.float_ti)
         two = ti.cast(2.0, self.float_ti)
@@ -2428,6 +2433,86 @@ class constitutive_model(MechBase):
             dR1_dchi = -dEq * (a_pf * dfst_dchi)
             dR2_dchi = dPhi_dfst * dfst_dchi
             dchi_dpn = ti.select(sigbar_tr + p_n > chi_n, one, zero)
+        return (
+            J11,
+            J12,
+            J21,
+            J22,
+            dR1_dptr,
+            dR1_dqtr,
+            dR2_dptr,
+            dR2_dqtr,
+            dR1_dchi,
+            dR2_dchi,
+            dchi_dpn,
+        )
+
+    @ti.func
+    def _implicit_return_sensitivities(
+        self,
+        dEp,
+        dEq,
+        f,
+        edot_M,
+        p_tr,
+        q_tr,
+        p_n,
+        sigbar_tr,
+        peeq_n,
+        f_n,
+        T_n,
+        dt,
+        yield_scale,
+        isnuc,
+        chi_n,
+        gp: ti.template(),
+        f_N_strain,
+        f_N_stress,
+    ):
+        """Sensitivities of the converged Aravas return ``(p, q)`` to ``(p_tr, q_tr, p_n)``.
+
+        Implicit-function derivative of the system the return map converges to, at the
+        solution ``(dEp, dEq)`` with porosity ``f`` and matrix rate ``edot_M``, through the
+        exact derivatives of :meth:`_implicit_jacobian`.
+
+        Returns ``(dp/dp_tr, dp/dq_tr, dq/dp_tr, dq/dq_tr, dp/dp_n, dq/dp_n)``.
+        """
+        one = ti.cast(1.0, self.float_ti)
+        three = ti.cast(3.0, self.float_ti)
+        tiny = ti.cast(1e-300, self.float_ti)
+        K_bulk, mu = self._elastic_bulk_shear(gp)
+        (
+            J11,
+            J12,
+            J21,
+            J22,
+            dR1_dptr,
+            dR1_dqtr,
+            dR2_dptr,
+            dR2_dqtr,
+            dR1_dchi,
+            dR2_dchi,
+            dchi_dpn,
+        ) = self._implicit_jacobian(
+            dEp,
+            dEq,
+            f,
+            edot_M,
+            p_tr,
+            q_tr,
+            p_n,
+            sigbar_tr,
+            peeq_n,
+            f_n,
+            T_n,
+            dt,
+            yield_scale,
+            isnuc,
+            chi_n,
+            gp,
+            f_N_strain,
+            f_N_stress,
+        )
 
         # Solve J . d[dEp; dEq]/dtrial = -dR/dtrial (two RHS).
         detJ = J11 * J22 - J12 * J21

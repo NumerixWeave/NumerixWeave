@@ -148,7 +148,7 @@ _MILD_JC = {  # milder Johnson-Cook used for the explicit-flag and legacy-surfac
         "T_melt": 1793.0,
     },
 }
-_PFF = {"Gc": 100000.0, "ell": 0.01, "xi": 0.5}
+_PFF = {"Gc": 100000.0, "ell": 0.01, "a1": 1.0, "a2": 0.0, "xi": 0.5}
 _GRUNEISEN = {
     "rho0": 7800.0,
     "C0": 4570.0,
@@ -356,14 +356,18 @@ def test_rate_hardening_is_monotone(taichi_env, models, name, window):
         assert window[0] < vm[2] / vm[0] < window[1]
 
 
-def test_sub_reference_rates_flow_at_the_static_stress(taichi_env, models):
-    """Overstress convention: a plastic rate below edot0 = 1 gives the rate factor 1 (no rate
-    softening below the static yield), so the onset of the return map is continuous."""
+def test_sub_reference_rates_flow_just_above_the_static_stress(taichi_env, models):
+    """Below edot0 = 1 the rate factor (1 + edot/edot0)^m lies between 1 and 2^m: the flow
+    stress rises with the rate but never falls below the static stress (no rate softening),
+    so the onset of the return map is continuous."""
+    m = _ALUMINUM_PL["Plastic"]["m"]
     vm = [
         _update(taichi_env, models["powerlaw"], _uniaxial_rate(r), _ZERO, dt=0.01 / r)[_VM]
         for r in (1e-3, 1e-1, 0.5)
     ]
-    np.testing.assert_allclose(vm, vm[0], rtol=1e-9)
+    assert vm[0] < vm[1] < vm[2]
+    # The plastic rate is below the total rate r, so the rise is below ((1 + r)/(1 + 1e-3))^m.
+    assert vm[2] / vm[0] < (1.5 / 1.001) ** m
 
 
 def test_powerlawsimp_is_rate_independent(taichi_env, models):

@@ -133,7 +133,7 @@ def base_material(**overrides):
         "h": 500.0,
         "m": 0.02,
         "edot0": 1.0e-3,
-        "floor": 1.0e-7,
+        "floor": 0.0,
         "ws": 0.9,
         "q1": 1.5,
         "q2": 1.0,
@@ -227,13 +227,15 @@ def phi_partials(q, p, s, f, mat, *, pressure_sign=1.0):
 
 
 def rate_factor(rate, mat):
-    """Floored ``H`` and its derivative (zero below the floor, right derivative at it)."""
+    """``H = (1 + max(rate, floor)/edot0)^m`` and its derivative (zero below the floor, right
+    derivative at it). With the default zero floor ``H(0) = 1``."""
     if mat["m"] == 0.0:
         return 1.0, 0.0
-    hr = (max(rate, mat["floor"]) / mat["edot0"]) ** mat["m"]
+    base = 1.0 + max(rate, mat["floor"]) / mat["edot0"]
+    hr = base ** mat["m"]
     if rate < mat["floor"]:
         return hr, 0.0
-    return hr, mat["m"] * hr / rate
+    return hr, mat["m"] * hr / (base * mat["edot0"])
 
 
 def carrier_r(alpha, mat):
@@ -289,7 +291,7 @@ def static_yield(alpha, mat, *, reference_rate=False):
     q_val = carrier_q(temperature_of(mat))[0]
     if reference_rate:
         return r_val * q_val
-    h0 = 1.0 if mat["m"] == 0.0 else (mat["floor"] / mat["edot0"]) ** mat["m"]
+    h0 = 1.0 if mat["m"] == 0.0 else (1.0 + mat["floor"] / mat["edot0"]) ** mat["m"]
     return (r_val * h0) * q_val
 
 
@@ -509,7 +511,7 @@ def symbolic_system():
     q = sp.sqrt((sig.T * pm * sig)[0]) + ksd * (sp.Matrix(SD_B.tolist()).T * sig)[0]
     p = (s[0] + s[1] + s[2]) / 3
     rate = da / dt
-    hr = sp.Piecewise(((floor / edot0) ** m, rate < floor), ((rate / edot0) ** m, True))
+    hr = sp.Piecewise(((1 + floor / edot0) ** m, rate < floor), ((1 + rate / edot0) ** m, True))
     s_val = ws * (s0 + h * alpha) * hr
     fstar = sp.Piecewise((fc + xk * (f - fc), f > fc), (f, True))
     a = 3 * q2 * p / (2 * s_val)
@@ -1074,7 +1076,7 @@ def test_reference_return_independent_roots_and_identities(case):
     assert new["W"] == pytest.approx(contract(z[:6], lam * aux["N"]), rel=1e-11)
     # hardening / rate closure: S = R H(alphadot) Q with alphadot = Delta alpha / dt
     assert new["alphadot"] == pytest.approx(da / 1.0, rel=1e-15)
-    hr = (new["alphadot"] / mat["edot0"]) ** mat["m"]
+    hr = (1.0 + new["alphadot"] / mat["edot0"]) ** mat["m"]
     assert aux["S"] == pytest.approx(
         mat["ws"] * (mat["S0"] + mat["h"] * new["alpha"]) * hr, rel=1e-13
     )
@@ -1119,17 +1121,17 @@ def test_cep_matches_central_differences_of_reintegrated_step(case):
 # 5. Defect A: elastic-trial strength (spec § 4.3)
 # ===========================================================================
 @pytest.mark.parametrize(
-    "card, expect_h0_lt_1",
+    "card, expect_h0_gt_1",
     [
-        ({"m": 0.05}, True),  # H(0) = 0.631
+        ({"m": 0.05}, False),  # zero floor: H(0) = 1
         ({"m": 0.0}, False),  # H == 1
-        ({"m": 0.05, "floor": 1.0e-3}, False),  # rate_floor = edot0, m > 0: H(0) = 1
+        ({"m": 0.05, "floor": 1.0e-3}, True),  # rate_floor = edot0, m > 0: H(0) = 2^m
     ],
 )
-def test_defect_a_trial_strength_equals_reconstructed_history(card, expect_h0_lt_1):
+def test_defect_a_trial_strength_equals_reconstructed_history(card, expect_h0_gt_1):
     mat = base_material(**card)
     h0 = rate_factor(0.0, mat)[0]
-    assert (h0 < 1.0) == expect_h0_lt_1
+    assert (h0 > 1.0) == expect_h0_gt_1
     hist = make_hist(alpha=0.1, alphadot=5.0e-4, chi_max=-1e30)
     new, out = integrate_step(mat, hist, 0.05 * DEPS_REF, 1.0)
     assert out["status"] == "elastic" and new["alphadot"] == 0.0
@@ -1142,7 +1144,7 @@ def test_defect_a_trial_strength_equals_reconstructed_history(card, expect_h0_lt
     assert new["chi_max"] == out["chi"]
     # mutation: reference-rate gate R Q (H omitted)
     ref_rate = static_yield(hist["alpha"], mat, reference_rate=True)
-    if expect_h0_lt_1:
+    if expect_h0_gt_1:
         assert abs(ref_rate - s_reconstructed) > 1e-3 * s_reconstructed  # detected
     else:
         assert ref_rate == s_reconstructed  # H(0) = 1: both readings coincide
@@ -1418,12 +1420,13 @@ def test_nonconverged_full_step_still_localizes_physical_failure():
     assert info["bisections"] <= 64 and max(info["log"]) == info["cell"][1] < 1.0
     assert abs(out["fstar_probe"] - fstar_fail_of(mat)) <= info["tol_f"]
     assert new["material_failed"] == 1 and np.abs(new["sig"]).max() > 1.0
-    # a non-converging full step without any crossing remains a numerical failure
+    # a non-converging full step without any crossing remains a numerical failure (one
+    # Newton iteration cannot converge this 10 % overstress)
     card = base_material(m=0.05, fNe=0.0, fNs=0.0, kw=0.0)
     h2 = make_hist(alpha=0.1, f=0.02)
     q_dir = criterion(C_RAW @ DEPS_REF, h2["alpha"], CRIT_HILL)[0]
     deps2 = DEPS_REF * 1.1 * static_yield(h2["alpha"], card) / q_dir
-    _, out2 = step_with_failure(card, h2, deps2, 1.0)
+    _, out2 = step_with_failure(card, h2, deps2, 1.0, probe_max_iter=1)
     assert out2["status"] == "numerical" and out2["full_failed"]
 
 
@@ -1553,12 +1556,10 @@ def test_dissipation_sign_makes_delta_alpha_positive():
         assert out["aux"]["psi"] > 0.0 and out["dalpha"] > 0.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: must converge (log-rate variable or seed at Delta_alpha = floor*dt)",
-)
 def test_strong_rate_sensitivity_large_overstress_converges():
-    mat = base_material(m=0.05, fNe=0.0, fNs=0.0, kw=0.0)  # floor/edot0 = 1e-4, dt edot0 = 1e-3
+    """The rate factor (1 + x)^m has a finite slope at zero rate, so the return from a zero
+    increment converges on this card (dt edot0 = 1e-3)."""
+    mat = base_material(m=0.05, fNe=0.0, fNs=0.0, kw=0.0)
     hist = make_hist(alpha=0.1, f=0.02)
     s_zero = static_yield(hist["alpha"], mat)
     q_dir = criterion(C_RAW @ DEPS_REF, hist["alpha"], CRIT_HILL)[0]
@@ -2022,8 +2023,9 @@ def test_linear_carrier_as_a_callable_reproduces_the_default_return():
     mat = base_material(fNs=0.0, kw=0.0)
 
     def linear(alpha, rate, _temperature):
-        h = (rate / mat["edot0"]) ** mat["m"]
-        return mat["S0"] + mat["h"] * alpha, h, 1.0, mat["h"], mat["m"] * h / rate, 0.0
+        h = (1.0 + rate / mat["edot0"]) ** mat["m"]
+        h_r = mat["m"] * h / (mat["edot0"] + rate)
+        return mat["S0"] + mat["h"] * alpha, h, 1.0, mat["h"], h_r, 0.0
 
     hist = make_hist(isnuc=0)
     a_new, a_out = integrate_step(mat, hist, DEPS_REF, 1.0)
@@ -2042,7 +2044,7 @@ def test_adiabatic_heating_raises_t_by_matrix_work_and_softens_the_next_step():
         C=_isotropic_pattern1(),
         crit={**CRIT_VM, "ksd": 0.0},
         hardening=hardening_laws.from_card("VoceHardening", card),
-        floor=1.0e-12 * card["edot0"],
+        floor=0.0,
         ws=1.0,
         fNs=0.0,
         kw=0.0,

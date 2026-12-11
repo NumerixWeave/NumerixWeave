@@ -70,20 +70,15 @@ class _RateHard:
         base = one + ti.max(edot, z) / e0
         Hf = base**m
         dH = (m / e0) * base ** (m - one)
-        return (
-            yield_scale * R * Hf,
-            one,
-            one,
-            yield_scale * h * Hf,
-            yield_scale * R * dH,
-            z,
-        )
+        # (R, rate, thermal, dR, drate, dthermal): sigma_bar = R rate thermal and
+        # d sigma_bar/d edot = R drate thermal, the contract GTN_Uni reads.
+        return yield_scale * R, Hf, one, yield_scale * h, dH, z
 
 
 @pytest.fixture(scope="module")
-def gtn_env():
+def gtn_env(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
 
     from ticonstit import GTN_Uni as gtn_module
     from ticonstit.Stress_models.ElasticIsotropic import ElasticIsotropic
@@ -263,14 +258,29 @@ class TestGTNSubstepping:
         assert np.max(np.abs(r["stress"] - manual_pt)) > 1.0e6  # > 1 MPa off
 
     def test_do_rate0_dt_split_is_inert(self, gtn_env):
-        """Rate-independent matrix: (D, dt/n) and (D/n, dt) sequences agree with the substepped result."""
+        """Rate-independent matrix: (D, dt/n) and (D/n, dt) sequences agree with the substepped result.
+
+        The two manual sequences run the same kernel on increments that differ only by a
+        power-of-two scaling of D against dt, so they agree bitwise. The substepped return is
+        a different kernel: under fast math LLVM reassociates and
+        contracts its inlined copy of the return map differently from the single-step kernel
+        once Taichi's CFG pass no longer makes the two bodies alike (TI_CFG_OPTIMIZATION=0),
+        and the elastic trial then rounds to a neighbouring value. Each sub-step is budgeted
+        three ulps of its largest trial component, (lambda + 2 mu) * deps / n on top of the
+        incoming stress, and the n sub-steps add up (L503).
+        """
         r = gtn_env["run_sub"]("m0", 0.1)
-        assert r["converged"] is True and r["n_used"] > 1
-        ok_rc, manual_rc = gtn_env["run_manual"]("m0", 0.1, r["n_used"], "rc")
-        ok_pt, manual_pt = gtn_env["run_manual"]("m0", 0.1, r["n_used"], "passthru")
+        n = r["n_used"]
+        assert r["converged"] is True and n > 1
+        assert n & (n - 1) == 0  # cut factor 2: dt / n and D / n are exact scalings
+        ok_rc, manual_rc = gtn_env["run_manual"]("m0", 0.1, n, "rc")
+        ok_pt, manual_pt = gtn_env["run_manual"]("m0", 0.1, n, "passthru")
         assert ok_rc and ok_pt
-        np.testing.assert_array_equal(r["stress"], manual_rc)
-        np.testing.assert_array_equal(r["stress"], manual_pt)
+        np.testing.assert_array_equal(manual_pt, manual_rc)
+        c11 = _E * (1.0 - _NU) / ((1.0 + _NU) * (1.0 - 2.0 * _NU))
+        trial = float(np.max(np.abs(manual_rc))) + c11 * 0.1 / n
+        tol = 3.0 * n * np.spacing(trial)
+        np.testing.assert_allclose(r["stress"], manual_rc, rtol=0.0, atol=tol)
 
     def test_success_sigbar_consistent_with_whole_step_rate(self, gtn_env):
         """On success sigbar is the flow stress at the whole-step edot, not the last substep rate."""

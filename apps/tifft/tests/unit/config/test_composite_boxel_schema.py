@@ -168,6 +168,8 @@ def _small_strain_combo_pf_deck(tmp_path, **overrides) -> dict:
     deck = {
         "version": "1.0",
         "name": "combo_pf_schema",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "grid": {"dims": [2, 2, 2], "spacing": 0.5, "dim": 3, "periodic": True},
         "physics": {
             "mechanics": {
@@ -211,7 +213,7 @@ def _small_strain_combo_pf_deck(tmp_path, **overrides) -> dict:
             "damage": {"phi_solver": {"type": "fista"}},
         },
         "optimization": {"ti_type": "f64"},
-        "composite_boxel": {"pf": {"Gc": 1.0e-3, "ell": 1.0}},
+        "composite_boxel": {"pf": {"Gc": 1.0e-3, "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0}},
     }
     deck.update(overrides)
     return deck
@@ -225,8 +227,18 @@ class TestSimConfigCompositeBoxelPFGates:
         assert cfg.composite_boxel.pf.Gc == 1.0e-3
         assert cfg.composite_boxel.pf.ell == 1.0
 
+    def test_composite_pf_below_its_onset_floor_is_refused(self, tmp_path) -> None:
+        deck = _small_strain_combo_pf_deck(tmp_path, allow_pfczm_nonconvex_onset=False)
+        with pytest.raises(ValidationError, match=r"composite_boxel\.pf \(model=canonical, xi=1"):
+            SimConfig(**deck)
+        deck["composite_boxel"]["pf"].update({"a1": 2.0, "a2": -0.5})
+        SimConfig(**deck)
+
     def test_pf_rejected_on_finite_strain_deck(self, tmp_path) -> None:
-        deck = _finite_combo_deck(tmp_path, composite_boxel={"pf": {"Gc": 1.0e-3, "ell": 1.0}})
+        deck = _finite_combo_deck(
+            tmp_path,
+            composite_boxel={"pf": {"Gc": 1.0e-3, "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0}},
+        )
         with pytest.raises(ValidationError, match="small-strain only"):
             SimConfig(**deck)
 
@@ -254,8 +266,8 @@ class TestSimConfigCompositeBoxelPFGates:
     @pytest.mark.parametrize(
         "bad_pf",
         [
-            {"Gc": 0.0, "ell": 1.0},
-            {"Gc": 1.0, "ell": 0.0},
+            {"Gc": 0.0, "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+            {"Gc": 1.0, "ell": 0.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},
             {"ell": 1.0},
         ],
     )

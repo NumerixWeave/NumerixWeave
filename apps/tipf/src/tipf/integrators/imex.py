@@ -41,8 +41,16 @@ def default_imex_rtol(dtype: Any, *, strategy: bool = True) -> float:
 class IMEXStepResult:
     """Linear-solve diagnostics of one :meth:`IMEXIntegrator.step`.
 
-    ``linear_status``: 0 converged, < 0 breakdown, > 0 maxiter reached; ``linear_residual``
-    is ``‖b - Hx‖ / ‖b‖``.
+    ``linear_status`` is the solver's raw code: 0 converged; MINRES returns 1 for maxiter
+    reached, 3 for a (near-)breakdown, 4 for a nonpositive Lanczos ``beta²`` and -2 for an
+    invalid first ``rᵀz``; GMRES and FGMRES have their own codes. ``linear_residual`` is
+    the solver's verified *absolute* true residual ``‖b' - A x‖₂`` of the solved system
+    (``b' = b`` and ``A = H`` without Dirichlet faces, ``b' = P(b - Hg)`` and the lifted
+    operator with them); the name is kept for its consumers.
+
+    ``rhs_norm`` is ``‖b'‖₂``, the denominator of the relative residual. The solve starts
+    from ``x = 0``, so it is also ``‖r₀‖₂`` and the reference of the stopping rule
+    ``‖r‖ <= max(atol, rtol·max(‖r₀‖, ‖b'‖))``. ``None`` when not recorded.
     """
 
     linear_status: int
@@ -50,6 +58,19 @@ class IMEXStepResult:
     linear_residual: float
     converged: bool
     dt: float
+    rhs_norm: float | None = None
+
+    @property
+    def absolute_residual(self) -> float:
+        """``‖b' - A x‖₂``: the numerator of :attr:`relative_residual`."""
+        return self.linear_residual
+
+    @property
+    def relative_residual(self) -> float | None:
+        """``‖b' - A x‖₂ / ‖b'‖₂``, or ``None`` when ``‖b'‖₂`` is zero or not recorded."""
+        if self.rhs_norm is None or not self.rhs_norm > 0.0:
+            return None
+        return self.linear_residual / self.rhs_norm
 
     def to_step_result(self, step: int, t: float):
         """Fold these diagnostics into a strategy ``StepResult`` (lazy import avoids a cycle)."""
@@ -63,6 +84,17 @@ class IMEXStepResult:
             linear_residual=self.linear_residual,
             linear_converged=self.converged,
         )
+
+
+def nonconvergence_message(result: IMEXStepResult) -> str:
+    """The error message of a non-converged IMEX substep, with the tisolvers diagnostics."""
+    return (
+        "IMEX implicit substep did not converge — surfacing tisolvers "
+        f"diagnostics (status={result.linear_status}, iters={result.linear_iters}, "
+        f"residual={result.linear_residual}). "
+        "INV-IMP-4: no hand-rolled fallback solver. Reduce dt, raise "
+        "maxiter, or loosen rtol."
+    )
 
 
 @ti.data_oriented
@@ -106,21 +138,16 @@ class IMEXIntegrator(TimeIntegrator):
             dims=dims,
             dtype=dtype,
         )
-        # Built periodic only to allocate storage; the compiled map is installed below.
-        operator_bc = "periodic"
-
-        if ndim == 2:
-            lap = StencilLaplacianOperator2D(
-                dims, dx, sign=-1.0, stencil=3, bc=operator_bc, dtype=dtype
-            )
-        elif ndim == 3:
-            lap = StencilLaplacianOperator(
-                dims, dx, sign=-1.0, stencil=3, bc=operator_bc, dtype=dtype
-            )
-        else:  # pragma: no cover - rank validated above
-            raise AssertionError(ndim)
-
-        lap.neighbor_map = boundary_plan.neighbor_map(field_name)
+        # The operator reads the plan's compiled map; it allocates no map of its own.
+        operator_cls = StencilLaplacianOperator2D if ndim == 2 else StencilLaplacianOperator
+        lap = operator_cls(
+            dims,
+            dx,
+            sign=-1.0,
+            stencil=3,
+            dtype=dtype,
+            neighbor_map=boundary_plan.neighbor_map(field_name),
+        )
         # Metadata only: a uniform policy becomes its kind string; kernels read the compiled map.
         lap.bc = self._resolved_policy_code(runtime_policy, ndim)
 
@@ -272,20 +299,20 @@ class IMEXIntegrator(TimeIntegrator):
         status, iters, residual = self._solver.solve(
             solve_rhs, self._x, rtol=self._rtol, atol=self._atol, maxiter=self._maxiter
         )
+        # MINRES leaves the ||b'|| of its stopping rule; GMRES and FGMRES do not expose theirs.
+        rhs_norm = getattr(self._solver, "last_rhs_norm", None)
+        if rhs_norm is None:
+            rhs_norm = self._solver.norm2(solve_rhs)
         self.last_result = IMEXStepResult(
             linear_status=int(status),
             linear_iters=int(iters),
             linear_residual=float(residual),
             converged=(int(status) == 0),
             dt=dt,
+            rhs_norm=float(rhs_norm),
         )
         if self._raise_on_nonconvergence and int(status) != 0:
-            raise RuntimeError(
-                "IMEX implicit substep did not converge — surfacing tisolvers "
-                f"diagnostics (status={status}, iters={iters}, residual={residual}). "
-                "INV-IMP-4: no hand-rolled fallback solver. Reduce dt, raise "
-                "maxiter, or loosen rtol."
-            )
+            raise RuntimeError(nonconvergence_message(self.last_result))
 
         # The lifted solve returns a correction w: recover u = g + P w, then write the slabs.
         if self._has_dirichlet:
@@ -369,4 +396,4 @@ class IMEXIntegrator(TimeIntegrator):
             out[I] = left[I] - right[I]
 
 
-__all__ = ["IMEXIntegrator", "IMEXStepResult", "default_imex_rtol"]
+__all__ = ["IMEXIntegrator", "IMEXStepResult", "default_imex_rtol", "nonconvergence_message"]

@@ -12,6 +12,966 @@ for the release mechanics.
 
 ## [Unreleased]
 
+- Experimental: tifem `optimization.native_gtn_tangent_store` and
+  `optimization.native_generalized_gtn_lu` (each needs `allow_experimental: true`), both off by
+  default and independent. The first makes the classical GTN integrators' total-Lagrangian
+  tangent store (rotation and pull-back of the 6x6 tangent) use the NW_Engine Mandel transform
+  on every backend and dtype the engine provides, not only on CUDA f64; the Plastic and
+  PF_Plastic stores are unaffected. The second makes the generalized GTN return's 9x9 LU (the
+  local Newton and the exact tangent's solves) use the engine `solvers.lu_factor` and
+  `solvers.lu_solve` (capabilities version 7 or later); the generalized tangent store has no
+  engine path and is unchanged. The `_nw_engine` path override takes precedence over both; an
+  engine without the operation falls back to the reference. Results agree with the reference
+  to rounding, not bit for bit. Measured on one GB10, f64, native over reference: classical
+  GTN 0.83 on CUDA and 0.81 on the CPU at 262,144 points, first launch 0.9 s against 2.5 s;
+  generalized GTN 0.82 on CUDA at 262,144 points but 1.16 at 4,096 points and 1.09 on the CPU,
+  so the generalized path is slower on small fields and on the CPU. Neither has run on an A100
+  or on x86_64. ticonstit: `native_tensor.selected_path` and `tensor4_transform_mandel` take
+  a user opt-in; `GeneralizedGTNReturn` takes `native_lu9` (default `False`), and
+  `lu9_factor` / `lu9_solve` an `opt_in` argument.
+- Experimental: tifft `optimization.cache_cohesive_jump_inverses` (needs
+  `allow_experimental: true`; `SimData(cache_cohesive_jump_inverses=True)`), off by default.
+  The smeared-cohesive tangents of composite pair boxels and yarn planes can read stored
+  jump-solve inverses (six values per symmetric inverse; 48 bytes per cohesive voxel in f64,
+  96 with a fiber plane) instead of inverting a 3 by 3 system per voxel in every Krylov
+  application. The values are rebuilt at the first application after each residual
+  evaluation or cohesive history update. It is not qualified as a default: a nine-value
+  layout was measured slower than recomputation on a GB10 in f64 (1.2 to 2.2 times the time
+  at one application per build, 0.9 to 1.65 at fifty), and the six-value layout has not been
+  timed. ticonstit adds the module `CompositeCohesiveJumpInverse` with the packed inverses
+  and their application.
+- Experimental: tifem `mesh.hourglass_tangent: factored` (needs `allow_experimental: true`) applies the tangent of the one-point HEX8 hourglass
+  stabilisation matrix-free, as `H (A (H^T u))`, instead of folding `K_h` into the stored
+  element tangent. The default `assembled` is unchanged. It covers small-strain
+  elasticity with an implicit analysis: the scalar and block Jacobi diagonals and the
+  `hp_multigrid` matrix take their `K_h` part from the factors, and the operator equals the
+  assembled one to round-off. Total Lagrangian, plastic materials and explicit dynamics are
+  refused. It is not qualified as a default: on a GB10 in f64 it was faster than the assembled
+  form when a tangent is applied a few times (0.25 to 0.54 of its time at one application per
+  assembly on CUDA) and slower at many (0.77 to 1.04 at 50 on CUDA, 1.17 to 1.26 on the CPU),
+  and its first launch is slower. The small-strain operator assembles its tangent once and
+  reuses it, so the factored form is expected to be slower on this route. It still needs the measured number of Krylov applications
+  per tangent assembly on real decks, and the total-Lagrangian route.
+- tifem removed the deprecated, unreachable `SinglePhysicsStrategy`.
+- tifem and ticonstit use the engine’s native Mandel transform for CUDA f64 TL tangent stores.
+- ticonstit: `utils.math_utils.R4_contract_R2`, `CompositeBoxelMandel.acoustic_mandel_ti` and
+  `mandel_to_pattern2_ti` can run the NW_Engine inline tensor helpers
+  (`tensors.flat81_to_t4` + `tensor4_apply`, `tensors.acoustic`, `tensors.mandel_to_voigt`,
+  capabilities version 10 or later). The path is chosen when the kernel is compiled; no
+  (dtype, backend) pair is qualified, so results and compiled code stay those of the Taichi
+  reference unless the native path is forced for tests or measurements.
+- ticonstit: `utils.tensor_spectral` adds `spd_log_nw`, `spd_exp_nw`, `dlog_spd_nw` and
+  `spd_log_dlog_nw`, which use the NW_Engine `ti.nw.spectral` helpers (capabilities version 18
+  or later). They have the layouts of `spd_log`, `spd_exp` and `dlog_spd`. The
+  `HenckyAssociativePlasticity` brick can use them, and its tangent entries then take
+  `ln be^tr` and its derivative from a single eigen-decomposition. No (dtype, backend) pair
+  is qualified, so the Taichi reference stays the default.
+- ticonstit, experimental: the `HenckyAssociativePlasticity` brick can compute its PK1
+  tangent chain (from the converged 6x6 operator through the log derivative, the geometric
+  term and the push by `F^-1` to `dP/dF`) with the NW_Engine inline tensor helpers
+  (`ti.nw.tensors`, capabilities version 19 or later), behind the switch
+  `use_native_tangent_chain` of `ticonstit.bricks.hencky_anisotropic`, independent of the
+  spectral switch above. The path is chosen when the kernel is compiled; older engines keep
+  the reference. Opt-in and off by default: the set `HENCKY_TANGENT_CHAIN_QUALIFIED` is
+  empty, so results and compiled code stay those of the reference. On, stress and tangent
+  agree with the reference to rounding. Measured on one GB10 in f64 only: warm time 0.63 to
+  0.79 of the reference on CUDA and 0.66 to 0.74 on the CPU, first launch slightly shorter
+  on both; not yet run on an A100 or on x86_64.
+- ticonstit: `utils.tensor_spectral` adds `positive_part_split_nw` and `principal_values_nw`
+  on `ti.nw.spectral` (capabilities version 18 or later), with their own switch
+  `use_native_spectral_damage`. `PFF.ElasticSpectralDamage` can take the positive strain,
+  its tangent and the energies from one decomposition, with the reference's coefficient
+  rule; `PFF.StrainEnergyDecomposition` can take its principal strains from the engine. No
+  (dtype, backend) pair is qualified, so the Taichi reference stays the default.
+- ticonstit: in f32, `MechBase.calculate_principal_strains` and `calculate_principal_stresses`
+  take the principal values and directions from the engine's symmetric eigen-solver
+  (`ti.nw.spectral.sym_eig3`, capabilities version 18 or later), because upstream `ti.sym_eig`
+  can return non-finite values near isotropy in f32; on that path non-finite input gives NaN.
+  In f64 they keep `ti.sym_eig`, which is accurate there and faster; setting
+  the flag `PRINCIPAL_EIG_ENGINE_IN_F64 = True` of the module `ticonstit.MechBase` selects the engine solver in f64
+  too. Older engines use `ti.sym_eig` throughout. The values-only forms
+  `calculate_principal_strain_values` and `calculate_principal_stress_values` follow the same
+  rule and return the principal values alone; the spectral split of `SEdecomposition` uses
+  them.
+- ticonstit: `CompositeLocalCZM_ti` adds the opt-in module flag `FACTOR_REUSE` (default
+  `False`), read when a `LocalCZMDeviceSolver` is constructed and reported by its
+  `factor_reuse` attribute. With scalar constituent laws, a `solve` that requests the tangent
+  or the drive derivative has its Newton kernel store the LU of the 6x6 `g_q` at the state it
+  returns, and the drive derivative and the condensed tangent of that same `solve`
+  back-substitute with that factor instead of assembling and eliminating `g_q` again. A
+  `solve` that requests neither compiles and runs the flag-off Newton kernel and stores no
+  factor. `schur_sensitivity` factors `g_q` once for its two solves (it still assembles `g_q`
+  from the current inputs). The pivot rule, the zero-pivot test and the status
+  codes are those of the reference elimination; results agree to round-off. Solvers with a
+  split law ignore the flag. `allocate_device_blocks` takes `factor_reuse` and
+  `LocalCZMDeviceBlocks` gains the optional factor fields. With the flag off, results are
+  unchanged.
+- ticonstit: `bricks.dense7` adds `lu7_factor`, `lu7_solve` and `lu7_solve_multi6`, the
+  factor and the solves of `solve7` as separate inline functions with the same equilibration,
+  pivot rule and acceptance test. The knot-aware return of `AssociativeAnisotropicPlasticity`
+  can use them: with the flag `KNOT_TANGENT_FACTOR_REUSE = True` of the module
+  `ticonstit.bricks.anisotropic_plasticity`, set before the kernel is compiled, the final
+  plastic sub-step solves its six tangent columns with the factor of the fraction-slope solve
+  instead of factoring the same matrix again. Off by default, and then results and compiled
+  code are unchanged. On, results agree to rounding. It is not qualified as a default: on a
+  GB10 in f64 it runs in the same time as the default on CUDA and on CPU, because the 7x7
+  solves are a few percent of the kernel; it still needs a caller where the tangent solves
+  are a larger share, and checks on an A100 and on x86_64.
+- tisolvers: `utils.eig3` adds `sym_eig3_nw` (the layout of `sym_eig3`) and
+  `sym_invsqrt3_nw`, which use the NW_Engine `ti.nw.spectral` helpers (capabilities version
+  18 or later). The 3x3 f64 block scaling of `ChebyshevJacobi` and the block-Gershgorin
+  bound of the V-cycle's block smoother can form `G^-1/2` from one engine decomposition,
+  with the same regularisation and eigenvalue floor. The path is chosen when the kernel is
+  compiled; no (dtype, backend) pair is qualified, so the Taichi reference stays the
+  default.
+- ticonstit: `criteria.yld_common` can take the eigenvalues and the eigenvalue gap of Yld2004
+  and Yld2011 from the NW_Engine ports of its own solver and gap rule
+  (`ti.nw.spectral.sym_eigvals3_scaled_jacobi`, `eig3_min_normalized_gap`, capabilities
+  version 18 or later), behind the switch `use_native_yld_spectral`. Opt-in and off by
+  default: on a GB10 in f64 the results are bit-identical to the reference and the first
+  launch is shorter, but the warm running time is 1.23 to 1.33 times the reference on CUDA
+  and 1.03 to 1.43 times on the CPU. It becomes a default only once it runs no slower than the
+  reference and the same checks pass on an A100 and on x86_64.
+
+- Experimental: tifem `mesh.cohesive_tangent: matrix_free` keeps the cohesive interface
+  tangent as one 3x3 modulus per integration point (`9*nGP` values per element instead of
+  the `(6*nface)^2` of the dense element matrix), refreshed at every operator update.
+  `MechanicalOperatorPartial` applies it to a vector and forms the preconditioner diagonal
+  from it; results agree with the assembled form to round-off. `CohesiveInterface` takes
+  `tangent="matrix_free"`; its `Ktangent` and `Calc_Element_Stiffness_Cohesive` then raise.
+  The default `assembled` is unchanged.
+
+- tisolvers merged the restarted left-preconditioned GMRES implementations.
+  `GMRESSolver` adds `reorth_policy` to select a conditional (`dgks`) or unconditional
+  (`always`) second pass when reorthogonalization is enabled.
+  `GMRESSolverFused` and `GMRESSolverFusedV2` keep restart 30 and unconditional
+  reorthogonalization. Their small-solve backends default to `host` and `auto`,
+  respectively. Both now honor compensated Arnoldi reductions in Kahan mode
+  and scale the inner absolute tolerance to the preconditioned residual.
+  `GMRESSolverFused(use_two_phase=True)` now forces Kahan for every reduction,
+  overriding an explicit `reduction_mode="pairwise"` that previously selected
+  pairwise `norm2`. The transfer guard reports `GMRESSolverFused` solves under
+  `gmres_fused`.
+  The default GMRES path retains its CPU arithmetic and transfer counts.
+  The presets can round differently, especially for f32 device solves using f64
+  Givens rotations. With the device small solve, FusedV2 now returns one status
+  per Arnoldi step, down from two scalar reads, plus the restart correction.
+- tisolvers removed the experimental `tisolvers.linear.gmres_fast.GMRESSolverFast`.
+  Use `tisolvers.linear.GMRESSolver` for restarted GMRES.
+
+- The beta uses NW_Engine (`nw-engine`) through `numerixweave-engine`. The stock
+  `numerixweave` bundle and the members’ `taichi` extras have been removed.
+
+- Docs: tifem F-bar page states that `fbar_jbar: centroid` (the default) passes the patch test only on parallelepiped cells (residual 4.8e-3 on a distorted 3x3x3 block, against 7e-16 for `volume_average`); the hourglass-control page no longer calls the explicit phase-field EOS route open and states why total-Lagrangian plasticity stays refused. Text only.
+- ticonstit: removed `UniPF_Frac.phase_coeffs_viscous`. It never compiled (a return inside a runtime `if`) and nothing called it. The viscous phase-field route of tifft (`solver.damage.viscosity`, through `phase_tangent_coeffs_visc`) is unchanged.
+- Docs: the `eta_d` phase-field parameter is described as what it does. No solver applies it as a
+  viscous regularization (tifem route admission only, tifft nothing); damage viscosity is
+  `physics.damage.pf_viscosity` in tifem and `solver.damage.viscosity` in tifft. Description text
+  only: keys, defaults, validation and results are unchanged.
+### Changed: a failed implicit step with cut-back off stops the run (apps/tifem)
+
+- With `solver.time.cutback.enabled: false`, a quasi-static, implicit-dynamic or transient
+  thermo-mechanical (implicit-dynamic mechanics) step whose Newton solve failed used to be
+  logged and the run went on from its uncommitted trial state. It now raises a `RuntimeError`
+  that names the step, its time and dt, the Newton status and reason (the local return failure
+  of a single-material step, the phase-field failure of a strict history step), and says that
+  cut-back can be enabled. Nothing of the
+  step is committed. A 'stagnated' Newton solve is unchanged: kept and committed. With
+  cut-back on, a failed step is cut back as before.
+
+### Fixed: the phase-field box solve on main's routes (apps/tifem, libs/tisolvers)
+
+- The `damage_solver` approach of `PFFSubSolver` (the phase-field-only route and the coupled
+  staggered route) handed the box solver the load `-R(Phi)`, which is right only at `Phi = 0`.
+  It now runs the constrained path of `solve_phase_field` with `b = A Phi - R(Phi)`, the load the
+  quasi-static and single-mode staggered routes already used. From a damaged start field the
+  result changes; from `Phi = 0` it does not. The operator is now assembled before the solve on
+  this route too.
+- Prescribed phase values (`phase_field` Dirichlet conditions) are held in `Phi` before the
+  phase operator is assembled, so the first tangent and residual are formed at the values the
+  solve keeps there.
+- A phase-field solve that fails (the box solve and its retry, the history CG, the change
+  check) restores `Phi` to its entry value, undoing the seed and the prescribed hold. The box
+  solve's retry starts from the same seeded field as the first attempt, not from the unseeded
+  entry field. `PFFSubSolver.step` restores the live `Phi` and `History` when the history update,
+  the solve or the irreversibility projection fails.
+- `PFFSubSolver.swap_state` commits `History` into `History0` with `Phi` on the history route.
+  On the phase-field-only route `History0` stayed at its initial value, so `H = max(H0, drive)`
+  could fall between steps.
+- The phase-field sub-solver reports the box solver's actual iterations: the hybrid's
+  `fista_iterations + pdas_iterations`, both attempts when the solve is retried, and zero when
+  the solver did none. `HybridDamageSolver.solve` resets its stage counts and times at the start
+  of every solve; a solve that skipped the PDAS stage reported the PDAS iterations of the call
+  before it.
+- Bounded L-BFGS (`LBFGSBoxAdapter`) reports `nonfinite`, not `budget`, when the energy or
+  gradient at the last iterate is not finite at the iteration cap. With
+  `stop_on_nonfinite_trial=True` a non-finite trial energy ends the solve `nonfinite` instead of
+  halving the step. The default (off) leaves existing callers unchanged.
+
+### Changed: automatic cuFFT selection for qualified FP64 CUDA runs (apps/tifft)
+
+- The tensor FFT backend default changes from `pytorch` to `auto`. The mechanical
+  and phase-field backend defaults change from `legacy` to `auto`. Dumped configs
+  show `auto` for all three defaults. The shipped demos explicitly set
+  `backend: pytorch` and keep using Torch.
+- Qualified FP64 CUDA runs use direct cuFFT for the tensor FFT and eligible field
+  routes, including strain-Galerkin mechanical RHS and Krylov actions, reference
+  Green and variational energy projections, displacement J-FFT stencils and Green
+  preconditioners, and phase-field operators. Results can differ from Torch at
+  round-off level. The manifest reports `fft_backend: cufft` in place of
+  `fft_backend: pytorch` and records the selection reason. When a field projector
+  runs, it also records stream ordering. `NW_TIFFT_CUFFT_FENCE=1` forces fences.
+- When CUDA or its libraries are unavailable, automatic selection falls back to
+  Torch and explicit cuFFT requests fail. FP32 defaults to Torch and explicit
+  FP32 cuFFT tensor or field routes require experimental opt-in.
+- All 61 reference cases passed on NW Engine on GB10 and A100 with and without
+  fences. Across the qualified workloads, whole steps ran 1.7–2.8× faster than
+  Torch. At 128³ on A100, device memory was about 9% higher (3,580 versus
+  3,286 MiB above baseline).
+
+### Fixed: tipf refuses a KKS concentration outside [0, 1] (apps/tipf)
+
+- Experimental: tipf `solver.implicit.concentration_update: linearly_implicit` is demoted from
+  stable to experimental and now needs `allow_experimental: true`. Measured on the 2-D KKS test
+  case it is reliable up to about 20 times the explicit limit `dt_c`; above that the
+  concentration leaves `[0, 1]` within a few steps, which the new range check stops (see the
+  entry below). `explicit` and `subcycled` are unchanged.
+- The state check that `ExplicitFDStrategy` and `ImplicitFDStrategy` run after every KKS step
+  (and the x-slab step boundary) now also refuses a finite `c` outside `[0, 1]`, naming it
+  `c outside [0, 1]`; the concentration sub-cycle retries such a sub-cycle. The bounded
+  partition Newton keeps the state finite past the explicit limit, so before this a run could
+  continue with meaningless concentrations: `concentration_update: linearly_implicit` at
+  `100·dt_c` on the test fixture reached `c = -0.019` after five steps without an error.
+  Runs whose `c` stays in `[0, 1]` are unchanged bit for bit. `KKSModel.dt_c` is now
+  documented as a sufficient bound (the compact stencils are stable to `1.5·dt_c` in 2-D and
+  `2.25·dt_c` in 3-D); its value is unchanged.
+
+### Fixed: rate-dependent local returns converge at explicit time steps (libs/ticonstit)
+
+- The implicit `GTN_Uni` return with a rate-dependent matrix lagged the matrix rate one
+  iterate and left `d sigma_bar/d(dEp, dEq)` out of its Newton matrix. That fixed-point
+  iteration contracts only while `(d sigma_bar/d edot) / (3 mu dt)` stays below about 1, so at
+  `dt <= 1e-6 s` it failed for every rate law, even at `C = 1e-3`: in a sweep over overstress
+  (1e-5 to 3 times yield) and `dt` (1e-9 to 1 s), 150 to 380 of 480 points per law stayed
+  unconverged in f64, at every `dt` up to `1e-4 s` (`1e-2 s` for `edot0 = 1e-3`). The
+  return now solves the closure `(1 - f0) d eps_M sigma_bar(d eps_M / dt) = p dEp + q dEq` at
+  every iterate and uses the exact Jacobian that the consistent tangent already used; the
+  same sweep converges everywhere in f64 and f32 from 1e-9 s to 1 s, within the stop
+  tolerance of a 40-digit reference. Its increment stop now needs a step that is not larger
+  than the previous one, because Newton crosses the rate layer with growing steps far below
+  the error. At ordinary steps the result moves within the stop tolerance. With a
+  rate-independent matrix it moves by a few ulps, except where the increment stop fired on
+  the first step: there the return kept the trial stress next to a nonzero `dEq` (16 of 480
+  sweep points just past yield in f32, a 6.6e-5 relative error in the von Mises stress) and
+  now takes the second iterate (issue #1016).
+- The J2 bricks (`radial_return_residual`, `J2MisesFlow.hardening_rate`) left the `1/Dt` of the
+  rate term out of their Newton slope and documented driving rate laws at `Dt = 1`, but tifft
+  passes its physical step and the substepper `Dt / n`. Newton then ran with a slope near `3 mu`
+  against a true slope up to `R H'(0) / Dt`, and at `Dt = 5e-9 s` 80 to 90 % of flowed points
+  failed (Johnson-Cook with `C = 0.05`, power law, Voce), with failures up to `Dt = 1e-2 s`
+  for `edot0 = 1e-3`. The slope is now exact; results at `Dt = 1` are bitwise unchanged, and the
+  same sweep converges everywhere in f64 and f32.
+
+### Breaking: rate factors are smooth below the reference rate (libs/ticonstit)
+
+- With `x = edot/edot0`, the Johnson-Cook rate factor is `1 + C ln(1 + x)` (was
+  `1 + C ln x` with a `1e-12` floor on `x`), and the power-law factors of `PowerLawModel`,
+  `VoceHardeningModel` and the generated `SwiftVoce` are `(1 + x)^m` (was `x^m` with the same
+  floor). The generated `JohnsonCookGenerated` and its law spec `laws/plasticity/johnson_cook.yaml`
+  follow the hand-written law. Each factor is 1 at zero rate, never below 1, smooth for
+  `edot >= 0`, and `get_dH` is its exact derivative, finite at zero rate.
+- The constitutive response changes near the reference rate: at `edot = edot0` the
+  Johnson-Cook flow stress is `C ln 2` higher (1.7 % for `C = 0.025`, 3.5 % for `C = 0.05`) and a
+  power-law one `2^m - 1` higher; the difference falls as `C/x` above it. The static
+  strength `R(p) Q(T)` of `EVP_Uni` is unchanged. tifem's quasi-static strategy evaluates the
+  rate with `dt = 1 s`, so its factor is now `1 + C ln(1 + dp)` per step instead of 1: about
+  `C dp`, 2e-5 for `C = 0.02` and `dp = 1e-3`.
+- The porous (generalized GTN) hardening adapters follow the same rule.
+  `GeneralizedPowerLawHardening` uses `(1 + max(rate, floor)/edot0)^m` (was
+  `(max(rate, floor)/edot0)^m` with a default floor `1e-12 edot0`, 0.575 at zero rate for
+  `m = 0.02`), and the porous Johnson-Cook adapter no longer floors the rate at `edot0`.
+  Both default to a zero floor, so `static_rate_factor` is 1 and the static strength is
+  `R Q`. `GeneralizedCarrierHardening` loses its `floor_at_reference_rate` option, and
+  `Behaviour.options.rate_floor` is accepted for Johnson-Cook (it was refused unless equal
+  to `edot0`). A strongly rate-sensitive card (`m = 0.05`, `dt edot0 = 1e-3`, 10 %
+  overstress) that the generalized return reached only from a second seed now converges
+  from the first.
+- Why: `EVP_Uni` floors the factor at 1, which put a kink at `dlambda = edot0 dt`. At a point
+  that had already flowed, the radial return's first Newton step from a zero increment used
+  the slope left of the kink and overshot the root by orders of magnitude, and six
+  line-search halvings could not come back: at time steps up to about 1e-6 s the return left
+  points of an overstress sweep unconverged (three quarters of them at 5e-9 s), and the
+  cut-plane return failed up to 1e-5 s. The explicit phase-field demos returned the trial stress at those points without
+  stopping (5.1e7 failed returns in fem demo 01, 4.2e5 in demo 21).
+- `EVP_Uni._rate_factor` keeps its `[1, 1e8]` clamp as a guard for laws that do not follow the
+  rule (Nixon's power law, user laws) and now passes the carrier's slope at `H = 1`, so the
+  first Newton step from a zero increment sees the rate term.
+- `GTN_Uni` uses the factor without a clamp; its Johnson-Cook matrix flow stress at zero rate
+  was `1 + C ln(1e-12)` times the static one, negative for `C > 0.036`, and a point loaded
+  below yield lost plastic strain. It is now the static strength.
+
+### Changed: an unconverged phase-field solve fails the TiFFT stagger pass (apps/tifft)
+
+- Breaking: a phase-field solve that stops without meeting its own tolerance now fails its
+  stagger pass, and by default the run stops there. Before, the stagger went on from the
+  unconverged iterate. This covers the primary field and every fiber channel, every
+  `phi_solver.type`, and the `pff_lhs_mode: newton` loop when it uses all of its
+  `newton_inner_maxiter` builds (more than one). The new key
+  `solver.damage.on_stagger_failure` takes `raise` (default) or `accept_last`. `raise` rolls
+  the load step back, so nothing of it is committed or written. Its error names the step, the
+  macro strain, the pass, the solver, its iterations and its residual against its tolerance,
+  and lists the remedies. `accept_last` keeps the iterate as before, warns, and lists the
+  failures in the step's `pff` diagnostics as `phase_solve_failures`. A solve that meets its
+  tolerance on its last iteration counts as converged. The relief exits a deck opts into
+  (`active_frac_cap`, and `dtol` / `atol_state` under `kkt_tol`) do not fail a pass.
+  Reaching `max_stagger` keeps its old behaviour.
+- FFT demo 02 sets `solver.damage.phi_solver.maxiter: 2000` (was 300), twice the iteration
+  count of its slowest pass (978), so every phase solve converges. At 300 the solve at the
+  last load step (step 9, `eps_xx = 0.030`, stagger pass 1) stopped with an outer residual of
+  1.98e-3 against `rtol` 1e-3 and failed the step.
+- The config reference describes the policy, and what the onset-convexity override costs on
+  this route. With the former canonical default `a1 = 1, a2 = 0` and AT1, FISTA stops at
+  `maxiter` in the first pass past `H_c`, which now fails the step at once. Under
+  `accept_last` the kept patch at `d = 1` gives the next CG solve a `1/kappa` stiffness
+  contrast; the page gives the measured iteration counts.
+
+### Fixed: PDAS phase solvers report why they stopped (libs/tisolvers)
+
+- `PDASVISolver` tested its outer criterion before each solve but not after the last one, so
+  a solve that met its tolerance on its final iteration reported `max_iters`. It now tests
+  the iterate the last solve leaves. Every return also carries `pg_thresh` next to
+  `pg_metric`.
+- `PDASCGSolver` reports `stop_reason` (`converged` or `maxiter`) and its last outer test:
+  `outer_residual` against `outer_tolerance`, plus `outer_active_set_changes` and
+  `outer_violations`.
+
+### Fixed: the phase-field residual is the gradient of one energy on HEX20, and its tangent the Hessian (apps/tifem)
+
+- HEX20 evaluated the phase-field reaction `a0 + s0` at the Gauss-point damage and shared it
+  out with the HRZ weights `N_i^2 / sum_j N_j^2`, so `dR_i/dphi_j` was not symmetric and `R`
+  was the gradient of no energy. HEX20 now evaluates the reaction at the nodes with the same
+  positive weights, `R_i = m_i a0(phi_i) + s0(phi_i; Hbar_i)`: the exact gradient of a lumped
+  energy whose reaction Hessian is the diagonal `PF_K` now assembles. This changes the
+  results of every HEX20 phase-field run; the corner nodes still see a positive reaction at
+  zero drive. The HEX20 erosion digest is re-recorded (phase field moves by 3.2e-4). In the
+  `hex20_contact` variant of demo 12 the first 6 us no longer put spall damage of 1 on the
+  impact-face nodes in compression (162 nodes before, none now) and miss the phase-field
+  stagger on 1 step instead of 71; shear damage stays within [0, 1].
+- `PF_K` takes the reaction tangent from the law's `alpha''` and `omega''` instead of a
+  forward difference with `h = 1e-4`, so on every element it is the Hessian to round-off.
+  AT1 and AT2 change only at round-off; PF-CZM tangents change by about `1e-4` relative
+  (residuals and converged solutions do not change on HEX8, Tet4 and Tet10).
+
+### Added: Newton recognises a residual at its round-off floor (libs/tisolvers, apps/tifem)
+
+- `NewtonKrylov.set_residual_scale(callback)` registers `S = ||sum |assembled terms| ||` of
+  the residual. `solve()` then ends with the new status `converged_at_floor` when an
+  iteration with a converged inner solve fails to halve `||F||` and
+  `||F|| <= C * eps * S` (`residual_floor_factor = C`, default 64). Without a scale the
+  solver behaves as before.
+- Experimental: tifem `solver.mechanical.residual_floor_factor` (needs
+  `allow_experimental: true`) makes the quasi-static mechanical operator assemble
+  `sum_e |f^e| + |f_ext|` with the residual and pass it to Newton-Krylov; a step that ends
+  at the floor is converged and committed, with the status and `residual_floor` in
+  `StepResult.metadata['newton']`. On a stiff HEX8 column with `atol = rtol = 1e-20` every
+  step used to end `stagnated` (kept, unconverged); with `C = 64` every step ends
+  `converged_at_floor` at the same displacement, in f64 and f32.
+### Changed: Taichi runtime and kernel cache in the test suites (tests only)
+
+- Local test runs get an offline kernel cache of their own when the environment sets
+  neither `TI_OFFLINE_CACHE` nor `TI_OFFLINE_CACHE_FILE_PATH`: a locked persistent
+  directory per checkout, Taichi engine (distribution, version, build commit, a digest
+  of the core library, Python minor version, platform) and member under `~/.cache/numerixweave/test-ticache/`, or
+  a temporary one when another run holds the lock (repository-root `conftest.py`).
+  Concurrent runs no longer share `~/.cache/taichi`, and the tifem and tifft files
+  that turned the cache off locally now use it. `NW_TEST_TI_CACHE=clear` empties the
+  directory first; `=session` or `=0` selects a temporary directory or the old behaviour. Cluster jobs are unchanged.
+  Each pytest-xdist worker uses its own subdirectory of the inherited cache directory.
+- tifem tests: a per-test guard restores the shared runtime when an earlier test left
+  none, and starts a new program before a test once the shared one holds 384 SNode
+  trees, below Taichi's 512-tree limit.
+- `docs/testing_strategy.md` states which runtime each member's tests get and when a
+  test must ask for its own.
+
+### Deprecated: the hand-written Johnson-Cook law is an alias of the generated one (libs/ticonstit)
+
+- The generated Johnson-Cook law `JohnsonCookGenerated` (`ticonstit.generated.plasticity.JohnsonCook`,
+  keys `A, B, n_JC, C_JC, edot_ref, m_JC, T_ref, T_melt`) now owns the formulas.
+  `ticonstit.Stress_models.PlasticityModels.JohnsonCook` (registry name `JohnsonCook`, keys
+  `n, C, edot0, m`) is a subclass that only renames those four keys, and warns with
+  `DeprecationWarning` when built; it will be removed after one minor release. Every
+  `JohnsonCook` card keeps running with bitwise-identical results.
+- `JohnsonCookGenerated` gains the typed parameter rows of the hand-written law (`PARAM_NAMES`,
+  `make_params`, `default_param_row`, `default_params`, `eval_components_params`), so GTN
+  palettes, the generalized GTN adapters and the anisotropic blocks accept it, and it now
+  refuses non-finite parameters (a NaN `A` used to be accepted when it was built directly).
+  The row helpers live in the new module `ticonstit.param_rows`.
+
+### Removed: unused ticonstit helpers (libs/ticonstit)
+
+- Methods with no caller in any member, example, doc or tool are gone:
+  `UniPF_Frac.domega_dev`, `MechBase.get_rotation_GN`,
+  `FourierConduction.get_conductivity_table`, `FourierConduction.get_heat_capacity_table`
+  and `RadiationProperties.estimate_characteristic_flux`. Use `dev_drive_ratio(d) * domega(d)`
+  and `ti.polar_decompose(F)` directly where the first two were wanted. Also gone, for the
+  same reason: `EVP_Uni.constitutive_model.get_dsigma_dT_eos`, `GTN_Uni.constitutive_model.Stress_Update_GTN`,
+  `GeneralizedGTNPalette.integrate_material` and
+  `AssociativeAnisotropicPlasticityBlock.update_with_knot_diagnostics`
+  (`update_with_tangent_and_knot_diagnostics` stays).
+- Public functions used only by their own tests are gone together with those tests: the
+  module `ticonstit.utils.spectral_split` (`sym_spectral_split`),
+  `ticonstit.utils.math_utils.R_to_quat` and its return type `Quat`, and
+  `ticonstit.PFF.pf_drive.gtn_plastic_work_increments`. `quat_to_R` stays.
+- Three exports used only by tests are gone: `ticonstit.utils.strain_energy` (write
+  `np.einsum("ij,ij->", eps, contract_C4(C4, eps))`), `ticonstit.utils.modal_amor_basis_from_voigt_pattern2`
+  (use `modal_amor_basis_from_c4(voigt_pattern2_to_tensor4(C6))`) and
+  `ticonstit.PFF.surface_energy_per_area` (`Gc * sqrt(ell_gradient / ell_local)`).
+- The Chen-2021 cohesive law has one device implementation,
+  `ticonstit.CohesiveChen2021.chen2021_trial`. The composite-boxel solver of tifem and tifft
+  runs it with bitwise-unchanged results, and `Chen2021Law` is now a wrapper over it. The
+  wrapper drops its own `1e-30` term in the tangent denominators: its tangent is unchanged
+  up to rounding for practical parameters, and differs by up to `2e-6 K` relative when the
+  onset openings are tiny (`s0 = 1e-12`), where it now equals the solver's tangent. The
+  scalar host trial calls the NumPy batch oracle, again with bitwise-unchanged results.
+- Duplicated helpers have one definition each, with bitwise-identical results: the PK2
+  pull-back of `LogStrainJ2` and `LogStrainHill` is `ticonstit.utils.tensor_spectral.pk2_pullback`,
+  the host `sym(v ⊗ n)` of the composite-boxel energies is `ticonstit.utils.elastic_tensor.sym_outer`,
+  `HyperElasticNeoHookean`, `HyperElasticHGO` and `StVenantKirchhoff` share one `eval` (and the
+  first two one `eval_pk1`), and six private copies of the Voigt index table now use
+  `ticonstit.utils.elastic_tensor.VOIGT_INDICES`. Compiled kernels that use them are rebuilt once.
+  Likewise the phase-field degradation pair, deviatoric weight and `set_deviatoric_spall_closure`
+  of `EVP_Uni` and `GTN_Uni` (now `bricks.damage_coupling.PFDegradationMixin`), the power-law rate
+  factor `get_H`/`get_dH` of `PowerLawModel` and `VoceHardeningModel`, and the criterion-name
+  helper of the anisotropic, Hencky and factory bricks (`bricks.behaviour_contracts.component_name`).
+- `Yld2004Criterion` and `Yld2011Criterion` inherit their identical device finiteness guards
+  and stress perturbation step from `ticonstit.criteria.yld_common.YldDeviceGuards`.
+
+### Changed: TiFEM capability sources read only the public tree (apps/tifem)
+
+- The authoring source inventory no longer looks for agent guidance files or an app-local
+  `sim-setup` skill folder, none of which ships. Its root guidance documents are now
+  `INVARIANTS.md` and `MONOREPO_LAYOUT.md`, and the combo-audit payload drops the
+  `legacy_hints` list, which was always empty. The lesson catalog
+  (`tifem.capabilities.support.lessons`) reads no file and stays empty, as before.
+
+### Changed: the block orthogonalizer refuses a column whose scale is subnormal, on every platform (libs/tisolvers)
+
+- `BlockOrthogonalizer` divides each column by its largest `|value|`. Taichi's CPU runtime
+  sets flush-to-zero on the thread that calls `ti.init`, and on Linux arm64 its worker
+  threads inherit it; there the float maximum of a subnormal is zero, so a column of
+  subnormals was skipped as a zero column, while on macOS arm64 the same column raised
+  `invalid` or, for scales just below `2**-1022`, was accepted. The scale is now an
+  integer maximum over the value bits, which the flush cannot change and which equals the
+  float maximum for every other input. A column whose scale is a non-zero subnormal now
+  raises `invalid` in every schedule and on every platform, before it can be accepted.
+- Behaviour change: scales in `(2**-1024, 2**-1022)` were accepted where arithmetic is
+  IEEE and are now refused; scales up to `2**-1024` were already refused there. Under
+  flush-to-zero every non-zero subnormal scale moves from "zero column" to `invalid`.
+  Zero columns, NaN and infinity behave as before, and results for blocks of normal
+  numbers are bitwise unchanged. The per-column and reference schedules refuse the
+  column at the scale step, so it is no longer counted in `rank` before `invalid` is
+  raised. No field is added: the per-column and reference schedules now take the scale
+  from integer chunk maxima, as the fused schedule does, instead of a float atomic maximum.
+
+### Changed: eigen solvers handle a subnormal scale the same way on every platform (libs/tisolvers)
+
+- `BatchedLOBPCGSolver` scales each trial column, and `BatchedProjectedJacobi` each projected
+  matrix, by the largest `|value|`, in parallel loops. On Linux arm64 those threads flush
+  subnormals to zero, so a subnormal column was dropped as a zero column (status 3 at the
+  rank check) and a subnormal matrix decomposed as the zero matrix; on macOS arm64 the
+  column was accepted, with an infinite entry in the transform for scales below `2**-1024`,
+  and the matrix decomposed exactly. Both scales are now integer maxima over the value
+  bits, as in `BlockOrthogonalizer`. A non-zero subnormal column scale sets the field's
+  status to 4 (invalid data); a non-zero subnormal matrix scale gives projected status 3,
+  which the batched solver reports as status 5. Zero, NaN and infinite inputs behave as
+  before, and results for normal inputs are bitwise unchanged.
+- The serial `ProjectedJacobi` now takes its matrix scale from the value bits too and gives
+  status 3 for a non-zero subnormal scale, as `BatchedProjectedJacobi` does; before, such a
+  matrix decomposed as the zero matrix (status 1, eigenvalues 0) on every platform.
+  `LOBPCGSolver` reports it as status 5 (`PROJECTED_FAILURE`). NaN entries stay out of the
+  scale, so the reported `asymmetry` is unchanged.
+- The `BatchedLOBPCGSolver` certificate scales (largest `|r|`, `|A x|` and `|x|` per column)
+  come from the value bits, and a non-zero subnormal scale counts as zero. This is not an
+  error: the column certifies with a zero residual, and a subnormal `|x|` scale is never
+  converged. That is what the single-vector `LOBPCGSolver` certificate and Linux arm64
+  already gave on CPU; on macOS arm64 the residual was tiny but non-zero and a subnormal
+  `|x|` column could be reported converged.
+- The single-vector `LOBPCGSolver` certificate (standard and generalized) applies the same
+  rule. On CPU it already reported a zero residual and an unconverged subnormal `|x|`
+  column, because its serial decision step flushes; on CUDA, which does not flush, it kept
+  the subnormal scale, so the residual was tiny but non-zero and a subnormal `|x|` column
+  could be reported converged. Its reported residuals, normalized residuals, converged
+  flags and status on CPU are bitwise unchanged; only the internal `scales` and
+  `norm_sums` rows of such a column are now zero on every platform.
+
+### Fixed: batched LOBPCG keeps its Kahan compensation under fast math (libs/tisolvers)
+
+- `BatchedLOBPCGSolver` took the zero for its fast-math guard from `status[f] < 0`. In the
+  carried-image transform and in the reused search-image update, the sum runs under
+  `if status[f] == 0`, so the compiler knew the zero, dropped the guard and fast math then
+  removed the compensation: both sums came out as plain sums. The zero now comes from a
+  per-field `i32` that is always 0, which adds 4 bytes per field to the workspace count.
+  Eigenvalues of a small reused-image test solve are unchanged; residuals move in the
+  last digits.
+
+### Fixed: the quasi-static thermo-mechanical stagger commits the stress of the committed displacement (apps/tifem)
+
+- Each stagger pass evaluates the residual before its linear correction, so after the last
+  pass `Stress`, `Strain`, `PEEQ` and `EigTemp` belonged to the displacement before that
+  correction and to the temperature before the last thermal solve, and were archived that
+  way. The committed stress was off by about the stagger tolerance and depended on the Newton
+  path: evaluating the residual before the tangent in the stagger (the `geometric_stiffness`
+  load-step fix below) moved the lateral stress of a uniaxially clamped, heated
+  total-Lagrangian bar from 0 to 0.036 Pa. A converged (or `accept_last`) step now evaluates
+  the residual once more at its final displacement and temperature before the archive swap.
+  The phase-field route is unchanged: its pass already ends with a residual at the solved
+  displacement.
+
+### tipf: explicit Dirichlet runs drop the lifting state; reproducible KKS diagnostics (apps/tipf)
+
+- A field with a Dirichlet face no longer allocates its full-size lifting state when the
+  boundary plan is bound. That state is the prescribed field `g`, the int32 free mask and the
+  lift scratch: 20 B per storage point for a scalar f64 field. The writeback now reads the
+  per-face values from a small device array, so explicit runs hold no lifting state. Binary
+  explicit with Dirichlet faces drops from 80 to 60 B per storage point (36 for the
+  neighbor map, 24 for the model fields), serial and on x-slabs.
+- Lifted solves (`imex_fd`, `implicit_fd`, the linearly implicit KKS concentration update)
+  allocate the state on first use, in one SNode tree: the first call to `prescribed_field`,
+  `free_mask`, `lift_scratch`, `project_free`, `recover` or `lifted_operator` while the
+  strategy is built. New `BoundBoundaryPlan.has_dirichlet` and `.lift_state_allocated` ask
+  without allocating, and `DirichletApplicator.ensure_lift_state` allocates explicitly.
+  `floating_fields()` and the x-slab rank records list the lifting state only once it
+  exists.
+- Explicit and IMEX results are bit for bit unchanged on one CPU thread, serial and on two
+  loopback ranks: the binary, IMEX and KKS x-slab-vs-serial scenarios, and the bin1280 case
+  scaled down, explicit and IMEX. With several threads IMEX already varied in its last bits,
+  from the atomic adds of its reductions.
+- `KKSModel.owned_diagnostics` sums each owned line along the last axis in one thread and
+  adds the line sums with `math.fsum`. It used to accumulate into a `ti.Vector`, which
+  Taichi's thread-local reduction does not cover, so every cell added atomically into one
+  f64. The old sums were biased (an estimated -4.6e-10 relative per rank at 640³ on 4 ranks) and
+  varied with the thread schedule. Inventory and energy are now within a few ulps of
+  `math.fsum` over the cells and repeat exactly, so the `diagnostics` of the x-slab shard
+  manifest and the `kks_diagnostics` of `parallel.json` change in their last digits. The
+  6-species limit of `owned_diagnostics` is gone.
+- Tests: `apps/tipf/tests/integration/parallel/test_x_slab_storage_bytes.py` (SNode tree
+  bytes per storage point, explicit and IMEX, serial and R = 2),
+  `apps/tipf/tests/unit/models/test_kks_owned_diagnostics.py`, and lazy-allocation checks in
+  `apps/tipf/tests/unit/bcs/`.
+
+### tisolvers: structure-of-arrays work vectors, register fold, leaner MINRES (libs/tisolvers)
+
+- Every solver base's work vectors (linear, nonlinear and damage bases, and fields callers
+  place through `place_fields`) now sit in their own dense SNode instead of sharing one, so a
+  pass over one vector no longer streams the others' bytes. Same memory, still one SNode tree
+  per solver, except that a `place_fields` call after `finalize` opens a new tree. The one
+  exception is `nonlinear/safeguarded_anderson.py`, which keeps its own placement. New
+  helper `tisolvers.utils.snode_trees.place_each`.
+- The phase-2 Kahan fold (`utils.reductions.kahan_fold_into`, used by every `_reduce_lane`,
+  FGMRES's column finish and the energy block) keeps its running sum in registers and stores
+  once, instead of a global load and store per step.
+- `MINRESSolver`: with the identity preconditioner the two per-iteration copies are skipped;
+  `v`/`v_old` and the `w` chain rotate by reference; `x += phi w` is fused into the direction
+  update. After a solve the names `v`, `w`, ... no longer say which buffer holds which vector.
+- Results are bit for bit unchanged on CPU (fast math on and off, kahan and pairwise, identity
+  and diagonal preconditioners, f32 fields under f64 `default_fp`, serial and two emulated
+  ranks). MINRES on TiPF's slab IMEX
+  operator at 128³ is about 2.5x faster per iteration on CPU (4 threads, local measurement).
+- Tests: `libs/tisolvers/tests/unit/utils/test_solver_workspace_layout.py`,
+  `libs/tisolvers/tests/regression/workspace/test_workspace_bitwise.py` (against frozen copies
+  of the previous layout, fold and MINRES iteration in `tests/_helpers/legacy_layout.py`).
+
+### Fixed: a linear mechanical step that meets its residual gate is accepted at the Krylov cap (apps/tifft)
+
+- The linear (`implicit_stag`) mechanical step accepts a state whose true projected residual is
+  below its threshold, `max(atol, rtol * ||stress||)`, even when the Krylov solver stopped at
+  `maxiter`. The solver stops on its own residual against `rtol * ||b_mech||`, which is stricter
+  whenever the right-hand side is smaller than the stress norm; on a strongly damaged field CG
+  could reach its cap on a state that already passed the gate, and the run aborted with
+  "mechanical step N did not converge" (for example 0.011 against a threshold of 0.056 after 250
+  iterations). A Krylov breakdown or a true residual above the threshold is still rejected; runs
+  whose solves converged before are unchanged.
+
+### Fixed: a failed local return fails the step on single-material implicit routes (apps/tifem, libs/ticonstit)
+
+- A single-material implicit run (quasi-static Newton, implicit dynamics, the staggered pass
+  with implicit-dynamic mechanics) never read the law's `simulation_failed_flag`: a point whose
+  `EVP_Uni` radial return ran out of iterations or stalled kept its unconverged stress and the
+  step was accepted as converged. Grouped runs already rejected the residual.
+- The single-material operator now reports the flag like a grouped one. It is reset at the
+  start of every attempt and read with each residual norm (no extra device read); a set flag
+  cuts the step back like an unconverged Newton solve, and with cut-back off the step is
+  reported unconverged from its restored start state, as an unconverged Newton solve is.
+- `EVP_Uni` counts its failed returns (`failed_point_count`) and keeps their largest relative
+  residual `|g| / flow` (`failed_point_residual`); `reset_failed_flag` clears both. The
+  cut-back warning, `CutbackBudgetExhausted` and the step's `material_failure` metadata quote
+  them on the single-material route; grouped messages still name the failed material ID only.
+- The staggered strategy with quasi-static mechanics resets the flag at the start of each
+  step and reads it after each mechanical pass (one scalar read); a failed return ends the
+  stagger, and the step is reported unconverged and not archived.
+- An ungrouped explicit step resets the law's flag before its stress update and reads it
+  once after it; a failed return stops the run, as invalid kinematics do on that route (it
+  has no snapshot to retry from). For a `GTN_Uni` law the step reads
+  `rate_tangent_nonconv_flag` instead, since its `simulation_failed_flag` also marks
+  coalesced points.
+- `GTN_Uni`'s rate-tangent update reports `converged = 0` when its Picard or `newton_sbar`
+  corrector ends above `tol_res` (before only `rate_tangent_nonconv_flag` was set), so the
+  grouped explicit trial and the substepped update reject it. `simulation_failed_flag` is
+  still not set for it.
+- `LogStrainJ2` and `LogStrainHill` gain `eval_pk1_converged` (the values of `eval_pk1` plus
+  the brick's `converged`). tifft's finite-strain cache uses it, so a failed point of these
+  laws sets `local_constitutive_failed` and the step is rolled back and stops, as on tifft's
+  other routes; before it kept the trial stress silently.
+- Runs that used to finish with failed points now cut back, stop, or report unconverged steps.
+
+### Fixed: the GMRES and FGMRES Hessenberg folds keep their Kahan compensation under fast math on LLVM 22 (libs/tisolvers)
+
+- The fast-math guard of a compensated sum ORs a run-time zero into its intermediates.
+  `TwoPhasePartialsMixin._reduce_lanes_into` took that zero from its own loop bound `n`.
+  LLVM 22 (the NW_Engine build) proves `n > 0` inside `for lane in range(n)`, makes the zero
+  a constant and drops the guard; fast math then removes the compensation. The fold returned
+  a plain sum: for 512 terms `[1, eps/4, ...]` it lost 1/8 of the compensation in f32 and 1/4
+  in f64 on the CPU (the vectorised plain sum) and all of it on CUDA. Upstream Taichi 1.7.4
+  (LLVM 15) kept the guard, so results there are unchanged.
+- The zero now comes from a dedicated kernel argument that is always 0 and feeds only the
+  guard. Measured on NW_Engine with LLVM 22.1.8, CPU and CUDA, f32 and f64: the fold is exact
+  with fast math on and off. The phase-2 fold of CG, PCG, BiCGSTAB and L-BFGS
+  (`kahan_fold_into`) took its zero from a lane argument and was not affected.
+- `opaque_zero` documents which sources the compiler can see through: a loop index, the bound
+  of an enclosing loop, a value tested by an enclosing condition.
+- `test_guarded_kahan_step_survives_fast_math` takes its zero from a separate argument, as
+  the library now does; its data and assertion are unchanged.
+
+### NW_Engine native-operation adapters and transfer guard (libs/ticonstit, libs/tisolvers, tests)
+
+- `ticonstit.utils.native_tensor.tensor4_transform_full` / `tensor4_transform_mandel`: the
+  four-leg transform `C'[i,j,k,l] = A[i,a] A[j,b] A[k,c] A[l,d] C[a,b,c,d]` of a 9x9
+  paired-index tensor or a 6x6 Mandel operator, as `ti.func`. On NW_Engine it can run the
+  native `ti.nw.tensors.tensor4_transform`; everywhere else, in differentiated kernels and
+  for every (dtype, backend) pair without native qualification evidence it runs the Taichi
+  reference. No pair is qualified yet, so results are those of the reference.
+- `tisolvers.utils.native_field.axpy` / `dot_into`: field update and reduction with the
+  coefficient and result in 0-D fields and an optional device validity flag, so a CG-like
+  step needs no host read. Same path rule (`ti.nw.linalg` on NW_Engine once qualified). The
+  dot is the plain atomic sum of `reduction_mode="pairwise"`, not the compensated one.
+- `tisolvers.utils.transfer_guard.TransferGuard`: counts, per call site, Python-scope field
+  reads and writes (`x[None]` included), bulk and Torch copies, `copy_from`, launches of
+  kernels that return a value, `ti.sync()` and `torch.cuda.synchronize()`. The tifem
+  `sync_audit` counts only bulk copies.
+- Both libraries carry an identical `_nw_engine.py` that detects `taichi.nw` by its
+  `CAPABILITIES_VERSION` symbol, never by version numbers (#567 records the copy).
+
+### Fixed: the J2 radial return of `EVP_Uni` no longer steps where its local stop switches (libs/ticonstit)
+
+- The return map stopped its local Newton solve at `|g| <= tol_res * flow stress` and returned
+  that iterate, and it treated trial states up to `tol_res * flow` above yield as elastic. Where
+  the local iteration count changed (first yield included) the returned stress therefore
+  stepped by up to `tol_res` of the flow stress: 247 Pa for the Johnson-Cook card of FEM demo 05
+  at 800 K in f64, about 2.4 kPa in f32. An implicit global Newton solve sees that step as a
+  residual discontinuity and its line search can fail at any time step.
+- A step is now elastic exactly when the trial von Mises stress is at most the flow stress,
+  and after the stop the return takes one more Newton update, so the remaining error is second
+  order in `tol_res`. Swept through onset and the first 5 % of plastic flow, the returned stress
+  has no downward step in f64 and none above 1-2 ulp in f32. `tol_res` keeps its defaults
+  (`1e-6` f64, `1e-5` f32) and still sets `converged`; an unconverged solve is reported as
+  before and gets no final update. The cut-plane update uses the same elastic test, and
+  `cpp_update_jacobians` branches on it.
+- Returned stresses change at the level of the old stop (about `1e-6` of the flow stress
+  or less in f64); each plastic point costs one more flow-stress evaluation.
+
+### Fixed: Johnson-Cook returns converge from zero plastic strain (libs/ticonstit)
+
+- `JohnsonCook` floored the plastic strain at `1e-12` in `R = A + B p^n`, so `R` was flat
+  below the floor while `dR/dp` stayed `B n 1e-12^(n-1)` (about 5e15 Pa). From a virgin point
+  the `EVP_Uni` return's Newton steps then barely moved `R`, its line search stalled, and every
+  overstress between `1e-6` and `1.4e-5` of the flow stress came back not converged (f64), which
+  sets `simulation_failed_flag`: grouped and explicit routes cut the step back, the
+  single-material implicit route keeps the unconverged point.
+- The hardening term is now `B (p + 1e-12)^n` with its exact derivative. `R(0)` is unchanged;
+  elsewhere `R` moves by at most `B 1e-12^n` (13 kPa for B = 275 MPa, n = 0.36), and by less
+  than 0.01 Pa once `p > 1e-3`. Virgin points converge for every overstress from `1e-8` to
+  `1e-2` of the flow stress in f64 and f32. `PowerLawModel`, `PowerLawSimp` and
+  `VoceHardeningModel` already had a finite, consistent slope at `p = 0`.
+- The generated `johnson_cook`, `zerilli_armstrong` and `swift_voce` carriers had the same
+  floor; see the next entry.
+
+### Fixed: generated power-law hardening carriers converge from zero plastic strain (libs/ticonstit)
+
+- The hand-authored carriers `JohnsonCookGenerated`, `ZerilliArmstrong` (BCC `C5 p^n`, FCC
+  `C2 sqrt(p)`) and `SwiftVoce` (`K (p + p0)^n`) floored the strain base at `1e-12` in `get_R`
+  and in `get_dR` separately, so `R` was flat below the floor while `dR` stayed at its floor
+  value. Over a virgin-point sweep of 6001 overstresses from `1e-8` to `1e-2` of the flow stress
+  (f64), the `EVP_Uni` return came back not converged at 1131 points for `JohnsonCookGenerated`,
+  409 (763 at 800 K) for ZA BCC and 927 for `SwiftVoce` with `p0 = 0`.
+- The base is now `max(p + p0, 0) + 1e-12` (`p0 = 0` for JC and ZA) and `get_dR` is the exact
+  derivative of `get_R`, the form MechDSL's generator now emits for a fractional power of the
+  plastic strain; the three files were edited in place to that rule. Every sweep point
+  converges in f64 and f32, and `JohnsonCookGenerated` equals the hand-written `JohnsonCook`
+  to round-off. `R(0)` is unchanged for JC, ZA and `SwiftVoce` with `p0 = 0`; with `p0 > 0`
+  `SwiftVoce`'s `R` moves by about `K n p0^(n-1) 1e-12` (0.06 Pa for K = 300 MPa, n = 0.3,
+  p0 = 1e-4).
+
+### Fixed: the small-strain J2 brick return is continuous and converges in f32 (libs/ticonstit, apps/tifft)
+
+- `J2RadialReturnBehaviour` (the J2 brick tifft's small-strain plasticity uses) treated trial
+  states up to its absolute `tol` (1e-4 Pa) above yield as elastic and returned the iterate that
+  met the stop. It now decides elastic/plastic by the sign of `sigma_eq_tr - R Q` and takes one
+  more Newton update (with the exact slope of the residual) after the stop.
+- In f32 the residual cannot fall below a few epsilons of the trial stress (about 30 Pa at
+  250 MPa), so no plastic f32 point reached the 1e-4 Pa stop. The stop is now
+  `max(tol, 1e-5 sigma_eq_tr)` in f32; f64 keeps `tol`. `j2_newton_return` has a new optional
+  argument `rel_floor` (default 0) and `j2_substep_fn(rel_floor)` builds the matching
+  sub-step for `apply_substepped`.
+- With a rate-active law the brick's flow stress at a small plastic rate (`H(edot) < 1`) is
+  below its yield gate `R Q`, so the returned stress still drops at onset (about 19 % for the
+  Johnson-Cook card at `Dt = 1`); this is the brick's rate convention, unchanged here.
+
+### Taichi is chosen by the bundle; experimental numerixweave-engine on NW_Engine (bundles, every member that requires taichi, workspace)
+
+- The packages no longer require `taichi` in their base dependencies. Each has a new extra
+  `taichi` that requires `taichi==1.7.4`; installed on its own, a package needs it.
+  The `full` extras do not include it.
+  - `nw-ticonstit`: `pip install "nw-ticonstit[taichi]"`.
+  - `nw-tisolvers`: `pip install "nw-tisolvers[taichi]"`.
+  - `nw-tiprpo`: `pip install "nw-tiprpo[taichi]"`; `nw-tiprpo[full]` does not add Taichi.
+  - `nw-tifem`: `pip install "nw-tifem[taichi]"`; extras are now `taichi`, `mesh`, `viz`,
+    `ml`, `notebooks`, `full`.
+  - `nw-tifft`: `pip install "nw-tifft[taichi]"`; extras as for `nw-tifem`.
+  - `nw-tipf`: `pip install "nw-tipf[taichi]"`; extras are now `taichi`, `debug`, `viz`,
+    `notebooks`, `full`.
+  - `nw-flowtrace` (not published): the same `taichi` extra.
+- `numerixweave` requires `taichi==1.7.4` itself, so `pip install numerixweave` and
+  its extras `[tifem]`, `[tifft]`, `[tipf]`, `[all]` install the same packages as before.
+- Experimental: new zero-code bundle `numerixweave-engine` 0.1.0, with the same packages and
+  extras as `numerixweave` and `nw-engine>=0.1.0,<0.2` in place of `taichi`. `nw-engine` is
+  NW_Engine, the NumerixWeave engine (a Taichi fork), released as 0.1.0; it installs the
+  `taichi` import package, reports Taichi version 1.7.4 through `taichi.__version__` and its
+  own version through `importlib.metadata.version("nw-engine")`. It is not on PyPI yet, so
+  the bundle is not published by the release workflow; install the NW_Engine wheel from the
+  project's release first. It is an install-time choice: no `allow_experimental` flag
+  applies. Nothing is tested on NW_Engine yet.
+- `import ticonstit` (and `tisolvers`, `tiprpo`, `tifem`, `tifft`, `tipf`) raises
+  `ImportError` when neither `taichi` nor `nw-engine` is installed, naming the two bundles
+  and the `[taichi]` extra, and when both are installed, because they overwrite each
+  other's files; the message says how to repair the environment. `nw-capabilities` does
+  not use Taichi and is unaffected.
+- The workspace root requires `taichi==1.7.4`, so `uv sync --all-packages` still
+  installs Taichi 1.7.4; `uv.lock` changes no package version. `numerixweave-engine` is outside
+  the uv workspace and is built with `uv build bundles/numerixweave-engine --no-sources`.
+- `tools/check_dependency_graph.py` enforces the backend placement and the exact Taichi pin
+  (R7, `INV-DG-6`); `tools/smoke_test_wheels.py` installs the backend explicitly.
+
+### Fixed: quasi-static stagger passes use the load-step Newton reference; Newton failures say why (apps/tifem, libs/tisolvers)
+
+- Every phase-field stagger pass of a quasi-static load step now judges Newton against the
+  load-step reference (`||R||` at the plain start of the step). A later pass used its own
+  starting residual, which is already near the round-off floor, so only `atol` was left: with
+  an `atol` below that floor Newton ended `stagnated` or `failed` at a converged state, and
+  such steps were written `converged=False` (4 of 10 steps in a HEX20 plate run). A pass that
+  starts below the tolerance is now converged in zero iterations; a start already below the
+  tolerance reports 0 Newton iterations (it reported 1). Results of runs with such steps change.
+- A step whose Newton solve ends `stagnated` (residual at its round-off floor) is kept
+  without a cut-back, as before, and is now also committed like any kept step on the
+  quasi-static (also without a phase field), implicit-dynamic and transient
+  thermo-mechanical routes: it used to be continued from without advancing the phase-field
+  lower bound, histories, plastic state or committed displacement. It is still reported
+  `converged=False`. Archiving now follows the same test as the cut-back decision.
+- The cut-back warning, the `CutbackBudgetExhausted` message and the quasi-static "Newton did
+  not converge" warning give the Newton status and reason, iterations, last residual and
+  tolerance, on the quasi-static, implicit-dynamic and transient thermo-mechanical routes.
+- An inner Krylov solve of Newton-Krylov that stops at `solver.mechanical.nk_krylov_maxiter`
+  is warned about (the first three Newton solves, then counted) and totalled at the end of the
+  run, on normal completion and on abort.
+- tisolvers: `NewtonKrylov.solve` returns `krylov_cap_hits` (Newton iterations whose inner
+  solve stopped at its cap), `krylov_maxiter` and `krylov_method`.
+
+### Fixed: the phase-field plastic total-Lagrangian tangent carries the full initial-stress pair (apps/tifem)
+
+- With `geometric_stiffness: true` (the default) the default tangent of the implicit
+  phase-field plastic route (`tl_tangent: symmetric`) now adds the PK2 pull-back stress
+  modulus of the degraded stress to the material modulus, next to K_geo, as the plain plastic
+  route does. Before, it added K_geo alone, which is no closer to the residual than neither
+  term: Newton needed more iterations with `geometric_stiffness: true` than with `false`.
+  On the sheared phase-field cube of the tangent tests the default tangent now converges in
+  5 or 6 iterations per solve instead of 10 to 21; on a small J2 block turned 30 degrees it
+  needs 30 iterations in 10 steps instead of 38, the same as with `geometric_stiffness: false`.
+  Converged results agree within the Newton tolerance. `tl_tangent: consistent` is unchanged.
+
+### Fixed: total-Lagrangian plastic load steps with `geometric_stiffness: true` no longer start badly (apps/tifem)
+
+- The quasi-static load predictor (`load_predictor: tangent`, the default) and the quasi-static
+  thermo-mechanical stagger now evaluate the residual at the displacement where they assemble
+  the tangent. Before, they assembled it first. The total-Lagrangian plastic, phase-field
+  plastic and GTN tangents read the stress of the last residual evaluation for their
+  geometric and stress pull-back terms, so with `geometric_stiffness: true` these terms used
+  the stress of another displacement. In the predictor that was the plain start, with the
+  whole boundary increment in the first element layer. The predicted start was then poor,
+  and Newton needed damped steps. On a small J2 block stretched 1 % while turning 30 degrees,
+  the run took 92 Newton iterations instead of 30. With the fix it takes 30, the same as
+  `geometric_stiffness: false`.
+- Converged results agree within the Newton tolerance. They can differ more where the old
+  start made a Newton solve fail: such a step was cut back (or, with `solver.time.cutback`
+  off, kept unconverged), and that changes the load path.
+
+### Fixed: small-strain plastic and phase-field-degraded tangents are rebuilt at every solve (apps/tifem)
+
+- Each pass of the stagger is one linear solve, but with `formulation: small_strain` and a
+  plastic card it reused the tangent assembled on the first pass of the run. The stagger then
+  converged linearly (about 0.57 per pass on a pulled bar) or diverged on a later step. The
+  tangent is now rebuilt from the current plastic state on every pass, which costs one
+  stiffness assembly per pass on that combination only (elastic small-strain runs keep their
+  constant tangent; other formulations already rebuilt it). On the measured bar step 1 now
+  converges in 6 passes instead of 39 and step 2 in 2 instead of diverging. Results of such
+  runs change: their steps used to end on the pass limit, unconverged.
+- A small-strain stiffness degraded by phase-field damage also reads the current phase field.
+  It was assembled once and reused on the stagger above and in the Newton iterates of the
+  quasi-static strategy, so after the phase field moved those solves used the undamaged (or
+  earlier) stiffness. It is now rebuilt at every solve as well; converged results do not
+  change, the number of iterations can.
+
+### Changed: the quasi-static thermo-mechanical stagger stops when it runs out of passes (apps/tifem)
+
+- New key `solver.thermal.on_stagger_failure` (`raise` | `accept_last`, default `raise`) for
+  the quasi-static stagger of mechanics, phase field and temperature (thermal PDE on,
+  `analysis_type: quasi_static`). A step whose displacement, temperature or phase-field change
+  was still above its tolerance after `solver.damage.max_stagger` passes used to be kept
+  silently and not committed: stress, strain, plastic state, eigenstrain start temperature and
+  phase-field archives stayed at the last converged step while the run went on from the
+  unconverged fields.
+- `raise` (default) now stops the run with the step, the pass count, each field change against
+  its tolerance and the key to change. Quasi-static thermal runs that had such steps now stop;
+  set `accept_last` to keep them.
+- `accept_last` keeps the last pass, commits it like a converged step, logs a warning and
+  reports the step as not converged. A last pass whose mechanical linear solve failed is not
+  committed. Cut-back does not apply to this route. The implicit- and explicit-dynamic thermal
+  routes (one pass per step, demos 05, 11 and RMT) and thermal-only runs are unchanged.
+
+### Fixed: quasi-static steps kept after an exhausted phase-field stagger are committed (apps/tifem)
+
+- A quasi-static step whose phase-field stagger ends without meeting `stagger_tol` while its
+  mechanical solves converged is kept under `on_stagger_failure: accept_best` or `accept_last`
+  (and always with `max_stagger: 1`). Such a step was kept but not committed: the phase-field
+  lower bound, the crack-driving history and the plastic state stayed at the last converged
+  step, so the phase field could decrease on later steps (by up to 0.28 in affected demo runs).
+  The kept step is now committed like a converged one. Results of quasi-static phase-field runs
+  that have such steps change; `StepResult.converged` still reports them as not converged.
+  `raise`, steps with a failed mechanical solve and the strict grouped history route are
+  unchanged.
+
+### Phase-field onset-convexity floor and PF-CZM length-scale rules (libs/ticonstit, apps/tifem, apps/tifft)
+
+- ticonstit: `PFF.normalize_pf_params` gains `pfczm_length_scale` (a `PFCZMLengthScale` with
+  `a1 = 4 l_ch/(pi b)`, `l_ch`, the onset-convexity floor `a1 >= m + a2 + 1/2` and the largest
+  admissible `b`, plus the floor and advisory messages), `pfczm_resolution_message`,
+  `pfczm_onset_convexity_a1_min`, `pfczm_law_coefficients` and the warning class
+  `PFCZMLengthScaleWarning` (a `UserWarning`). The floor is 2 for linear softening, 3.175 for
+  exponential and the Zhang spall law, 3.887 for Cornelissen.
+- tifem and tifft: a `wu_pfczm` (and, in tifem, `zhang_spall_pfczm`) block below the floor now
+  fails validation: damage would jump from 0 at onset, so the result is not the cohesive law the
+  preset names. The new top-level `allow_pfczm_nonconvex_onset: true` turns the error into a
+  warning and is recorded in tifem's `run_metadata.json` and tifft's `manifest.json`.
+- tifem and tifft: warnings when `b > l_ch/4` (outside the range published PF-CZM results use)
+  and when the element size exceeds `b/5` (tifft: the largest voxel spacing, at validation;
+  tifem: the material's smallest element, when the manager reads the mesh).
+- examples: the fem demo configs below the floor carry `allow_pfczm_nonconvex_onset: true`
+  with a comment giving `b`, the limit and `l_ch`; their length scales are unchanged: demo 12
+  (`config.yaml`, `variants/hex20_contact/config.yaml`), 14 (`config.yaml`,
+  `_spall_cfl03.yaml`), 17 (`config.yaml`), all nine of 19 (and `make_taylor_configs.py`) and
+  20 (`config.yaml`).
+- ticonstit: `pf_onset_convexity` returns, for a block of any model of the unified family
+  (`canonical` included), the law `(xi, m, a1, a2, a3)`, the onset drive `H_c = xi c/a1`, the
+  floor of its crack function (`onset_convexity_a1_min`: `m + a2` for `xi = 1`,
+  `m + a2 + 1/2` for `xi = 2`, none for `xi = 0`) and the messages; for `xi = 0`,
+  `homogeneous_path_jump` finds where the homogeneous local path stops being stable.
+  `QUADRATIC_DEGRADATION = (2, 2, -1/2, 0)` meets the floor for every `xi`. The PF-CZM presets
+  keep their messages and `b_max`.
+- tifem and tifft: the floor applies to every phase-field block, each driver of a coupled card
+  on its own law, and in tifft also `composite_boxel.pf`. A `canonical` card below its floor
+  fails validation; the `canonical` defaults (`m = 2`, `a1 = 1`, `a2 = 0`) are below the AT1
+  floor 2, so a `canonical` AT1 card that leaves `a1` out now fails unless
+  `allow_pfczm_nonconvex_onset: true` is set (the key keeps its name and covers every law). An
+  `xi = 0` law whose homogeneous path jumps warns.
+- examples: the configs whose `canonical` law is below its floor carry the override with a
+  comment; coefficients unchanged: fem demos 01, 03, 12 (`_asb_only_refined_v250.yaml`,
+  `refined_config.yaml`; `config.yaml` and the HEX20 variant already had it), 13, 15, 16, 18
+  (`config.yaml` and `refined_config.yaml` each) and 21, and fft demos 01, 02 and 07
+  (`07_seeded_damage_npz`).
+
+### Breaking: a `canonical` phase-field card states its coefficients (libs/ticonstit, apps/tifem, apps/tifft, examples)
+
+- Breaking for every `canonical` card that left out `xi`, `a1` or `a2`, also one without a
+  `model` key, each driver of a coupled card and tifft's `composite_boxel.pf`: it now fails
+  validation. `canonical` passes coefficients through and selects no law; the defaults it used
+  to fill in, `(xi, a1, a2) = (1, 1, 0)` with `m = 2`, `a3 = 0`, are not the quadratic
+  degradation and match no published law. The message gives the quadratic set and names the
+  presets. To keep the former numerics state `xi: 1, a1: 1, a2: 0`; AT1 as published is
+  `xi: 1, m: 2, a1: 2, a2: -0.5, a3: 0` (there is no AT1 preset); AT2 is `model: at2_miehe`.
+  `m = 2` and `a3 = 0` are still filled in.
+- ticonstit: `PFF.normalize_pf_params` raises the same error for a `canonical` argpack without
+  `xi`, `a1` or `a2`; new `CANONICAL_REQUIRED_COEFFICIENTS`, `canonical_missing_coefficients`,
+  `canonical_coefficients_message` and `PF_PRESET_LAWS`. `UniPF_Frac.fill_params` keeps its
+  numeric defaults for a `UniPF_Frac` constructed directly. `pf_onset_convexity(...).defaulted`
+  lists only `m` and `a3`.
+- examples: fem demos 01, 13, 15, 16 and 18 (`config.yaml` and `refined_config.yaml`) and fft
+  demo 07 (`07_seeded_damage_npz`) mean AT1 and now state the quadratic degradation; their
+  `allow_pfczm_nonconvex_onset` override is gone. Their results change: the AT1 onset drive
+  halves, to `3 Gc/(16 ell)`. Demos 13 and 16 stay retired, with the onset now about 50 times
+  the loading. fem demo 03 now runs the AT2 law of Miehe 2010 (`model: at2_miehe`) without the
+  override. fem demos 12 and 21 (calibrated on their coefficients) state their coefficients
+  unchanged and keep the override.
+- examples: fft demo 01 is a frozen-crack demo: the seeded penny is held fixed
+  (Experimental: `physics.damage.frozen` with `allow_experimental: true`), no phase field is
+  solved, and the cards state the quadratic AT1 law, so the stress is degraded by
+  `kappa + (1 - kappa)(1 - d)^2` at the seed. fft demo 02 keeps its evolving crack solved with
+  the constrained PDAS-CG phase solver, now on the quadratic AT1 law stated on its cards and
+  without the onset override, loaded to `eps_xx = 0.030` in 10 steps with up to five staggered
+  passes and a PDAS cap of 300 iterations. It shows damage onset, a peak (597 at step 8) and a
+  through-crack (final stress 227). The steps through the snap at localisation (6-9) report
+  that the staggered iteration did not converge within five passes; the README explains why.
+
+### Examples: fem/05 quench block un-retired; it applies its thermal strain (examples, tools, apps/tifem tests)
+
+- Both configs enable `physics.mechanics.eigenstrains: [thermal]` with
+  `Thermal.stress_free_temperature: 1073.15`; before, the mechanics stayed at zero.
+- `config.yaml` now runs the 32^3 mesh at dt 2.5 ms (it was `refined_config.yaml`);
+  the 16^3 / 10 ms config is `coarse_config.yaml`. The centre temperature at 5 s is
+  0.156 K below the analytic Duhamel value (tolerance 0.194 K); 16^3 misses by 0.62 K
+  (0.47 K spatial, 0.15 K backward-Euler at 10 ms). Frames are written every 0.5 s, so
+  `t = 10 s` is on disk.
+- `run.py` selects the Taichi backend from `TI_BACKEND` (f64) instead of forcing CPU.
+- The demo is no longer retired. A CUDA run of `config.yaml` (A100, f64) reaches
+  `t = 10 s` in 61 min with no cut-back. Its fields pass the README's checks: conduction
+  within 0.21 K of the analytic solution, exact x/y/z symmetry, volume change equal to
+  the thermal one, self-equilibrated normal forces, von Mises at most the Johnson-Cook
+  yield, monotone peeq. At `t = 10 s` the centre is still at 923 K, so the README calls
+  the final state a transient thermal stress, not a residual stress. The README's
+  numbers are from that run.
+- `examples/meshes.json` builds `refined_block_eighth.inp` (the mesh of `config.yaml`)
+  in the default set. The V&V plan runs the demo in lane `vv_fem_a`: the first second
+  on both hosts, the full 10 s on CUDA.
+- The tifem thermal integration tests read `coarse_config.yaml`, whose mesh they use.
+
+### Examples: binary Allen-Cahn demos un-retired (examples, apps/tipf)
+
+- `pf/05_binary_allen_cahn_mixed_bc_3d` (issue #951) and the `config_binary_ac.yaml` variant
+  of `pf/01a_three_phase_liquid_layer_gb_2d` (issue #952) are un-retired. Both used
+  `dt = 1e-9` with mobility `1e-12`, so the field never changed.
+- 01a binary: `dt = 2e9` for 10 001 steps (model clamp 3.0e9, forward-Euler limit 8.9e9).
+  The final state keeps the front centred, matches the analytic tanh to 1.3e-2, and gives
+  interface energy 0.997 (gamma = 1) and integral of phi(1 - phi) 7.02 (delta = 7).
+- 05: the Dirichlet faces are now phi = 0 at `x_min` and 1 at `x_max`, matching the rising
+  tanh the model seeds (they were reversed). `dt = 5e9` for 1 001 steps relaxes the field to
+  the steady front: monotone, 0.5 on the mid-plane, antisymmetric to 2.4e-15. Snapshots now
+  include the final step.
+- New `apps/tipf/tests/e2e/test_binary_demo_acceptance.py` runs both shipped configs and
+  checks these properties; `test_binary_mixed_bc_3d_smoke` expects the new face values.
+- The 01a README now says what each of its three configs is checked against.
+
+### Examples: project files of the retired TiFEM GUI removed (examples)
+
+- `examples/fem/gui/` (three `.tifem` project files with their READMEs) is removed. Nothing in
+  the repository reads `.tifem` files; guided use is provided by NumerixWeave Studio.
+
 ### Docs: measurement logs removed (docs, libs/ticonstit)
 
 - The three tisolvers eigensolver measurement logs (`eigen-qualification.md`,
@@ -72,12 +1032,13 @@ for the release mechanics.
   `tests/integration/wiring/test_reference_green.py` also runs on FD.
 - The `numerixweave` bundle's `tifft` extra stays `nw-tifft>=0.3.0,<0.4`.
 
-### Taichi requirement capped below 1.8 (workspace, every member that requires taichi)
+### Taichi requirement pinned to 1.7.4 (workspace, every member that requires taichi)
 
 - `nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`, `nw-tifem`, `nw-tifft`, `nw-tipf` and
-  `nw-flowtrace` require `taichi>=1.7.4,<1.8`. The suites are run with Taichi 1.7.4, the
-  newest release; the cap is widened after a new Taichi minor release passes them.
-  `uv.lock` still resolves 1.7.4. Installation, backend-support and layout docs state the rule.
+  `nw-flowtrace` require `taichi==1.7.4`. NumerixWeave is tested against Taichi 1.7.4 only
+  and does not claim support for a later Taichi release; the pin moves only after a new
+  release passes the suites. `uv.lock` still resolves 1.7.4. Installation, backend-support
+  and layout docs state the rule.
 
 ### The wheel smoke test runs the README quickstart demos (tools)
 
@@ -266,6 +1227,430 @@ for the release mechanics.
   about 1e-5 of the Hessian, which the consistent tangent amplified through the bulk
   modulus into a 1e-4 relative error in the normal-normal block (macOS arm64 CPU exceeded
   the tangent budget of the backend-portability test). Float64 results are unchanged.
+
+### tidist 0.1.0: new library for distributed runs (libs/tidist)
+
+- Experimental: new workspace member `nw-tidist` (import `tidist`), a pure leaf library with
+  the core dependency `numpy` and extras `taichi` (`taichi==1.7.4`, the backend when installed
+  without a bundle), `mpi` (mpi4py), `torch` (torch.distributed) and `full` (not `taichi`).
+  Like the other members it imports a private `_taichi_backend` check before Taichi.
+  `nw-tifem` and `nw-tipf` depend on it for their experimental distributed runs (see their
+  sections below).
+- Experimental: `nw-tidist` is published to PyPI as an experimental library (tag
+  `nw-tidist-v<version>`, PyPI classifier "Development Status :: 2 - Pre-Alpha"); every public
+  name is in the Experimental tier of its stability page.
+- Experimental: `tidist.init(transport="auto")` returns a `DistributedContext` (rank, size,
+  local rank, transport), discovering the rank from torch-style, Open MPI or Slurm launcher
+  variables; `tidist.serial_context()` is the one-rank identity.
+- Experimental: the `tidist.transport.Transport` contract (typed NumPy buffers, tags packed
+  from `(schedule_id, channel, phase)` within 32767, `(peer, tag)` ordering, post/wait
+  completion, `allgather_object`, `allgather_array`, `barrier`, `abort`, timeouts on every
+  blocking call) with the `serial`, `loopback` and `host` (gloo or mpi4py) transports. `nccl`
+  and `cuda_mpi` are reserved names that refuse selection.
+- Experimental: `tidist.testing.run_ranks(n, fn, *args)` runs a function on n spawned,
+  loopback-connected ranks, each with a one-thread CPU `ti.init`, and on a failure or timeout
+  stops every rank and raises with every rank's traceback or stack;
+  `python -m tidist.loopback -n N` runs a program the same way.
+- Experimental: `tidist.schedule.ExchangeSchedule`, built through `ctx.schedules`
+  (`nodes`, `rows`, `slab`): per-peer row maps or slab plane ranges, validated once at build
+  time by one collective (counts, a hash of the global-ID order, dtype, components, passes),
+  never per exchange. Row schedules refresh ghosts and assemble into owners (added in
+  ascending peer rank: deterministic and the same on every rank, and equal bit for bit to the
+  serial rank-order sum only under `ti.init(fast_math=False)`); slab schedules refresh ghost planes, including
+  the R = 2 same-peer and R = 1 local-wrap cases. Host-array `refresh_ghosts` and
+  `reduce_to_owners` serve one-time setup work. An optional `check=True` adds a per-message
+  sequence word and poisoned receive buffers.
+- Experimental: `tidist.pack`, the Taichi kernels the schedules use: gather and overwrite
+  field rows, add rows through a per-owner CSR list, copy slab planes; buffers and maps are
+  `ti.types.ndarray` arguments.
+- Experimental: `tidist.reductions.CommReductions` (`ctx.reductions`): host `sum_floats`,
+  `max_floats`, `min_floats`, `or_bits` and `reduce_lanes`, by one `allgather_array` and a
+  fold in ascending rank order (`fold_rank_order`), so every rank gets the same bits. Its
+  methods match the tisolvers reduction provider protocol by name; tidist does not import
+  tisolvers.
+- Experimental: `tidist.status` (`ctx.status`): `StepStatus` records failures and decision
+  scalars locally and `check()` at a step boundary raises the lowest failing rank's exception
+  type on every rank, or returns the folded scalars; `install_abort_handler` makes an uncaught
+  exception abort the whole job through `transport.abort`.
+- Experimental: `tidist.partition`: `SlabPartition` (contiguous slabs along one axis, uniform
+  padded storage, periodic and R = 1, 2 cases) and `NodePartition` (owned and ghost rows per
+  logical label, built from element labels), with `rank_of_labels` to map labels to ranks.
+- Experimental: `tidist.device`: `bind_from_environment` rotates `CUDA_VISIBLE_DEVICES` so
+  each rank's GPU is ordinal 0, and `verify_binding` refuses two ranks on one device;
+  `local_rank_from_environment` is the one local-rank resolver (`NW_LOCAL_RANK`, `LOCAL_RANK`,
+  `OMPI_COMM_WORLD_LOCAL_RANK`, `SLURM_LOCALID`), also used by `tidist.init` and the cache.
+  `cuda_memory_info()` reads the free and total device memory through `cuMemGetInfo` in the
+  current (or an already active primary) context, never creating one; `None` on a host
+  without a CUDA driver or context.
+- Experimental: `tidist.cache.set_rank_cache_path` gives each local rank its own Taichi
+  offline-cache directory (`TI_OFFLINE_CACHE_FILE_PATH` with a `rank<k>` suffix), set before
+  `ti.init`.
+- The CI member matrix, the workspace sources and isort first-party list include the member;
+  the root pytest configuration declares an `mpi` marker for tests that need `mpiexec`.
+- Tests: `libs/tidist/tests/unit/{transport,context}/` and
+  `libs/tidist/tests/integration/{transport,testing}/`; schedules in
+  `libs/tidist/tests/unit/test_schedule.py` and `libs/tidist/tests/integration/schedule/`;
+  reductions and status in `libs/tidist/tests/unit/{test_reductions,test_status}.py` and
+  `libs/tidist/tests/integration/collectives/`; partition, device and cache in
+  `libs/tidist/tests/unit/{test_partition,test_device,test_cache}.py`.
+
+### tipf: binary Allen-Cahn on x-slabs over tidist (apps/tipf)
+
+- Experimental: `parallel.decomposition: x_slab` (new `parallel` block, marked
+  `experimental_field()`, needs `allow_experimental: true`) runs `binary_allen_cahn` with
+  `explicit_fd`, 2-D and 3-D, f32 and f64, cut along x into one slab per rank (isotropic
+  KKS, VTI output and binary MINRES `imex_fd` are admitted too; see the KKS, output and IMEX
+  sections below). Every other combination (`imex_fd` with GMRES or FGMRES or for KKS,
+  `implicit_fd`, a mechanical driving force, cubic anisotropy) is refused while the config validates and again on every rank before any allocation. `parallel.transport` (`auto` | `host`; the reserved `nccl` and `cuda_mpi` are
+  refused while the config validates) and `parallel.check_halos` are valid only with it. The
+  rank count and device binding come from the launcher.
+- Experimental: `UnifiedSimManager(config, context=ctx)` takes a `tidist.DistributedContext`;
+  `python -m tipf.parallel <config.yaml>` (`tipf.parallel.launch.run_x_slab`) binds the
+  device, sets the per-rank kernel cache, initialises Taichi and creates the context from
+  `parallel.transport` before the manager allocates anything. When an exception escapes the
+  manager on a run of more than one rank, that rank writes its traceback and ends the job
+  through `transport.abort()` instead of leaving its peers waiting in an exchange. An x_slab
+  config without a context, and a multi-rank context without a decomposition, are refused.
+  A rank-local setup failure is raised on every rank with the nearest standard exception
+  type of the failure (`ValueError`, `TypeError`, `KeyError`, `OSError`, ...; else
+  `RuntimeError`) and its message.
+- Experimental: `tipf.grid.SlabGrid` keeps global, owned and storage indices apart; fields
+  use the padded storage shape `(ceil(Nx/R) + 2, ny[, nz])` on every rank and the owned range
+  is a runtime kernel argument. The neighbor-map builder compiles the global face policy into
+  slab storage indices (a cut indexes the neighbour's ghost plane, periodic wraps through the
+  ghost plane, Neumann keeps the centre index, Dirichlet reflects, through a ghost plane on a
+  one-plane slab), and `SlabDirichletApplicator` writes the exact Dirichlet slabs on owned
+  planes only.
+- Experimental: `ExplicitFDStepPlan` gains `pre_advance_halos` / `post_advance_halos`, the
+  fields each stage reads at a neighbour. `ExplicitFDStrategy` takes `halo_exchange`, which
+  refreshes those ghost planes (one x-plane per side, full transverse planes, so the face
+  diagonals are included) right before the stage, and `step_boundary`, one collective
+  `tidist` status check at the end of every step. `BinaryAllenCahn` declares its `phis` read,
+  seeds the tanh front from global x indices (f64, then cast, staging only the owned 1-D
+  profile) and gains owned-range kernels `compute_phi_rate_owned` / `advance_phi_owned`; the
+  serial kernels are unchanged.
+- Experimental: x-slab output is rank-safe: field shards and handoff shards of the owned
+  planes only, under `shards/` (see the output section below), the shard and handoff
+  manifests from rank 0 after a collective success check, `run_metadata.json` from rank 0
+  when the run starts, and the run records `parallel.json` / `parallel_rank<r>.json` (owned
+  ranges, exchange bytes, allocation records of every storage-shaped field, the Dirichlet
+  state and each neighbor-map member included, with int32 checks). Every per-rank file name
+  ends in `rank<r>` with four digits.
+- `nw-tipf` depends on `nw-tidist>=0.1.0,<0.2`.
+- Tests: `apps/tipf/tests/integration/parallel/` compares x_slab with serial on 1, 2 and 3
+  loopback ranks (IC, perturbed state, first rate and energy, one and several steps) for eight
+  2-D/3-D, f32/f64, periodic/mixed scenarios, and checks that a missing cross-cut diagonal or
+  a stale halo fails the comparison by at least 1e3 times the tolerance and that a skipped
+  exchange in check mode raises the same `FloatingPointError` on every rank; the periodic 2-D
+  binary demo config and the mixed-boundary 3-D demo config match their serial runs on two
+  ranks; `apps/tipf/tests/unit/parallel/test_launch.py` checks the start-up order of
+  `run_x_slab` and that a manager exception on two ranks calls `transport.abort()`;
+  `apps/tipf/tests/unit/parallel/` checks the compiled slab maps and Dirichlet state against
+  the serial ones for every rank; the experimental-marker inventory pins
+  `/parallel/decomposition`.
+
+### tipf: isotropic KKS on x-slabs (apps/tipf)
+
+- Experimental: `parallel.decomposition: x_slab` also admits isotropic `multiphase_kks` with
+  `explicit_fd`; KKS with `imex_fd` or `implicit_fd`, a mechanical driving force and cubic
+  anisotropy stay refused.
+- Experimental: `ExplicitFDStepPlan` gains `pre_advance_sends` / `post_advance_sends` (fields
+  a stage produces for a later stage's neighbour reads, posted right after it) and
+  `halo_fields` (each exchanged field and the boundary field whose face policy it follows).
+  `KKSModel` declares its stage schedule: old `phis` under the `phis` policy before the rate
+  stage; `D_phi_i` and `c_i` after the partition stage and the antitrapping current after
+  the rate stage, under the `c` policy, completed before `compute_c`. `SlabHaloExchange`
+  gains `start` and completes a started exchange in `refresh`.
+- `KKSModel` drops the identity `grid_points` field (12 bytes per point in 3-D) and the grid
+  size rebuilt from the dict: fields take the grid's storage shape, every kernel loops over
+  the owned cells (the whole grid serially), the initial condition is evaluated at global
+  indices, and the partition Newton never runs on a ghost cell. The public stage methods
+  (`compute_primary_terms`, `compute_phi_rate`, `advance_phi`, `compute_c`, ...) are now
+  Python methods over owned-range kernels; serial results are unchanged bit for bit.
+- `KKSModel.initialize` evaluates `time_step / t_f`, the gradient limit, `dt_c` and the
+  driving-force numerator `0.025 dx` in Python f64 and stores them in the working dtype (the
+  numerator in a 0-D field, so no KKS kernel takes an f64 argument, which Metal cannot
+  compile), and reduces the driving-force limit per cell in the working dtype: under
+  `default_fp=f32` an f64 model previously got f32-rounded `dt` and `dt_c` (about 2.5e-8
+  relative). Results under a matching `default_fp` are unchanged.
+- `UnifiedSimManager` refuses, serially and on every x_slab rank, an
+  `optimization.ti_type` other than Taichi's `default_fp` (`ValueError` naming both and
+  pointing to `tipf.backend.init_taichi_from_env`), before it allocates anything: untyped
+  kernel literals take `default_fp`, so a mismatch mixed precisions silently.
+- `KKSModel` gains `nonfinite_state_mask`, `timestep_fields`, `owned_diagnostics` (species
+  inventory, energy, simplex error over the owned cells) and `storage_fields`.
+- Experimental: on x_slab the initial `dt` and `dt_c` are the minimum over the ranks; the
+  KKS non-finite guard and a `dt` above `dt_c` on any rank raise the serial error on every
+  rank at the end of the step through the one step status, with the partition Newton's
+  unconverged count summed over the ranks. At every field dump
+  `tipf.parallel.slab.global_kks_diagnostics` reduces the global species inventory, energy
+  and largest simplex error; rank 0 logs them (`tipf.parallel` logger, INFO, sent to stderr
+  by `python -m tipf.parallel`) and stores them in the dump's manifest entry and in
+  `parallel.json` (`kks_diagnostics`). The run records list every KKS storage field,
+  `D_phi_i` with its phase axis (`allocation_records` counts the whole field shape).
+- Tests: `apps/tipf/tests/integration/parallel/test_kks_x_slab_*.py` compare `D_phi_i`,
+  `c_i`, the antitrapping current, `M_field`, the rates, the energy density, `phis`, `c` and
+  `T` with the serial run after one and several steps on 2 and 3 loopback ranks (shrunk
+  01a/02a with antitrapping, a z-dependent 3-D state, a cut through an interface, different
+  `phis` and `c` policies, an f32 Dirichlet reservoir), check the received ghost planes, the
+  global inventory (1e-11 relative), that a stale or missing intermediate exchange fails by
+  at least 1e3 times the tolerance, and that a non-finite value or an oversized `dt` on one
+  rank raises the same error on every rank.
+
+### tipf: bounded sharded output and handoff on x-slabs (apps/tipf)
+
+- Experimental: x_slab writes `output.format: vti` too, which was refused before: every
+  rank writes a VTK ImageData piece of its owned cells with the global extent, and rank 0 a
+  `<name>_t<step>.pvti` index per dump and the `<name>.pvd` time series. The pieces keep the
+  tiprpo `VTIWriter` conventions (cell data on N + 1 nodes, i-fastest order, spacing,
+  origin, component order, the 2-D single z layer), so the index opens as the serial
+  dataset.
+- Experimental: x_slab shards move under `shards/` and are written through bounded staging
+  (`tipf.parallel.staging.OwnedFieldExtractor`): whole owned planes in chunks of at most
+  256 MiB (`NW_TIPF_OUTPUT_CHUNK_BYTES`), never `to_numpy()`, never a global array on any
+  rank. Fields not in `output.fields` are dropped before any copy. The rank records list the
+  staging buffers (`staging.*` allocation records, and `staging_allocated` after the run).
+- Experimental: every dump and the handoff are collective: rank-specific temporaries renamed
+  into place, a collective success check, then rank 0 publishes; a failing write raises the
+  same error on every rank and publishes nothing. `shards_manifest.json` and
+  `handoff_manifest.json` are versioned (`format_version: 1`) with global shape, owned
+  ranges, dtypes, component shapes, epoch and time; a new run in the same directory first
+  clears what an earlier, interrupted one left.
+- Experimental: rank 0 streams the handoff shards into the serial `handoff_label.npz` and
+  `handoff_continuous.npz` (ZIP64, bounded memory), equal to a serial run's archives in keys,
+  shapes, dtypes and values; `python -m tipf.parallel.export --dumps` does the same for the
+  NPZ dump shards (`tipf.parallel.export`). The export runs last, on rank 0 alone, after the
+  run's last collective, so no peer waits for it under the transport timeout. Both archives
+  are written as temporaries and renamed together. The handoff manifest's `export` entry
+  records `pending`, `complete` or `failed` (with the error and the offline command); a
+  failed export raises `HandoffExportError` on rank 0 only, and
+  `python -m tipf.parallel.export <run dir> --handoff` repeats it. A new run removes any
+  handoff archive an earlier one left.
+- `tipf.Sim_managers.handoff` exposes `phase_labels` (the tie-tolerant label rule) and
+  `SCHEMA_VERSION`. `ExplicitFDStrategy` drops fields the viz manager does not request
+  before copying them.
+- Tests: `apps/tipf/tests/integration/parallel/test_x_slab_output.py` runs binary 2-D/3-D
+  f32/f64 and KKS cases on 2 and 3 loopback ranks and checks the exported dumps and the
+  handoff archives bit for bit against serial, the VTI pieces through VTK's `.pvti` reader
+  against the serial `.vti`, extents, epochs and times, label ties across seams, one-plane
+  staging with no `to_numpy` from output, interrupted writes on one rank, a failed export
+  (raised on rank 0 only, no archive left, recorded, then repeated offline) and an export
+  slower than the transport timeout;
+  `apps/tipf/tests/unit/parallel/test_shard_io.py` covers the streaming writers and the
+  exporter; `tests/cross_package/test_tipf_handoff_to_tifft.py` also reads a two-rank KKS
+  handoff through the tiprpo and tifft readers.
+
+### tipf: binary Allen-Cahn MINRES IMEX on x-slabs (apps/tipf)
+
+- Experimental: `parallel.decomposition: x_slab` admits `binary_allen_cahn` with
+  `solver.kind: imex_fd` and `solver.imex.linear: minres` (the default). GMRES and FGMRES,
+  and `imex_fd` for `multiphase_kks`, stay refused by name.
+- Experimental: `tipf.parallel.imex.SlabHelmholtzOperator`, the matrix-free
+  `H = I + dt·L·κ·(-Δ_h)` (5-point in 2-D, 7-point in 3-D) on one rank's owned planes: each
+  application copies its operand into a ghosted buffer, refreshes the ghost planes over a
+  `tidist` slab schedule and applies the stencil through the slab's compiled neighbour map.
+  `tipf.parallel.imex.SlabIMEXIntegrator` drives tisolvers `MINRESSolver` with
+  `reductions=ctx.reductions`; its vectors cover the owned planes only (padded to
+  `ceil(Nx/R)` planes, identity rows on the padding), so no reduction includes a ghost.
+- Experimental: lifted Dirichlet on x-slabs: every rank solves
+  `[P H P + (I - P)] w = P(b - Hg)` when any face is Dirichlet, projecting each operand
+  before its exchange, and recovers `u = g + P w` with the exact writeback; `Hg` (one
+  exchange of `g`) is cached for an unchanged coefficient.
+- Experimental: the IMEX step's status and iteration count ride the per-step collective
+  status check: a non-converged solve leaves `phis` unchanged and raises the serial
+  `RuntimeError` on every rank, and ranks that disagree on either number raise too. The rank
+  records list the IMEX allocations and the operand exchange bytes.
+- Experimental: a failure on one rank while the x-slab IMEX strategy allocates its operator
+  and solver fields is raised on every rank, like the other setup failures (a second setup
+  status gather closes the strategy build).
+- `IMEXStepResult` documents MINRES's raw status codes and that `linear_residual` is the
+  absolute true residual of the solved system; it gains `rhs_norm` (the denominator), and
+  the `absolute_residual` and `relative_residual` properties (`None` for a zero right-hand
+  side). With MINRES `rhs_norm` is the solver's `last_rhs_norm`, so it costs no extra
+  reduction; with GMRES and FGMRES it is reduced once more after the solve.
+- `StencilLaplacianOperator` and `StencilLaplacianOperator2D` take a compiled
+  `neighbor_map=`; `IMEXIntegrator` passes the boundary plan's map instead of allocating a
+  periodic map and replacing it (36 B per point in 3-D).
+- Tests: `apps/tipf/tests/integration/parallel/test_imex_x_slab_{operator,solve,vs_serial}.py`
+  compare the distributed operator with the dense 5/7-point matrix column by column; IMEX
+  steps with dense elimination (`Hg`, projected right-hand side, state, true residual),
+  Fourier decay, the Neumann constant mode, forcing, zero right-hand sides and a coherent
+  maxiter failure; and the manager run with serial IMEX on 1, 2 and 3 ranks (bit for bit on
+  one rank), a stale-halo sensitivity check, a strategy-build failure on one rank, outputs
+  after `state_sync` and the allocation records.
+
+### tidist and tipf: device record and run timers (libs/tidist, apps/tipf)
+
+- Experimental: `tidist.device.verify_rank_devices(transport, binding, identity)`, a
+  collective that gathers every rank's `(hostname, uuid)`, checks it with `verify_binding`
+  when any rank has a GPU (two ranks on one GPU, or a rank without a UUID, raise
+  `DeviceBindingError` on every rank) and returns the rank's device record;
+  `tidist.device.cuda_device_identity()` reads the UUID, PCI bus ID, name and driver version
+  of CUDA ordinal 0 through the driver library without creating a context (`None` on a host
+  without one); `tidist.device.format_uuid()` writes a UUID as `nvidia-smi` does
+  (`GPU-…`).
+- Experimental: `python -m tipf.parallel` checks the device binding after creating the
+  context and before building the manager; a failed check aborts the job on every rank. A
+  CPU run checks nothing and records `verified: false`. `UnifiedSimManager` takes the record
+  as `device=` and writes it into the rank record (`parallel_rank<r>.json`, key `device`).
+- Experimental: `NW_TIPF_TIMING=1` switches on wall-clock timers for any tipf run, each
+  timed region bracketed by `ti.sync()`: per-step seconds (first step, steady mean and
+  median), the x-slab halo-exchange phases and, for x-slab `imex_fd`, the solve, matvec,
+  operand exchange and reduction times with the operator-application and MINRES counters.
+  `UnifiedSimManager.timings()` returns them (`None` when unset), an x-slab run writes them
+  into the rank record (key `timings`), and `first_step` keeps their state after the
+  compiling step. Unset, no clock is read and no synchronisation added.
+
+### tidist and tipf: device-resident halo exchange over NCCL (libs/tidist, apps/tipf)
+
+- Experimental: the `nccl` transport (`tidist.transport.NcclTransport`,
+  `tidist.init("nccl")`) keeps halo planes and interface rows on the GPU. Exchange
+  schedules allocate their staging once as Torch CUDA tensors on the rank's GPU, the Taichi
+  pack and unpack kernels read and write them by device pointer, and each post is one
+  `batch_isend_irecv` on a private NCCL group in `(peer, tag)` order; collectives and host
+  reductions stay on a private gloo group. Two orderings, chosen by `fence=` or
+  `NW_TIDIST_NCCL_FENCE`: `stream` (default; no host synchronisation, relying on Taichi and
+  Torch sharing the legacy default stream; `post` and `wait` are refused inside
+  `torch.cuda.stream(...)`, and closing the transport synchronises the device before the
+  NCCL group is destroyed) and
+  `sync` (`ti.sync()` and `torch.cuda.synchronize()` around the transfer, with a polled
+  timeout). Start-up checks CUDA, NCCL, Taichi 1.7.4 on `arch=ti.cuda` and the default
+  stream on every rank and refuses on all ranks alike before any device buffer exists.
+  `auto` never selects it, and will not until TiPF x-slab runs over `nccl`, on two GPUs and
+  on four, have matched a one-GPU run within the comparison tolerance and the `host`
+  transport bit for bit; `NW_TIDIST_TRANSPORT` (`serial`, `host`, `nccl`) lets a launcher
+  choose a transport for `auto`. `cuda_mpi` stays reserved. Under `stream` a stalled
+  exchange raises nothing: Torch's NCCL watchdog aborts the rank at the process-group
+  timeout (`NW_TIDIST_TIMEOUT`, default 600 s); the transport documentation says where the
+  cause shows.
+- Experimental: `TorchTensorTransport(device="cpu")` runs the `nccl` code path with CPU
+  tensors over gloo (name `torch_gloo`), so the device path is tested without a GPU. The
+  torch.distributed transports share `tidist.transport.torchdist.TorchDistributedTransport`.
+- Experimental: `BaseTransport.allocate_buffer` and `PendingExchange.fence_seconds`;
+  schedules allocate staging through the transport (`staging_bytes()`,
+  `staging_location()`), take a `label=`, and `ctx.schedules.records()` lists them.
+- Experimental: opt-in exchange profiling, `tidist.profile` (`NW_TIDIST_PROFILE=host` or
+  `sync`): per schedule, the exchanges, messages and bytes sent, received and copied
+  locally, and the seconds of the pack, post, fence, wait and unpack phases
+  (`ctx.schedules.profiles()`). Under `sync` the device is synchronised before `pack` and
+  `wait` start and after `pack`, `wait` and `unpack` end, so each phase holds only its own
+  device work. Off by default: no clock read and no synchronisation added.
+- Experimental: `python -m tidist.selftest`, run under `torchrun` on the GPUs of one node,
+  compares `nccl` (both fences) with the host transport bit for bit on halo planes and
+  interface rows, checks the ordering with many unsynchronised rounds, and times one refresh
+  per plane size with the per-phase breakdown; `--mask isolated` repeats it with one visible
+  GPU per rank. Rank 0 writes the JSON summary before the transports close
+  (`tidist.selftest.run(on_summary=...)`), so a teardown that hangs keeps the result.
+- Experimental: tipf `parallel.transport: nccl` is accepted (marked
+  `experimental_values("nccl")`, listed in `run_metadata.json`, also when `auto` resolved
+  to `nccl` through `NW_TIDIST_TRANSPORT`); `cuda_mpi` is still refused.
+  `SlabHaloExchange` labels its schedules by field, and the rank record gains
+  `exchange_schedules` and, when profiling, `exchange_profile`.
+- Tests: `libs/tidist/tests/integration/transport/test_device_transport_cpu.py` runs the
+  loopback suite's schedule programs on CPU tensors (all but `sequence_skip`, which needs a
+  transport that buffers an unmatched send, and the transport-independent
+  `planning_error_on_one_rank`) and requires the same bytes, both fences, R = 1 to 3, and
+  pins where synchronisations and clock reads are added;
+  `test_selftest_cpu.py` runs the self-test on CPU and checks that it reports a transport
+  sending stale buffers and hands out its summary before any transport closes; `apps/tipf/tests/integration/parallel/test_x_slab_device_transport.py`
+  requires binary explicit, KKS and MINRES IMEX x-slab runs on CPU tensors to equal the
+  host-memory runs bit for bit. The R = 3 cases of these three files carry the `slow`
+  marker; the default run keeps R <= 2 with both fences. The `gpu`-marked
+  `test_nccl_transport_gpu.py` and `test_x_slab_nccl_gpu.py` need two GPUs and are skipped
+  elsewhere.
+
+### tisolvers: the reduction provider seam; distributed MINRES (libs/tisolvers)
+
+- Experimental: new module `tisolvers.utils.collective` with the runtime-checkable
+  `ReductionProvider` protocol (`world_size`, `sum_floats`, `max_floats`, `min_floats`,
+  `or_bits`, `reduce_lanes`; every result bitwise identical on every rank), the one-rank
+  identity `SERIAL_REDUCTIONS` and the `DistributedReductionsUnsupported` error.
+  `tidist.reductions.CommReductions` satisfies the protocol structurally.
+- Experimental: additive API. `LinearSolverBase` and every solver constructor take a
+  keyword-only `reductions=` (default `None`, the serial identity). `LinearSolverBase.dot`
+  and `norm2` pass the local sum through `sum_floats` when the provider spans more than one
+  rank; on one rank the provider is never called, so serial results and host traffic are
+  unchanged.
+- Experimental: `MINRESSolver(..., reductions=ctx.reductions)` runs on owned-entry fields
+  across ranks, every reduction routed and every rank taking the same branches. On more
+  than one rank only the identity preconditioner is accepted.
+- `MINRESSolver.last_rhs_norm` (read-only, additive): the `‖b‖` the last `solve` reduced for
+  its stopping rule, global on a distributed solve; `None` before the first solve and after
+  a solve that returned before reducing `b`.
+- Every other solver (CG/PCG, BiCGSTAB, the GMRES variants, FGMRES, the damage solvers,
+  Newton-Krylov, arc length, L-BFGS, FR-NCG) refuses a provider spanning more than one rank
+  at construction, and `NewtonKrylov`, `ArcLengthSolver` and `PDASVISolver` refuse an
+  injected inner solver that spans more than one rank.
+- Docs: `docs/libs/tisolvers/reduction-provider.md`; Experimental tier entry in the
+  tisolvers stability page.
+- Tests: `libs/tisolvers/tests/unit/linear/test_reduction_provider.py`,
+  `libs/tisolvers/tests/integration/linear/test_minres_split_ranks.py` (MINRES on two and
+  three emulated ranks against the serial solve) and
+  `tests/cross_package/test_reduction_provider_conformance.py`.
+
+### tifem: centroid-slab config, partition, local meshes and output shards; device start guard (apps/tifem)
+
+- Experimental: a top-level `parallel` block in the tifem config. It validates, but no tifem
+  manager runs a decomposition yet: `UnifiedSimManager` refuses a `parallel.decomposition` other
+  than `none` at run start, before any allocation, with `NotImplementedError` (a serial run
+  would otherwise follow). `parallel.decomposition:
+  centroid_slab` (whole field marked experimental, needs `allow_experimental: true`) sorts the
+  elements by centroid along `parallel.axis` (`auto`: the longest extent) into one piece of
+  equal element count per rank. `parallel.transport` (`auto`, `host`, `nccl`; `nccl` marked
+  experimental on its own; `cuda_mpi` reserved and refused), `parallel.check_ghosts` (ghost
+  check cadence in steps, 0 = off) and `parallel.debug` are valid only with it. The default,
+  `none`, changes nothing.
+- Experimental: the admission rule, a pure function of the config checked while it validates
+  (`tifem.parallel.admission.centroid_slab_refusals`): f64 HEX8 3-D explicit dynamics with one
+  material card, either `Elastic` without damage or `PowerLawModel` with forward-Euler spall
+  damage (`damage.model: phase_field`, `solver_approach: explicit`, `pf_type: spall`) without
+  erosion, damage subcycling or `physics.damage.initial_damage`, total-Lagrangian. f32, other
+  elements, formulations and analysis types, the thermal PDE, `damage.model: auto`, initial
+  damage seeds (seeding runs on each rank's piece), yield scatter, `Elastic.model: field`,
+  cohesive blocks, contact walls, checkpoint/restart, element dumps, `debug.check_nan_inf` and a
+  node set shared by a nodal load and another condition are refused by name.
+  `assert_parallel_default_fp` refuses a decomposed run whose Taichi `default_fp` is not f64.
+- Experimental: `tifem.Mesh.partition.partition_hex8_mesh` checks a HEX8 mesh and builds its
+  pieces with `tidist.partition.NodePartition.from_element_labels`; `hex8_exterior_faces` marks
+  the faces on the boundary of the global mesh. `tifem.parallel.decomposition.centroid_slab`
+  sorts the elements deterministically and checks unique element ownership;
+  `tifem.parallel.local_mesh` builds a rank's mesh in piece order (node and element sets in
+  local rows, empty where the piece does not touch them; `traction` and `body_force` sets,
+  which are nodal loads, only where owned; the piece's global exterior faces, from which
+  `pressure_faces` takes the pressure faces so a cut face never carries pressure), scatters the
+  pieces from rank 0 through files, writes the local Abaqus mesh, gives the rank's config
+  (`local_config`) and checks a loaded mesh against its piece (`mesh_order_problem`);
+  `tifem.parallel.output` writes the per-rank partition shards under
+  `output.directory/rank<k>/`, the shard index and the run records.
+- tifem depends on `nw-tidist>=0.1.0,<0.2`.
+- The start-acceleration guard of the explicit routes (`StartStateGuard`) keeps its copies on
+  the device: one clone per guarded field in a single SNode tree that is destroyed after the
+  restore, a bitwise comparison on the device and a copy back only of the fields that
+  changed. On that path no field passes through host memory or a full-size device temporary;
+  the device holds the guarded fields twice while the start force is evaluated. Results are
+  bitwise unchanged (pinned against the host-copy path on two explicit routes). Destroying the
+  tree clears the compiled kernels, which recompile once (from the offline cache when it is
+  on). The guard keeps host copies as before when no SNode tree slot is free, and on CUDA when
+  the clones would leave less free device memory than the larger of 10 % of the device and
+  1 GiB, or the free memory cannot be read (a `cuMemGetInfo` query of tifem's own, through
+  the CUDA driver in the context current on the calling thread; the guard imports nothing
+  from the experimental `tidist`); on the CPU it always clones. `StartStateGuard.record()` reports the path taken, the clone bytes and the
+  free memory read, for the run records. A clone placement that fails no longer leaves an
+  unfinalized `FieldsBuilder` that blocks every later kernel launch.
+- Experimental: `tifem.parallel.output.write_run_metadata` writes the run's one
+  `run_metadata.json` (rank 0, top of `output.directory`, serial keys), and
+  `manager_writes_run_metadata(config)` is false under a decomposition, where the manager's own
+  write would land in every rank directory instead.
+- Docs: Experimental tier rows in `docs/apps/tifem/api/stability.md`.
+- `tifem.bc_loads.pressure.HEX8_FACES` (the HEX8 face table, read-only) is public; saved
+  partition pieces store its row numbers for their exterior faces.
+- Tests: `apps/tifem/tests/unit/config/test_parallel_schema.py`,
+  `apps/tifem/tests/integration/time_integration/test_explicit_start_acceleration.py`
+  (device clones vs host copies bitwise; the clone tree freed when the start evaluation
+  raises), `apps/tifem/tests/unit/mesh/test_hex8_partition.py`, `apps/tifem/tests/unit/parallel/`
+  (decomposition, local meshes, output shards, three-rank
+  loopback runs), `apps/tifem/tests/unit/time_integration/test_start_state_guard.py`; the
+  capability marker inventory pins `/parallel/decomposition` and `/parallel/transport`.
 
 ### tisolvers: SciPy is the optional extra `nw-tisolvers[scipy]` (libs/tisolvers)
 

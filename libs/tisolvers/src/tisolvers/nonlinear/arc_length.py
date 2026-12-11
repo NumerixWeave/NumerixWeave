@@ -14,6 +14,7 @@ from typing import Any, Literal, Protocol
 import taichi as ti
 
 from ..linear import LinearSolverBase, PreconditionerBase
+from ..utils.collective import refuse_distributed_inner_solver
 from .base import NonlinearBase, NonlinLayout
 
 __all__ = [
@@ -188,6 +189,8 @@ class ArcLengthSolver(NonlinearBase):
         ) = "iterations",
         pivot_floor: float = 1e-14,
         name: str = "ArcLength",
+        *,
+        reductions=None,
     ):
         """Construct the solver and its matrix-free tangent solver.
 
@@ -226,7 +229,15 @@ class ArcLengthSolver(NonlinearBase):
             step_control, target_corrector_iters, ds_growth, ds_shrink
         )
 
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        if linear_solver is not None:
+            refuse_distributed_inner_solver(type(self).__name__, linear_solver)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
         self.method = method
         self.jac_vec_product_user = jac_vec_product

@@ -11,7 +11,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from nw_capabilities.experimental import require_experimental_opt_in
+from nw_capabilities.experimental import (
+    experimental_field,
+    experimental_values,
+    require_experimental_opt_in,
+)
 
 # Re-exported so the SimConfig surface is self-contained (same-member import, INV-IMP-3).
 from tipf.bcs.schema import (
@@ -22,6 +26,7 @@ from tipf.bcs.schema import (
     FieldBCConfig,
 )
 from tipf.Models.registry import ModelCapabilities
+from tipf.parallel.admission import refusal_message, x_slab_refusals
 
 _FALLBACK_INITIAL_CONDITION: str = "CASE_2"
 """Legacy ``Initialization_case`` for models that declare no default (test doubles)."""
@@ -292,9 +297,12 @@ class ImplicitOptions(BaseModel):
             "model's forward-Euler compute_c at dt, limited to dt <= dt_c (the model clamps dt "
             "to it at init). 'subcycled': compute_c sub-cycled at dt / n_sub with the partition "
             "re-solved per sub-step; the model's dt clamps are lifted and dt / n_sub <= dt_c is "
-            "enforced instead. 'linearly_implicit': one SPD Helmholtz solve per step through "
-            "tisolvers (no explicit limit). Requires a model with a concentration field."
+            "enforced instead. 'linearly_implicit' (experimental): one SPD Helmholtz solve per "
+            "step through tisolvers, with no dt_c check; the explicit remainder of the scheme "
+            "limits the step (about 20 dt_c on the 2-D test case, above which c leaves [0, 1] "
+            "and the run stops). Requires a model with a concentration field."
         ),
+        json_schema_extra=experimental_values("linearly_implicit"),
     )
     subcycle: SubcycleOptions | None = Field(
         default=None,
@@ -510,6 +518,70 @@ class OptimizationConfig(BaseModel):
     )
 
 
+class ParallelConfig(BaseModel):
+    """Domain decomposition of a distributed run; the rank count comes from the launcher.
+
+    ``decomposition: x_slab`` cuts the grid along x into one slab per rank. It is
+    experimental (``allow_experimental: true``); ``transport`` and ``check_halos`` are valid
+    only with it. ``transport: nccl`` (device-resident halo exchange) is marked experimental
+    on its own as well, so it keeps that status until it has its own CUDA reference run.
+    Device binding and rendezvous are launcher properties, not config.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    decomposition: Literal["none", "x_slab"] = Field(
+        default="none",
+        description=(
+            "Domain decomposition: 'none' (one process) or 'x_slab' (the grid cut along x, "
+            "one slab per rank). x_slab runs binary_allen_cahn and isotropic multiphase_kks with "
+            "explicit_fd, and binary_allen_cahn with imex_fd and the MINRES linear solver."
+        ),
+        json_schema_extra=experimental_field(),
+    )
+    transport: Literal["auto", "host", "nccl", "nccl_native", "cuda_mpi"] = Field(
+        default="auto",
+        description=(
+            "Transport for x_slab, read by python -m tipf.parallel: 'auto' (serial on one "
+            "rank, the launcher's loopback connection under tidist.loopback, host "
+            "otherwise), 'host' (mpi4py or gloo, ghost planes staged through host memory), "
+            "'nccl' (ghost planes stay on the GPU and move over NCCL; needs TI_BACKEND=cuda, "
+            "one GPU per rank and nw-tidist[torch]), 'nccl_native' (Taichi CUDA buffers and direct NCCL, with "
+            "mpi4py for launch and control). 'cuda_mpi' is reserved and refused."
+        ),
+        json_schema_extra=experimental_values("nccl", "nccl_native"),
+    )
+    check_halos: bool = Field(
+        default=False,
+        description=(
+            "Debug mode for x_slab: ghost planes are poisoned with NaN before every "
+            "exchange, messages carry a sequence word, and every step checks the owned "
+            "state for non-finite values and dt for agreement across ranks."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _knobs_need_a_decomposition(self) -> "ParallelConfig":
+        """Reject ``transport``/``check_halos`` without a decomposition, and ``cuda_mpi``."""
+        if self.transport == "cuda_mpi":
+            raise ValueError(
+                "parallel.transport='cuda_mpi' is reserved and not implemented yet: no "
+                "CUDA-aware MPI has been qualified. Use 'auto', 'host', 'nccl' or 'nccl_native'."
+            )
+        if self.decomposition == "none":
+            set_knobs = [
+                name
+                for name, default in (("transport", "auto"), ("check_halos", False))
+                if getattr(self, name) != default
+            ]
+            if set_knobs:
+                raise ValueError(
+                    f"parallel.{', parallel.'.join(set_knobs)} apply only with "
+                    "parallel.decomposition='x_slab'."
+                )
+        return self
+
+
 # Absolute BC value tolerance: eight f32 ulps around one, or 1e-8 for f64.
 _BC_VALIDATION_TOLERANCE = {
     "f32": 8.0 * 2.0**-23,
@@ -687,6 +759,7 @@ class SimConfig(BaseModel):
     solver: SolverConfig = Field(default_factory=SolverConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
+    parallel: ParallelConfig = Field(default_factory=ParallelConfig)
     allow_experimental: bool = Field(
         default=False,
         description=(
@@ -775,6 +848,14 @@ class SimConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _admit_decomposition(self) -> "SimConfig":
+        """Refuse a decomposition for combinations that have no distributed implementation."""
+        reasons = x_slab_refusals(self)
+        if reasons:
+            raise ValueError(refusal_message(reasons))
+        return self
+
+    @model_validator(mode="after")
     def _require_experimental_opt_in(self) -> "SimConfig":
         """Refuse experimental options set without ``allow_experimental: true``, naming each path."""
         require_experimental_opt_in(self, allowed=self.allow_experimental)
@@ -797,6 +878,7 @@ __all__ = [
     "MechanicalCouplingConfig",
     "OptimizationConfig",
     "OutputConfig",
+    "ParallelConfig",
     "PhaseInteractionParams",
     "PhaseSpeciesParams",
     "PhysicsConfig",

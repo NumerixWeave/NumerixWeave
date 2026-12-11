@@ -10,7 +10,9 @@ visible crack growth within an 8-step ramp.
 
 ## AT1, not AT2 — a naming inversion worth knowing
 
-`PFParams.xi` is left at `1.0` in this canonical deck. The schema also allows
+The canonical card states `xi: 1.0` and the quadratic degradation
+`m: 2, a1: 2, a2: -0.5, a3: 0`, i.e. `omega = (1-d)^2`, in both phases (a
+canonical card must state `xi`, `a1` and `a2`). The schema also allows
 `xi=2.0` for PF-CZM, but that is a different model rather than a switch for
 this demo. `ticonstit`'s
 `UniPF_Frac` crack-geometry function is
@@ -18,9 +20,8 @@ this demo. `ticonstit`'s
 `xi: parameter in the geometric crack function (0-AT2; 1-AT1; 2-CZM)`
 (`libs/ticonstit/src/ticonstit/PFF/UniPF_Frac.py`). So `xi=1.0` gives
 `alpha(d) = d` — **linear** local dissipation, i.e. **AT1** (elastic
-threshold, sharp crack onset), not AT2 (quadratic, no threshold). This
-demo is AT1. Leave `xi` untouched in `config.yaml` so it inherits the
-canonical default.
+threshold, sharp crack onset), not AT2 (quadratic, no threshold). With
+the quadratic degradation this demo is AT1 as published.
 
 ## NPZ-seeded damage: the config-native path
 
@@ -159,7 +160,7 @@ Every key maps to a Pydantic validator in
 |---|---|
 | `grid.dims`, `grid.spacing` | `GridConfig` |
 | `materials[].Elastic` | `BulkShearElasticParams` |
-| `materials[].PFParams` (`xi` pinned to `1.0` = AT1, see above) | `PFParams` |
+| `materials[].PFParams` (`xi: 1.0` with the quadratic degradation = AT1, see above) | `PFParams` |
 | `physics.damage.initial_damage[].type: voxel` | `InitialDamageVoxelConfig` |
 | `microstructure.type: random_spheres` | `MicrostructureConfig` |
 | `loading.components` (6-Voigt) | `LoadingConfig` |
@@ -181,7 +182,7 @@ Every key maps to a Pydantic validator in
 | `KeyError: NPZ ... has no key 'damage'` | `field:` in `initial_damage` doesn't match the NPZ's array name | `make_damage_seed.py` writes the key `damage`; keep `field: damage` in sync if you rename it. |
 | Damage never moves past the seed value | Strain hasn't cleared the AT1 elastic threshold yet | Expected for steps 1-3 in this demo (elastic hold). To grow sooner, raise `loading.components[eps_xx].value.end` or lower `PF_model.params.Gc`. |
 | `converged (0)` on a step where you expected growth to have settled | Reading `diagnostics["pff"]["converged"]` directly instead of the per-stagger FISTA flag | See "Convergence semantics" above — this is the `max_stagger: 1` outer-flag artifact, not a solver bug. |
-| `pydantic.ValidationError` mentioning `xi` | YAML sets an unsupported intermediate `xi` | Leave `xi` unset (`1.0` = AT1 here), or use the separate `model: wu_pfczm` surface with `xi: 2.0`. |
+| `pydantic.ValidationError` mentioning `xi` | YAML sets an unsupported intermediate `xi`, or leaves out `xi`, `a1` or `a2` of the canonical card | Keep `xi: 1.0` and the quadratic set (AT1 here), or use the separate `model: wu_pfczm` surface with `xi: 2.0`. |
 | `CUDA out of memory` | Grid too large for the GPU | Drop `grid.dims` or run on `TI_BACKEND=cpu`. |
 
 ## Notes

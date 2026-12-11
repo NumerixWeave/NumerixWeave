@@ -64,7 +64,10 @@ materials:
         ell: 1.5e-5                    # length scale [m]  (~2*h_min is typical)
         kappa: 1.0e-8                  # residual stiffness for numerical stability
         xi: 1.0                        # AT1 (elastic stage via Y0; use xi=0 for AT2/Miehe)
-        m: 2.0                         # degradation g(d) = (1-d)^2 / ...
+        m: 2.0                         # with a1 = 2, a2 = -0.5, a3 = 0: omega = (1-d)^2
+        a1: 2.0
+        a2: -0.5
+        a3: 0.0
         eta_d: 0.0                     # no viscous regularization (pure QS)
 
 boundary_conditions:

@@ -69,8 +69,13 @@ def make_config(case, output):
     }
     if explicit:
         physics["damage"] = {"enabled": True, "model": "gtn"}
+    # A probe may opt in to the non-convex PF-CZM onset override (see config.yaml).
+    overrides = {}
+    if case_data.get("allow_pfczm_nonconvex_onset"):
+        overrides["allow_pfczm_nonconvex_onset"] = True
     config = SimConfig.model_validate(
         {
+            **overrides,
             "name": f"aniso_assembly_{case}",
             "mesh": {"file": str(mesh_path), "element_type": "hex8", "dim": 3},
             "physics": physics,

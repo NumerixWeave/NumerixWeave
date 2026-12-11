@@ -24,7 +24,7 @@ lagged scheme, compared after every step:
   ``_helpers``). The card stays elastic and unheated, so the drive is the initial
   temperature: the reference covers the carried rotation and the initial step load;
 - checkpoint restart, single and grouped;
-- the switch off against a zero coefficient (bitwise);
+- the switch off against a zero coefficient (bitwise), single card;
 - the routes that stay refused, each with its reason.
 """
 
@@ -463,15 +463,12 @@ def test_checkpoint_restart_continues_the_uninterrupted_run(tmp_path, grouped):
         )
 
 
-@pytest.mark.parametrize("grouped", [False, True], ids=["single", "grouped"])
-def test_switch_off_is_bitwise_the_zero_coefficient_run(tmp_path, grouped):
+@pytest.mark.bit_identity
+def test_switch_off_is_bitwise_the_zero_coefficient_run(tmp_path):
+    """Single card; the grouped route's eigenstrain binding is shown by the owner-swap test."""
     results = {}
     for label, eigenstrains in (("off", ()), ("zero", ("thermal",))):
-        if grouped:
-            cards = [_card(mid, c, alpha=0.0, eigen=False) for mid, c in GROUPED.items()]
-            owners = OWNERS
-        else:
-            cards, owners = [_card(alpha=0.0, eigen=False)], (0,)
+        cards, owners = [_card(alpha=0.0, eigen=False)], (0,)
         raw = _raw(
             tmp_path / label,
             cards,

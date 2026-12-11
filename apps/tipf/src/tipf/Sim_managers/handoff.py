@@ -23,7 +23,7 @@ LABEL_TIE_ATOL: float = 1.0e-9
 CONTINUOUS_FILENAME: str = "handoff_continuous.npz"
 
 # Bump only on a breaking change to an existing key; additive keys do not bump it.
-_SCHEMA_VERSION: int = 1
+SCHEMA_VERSION: int = 1
 
 
 @dataclass
@@ -46,6 +46,19 @@ class HandoffState:
     configured_dt: float | None = field(default=None)
 
 
+def phase_labels(phis: np.ndarray) -> np.ndarray:
+    """The int32 label of each voxel of ``phis`` (phases on the last axis).
+
+    The label is the lowest phase index within ``LABEL_TIE_ATOL`` of the voxel maximum, so
+    phases equal up to rounding (a mirror-symmetric boundary row) get the same label on
+    every backend; a plain ``argmax`` picks whichever side the ulp noise favours. Pointwise:
+    a block of voxels gets the labels it would get inside the whole array.
+    """
+    phis = np.asarray(phis)
+    near_max = phis >= phis.max(axis=-1, keepdims=True) - LABEL_TIE_ATOL
+    return np.argmax(near_max, axis=-1).astype(np.int32)
+
+
 def dump_label_handoff(
     path: str | Path,
     phis: np.ndarray,
@@ -57,15 +70,10 @@ def dump_label_handoff(
 ) -> None:
     """Write the int32 ``phase`` label of ``phis`` to a ``voxel_file``-compatible ``.npz``.
 
-    ``phase`` is the lowest phase index within ``LABEL_TIE_ATOL`` of the cell maximum, so
-    phases equal up to rounding (a mirror-symmetric boundary row) get the same label on
-    every backend; a plain ``argmax`` picks whichever side the ulp noise favours.
-    Time-metadata keys are written only when not ``None``; ``step`` is int64, the rest float64.
+    ``phase`` is :func:`phase_labels` of ``phis``. Time-metadata keys are written only when
+    not ``None``; ``step`` is int64, the rest float64.
     """
-    phis = np.asarray(phis)
-    near_max = phis >= phis.max(axis=-1, keepdims=True) - LABEL_TIE_ATOL
-    labels = np.argmax(near_max, axis=-1).astype(np.int32)
-    arrays: dict[str, np.ndarray] = {"phase": labels}
+    arrays: dict[str, np.ndarray] = {"phase": phase_labels(phis)}
     arrays.update(_time_metadata(step=step, t=t, dt=dt, configured_dt=configured_dt))
     np.savez(Path(path), **arrays)
 
@@ -110,7 +118,7 @@ def dump_continuous_handoff(
     dims_arr = np.array(spatial_shape, dtype=np.int32)
 
     arrays: dict[str, np.ndarray] = {
-        "schema_version": np.int32(_SCHEMA_VERSION),
+        "schema_version": np.int32(SCHEMA_VERSION),
         "dims": dims_arr,
         "phis": phis,
     }
@@ -171,8 +179,11 @@ def dump_all_handoffs(
 __all__ = [
     "CONTINUOUS_FILENAME",
     "LABEL_FILENAME",
+    "LABEL_TIE_ATOL",
+    "SCHEMA_VERSION",
     "HandoffState",
     "dump_all_handoffs",
     "dump_continuous_handoff",
     "dump_label_handoff",
+    "phase_labels",
 ]

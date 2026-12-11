@@ -70,7 +70,7 @@ class J2MisesFlow:
 
     @ti.func
     def hardening_rate(self, sigma_eq, dlam, p_n, T, Dt):
-        """``∂f/∂Δλ = −(dR·H + R·dH/dedot)·Q`` (no ``1/Δt``, local-Newton convention).
+        """``∂f/∂Δλ = −(dR·H + R·(dH/dedot)/Δt)·Q``, the exact slope (``edot = Δλ/Δt``).
 
         Uses the same floored argument as :meth:`yield_residual`; in the floored
         region the slope is inconsistent, which is harmless because such a flow is
@@ -79,7 +79,7 @@ class J2MisesFlow:
         edot = dlam / Dt
         peeq = ti.max(p_n + dlam, 0.0)
         R, rate, thermal, dR, drate, _dth = self.law.eval_components(peeq, edot, T, 1.0)
-        return -(dR * rate * thermal + R * drate * thermal)
+        return -(dR * rate * thermal + R * (drate / Dt) * thermal)
 
     @ti.func
     def static_yield(self, p_n, T):

@@ -104,46 +104,10 @@ def _unit_voigt_strain(alpha):
 
 
 def _chen2021_host(s_n, s_t1, s_t2, z_n, params: Chen2021HostParams):
-    """Frictionless interface trial at frozen ``z_n`` (NumPy; does not write history)."""
-    s_n = float(s_n)
-    s_t1 = float(s_t1)
-    s_t2 = float(s_t2)
-    z_n = float(z_n)
-    sn_pos = max(s_n, 0.0)
-    sn_neg = min(s_n, 0.0)
-    st2n = s_t1 * s_t1 + s_t2 * s_t2
-    q = float(np.sqrt((sn_pos / params.s0n) ** 2 + st2n / (params.s0t * params.s0t)))
-    if q <= 1.0:
-        zhat = 0.0
-    else:
-        zhat = min(1.0, (q - 1.0) / (params.eta * q))
-    z = max(z_n, zhat)
-    t = np.array(
-        [
-            params.K_n * sn_neg + (1.0 - z) * params.K_n * sn_pos,
-            (1.0 - z) * params.K_t * s_t1,
-            (1.0 - z) * params.K_t * s_t2,
-        ],
-        dtype=np.float64,
-    )
-    c = np.zeros((3, 3), dtype=np.float64)
-    c[0, 0] = (1.0 - z) * params.K_n if s_n > 0.0 else params.K_n
-    c[1, 1] = (1.0 - z) * params.K_t
-    c[2, 2] = (1.0 - z) * params.K_t
-    active = (q > 1.0) and (zhat < 1.0) and (zhat >= z_n)
-    if active:
-        inv = 1.0 / (params.eta * q * q)
-        dq = np.zeros(3, dtype=np.float64)
-        if s_n > 0.0:
-            dq[0] = sn_pos / (q * params.s0n * params.s0n)
-        dq[1] = s_t1 / (q * params.s0t * params.s0t)
-        dq[2] = s_t2 / (q * params.s0t * params.s0t)
-        v = np.array(
-            [params.K_n * sn_pos, params.K_t * s_t1, params.K_t * s_t2],
-            dtype=np.float64,
-        )
-        c -= np.outer(v, inv * dq)
-    return t, c, z, zhat, q
+    """One-point form of :func:`_chen2021_host_batch` (does not write history)."""
+    s_basis = np.array([[float(s_n), float(s_t1), float(s_t2)]], dtype=np.float64)
+    t, c, z, zhat, q = _chen2021_host_batch(s_basis, np.array([float(z_n)]), params)
+    return t[0], c[0], float(z[0]), float(zhat[0]), float(q[0])
 
 
 @dataclass
@@ -651,7 +615,8 @@ def _interface_frames(normals):
 
 
 def _chen2021_host_batch(s_basis, z_n, params: Chen2021HostParams):
-    """Vectorised frictionless trial at frozen ``z_n``."""
+    """Vectorised frictionless Chen-2021 trial at frozen ``z_n``: the NumPy oracle of
+    :func:`ticonstit.CohesiveChen2021.chen2021_trial` (same equations, written independently)."""
     s_n = s_basis[:, 0]
     s_t1 = s_basis[:, 1]
     s_t2 = s_basis[:, 2]

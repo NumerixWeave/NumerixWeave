@@ -64,6 +64,12 @@ class HistorySpectralPreconditioner:
         if not self.ready:
             raise RuntimeError("prepare must freeze the reference before PCG")
         sd = self.sd
+        if getattr(sd, "_phase_field_fft_enabled", False):
+            sd.apply_phase_inverse_field(
+                output, residual, float(self.reference_mass[None]), self.gradient
+            )
+            self.applications += 1
+            return
         sd.Copy_r(residual, sd.res1, sd.res2)
         sd.fft.fft3d(sd.res1, sd.res2, component=(0, 0))
         self._divide(sd.res1, sd.res2)

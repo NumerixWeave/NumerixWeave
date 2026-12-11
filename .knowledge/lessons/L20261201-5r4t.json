@@ -1,0 +1,31 @@
+{
+  "id": "L20261201-5r4t",
+  "date_found": "2026-11-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.FE_integrators._pf_base",
+    "file": "apps/tifem/src/tifem/FE_integrators/_pf_base.py",
+    "symbol": "PFIntegratorBase._pf_r_range / PFIntegratorBase._pf_k_range",
+    "line_hint": "_lump_reaction branch (HEX20 nodal reaction, _nodal_reaction, _nodal_reaction_tangent) and K2_a from _reaction_tangent"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Independent review of the phase-field box-solve route (issue #1238): an energy line search could not be made consistent with the HEX20 residual."
+  },
+  "symptom": "On HEX20 the phase-field residual was not the gradient of any energy: dR_i/dphi_j was proportional to N_i^2 N_j at each Gauss point (not symmetric), and PF_K held only its row sums on the diagonal. Energy-based solves had to keep the single box solve on HEX20. For PF-CZM the reaction tangent of every element came from a forward difference with h = 1e-4, so PF_K differed from the Hessian by O(1e-4).",
+  "root_cause": "The HEX20 lump evaluated the reaction a0 + s0 at the Gauss-point damage d_g = sum_j N_j phi_j and distributed it with HRZ weights N_i^2 / sum N^2. Lumping the load but not the argument of the nonlinearity breaks the gradient structure. The tangent's K2_a was a difference quotient of phase_coeffs, exact only for laws whose reaction is affine in d (AT1, AT2).",
+  "fix": "HEX20 evaluates the reaction at the nodes with the same positive weights: R_i = m_i a0(phi_i) + s0(phi_i; Hbar_i), the exact gradient of E = sum_g w Vol0 sum_i W_gi f(phi_i; H_g) + gradient term, whose reaction Hessian is diagonal. PF_K takes alpha'' and omega'' from UniPF_Frac for every element type.",
+  "prevention": "A residual that a solver treats as a gradient needs a test against difference quotients of one discrete energy, and its tangent against those of the residual, at round-off scaled tolerances on distorted elements of every type and law: apps/tifem/tests/unit/pff/test_pf_reaction_lumping_hex20.py (test_residual_is_the_gradient_of_the_energy, test_tangent_is_the_hessian_of_the_energy). Lump a nonlinear term by lumping its energy (nodal argument), not its load.",
+  "references": {
+    "commit": "d6019109c",
+    "issue": "1238",
+    "pr": "1332",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Changes the PF_R of every HEX20 phase-field run (and the PF_K of PF-CZM runs at the 1e-4 level); the HEX20 erosion digest was re-pinned in 1d8c434eb. The energy kernel PF_E of the pending box-solve route must take the same nodal HEX20 energy before HEX20 can use the energy solve."
+}

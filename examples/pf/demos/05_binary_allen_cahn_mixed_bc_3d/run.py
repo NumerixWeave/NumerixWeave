@@ -1,15 +1,15 @@
 """Demo 05: Binary Allen-Cahn, 3D, mixed Dirichlet/Neumann boundary.
 
-A single order-parameter (species-free) binary Allen-Cahn model on a small
-8x8x8 grid, exercising schema-version-2 field-keyed boundary conditions with a
-MIXED policy on the scalar ``phis`` field:
+A single order-parameter (species-free) binary Allen-Cahn model on a 9x9x9-point
+grid, exercising schema-version-2 field-keyed boundary conditions with a MIXED
+policy on the scalar ``phis`` field:
 
-* x axis -> Dirichlet (phi = 1 at x_min, phi = 0 at x_max);
+* x axis -> Dirichlet (phi = 0 at x_min, phi = 1 at x_max);
 * y axis -> homogeneous Neumann;
 * z axis -> homogeneous Neumann.
 
-Purpose: demonstrate a mixed Dirichlet/Neumann 3D configuration end-to-end
-(construction + a short explicit-FD run) for the boundary-conditions phase.
+The run relaxes the seeded tanh front to the steady profile between the two
+pinned faces (see README.md for the checks).
 
 Usage::
 

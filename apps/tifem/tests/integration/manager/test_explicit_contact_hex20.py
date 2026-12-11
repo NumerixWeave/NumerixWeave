@@ -455,6 +455,7 @@ class TestHex20FaceContact:
 
 
 class TestHex8Unchanged:
+    @pytest.mark.usefixtures("bit_identity_cpu")
     def test_hex8_block_is_bitwise_the_per_node_test(self):
         fixed, legacy = _run("hex8"), _run("hex8", legacy=True)
         assert fixed.contact.face_nodes is None

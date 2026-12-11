@@ -152,11 +152,78 @@ def taichi_initialized():
 
         gc.collect()
         ti.init(default_fp=ti.f64, arch=ti.cpu)
+        _SUITE_CFG.update(_cfg_snapshot())
         yield ti
         gc.collect()
         ti.reset()  # Clean up after all tests
     except ImportError:
         yield None
+
+
+# Reset before a test once the shared program holds this many SNode trees. Taichi
+# 1.7.4 segfaults on the 513th tree of one program; one manager build adds about
+# 45 trees and none are freed before ``ti.reset()``, so a run that builds many
+# managers on the shared runtime must start a new program before it gets there.
+_TREE_BUDGET = 384
+_SUITE_CFG = {}
+
+
+def _cfg_snapshot():
+    from taichi.lang import impl
+
+    cfg = impl.current_cfg()
+    snap = {}
+    for name in dir(cfg):
+        if name.startswith("_"):
+            continue
+        value = getattr(cfg, name)
+        if not callable(value):
+            snap[name] = str(value)
+    return snap
+
+
+def _holds_wider_scoped_state(request):
+    """Whether the test uses a class-, module- or package-scoped fixture.
+
+    Such a fixture may hold fields or kernels of the current program, so the
+    guard must not reset under it.
+    """
+    for defs in request.node._fixtureinfo.name2fixturedefs.values():
+        if defs and defs[-1].scope in ("class", "module", "package"):
+            return True
+    return False
+
+
+@pytest.fixture(autouse=True)
+def _taichi_runtime_guard(request, taichi_initialized):
+    """Keep the shared CPU runtime usable for every test.
+
+    The suite shares one program for the whole run (``taichi_initialized``). This
+    guard restores it when an earlier fixture or test left Taichi without one
+    (a bare ``ti.reset()``), and starts a new one when the shared program is
+    close to Taichi's SNode-tree limit. A program that a test or a wider-scoped
+    fixture set up with other settings is left alone; ask for a clean program
+    with ``fresh_taichi_cpu_runtime_per_test`` or ``fresh_taichi_cpu_runtime``.
+    """
+    ti = taichi_initialized
+    if ti is None:
+        yield
+        return
+    from taichi.lang import impl
+
+    prog = impl.get_runtime().prog
+    if prog is None:
+        gc.collect()
+        ti.init(default_fp=ti.f64, arch=ti.cpu)
+    elif (
+        prog.get_snode_tree_size() >= _TREE_BUDGET
+        and _cfg_snapshot() == _SUITE_CFG
+        and not _holds_wider_scoped_state(request)
+    ):
+        gc.collect()
+        ti.reset()
+        ti.init(default_fp=ti.f64, arch=ti.cpu)
+    yield
 
 
 @pytest.fixture(scope="module")
@@ -177,7 +244,7 @@ def fresh_taichi_cpu_runtime(taichi_initialized):
 
 
 @pytest.fixture
-def fresh_taichi_cpu_runtime_per_test(taichi_initialized):
+def fresh_taichi_cpu_runtime_per_test(taichi_initialized, request):
     """One Taichi program per test, for modules that build many managers.
 
     Each manager build adds about 45 SNode trees that are never freed, and Taichi
@@ -190,9 +257,13 @@ def fresh_taichi_cpu_runtime_per_test(taichi_initialized):
         pytest.skip("Taichi not available")
     gc.collect()
     ti.reset()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
     try:
-        yield ti
+        with pytest.MonkeyPatch.context() as env:
+            # Some manager builders reinitialize Taichi between the two solves.
+            if request.node.get_closest_marker("bit_identity"):
+                env.setenv("TI_FAST_MATH", "0")
+            ti.init(default_fp=ti.f64, arch=ti.cpu)
+            yield ti
     finally:
         gc.collect()
         ti.reset()

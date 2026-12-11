@@ -48,7 +48,7 @@ guide for the current application-level caveat on the implicit Aravas path.
 - `ElasticIsotropic`
 - `ElasticAnisotropic`
 - `ThermalIsotropic`
-- `JohnsonCook`
+- `JohnsonCook` (deprecated alias of the generated `JohnsonCookGenerated`; same results)
 - `PowerLawModel`
 - `PowerLawSimp`
 - `VoceHardeningModel`

@@ -5,7 +5,11 @@ optional SwiftVoce rate and thermal factors its carrier documents), independentl
 carriers. Values are checked at rtol 1e-12 and the analytic derivatives at rtol 1e-10; the
 NumPy derivatives are themselves checked against central finite differences of the NumPy
 values, so a wrong reference derivative cannot pass. Probe points stay inside every floor and
-clamp (p, edot >= 1e-3, T_ref < T < T_melt), where the carriers' guards are inactive.
+clamp (p, edot >= 1e-3, T_ref < T < T_melt), where the carriers' guards are inactive. The
+fractional powers of the plastic strain are the exception: the carriers shift their base by
+``_SHIFT`` everywhere (``(p + p0 + 1e-12)^n``, so that ``R`` and ``dR`` stay an exact pair at
+``p = 0``), which moves ``R`` by up to 9e-11 and ``dR`` by up to 7e-10 relative at these
+points, so the references carry the same shift.
 
 These are the laws a tifem material card may name; the card route reads nothing else from a
 law than ``__init__(params, ti_type)`` and ``eval_components``.
@@ -28,6 +32,8 @@ _YIELD_SCALE = 1.3
 _PEEQ = (1.0e-3, 0.02, 0.15, 0.6)  # [-]
 _EDOT = (1.0e-3, 0.7, 50.0, 3.0e3)  # [1/s]
 _TEMPERATURE = (300.0, 450.0, 900.0)  # [K]
+# Shift of the strain base of every fractional power of p in the carriers [-].
+_SHIFT = 1e-12
 _POINTS = np.array(list(itertools.product(_PEEQ, _EDOT, _TEMPERATURE)), dtype=np.float64)
 
 
@@ -59,25 +65,25 @@ def _swift_voce(p, edot, T, c):
     R = (
         c["sigma0"]
         + c["Q_inf"] * (1.0 - np.exp(-c["b"] * p))
-        + c["K"] * ((p + c["p0"]) ** c["n"] - c["p0"] ** c["n"])
+        + c["K"] * ((p + c["p0"] + _SHIFT) ** c["n"] - c["p0"] ** c["n"])
     )
-    H = (edot / c["edot0"]) ** c["m"]
+    H = (1.0 + edot / c["edot0"]) ** c["m"]
     Q = np.exp(-c["alpha"] * (T - c["T_ref"]))
-    dR = c["Q_inf"] * c["b"] * np.exp(-c["b"] * p) + c["K"] * c["n"] * (p + c["p0"]) ** (
+    dR = c["Q_inf"] * c["b"] * np.exp(-c["b"] * p) + c["K"] * c["n"] * (p + c["p0"] + _SHIFT) ** (
         c["n"] - 1.0
     )
-    dH = c["m"] * (edot / c["edot0"]) ** (c["m"] - 1.0) / c["edot0"]
+    dH = c["m"] * (1.0 + edot / c["edot0"]) ** (c["m"] - 1.0) / c["edot0"]
     dQ = -c["alpha"] * Q
     return R, H, Q, dR, dH, dQ
 
 
 def _johnson_cook(p, edot, T, c):
     theta = (T - c["T_ref"]) / (c["T_melt"] - c["T_ref"])
-    R = c["A"] + c["B"] * p ** c["n_JC"]
-    H = 1.0 + c["C_JC"] * np.log(edot / c["edot_ref"])
+    R = c["A"] + c["B"] * (p + _SHIFT) ** c["n_JC"]
+    H = 1.0 + c["C_JC"] * np.log1p(edot / c["edot_ref"])
     Q = 1.0 - theta ** c["m_JC"]
-    dR = c["B"] * c["n_JC"] * p ** (c["n_JC"] - 1.0)
-    dH = c["C_JC"] / edot
+    dR = c["B"] * c["n_JC"] * (p + _SHIFT) ** (c["n_JC"] - 1.0)
+    dH = c["C_JC"] / (c["edot_ref"] + edot)
     dQ = -c["m_JC"] * theta ** (c["m_JC"] - 1.0) / (c["T_melt"] - c["T_ref"])
     return R, H, Q, dR, dH, dQ
 
@@ -86,11 +92,11 @@ def _zerilli_armstrong(variant):
     def law(p, edot, T, c):
         activation = np.exp((-c["C3"] + c["C4"] * np.log(edot)) * T)
         if variant == "BCC":
-            R = c["C0"] + c["C1"] * activation + c["C5"] * p ** c["n"]
-            dR = c["C5"] * c["n"] * p ** (c["n"] - 1.0)
+            R = c["C0"] + c["C1"] * activation + c["C5"] * (p + _SHIFT) ** c["n"]
+            dR = c["C5"] * c["n"] * (p + _SHIFT) ** (c["n"] - 1.0)
         else:
-            R = c["C0"] + c["C2"] * np.sqrt(p) * activation
-            dR = 0.5 * c["C2"] * activation / np.sqrt(p)
+            R = c["C0"] + c["C2"] * np.sqrt(p + _SHIFT) * activation
+            dR = 0.5 * c["C2"] * activation / np.sqrt(p + _SHIFT)
         one, zero = np.ones_like(p), np.zeros_like(p)
         return R, one, one, dR, zero, zero
 

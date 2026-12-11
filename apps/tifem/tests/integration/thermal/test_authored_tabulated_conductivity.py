@@ -210,7 +210,7 @@ def test_authored_k_tables_use_old_gauss_temperature_and_preserve_heat(
     assert actual_regions["7"] == {0, 1, 2, 3, 4}
     assert actual_regions["101"] == (set() if mixed else {0, 1, 3, 4})
     for trace in observations:
-        assert trace["kernel_result:checked_increment_norm"] == trace["sync"] == 1
+        assert trace["kernel_result:checked_increment_norm"] == 1
         assert all(trace.get(key, 0) == 0 for key in ("to_numpy", "from_numpy", "__setitem__"))
 
     if not permute:

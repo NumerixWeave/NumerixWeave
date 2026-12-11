@@ -204,3 +204,58 @@ def test_ensure_nk_forwards_every_knob(monkeypatch):
     assert kwargs["eta_choice"] == "eisenstat_walker"
     assert kwargs["eta_constant"] == 1e-2
     assert kwargs["krylov_maxiter"] == 25
+
+
+class _CappedSolver:
+    """Linear-solver stand-in reporting a fixed ``info``; ``fill`` > 0 writes a random correction."""
+
+    def __init__(self, info: int, fill: float = 0.0):
+        self.info = info
+        self.fill = fill
+
+    def set_operator(self, _op):
+        pass
+
+    def zero_fields(self, field):
+        field.fill(0.0)
+
+    def solve(self, b, x, rtol, atol, maxiter, **_kwargs):
+        if self.fill:
+            # a non-uniform correction breaks equilibrium
+            noise = np.random.default_rng(0).standard_normal((*x.shape, 3, 3))
+            x.from_numpy(self.fill * noise)
+        return self.info, maxiter, 1.0
+
+
+def _linear_manager(solver) -> SimManager:
+    return SimManager(
+        _make_simdata(),
+        solver=solver,
+        mechanical_mode="linear",
+        linear_solve_kwargs={"rtol": 1e-6, "atol": 1e-7, "maxiter": 5},
+    )
+
+
+def test_linear_step_at_the_krylov_cap_is_accepted_when_the_true_residual_passes():
+    # one homogeneous phase: the macro strain alone is in equilibrium, so the true residual is
+    # below the threshold although the Krylov solver stopped at its cap
+    sm = _linear_manager(_CappedSolver(info=1))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        assert sm.step(np.eye(3) * 0.01, 1.0) is True
+    assert not _did_not_converge(w)
+    assert sm._last_krylov_info == 1
+    assert sm._last_final_true_residual <= sm._last_residual_threshold
+
+
+@pytest.mark.parametrize(
+    ("info", "fill"),
+    [(2, 0.0), (-1, 0.0), (1, 1.0e-3)],
+    ids=["breakdown", "invalid", "cap-above-threshold"],
+)
+def test_linear_step_is_rejected_on_breakdown_or_a_residual_above_the_threshold(info, fill):
+    sm = _linear_manager(_CappedSolver(info=info, fill=fill))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        assert sm.step(np.eye(3) * 0.01, 1.0) is False
+    assert _did_not_converge(w)

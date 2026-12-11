@@ -219,18 +219,14 @@ class _PointReferences:
 
 _MIXED_RUNS: dict[tuple, dict[str, np.ndarray]] = {}
 _OWNER_CASES = [
-    ((_E_ID, _G_ID, _E_ID), "global", "hex8"),
-    ((_E_ID, _G_ID, _E_ID), "adaptive", "hex8"),
-    ((_P_ID, _G_ID, _P_ID), "global", "hex8"),
-    ((_P_ID, _G_ID, _P_ID), "compact", "hex8"),
+    ((_E_ID, _G_ID, _P_ID, _G2_ID), "global", "hex8"),
+    ((_E_ID, _G_ID, _P_ID, _G2_ID), "compact", "hex8"),
     ((_E_ID, _G_ID, _P_ID, _G2_ID), "global", "hex20"),
     ((_E_ID, _G_ID, _P_ID, _G2_ID), "adaptive", "hex20"),
 ]
 _OWNER_IDS = [
-    "elastic_gtn_elastic",
-    "elastic_gtn_elastic_partial_rows",
-    "powerlaw_gtn_powerlaw",
-    "powerlaw_gtn_powerlaw_partial_rows",
+    "elastic_gtn_powerlaw_gtn",
+    "elastic_gtn_powerlaw_gtn_partial_rows",
     "hex20_elastic_gtn_powerlaw_gtn",
     "hex20_elastic_gtn_powerlaw_gtn_partial_rows",
 ]
@@ -298,6 +294,7 @@ def _mixed(tmp_path, owners, layout, element):
 
 
 @pytest.mark.parametrize(("owners", "layout", "element"), _OWNER_CASES, ids=_OWNER_IDS)
+@pytest.mark.bit_identity  # These histories also feed the exact layout comparison.
 def test_small_strain_elements_match_their_point_reference(
     tmp_path, record_property, owners, layout, element
 ):
@@ -312,6 +309,7 @@ def test_small_strain_elements_match_their_point_reference(
     [case for case in _OWNER_CASES if case[1] != "global"],
     ids=[name for name, case in zip(_OWNER_IDS, _OWNER_CASES, strict=True) if case[1] != "global"],
 )
+@pytest.mark.bit_identity
 def test_small_strain_partial_rows_match_the_global_layout(tmp_path, owners, layout, element):
     """State stored on its owners advances as the state stored on every element."""
     partial, _ = _mixed(tmp_path, owners, layout, element)
@@ -355,7 +353,7 @@ def _free_column(directory, layout, element):
     )
 
 
-@pytest.mark.parametrize("layout", ["global", "adaptive"], ids=["global", "partial_rows"])
+@pytest.mark.parametrize("layout", ["adaptive"], ids=["partial_rows"])
 def test_free_planes_match_point_references_and_nodal_force(tmp_path, record_property, layout):
     """Elastic, GTN and Elastic HEX8 elements share free planes on the explicit route.
 
@@ -374,8 +372,8 @@ def test_free_planes_match_point_references_and_nodal_force(tmp_path, record_pro
         if isinstance(sub.integrator, GroupedExplicitGTNIntegrator)
     )
     law._tol_res_default, law._tol_inc_default = 1e-12, 1e-15
-    assert sim.fields.metadata.mode == ("global" if layout == "global" else "compact")
-    assert sim.fields.VolFrc.shape == ((3 if layout == "global" else 1), 8)
+    assert sim.fields.metadata.mode == "compact"
+    assert sim.fields.VolFrc.shape == (1, 8)
     cards = {card.id: card for card in sim.config.materials}
     position = sim.position.to_numpy()
     connectivity = sim.ICON.to_numpy()
@@ -443,7 +441,7 @@ def test_free_planes_match_point_references_and_nodal_force(tmp_path, record_pro
     assert worst_swap > 1e-3
 
 
-@pytest.mark.parametrize("layout", ["global", "adaptive"], ids=["global", "partial_rows"])
+@pytest.mark.parametrize("layout", ["adaptive"], ids=["partial_rows"])
 def test_hex20_free_nodes_match_numpy_element(tmp_path, record_property, layout):
     """Elastic, GTN and Elastic HEX20 elements share free nodes on the explicit route.
 
@@ -455,9 +453,8 @@ def test_hex20_free_nodes_match_numpy_element(tmp_path, record_property, layout)
     force.
     """
     sim = _free_column(tmp_path, layout, "hex20")
-    partial = layout != "global"
-    assert sim.fields.metadata.mode == ("compact" if partial else "global")
-    assert sim.fields.Force_snapshot.shape == ((1 if partial else 3), 8, 20, 3)
+    assert sim.fields.metadata.mode == "compact"
+    assert sim.fields.Force_snapshot.shape == (1, 8, 20, 3)
     cards = {card.id: card for card in sim.config.materials}
     position = sim.position.to_numpy()
     connectivity = sim.ICON.to_numpy()
@@ -514,8 +511,8 @@ def test_hex20_free_nodes_match_numpy_element(tmp_path, record_property, layout)
 # ---------------------------------------------------------------------------------------------
 @pytest.mark.parametrize(
     ("layout", "element"),
-    [("global", "hex8"), ("adaptive", "hex8"), ("adaptive", "hex20")],
-    ids=["global", "partial_rows", "hex20_partial_rows"],
+    [("adaptive", "hex8"), ("adaptive", "hex20")],
+    ids=["partial_rows", "hex20_partial_rows"],
 )
 def test_deleted_gtn_element_beside_elastic_elements(tmp_path, layout, element):
     """A GTN element vanishes and its force ramps out; the Elastic elements beside it keep

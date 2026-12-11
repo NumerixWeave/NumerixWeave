@@ -119,7 +119,16 @@ def _deck(tmp_path: Path, *, bulk_damage: bool) -> dict[str, Any]:
                 "pf_type": "modal_amor",
                 "mechanical_degradation": "modal_amor",
                 "combo_scalar_fallback": True,
-                "params": {"model": "canonical", "Gc": 1.0e12, "ell": H, "kappa": 1e-4},
+                "params": {
+                    "model": "canonical",
+                    "Gc": 1.0e12,
+                    "ell": H,
+                    # the quadratic AT1 law the bulk-damage closure requires
+                    "xi": 1.0,
+                    "a1": 2.0,
+                    "a2": -0.5,
+                    "kappa": 1e-4,
+                },
             }
         materials.append(material)
     table = [[0.0, 0.0], [0.5, EPS_MAX], [1.0, 0.25 * EPS_MAX]]

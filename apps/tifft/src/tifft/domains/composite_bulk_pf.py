@@ -438,6 +438,8 @@ class CompositeBulkPFOperator:
 
     def gradient(self, d) -> np.ndarray:
         """``D_h d`` in real space, shape ``(*dims, 3)``."""
+        if getattr(self.sim_data, "_phase_field_fft_enabled", False):
+            return self.sim_data.phase_gradient_field(self._upload(d)).to_numpy()
         self.sim_data.PF_Grad_Het(self._upload(d))
         res = self.sim_data.res1
         return np.ascontiguousarray(
@@ -447,6 +449,8 @@ class CompositeBulkPFOperator:
 
     def gradient_form_action(self, d) -> np.ndarray:
         """``D_h* K_b D_h d`` in real space, shape ``dims``."""
+        if getattr(self.sim_data, "_phase_field_fft_enabled", False):
+            return self.sim_data.phase_gradient_form_field(self._upload(d)).to_numpy()
         self.sim_data.PF_Grad_Form_Het(self._upload(d))
         res = self.sim_data.res1
         arr = np.asarray(res.detach().cpu().numpy() if hasattr(res, "detach") else res)

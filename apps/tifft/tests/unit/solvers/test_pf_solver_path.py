@@ -225,7 +225,9 @@ def test_get_a_avg_is_the_lattice_mean_of_history(tmp_path):
             id=0,
             type="Elastic",
             Elastic=BulkShearElasticParams(K=10.0, G=4.0),
-            PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=1.0, ell=0.5)),
+            PF_model=PFModelParams(
+                pf_type="spall", params=PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0)
+            ),
         )
     ]
     mgr = MaterialDomainManager(phases=np.zeros(_DIMS, dtype=np.int32), materials=cfgs)

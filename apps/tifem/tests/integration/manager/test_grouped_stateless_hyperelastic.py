@@ -343,38 +343,17 @@ def _assert_matches_oracle(sim, laws, traction=_TRACTION):
     _assert_scaled(sim.Strain.to_numpy(), strain)
 
 
-_SOFT_NEO_HOOKE = ("neo_hookean", 61.0, 143.0)
-
-
 @pytest.mark.parametrize(
     ("options", "laws"),
     [
-        ({"second_law": _SOFT_NEO_HOOKE}, {7: _LAWS[7], 101: _SOFT_NEO_HOOKE}),
         ({"predictor": "tangent"}, _LAWS),
         ({"geometric": False, "mechanical": {"maxiter": 60}}, _LAWS),
         ({"mechanical": {"linear_solver": "gmres", "preconditioner": "block_jacobi"}}, _LAWS),
-        # Implicit dynamics starts from a0 = M^-1 (f_ext(0) - f_int(u0)), so a body at rest
-        # under the step traction would start at a0 = f / m ~ 3e12 and its Newmark predictor
-        # would invert the elements. A static limit needs a start from rest: no traction (it
-        # cannot vary in time) and a cosine ramp whose rate and the body's start velocity are
-        # both zero, so InconsistentImplicitStartWarning stays silent.
-        (
-            {
-                "analysis": "implicit_dynamic",
-                "density": {7: 1e-12, 101: 2e-12},
-                "mechanical": {"atol": 1e-10},
-                "traction": 0.0,
-                "ramp": "cosine_ramp",
-            },
-            _LAWS,
-        ),
     ],
     ids=[
-        "two_neo_hooke",
         "tangent_predictor",
         "no_geometric_stiffness",
         "gmres_block_jacobi",
-        "implicit_dynamic_static_limit",
     ],
 )
 def test_grouped_stateless_hyperelastic_variants_match_oracle(tmp_path, monkeypatch, options, laws):

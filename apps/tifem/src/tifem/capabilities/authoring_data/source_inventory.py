@@ -1,7 +1,8 @@
 """TiFEM source discovery by filesystem scan and static inspection (no simulation, no validation).
 
-Entry point: :func:`build_source_inventory` (demos, root guidance triad,
-legacy-hint files, regression cross-refs, recipe drift, strategy and axis listings).
+Entry point: :func:`build_source_inventory` (demos, root guidance documents,
+regression cross-refs, recipe drift, strategy and axis listings). Every input lives
+in the public workspace tree; nothing here looks at agent or maintainer files.
 Demos are found by scanning for ``config*.yaml``, never by an assumed numeric range.
 """
 
@@ -13,8 +14,8 @@ from pathlib import Path
 
 from tifem.capabilities.authoring_data.evidence import EvidenceLevel
 
-#: The authority-ladder root guidance triad (any may be absent in a distribution checkout).
-ROOT_GUIDANCE_FILES: tuple[str, ...] = ("CLAUDE.md", "AGENTS.md", "MONOREPO_LAYOUT.md")
+#: The authority-ladder root guidance documents (any may be absent in a distribution checkout).
+ROOT_GUIDANCE_FILES: tuple[str, ...] = ("INVARIANTS.md", "MONOREPO_LAYOUT.md")
 
 #: Files that identify the workspace root; all of them ship with every checkout.
 REPO_ROOT_MARKERS: tuple[str, ...] = ("pyproject.toml", "MONOREPO_LAYOUT.md")
@@ -24,9 +25,6 @@ DEMOS_DIR_REL = "examples/fem/demos"
 
 #: Matches ``config.yaml``, ``config_adiabatic.yaml``, ``config.debug_short.yaml``, ...
 CONFIG_GLOB = "config*.yaml"
-
-#: Optional (absent outside a dev checkout); every file under it is legacy_hint_only.
-SIM_SETUP_SKILL_DIR_REL = "apps/tifem/.claude/skills/sim-setup"
 
 REGRESSION_DIR_REL = "apps/tifem/tests/regression"
 
@@ -65,15 +63,6 @@ class DemoRecord:
 
 
 @dataclass(frozen=True)
-class LegacyHintFile:
-    """One app-local sim-setup skill file; ``legacy_hint_only``, never grounds for ``blocked_source``."""
-
-    path: Path
-    role: str  # "skill_doc" | "lessons" | "example" | "other"
-    evidence: EvidenceLevel = EvidenceLevel.legacy_hint_only
-
-
-@dataclass(frozen=True)
 class RegressionCrossRef:
     """One regression test file whose name or content mentions a demo token."""
 
@@ -99,7 +88,6 @@ class SourceInventory:
     repo_root: Path
     root_guidance: tuple[RootGuidanceRecord, ...]
     demos: tuple[DemoRecord, ...]
-    legacy_hint_files: tuple[LegacyHintFile, ...]
     regression_crossrefs: tuple[RegressionCrossRef, ...]
     stale_recipe_audit: tuple[StaleRecipeAuditRecord, ...]
     strategies: tuple[str, ...] = ()
@@ -123,7 +111,7 @@ def find_repo_root(start: Path | None = None) -> Path:
 
 
 def discover_root_guidance(repo_root: Path) -> tuple[RootGuidanceRecord, ...]:
-    """Confirm the root guidance triad exists."""
+    """Record which root guidance documents exist."""
     records = []
     for name in ROOT_GUIDANCE_FILES:
         path = repo_root / name
@@ -144,28 +132,6 @@ def discover_demos(repo_root: Path) -> tuple[DemoRecord, ...]:
         if not config_paths:
             continue
         records.append(DemoRecord(name=entry.name, dir_path=entry, config_paths=config_paths))
-    return tuple(records)
-
-
-def mark_sim_setup_legacy_hints(repo_root: Path) -> tuple[LegacyHintFile, ...]:
-    """Classify every file under the sim-setup skill folder as legacy_hint_only."""
-    skill_dir = repo_root / SIM_SETUP_SKILL_DIR_REL
-    if not skill_dir.is_dir():
-        return ()
-    records = []
-    for path in sorted(skill_dir.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(skill_dir).parts
-        if path.name == "SKILL.md":
-            role = "skill_doc"
-        elif path.name == "lessons.md":
-            role = "lessons"
-        elif "examples" in rel_parts:
-            role = "example"
-        else:
-            role = "other"
-        records.append(LegacyHintFile(path=path, role=role))
     return tuple(records)
 
 
@@ -299,7 +265,6 @@ def build_source_inventory(repo_root: Path | None = None) -> SourceInventory:
         repo_root=root,
         root_guidance=discover_root_guidance(root),
         demos=demos,
-        legacy_hint_files=mark_sim_setup_legacy_hints(root),
         regression_crossrefs=crossref_regression_files(root, demos),
         stale_recipe_audit=audit_stale_recipe_catalogue(root, demos),
         strategies=list_strategies(),
@@ -313,9 +278,7 @@ __all__ = [
     "DISPATCH_AXIS_PATHS",
     "REGRESSION_DIR_REL",
     "ROOT_GUIDANCE_FILES",
-    "SIM_SETUP_SKILL_DIR_REL",
     "DemoRecord",
-    "LegacyHintFile",
     "RegressionCrossRef",
     "RootGuidanceRecord",
     "SourceInventory",
@@ -328,5 +291,4 @@ __all__ = [
     "find_repo_root",
     "list_schema_axes",
     "list_strategies",
-    "mark_sim_setup_legacy_hints",
 ]

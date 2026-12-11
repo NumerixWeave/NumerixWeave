@@ -1,0 +1,30 @@
+{
+  "id": "L20261128-m8bp",
+  "date_found": "2026-11-27",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.bcs.apply; tipf.bcs.runtime",
+    "file": "apps/tipf/src/tipf/bcs/apply.py",
+    "symbol": "DirichletApplicator.ensure_lift_state, DirichletApplicator.__init__",
+    "line_hint": "Dirichlet lifting state (g, free_mask) and the lift scratch in bcs/runtime.py"
+  },
+  "found_by": {
+    "type": "4-GPU capacity run",
+    "trigger": "Binary explicit 1280^3 on four ranks, run for the capacity measurement."
+  },
+  "symptom": "The binary explicit capacity case ran out of device memory at setup on every run, while the capacity memory model had predicted that it fit. The failing allocation was the third SNode tree, the Dirichlet lift scratch (about 4 GiB per rank).",
+  "root_cause": "DirichletApplicator allocated the full-size lifting state (prescribed field g at 8 B, the i32 free mask at 4 B, the lift scratch at 8 B per storage point) at bind for every run with a Dirichlet face, but only lifted solves (IMEX, implicit) read it. Explicit runs paid 80 B per storage point instead of 60. The capacity memory model did not list the lift state at all, so neither the model nor the run's setup flagged the extra 20 B.",
+  "fix": "The applicator keeps the per-face values in a small ndarray and writes the Dirichlet faces from it; the full-size state is allocated by ensure_lift_state() on first use by a lifted solve, in one SNode tree, and for slab IMEX under the first setup gather so an allocation failure raises on every rank. Binary explicit with Dirichlet faces is 60 B per storage point, pinned by SNode-tree sums (serial and two ranks) in test_x_slab_storage_bytes.py; results are bitwise unchanged on one CPU thread. The capacity model was rebuilt from measured per-point terms (lift state counted per case), which reproduces every measured peak within 1.5 percent.",
+  "prevention": "Allocate state at the first consumer, not at bind, when only some solver kinds read it. Every per-point allocation must appear in the capacity model, and the model is checked against SNode-tree byte sums per solver kind (test_x_slab_storage_bytes.py) so a new always-on field fails a test instead of a large run.",
+  "references": {
+    "commit": "9978d2037; 03b4b4224",
+    "issue": "",
+    "pr": "1266",
+    "plan": "multi-GPU plan, decision rows 42 and 44"
+  },
+  "related": []
+}

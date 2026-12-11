@@ -10,9 +10,7 @@ import taichi.math as tm
 
 from .bricks.damage_coupling import (
     DEFAULT_DEVIATORIC_SPALL_CLOSURE,
-    canonical_deviatoric_spall_closure,
-    deviatoric_spall_closure_slope,
-    resolve_deviatoric_spall_closure,
+    PFDegradationMixin,
     spall_closure_active,
 )
 from .MechBase import MechBase
@@ -32,7 +30,8 @@ def _make_stress_update_input_type(ti_type):
     ``yield_scale`` per-element yield multiplier (1 = none). Flags: ``do_rate`` (1 =
     rate-dependent), ``local_temp_update`` (1 = apply local dT_plast), ``D_is_mech``
     (1 = D excludes thermal strain rate). The return map stops on the relative residual
-    ``|g| <= tol_res * flow stress``; ``tol_inc`` is kept for the layout and not read.
+    ``|g| <= tol_res * flow stress`` and then takes one more Newton update; ``tol_inc`` is kept
+    for the layout and not read.
     """
     vec6 = ti.types.vector(6, ti_type)
     return ti.types.struct(
@@ -217,7 +216,7 @@ def make_stress_update_output_default() -> StressUpdateOutput:
 
 
 @ti.data_oriented
-class constitutive_model(MechBase):
+class constitutive_model(PFDegradationMixin, MechBase):
     """Unified elasto-viscoplastic constitutive model with struct-based interface.
 
     ``Stress_Update_Flag`` (``"Cut_Plane_Visco"`` or ``"Closest_Point_Projection"``)
@@ -249,9 +248,12 @@ class constitutive_model(MechBase):
         self.SUInput = _make_stress_update_input_type(self.float_ti)
         self.SUOutput = _make_stress_update_output_type(self.float_ti)
 
-        # Relative residual stop of the radial return. f32 stops at 1e-5: the residual is formed
-        # from f32-rounded inputs, so 1e-6 sits near their round-off (1e-4 lets the stress drift
-        # ~1e-4 off the f64 update). ``_tol_inc_default`` only fills the unused ``tol_inc`` field.
+        # Relative residual stop of the radial return. The residual cannot fall below a few eps
+        # of VM_trial / flow (~1e-15 in f64, ~5e-7 in f32), so f32 stops at 1e-5 to stay reachable.
+        # The final Newton update after the stop leaves an error ~tol_res^2, below round-off in
+        # both; a tighter f64 stop gains nothing and widens the window where a singular hardening
+        # slope (Johnson-Cook at peeq = 0) stalls the line search. ``_tol_inc_default`` only fills
+        # the unused ``tol_inc`` field.
         if self.float_ti == ti.f32:
             self._tol_res_default = 1e-5
             self._tol_inc_default = 1e-7
@@ -261,6 +263,10 @@ class constitutive_model(MechBase):
 
         self.sqrt_2pi = ti.sqrt(2.0 * ti.math.pi)
         self.simulation_failed_flag = ti.field(dtype=ti.i32, shape=())
+        # Diagnostics of failed local returns since the last reset: their number and the largest
+        # relative residual |g| / flow they stopped at. Only the failure branches write them.
+        self.failed_point_count = ti.field(dtype=ti.i32, shape=())
+        self.failed_point_residual = ti.field(dtype=self.float_ti, shape=())
         self.has_asb = False
         self.has_spall = False
         self.has_eos = self.StressModel.EOS is not None
@@ -332,19 +338,26 @@ class constitutive_model(MechBase):
     @ti.func
     def _rate_factor(self, rate, drate):
         """Rate factor ``r = min(max(H, 1), 1e8)`` of every EVP_Uni update and tangent, and
-        ``dr/dedot`` (zero where clamped).
+        ``dr/dedot`` (the carrier's ``dH`` for ``1 <= H < 1e8``, zero where clamped).
 
-        Overstress convention: ``R(p) Q(T)`` is the static yield surface and the carrier's rate
-        law only adds stress above it, so a sub-reference rate (``H < 1``, i.e.
-        ``edot < edot0`` for JohnsonCook, PowerLawModel and VoceHardening) flows at the static
-        stress, as in Abaqus' Johnson-Cook. The carriers' ``H`` at ``edot = 0`` comes from their
-        1e-12 rate floor, not from the law (0.575 for a power law with m = 0.02, negative for
-        JC with C > 0.036), so a yield threshold built from it would be arbitrary. With the
-        floor at 1 the plastic branch's flow stress at zero increment is ``R Q``, the elastic
-        check's threshold, and the return map is continuous at plastic onset.
+        Overstress convention: ``R(p) Q(T)`` is the static yield surface and the rate law only
+        adds stress above it, so the flow stress at zero increment is ``R Q``, the elastic
+        check's threshold, and the return map is continuous at plastic onset. The rate laws in
+        ``Stress_models.PlasticityModels`` and the generated Johnson-Cook and Swift-Voce
+        carriers satisfy this by construction (``H(0) = 1``, ``H >= 1``), so the lower clamp
+        does nothing for them. It stays as a guard for laws that do not: Nixon's power law
+        with its rate floor, and user-supplied laws. Zerilli-Armstrong and the tabulated law
+        have ``H = 1``.
+
+        ``dr`` is kept at ``H = 1`` (``>=``, not ``>``): at ``edot = 0`` a smooth law has
+        ``H = 1`` exactly, and dropping its finite slope there would make the radial return's
+        first Newton step from a zero increment overshoot the root.
+
+        The clamp does not make a law with ``H < 1`` at low rate safe: it puts a kink in the
+        flow stress that the local Newton cannot cross. see lesson L20261130-2dsv
         """
         r = ti.min(ti.max(rate, 1.0), 1e8)
-        dr = ti.select((rate > 1.0) & (rate < 1e8), drate, 0.0)
+        dr = ti.select((rate >= 1.0) & (rate < 1e8), drate, 0.0)
         return r, dr
 
     @ti.func
@@ -373,20 +386,28 @@ class constitutive_model(MechBase):
         """Radial-return multiplier ``(dlambda, converged)`` against the UNDEGRADED yield.
 
         Solves ``g(dlambda) = VM_tr - 3 mu dlambda - flow(dlambda) = 0`` (``VM_tr`` the effective
-        trial von Mises stress) by Newton with backtracking. The elastic check compares
-        ``VM_tr`` with ``flow(0)``, the same function the plastic branch evaluates, so the
-        update is continuous at onset. Converged when ``|g| <= tol_res * flow`` (relative); an
-        absolute increment test stopped a stiff rate law at a ~10 MPa residual. A line search
-        that cannot reduce ``|g|`` ends the solve as not converged instead of repeating it.
+        trial von Mises stress) by Newton with backtracking. The step is elastic exactly when
+        ``VM_tr <= flow(0)``, the same function the plastic branch evaluates. Newton stops at
+        ``|g| <= tol_res * flow`` (relative; an absolute increment test stopped a stiff rate law
+        at a ~10 MPa residual) and then takes one more full Newton update. That update makes
+        the error second order in the stop, so the returned multiplier does not step where the
+        iteration count changes or at onset (where the count goes from zero to one): a stop
+        without it moves the stress by up to ``tol_res * flow``, which a global Newton solve
+        sees as a residual discontinuity. A line search that cannot reduce ``|g|``, or
+        ``max_iter`` iterations, end the solve as not converged (no final update) and set
+        ``simulation_failed_flag``.
         """
+        # see lesson L20261130-9z9j
         flow0, _slope0 = self._flow_stress_and_slope(peeq, 0.0, El_Temp, dt, yield_scale)
         f_tr = VM_tr - flow0
 
         itr = 0
         dlambda = 0.0
-        converged = f_tr <= tol_res * flow0
+        plastic = f_tr > 0.0
+        converged = (not plastic) or (f_tr <= tol_res * flow0)
         stalled = False
         converged_flag = 1
+        g_rel = f_tr / flow0
 
         while (not converged) and (not stalled) and (itr <= max_iter):
             itr += 1
@@ -419,59 +440,37 @@ class constitutive_model(MechBase):
             dlambda = dlambda_acc
             converged = ti.abs(g_acc) <= tol_res * flow_acc
             stalled = not Stop_line
+            g_rel = ti.abs(g_acc) / flow_acc
 
         if not converged:
-            ti.atomic_max(self.simulation_failed_flag[None], 1)
+            self._record_local_failure(g_rel)
             converged_flag = 0
+        elif plastic:
+            flow, slope = self._flow_stress_and_slope(peeq, dlambda, El_Temp, dt, yield_scale)
+            g = (VM_tr - 3.0 * mu * dlambda) - flow
+            gp = ti.min(-3.0 * mu - slope, -1e-24)
+            dlambda = ti.max(dlambda - g / gp, 0.0)
 
         return dlambda, converged_flag
 
+    @ti.func
+    def _record_local_failure(self, residual_rel):
+        """Mark a local return that did not converge: set the flag, count the point and keep the
+        largest relative residual."""
+        ti.atomic_max(self.simulation_failed_flag[None], 1)
+        ti.atomic_add(self.failed_point_count[None], 1)
+        ti.atomic_max(self.failed_point_residual[None], ti.cast(residual_rel, self.float_ti))
+
     def reset_failed_flag(self):
-        """Reset ``simulation_failed_flag`` to 0; call at the start of each time step."""
+        """Reset ``simulation_failed_flag`` and the failure diagnostics to 0; call at the start of
+        each time step."""
         self.simulation_failed_flag[None] = 0
+        self.reset_failure_diagnostics()
 
-    def set_deviatoric_spall_closure(self, closure):
-        """Select the deviatoric spall closure (registered name or ``@ti.func``) before the first JIT."""
-        closure = canonical_deviatoric_spall_closure(closure)
-        self._dev_spall_closure = resolve_deviatoric_spall_closure(closure)
-        self._dev_spall_closure_slope = deviatoric_spall_closure_slope(closure)
-        self.deviatoric_spall_closure = closure
-
-    @ti.func
-    def _pf_deviatoric_weight(self, ws, wt, h):
-        """Deviatoric/yield weight: ``ws`` after the spall closure at mean stress ``h``.
-
-        Stress and tangent must pass the same mean stress so both see one tension branch.
-        """
-        ws_eff = ws
-        if ti.static(
-            spall_closure_active(self.has_asb, self.has_spall, self._pf_coupling_combined)
-        ):
-            ws_eff = self._dev_spall_closure(ws, wt, h)
-        return ws_eff
-
-    @ti.func
-    def _pf_degradation_pair(self, d_s, d_t):
-        """Resolve the (ws, wt) mechanical-degradation pair from (d_s, d_t).
-
-        ``ws`` scales the deviatoric/yield part, ``wt`` the tensile-volumetric part.
-        Decoupled: ``omega_s(d_s)``, ``omega_t(d_t)``; coupled (``_pf_coupling_combined``):
-        both at ``d_comb = 1-(1-d_t)(1-d_s)``.
-        """
-        ws = 1.0
-        wt = 1.0
-        d_comb = 1.0 - (1.0 - d_t) * (1.0 - d_s)
-        if ti.static(self.has_asb):
-            d_eff_s = d_s
-            if ti.static(self._pf_coupling_combined):
-                d_eff_s = d_comb
-            ws = self.PF_ASB.degradation(d_eff_s)
-        if ti.static(self.has_spall):
-            d_eff_t = d_t
-            if ti.static(self._pf_coupling_combined):
-                d_eff_t = d_comb
-            wt = self.PF_Spall.degradation(d_eff_t)
-        return ws, wt
+    def reset_failure_diagnostics(self):
+        """Reset ``failed_point_count`` and ``failed_point_residual`` to 0."""
+        self.failed_point_count[None] = 0
+        self.failed_point_residual[None] = 0.0
 
     @ti.func
     def eval_pk2(self, F):
@@ -634,10 +633,13 @@ class constitutive_model(MechBase):
         flow0, _slope0 = self._flow_stress_and_slope(peeq, 0.0, El_Temp, dt, yield_scale)
         f = VM_stress - flow0
 
+        # Elastic exactly when f <= 0. The loop applies the update computed from the residual it
+        # tests, so the returned multiplier is one Newton update past the stop and continuous.
         itr = 0
         dlambda = 0.0
-        converged = f <= tol_res * flow0
+        converged = f <= 0.0
         converged_flag = 1
+        residual_rel = f / flow0
 
         while (not converged) and (itr <= max_iter):
             itr += 1
@@ -655,9 +657,10 @@ class constitutive_model(MechBase):
             ddlambda = -residual / denom
             dlambda = ti.max(dlambda + ddlambda, 0.0)
             converged = ti.abs(residual) <= tol_res * flow
+            residual_rel = ti.abs(residual) / flow
 
         if not converged:
-            ti.atomic_max(self.simulation_failed_flag[None], 1)
+            self._record_local_failure(residual_rel)
             converged_flag = 0
 
         stress_final = Trial - dlambda * (Stiffness @ normal)
@@ -1524,7 +1527,7 @@ class constitutive_model(MechBase):
         b = 1.0 - 3.0 * mu * dlambda / VM_trial
         gamma = b * 0.0
         flow0, _slope0 = self._flow_stress_and_slope(peeq_n, 0.0, T_n, dt, inp.yield_scale)
-        if VM_trial - flow0 > inp.tol_res * flow0:
+        if VM_trial - flow0 > 0.0:
             _flow, slope = self._flow_stress_and_slope(peeq_n, dlambda, T_n, dt, inp.yield_scale)
             denom = 3.0 * mu + slope
             if not (denom > 0.0):
@@ -1547,7 +1550,7 @@ class constitutive_model(MechBase):
         frame; the matrices act on Voigt vectors of symmetric tensors. Nothing is stored.
 
         The derivative is that of the branch the update accepts: identity in the trial stress
-        when ``VM_trial - flow(0) <= tol_res flow(0)``, else the implicit derivative of the
+        when ``VM_trial <= flow(0)``, else the implicit derivative of the
         converged radial return with the slope ``d flow / d dlambda`` the return itself uses
         (rate term and clamps included) at the incoming temperature. Where the von Mises
         floor is active the norm does not vary. It is exact up to the local residual the
@@ -1647,25 +1650,3 @@ class constitutive_model(MechBase):
             Cep_dev = self.PF_ASB.degradation(d_s) * Cep_dev
 
         return Cep_dev
-
-    @ti.func
-    def get_dsigma_dT_eos(self, J_np1, e_np1, T_np1, eos, analytic=1):
-        """Cross block ``dsigma/dT = -(dp/dT) I``."""
-        eye = self.Voigt([1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
-        thermal = ti.static(self.StressModel.thermal)
-
-        mu = 1.0 / J_np1 - 1.0
-        dp_dT = 0.0
-
-        if ti.static(analytic == 1 and eos.eos_type == "Gruneisen"):
-            Gamma0 = eos.params.Gamma0
-            dp_de = Gamma0 * (1.0 + mu)
-            dp_dT = dp_de * (self.StressModel.elastic.rho * thermal.Cp)
-        else:
-            de = self.StressModel.elastic.rho * thermal.Cp * 1e-6
-            p_plus = eos.get_pressure(mu, e_np1 + de)
-            p_minus = eos.get_pressure(mu, e_np1 - de)
-            dp_de = 0.5 * (p_plus - p_minus) / de
-            dp_dT = dp_de * (self.StressModel.elastic.rho * thermal.Cp)
-
-        return (-dp_dT) * eye

@@ -217,8 +217,8 @@
       "missing_kind": "output_or_generated_may_be_absent"
     },
     {
-      "config_id": "tifem__fem__demos__05_quench_block__config",
-      "config_path": "examples/fem/demos/05_quench_block/config.yaml",
+      "config_id": "tifem__fem__demos__05_quench_block__coarse_config",
+      "config_path": "examples/fem/demos/05_quench_block/coarse_config.yaml",
       "app": "tifem",
       "pointer": "mesh.file",
       "value": "meshes/block_eighth.inp",
@@ -230,11 +230,11 @@
       "resolved": "examples/fem/demos/05_quench_block/meshes/block_eighth.inp"
     },
     {
-      "config_id": "tifem__fem__demos__05_quench_block__config",
-      "config_path": "examples/fem/demos/05_quench_block/config.yaml",
+      "config_id": "tifem__fem__demos__05_quench_block__coarse_config",
+      "config_path": "examples/fem/demos/05_quench_block/coarse_config.yaml",
       "app": "tifem",
       "pointer": "output.directory",
-      "value": "results/quench",
+      "value": "results/quench_coarse",
       "value_is_absolute": false,
       "machine_specific_absolute": false,
       "exists": false,
@@ -244,8 +244,8 @@
       "missing_kind": "output_or_generated_may_be_absent"
     },
     {
-      "config_id": "tifem__fem__demos__05_quench_block__refined_config",
-      "config_path": "examples/fem/demos/05_quench_block/refined_config.yaml",
+      "config_id": "tifem__fem__demos__05_quench_block__config",
+      "config_path": "examples/fem/demos/05_quench_block/config.yaml",
       "app": "tifem",
       "pointer": "mesh.file",
       "value": "meshes/refined_block_eighth.inp",
@@ -257,8 +257,8 @@
       "resolved": "examples/fem/demos/05_quench_block/meshes/refined_block_eighth.inp"
     },
     {
-      "config_id": "tifem__fem__demos__05_quench_block__refined_config",
-      "config_path": "examples/fem/demos/05_quench_block/refined_config.yaml",
+      "config_id": "tifem__fem__demos__05_quench_block__config",
+      "config_path": "examples/fem/demos/05_quench_block/config.yaml",
       "app": "tifem",
       "pointer": "output.directory",
       "value": "results/quench",

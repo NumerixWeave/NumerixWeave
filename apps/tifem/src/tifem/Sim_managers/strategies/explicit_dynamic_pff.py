@@ -427,7 +427,7 @@ class ExplicitDynamicPFFStrategy(ExplicitDynamicStrategy):
         update_history(self._sim, op, field_tag)
 
     def _solve_phase_field(self, field_tag: FieldTriplet = SPALL) -> float:
-        """Solve the PF problem for one driver; return ``max|dphi|`` (no Phi re-seeding)."""
+        """Solve the PF problem for one driver; return ``max|dphi|`` within ``[Phi0, 1]`` (no re-seeding)."""
         op = self._pf_op_shear if field_tag == SHEAR else self._pf_op
         return cast(
             float,

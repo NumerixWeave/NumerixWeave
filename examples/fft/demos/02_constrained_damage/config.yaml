@@ -45,13 +45,13 @@ materials:
     type: Elastic
     Elastic: { K: 17.3e3, G: 8.0e3 }
     # P3-1 seed recipe: kappa=1e-3 residual stiffness (#579).
-    PF_model: { pf_type: spall, params: { Gc: 4.7, ell: 0.125, kappa: 1.0e-3 } }
+    PF_model: { pf_type: spall, params: { Gc: 4.7, ell: 0.125, kappa: 1.0e-3, xi: 1.0, m: 2.0, a1: 2.0, a2: -0.5, a3: 0.0 } }
   - id: 1
     phase: inclusion
     type: Elastic
     Elastic: { K: 5.77e3, G: 1.0e3 }
     # P3-1 seed recipe: kappa=1e-3 residual stiffness (#579).
-    PF_model: { pf_type: spall, params: { Gc: 1.7, ell: 0.1875, kappa: 1.0e-3 } }
+    PF_model: { pf_type: spall, params: { Gc: 1.7, ell: 0.1875, kappa: 1.0e-3, xi: 1.0, m: 2.0, a1: 2.0, a2: -0.5, a3: 0.0 } }
 
 microstructure:
   type: random_spheres
@@ -64,13 +64,10 @@ microstructure:
 
 loading:
   control: strain
-  # P3-1 seed recipe (#579): gentle-growth end-strain (0.0015) on the
-  # seeded penny crack. Same recipe as demo 01; the PDAS-CG constrained
-  # phi-solver below is the only difference (its end-to-end convergence
-  # is validated in P3-2, not here).
+  # Uniaxial strain ramp to 0.030: damage onset, peak stress and a through-crack.
   components:
     - field: eps_xx
-      value: { type: ramp, start: 0.0, end: 0.0015, t_start: 0.0, t_end: 1.0 }
+      value: { type: ramp, start: 0.0, end: 0.030, t_start: 0.0, t_end: 1.0 }
     - field: eps_yy
       value: 0.0
     - field: eps_zz
@@ -95,23 +92,24 @@ solver:
   mechanical:
     type: implicit_stag
     linear_solver: cg
-    # P3-1 seed recipe: diagonal preconditioner keeps the seeded mech
-    # solve well-conditioned under the gentle-growth load (#579).
+    # Diagonal preconditioner: keeps the mechanical solve on the cracked field well conditioned.
     preconditioner: diagonal
     rtol: 1.0e-6
     atol: 1.0e-7
     maxiter: 250
   damage:
     type: staggered_iteration
-    # P3-1 seed recipe: max_stagger=1. A single outer mech↔PFF stagger
-    # per step sidesteps the (out-of-scope) multi-stagger porosity
-    # over-accumulation and is the proven #579 convergent setting.
-    max_stagger: 1
+    # Up to five mechanical-phase passes per load step; the steps through the snap at
+    # localisation use all five without converging (see the README).
+    max_stagger: 5
     stagger_tol: 1.0e-4
     phi_solver:
+      # Primal-dual active set with inner CG: imposes the box d_n <= d <= 1 exactly.
       type: pdas_cg
       rtol: 1.0e-3
-      maxiter: 50
+      # Twice the iteration count of the slowest pass, so every phase solve converges: an
+      # unconverged phase solve fails the stagger pass (solver.damage.on_stagger_failure).
+      maxiter: 2000
       preconditioner: none
 
 output:

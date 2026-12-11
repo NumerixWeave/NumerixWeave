@@ -2,7 +2,8 @@
 
 KKS ``compute_c`` is forward-Euler diffusion under every strategy, so ``implicit_fd``
 does not lift its limit ``dt_c``. Config runs clamp ``dt`` at init; these guards catch a
-hand-set ``dt`` and a NaN that would otherwise spread silently.
+hand-set ``dt``, and a NaN or an out-of-range concentration that would otherwise spread
+silently.
 """
 
 from __future__ import annotations
@@ -29,16 +30,45 @@ def check_concentration_dt(model: ExplicitConcentrationModel, dt: float, strateg
 
 
 def check_finite_state(model: ExplicitConcentrationModel, step_index: int, strategy: str) -> None:
-    """Raise ``FloatingPointError`` naming the step and the first non-finite state field."""
+    """Raise ``FloatingPointError`` naming the step and the first failed state check.
+
+    The checks are the model's ``nonfinite_state_fields``: a state field holding inf or NaN,
+    or (``c_range``) a finite concentration outside [0, 1].
+    """
     bad = model.nonfinite_state_fields()
     if bad:
         count = getattr(model, "partition_nonconverged_count", None)
-        newton = f"; partition Newton unconverged calls so far: {count()}" if count else ""
-        raise FloatingPointError(
-            f"{strategy} step {step_index}: non-finite {bad[0]} after the concentration "
-            f"update (non-finite fields, in step order: {', '.join(bad)}{newton}), "
-            "see issue #977."
-        )
+        raise nonfinite_state_error(bad, step_index, strategy, count() if count else None)
 
 
-__all__ = ["check_concentration_dt", "check_finite_state", "has_explicit_concentration"]
+def _describe_state_check(name: str) -> str:
+    return "c outside [0, 1]" if name == "c_range" else f"non-finite {name}"
+
+
+def nonfinite_state_error(
+    bad: tuple[str, ...], step_index: int, strategy: str, newton_unconverged: int | None
+) -> FloatingPointError:
+    """The error of :func:`check_finite_state` for the failed checks ``bad`` (step order).
+
+    ``newton_unconverged`` is the partition Newton's unconverged call count so far, or
+    ``None`` when the model has none; a distributed run passes the sum over the ranks.
+    """
+    newton = (
+        f"; partition Newton unconverged calls so far: {newton_unconverged}"
+        if newton_unconverged is not None
+        else ""
+    )
+    problems = [_describe_state_check(name) for name in bad]
+    return FloatingPointError(
+        f"{strategy} step {step_index}: {problems[0]} after the concentration "
+        f"update (failed state checks, in step order: {', '.join(problems)}{newton}), "
+        "see issue #977. Reduce dt."
+    )
+
+
+__all__ = [
+    "check_concentration_dt",
+    "check_finite_state",
+    "has_explicit_concentration",
+    "nonfinite_state_error",
+]

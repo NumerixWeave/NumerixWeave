@@ -89,6 +89,7 @@ nav:
       - tiConstit: '!include ./docs/libs/ticonstit/mkdocs.yml'
       - tiSolvers: '!include ./docs/libs/tisolvers/mkdocs.yml'
       - tiPRPO: '!include ./docs/libs/tiprpo/mkdocs.yml'
+      - tiDist: '!include ./docs/libs/tidist/mkdocs.yml'
       - nw-flowtrace: '!include ./docs/libs/nw-flowtrace/mkdocs.yml'
   - Apps:
       - tiFEM: '!include ./docs/apps/tifem/mkdocs.yml'

@@ -147,6 +147,10 @@ class PrescribedPhase:
         """Forward-Euler hold: ``phi = max(target, phi)`` on the prescribed dofs."""
         _pin(phi, self.target, self.mask)
 
+    def hold(self, phi: Any) -> None:
+        """Implicit-solve hold: ``phi = target`` on the prescribed dofs (the solve's value there)."""
+        _finish_apply(phi, self.target, self.mask)
+
 
 def prescribed_phase_of(operator: Any) -> PrescribedPhase | None:
     """The ``PrescribedPhase`` the component factory attached to a phase operator, or None."""

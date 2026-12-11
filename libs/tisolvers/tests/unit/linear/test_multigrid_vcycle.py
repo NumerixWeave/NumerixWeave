@@ -184,6 +184,7 @@ class TestLayoutAwareVCycleCore:
                 f"trial {trial}: vector M^-1 r != flat-scalar reference (rel={rel:.2e})"
             )
 
+    @pytest.mark.bit_identity
     def test_scalar_path_byte_for_byte_and_symmetry(self):
         n = 256
         A = _n_csr(n)
@@ -475,7 +476,8 @@ def test_strict_math_matches_the_host_sequential_row_dot(dtype, np_dtype, n):
 
 
 @pytest.mark.parametrize(("dtype", "np_dtype"), [(ti.f64, np.float64), (ti.f32, np.float32)])
-def test_default_fast_math_kernels_agree_bitwise(dtype, np_dtype):
+@pytest.mark.bit_identity
+def test_row_dot_kernels_agree_bitwise(dtype, np_dtype):
     a, x = _matrix(301, np_dtype, seed=5)
     results = [_run(cls, dtype, a, x).tobytes() for _, cls in KERNELS]
     assert results[0] == results[1] == results[2]

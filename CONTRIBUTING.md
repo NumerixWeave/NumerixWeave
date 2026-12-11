@@ -39,7 +39,8 @@ that the maintainers can say whether it fits.
 
 ## Set up a checkout
 
-You need Python 3.11 to 3.13 and [uv](https://docs.astral.sh/uv/).
+You need Python 3.12 and [uv](https://docs.astral.sh/uv/). NW_Engine, the Taichi backend, has wheels
+only for CPython 3.12 on Linux x86_64, Linux aarch64 and macOS arm64.
 
 ```bash
 git clone https://github.com/NumerixWeave/NumerixWeave.git

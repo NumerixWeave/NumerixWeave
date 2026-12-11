@@ -15,7 +15,9 @@ import taichi as ti
 from .loads import ExternalLoadBase
 
 # HEX8 faces, each ordered so that x_xi x x_eta points out of a positively oriented element.
-_HEX8_FACES = np.array(
+# Public: tifem.Mesh.partition numbers exterior faces by row of this table, and saved partition
+# pieces store those numbers, so reordering the rows changes what a saved piece means.
+HEX8_FACES = np.array(
     [
         [0, 3, 2, 1],  # z-
         [4, 5, 6, 7],  # z+
@@ -26,6 +28,7 @@ _HEX8_FACES = np.array(
     ],
     dtype=np.int64,
 )
+HEX8_FACES.setflags(write=False)
 # 2 x 2 Gauss points (weight 1) of the bilinear face, in the face node order.
 _G = 1.0 / np.sqrt(3.0)
 _QXI = (-_G, _G, _G, -_G)
@@ -64,7 +67,7 @@ def hex8_region_faces(
     conn = np.asarray(conn, dtype=np.int64)
     in_set = np.zeros(node_count, dtype=bool)
     in_set[np.asarray(node_set, dtype=np.int64)] = True
-    faces = conn[:, _HEX8_FACES].reshape(-1, 4)
+    faces = conn[:, HEX8_FACES].reshape(-1, 4)
     owners = np.repeat(np.arange(conn.shape[0]), 6)
     keys = np.sort(faces, axis=1)
     _, inverse, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)

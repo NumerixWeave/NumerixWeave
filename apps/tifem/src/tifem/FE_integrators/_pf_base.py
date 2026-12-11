@@ -86,9 +86,10 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
         self.GPs_Full = getattr(element, "GPs_Full", getattr(element, "GPs", None))
         # Serendipity HEX20 has int N_i dV < 0 at the corners, so the consistent reaction load
         # int (a0 + s0) N_i dV pushes corner nodes into damage at zero drive under the d >= 0 box
-        # (AT1 / PF-CZM threshold a0 > 0). HEX20 therefore takes the reaction term (residual and
-        # its N_i N_j tangent) lumped with per-point HRZ weights (``_hrz_point_scale``) over the
-        # regular GP set; other elements stay consistent.
+        # (AT1 / PF-CZM threshold a0 > 0). HEX20 therefore evaluates the reaction term at the
+        # nodes with positive per-point HRZ weights (``_hrz_point_scale``), which is the exact
+        # gradient of a lumped energy with a diagonal Hessian (see ``_pf_r_range``); other
+        # elements stay consistent.
         self._lump_reaction = self.nverts == 20
         pf_type = getattr(self._constitutive, "PFtype", None)
         if pf_type == "CZM":
@@ -392,6 +393,51 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
             one_minus_do * one_minus_do * (1.0 - pf.Params.kappa) * pf.ddomega(d_comb) * H
         )
 
+    @ti.func
+    def _nodal_reaction(self, pf: ti.template(), d, d_comb, d_other, m, h_sum):
+        """HEX20 nodal reaction ``m a0(d) + (1 - d_o) s0(d_c; h_sum)`` of one family.
+
+        ``m`` is the node's HRZ weight and ``h_sum`` its weighted drive (``s0`` is linear in H);
+        ``d_o = 0``, ``d_c = d`` outside combined coupling.
+        """
+        a0, _k0, s0 = pf.phase_coeffs(d, h_sum)
+        if ti.static(self._pf_coupling_combined):
+            _a0, _k0c, s0_comb = pf.phase_coeffs(d_comb, h_sum)
+            s0 = (1.0 - d_other) * s0_comb
+        return m * a0 + s0
+
+    @ti.func
+    def _nodal_reaction_tangent(self, pf: ti.template(), d, d_comb, d_other, m, h_sum):
+        """d/dd of ``_nodal_reaction``: ``m Gc/(c_alpha ell) alpha''(d) + (1 - d_o)^2 (1 - kappa) omega''(d_c) h_sum``."""
+        one_minus_do = 1.0 - d_other
+        return m * pf.ddalpha(d) * pf.Params.Gc / (pf.Params.c_alpha * pf.Params.ell) + (
+            one_minus_do * one_minus_do * (1.0 - pf.Params.kappa) * pf.ddomega(d_comb) * h_sum
+        )
+
+    @ti.func
+    def _lump_point_weights(self, element, GPi):
+        """``w_g Vol0_g N_i^2 / sum_j N_j^2`` at one Gauss point: the HEX20 nodal reaction weights."""
+        SF = self.Sim.element.SF_at_GP(GPi)
+        wV = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
+        weights = self.Sim.element.Nvec(0.0)
+        scale = wV * self._hrz_point_scale(SF)
+        for i in ti.static(range(self.nverts)):
+            weights[i] = SF[i] * SF[i] * scale
+        return weights
+
+    @ti.func
+    def _track_k2(self, k2_max, K2):
+        """``max(k2_max, K2)``; a non-finite ``K2`` flags the trial instead (checked route)."""
+        out = k2_max
+        if ti.static(self._checked_reaction):
+            if finite_as(K2 * self._reaction_scale, self.float_ti):
+                out = ti.max(k2_max, K2)
+            else:
+                ti.atomic_max(self._reaction_trial_failure[None], 1)
+        else:
+            out = ti.max(k2_max, K2)
+        return out
+
     def PF_R(self):
         """Accumulate the residual of this driver into its bound nodal field."""
         self._pf_r_range(self._owned_count)
@@ -402,11 +448,19 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
 
         R_i = int (a0 + s0) N_i + k0 B_i^T grad(phi) dV, with (a0, k0, s0) from
         ``UniPF_Frac.phase_coeffs(d, H)``: a0 = Gc/(c_alpha ell) alpha'(d), k0 = 2 Gc ell / c_alpha,
-        s0 = omega'(d) H. H = e psi_e + p f W_p per the driver's ``PFDrive`` (``_shear_drive`` /
-        ``_spall_drive``), maxed with H_old on the history route. The elastic parts (ASB:
-        deviatoric stress energy; spall: tensile volumetric energy) are UNDEGRADED. Driver
-        selection is per-driver (``_drive_spall`` / ``_drive_shear``), so the coupled case uses
-        two integrator instances.
+        s0 = (1 - kappa) omega'(d) H. H = e psi_e + p f W_p per the driver's ``PFDrive``
+        (``_shear_drive`` / ``_spall_drive``), maxed with H_old on the history route. The elastic
+        parts (ASB: deviatoric stress energy; spall: tensile volumetric energy) are UNDEGRADED.
+        Driver selection is per-driver (``_drive_spall`` / ``_drive_shear``), so the coupled case
+        uses two integrator instances.
+
+        With H frozen at the Gauss points, R = dE/dphi for the energy
+        E = sum_g w_g [Vol0_g f_g + k0/2 |grad phi|^2 det J_g], f(d; H) = Gc/(c_alpha ell) alpha(d)
+        + (1 - kappa) omega(d) H. Consistent elements take f_g = f(phi(x_g); H_g). HEX20 takes
+        f_g = sum_i W_gi f(phi_i; H_g), W_gi = N_i^2 / sum_j N_j^2 > 0 (reaction at the nodes), so
+        R_i = m_i a0(phi_i) + s0(phi_i; Hbar_i) with m_i = sum_g w_g Vol0_g W_gi and
+        Hbar_i = sum_g w_g Vol0_g W_gi H_g (s0 is linear in H), and the reaction Hessian is
+        diagonal (``_pf_k_range``).
         """
         ti.loop_config(block_dim=256)
         for index in range(stop):
@@ -426,6 +480,10 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                 PhiVec = PhiVec_mech + self._gather_phase(element, phase_row, self._f_dphi)
             # Element maximum of the local reaction tangent, clipped at 0 (``_track_reaction_max``).
             k2_max = 0.0
+            # HEX20 nodal reaction: weights m_i and weighted drives Hbar_i per family.
+            m_lump = self.Sim.element.Nvec(0.0)
+            h_asb = self.Sim.element.Nvec(0.0)
+            h_spall = self.Sim.element.Nvec(0.0)
 
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 # Per-material moduli, indexed by element material id.
@@ -433,6 +491,10 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                 mu_el = self.Sim.mu_by_mat[self.Sim.mat_id_ti[element]]
 
                 PhiGP = self.Sim.element.val_at_GP(GPi, PhiVec)
+                w_lump = self.Sim.element.Nvec(0.0)
+                if ti.static(self._lump_reaction):
+                    w_lump = self._lump_point_weights(element, GPi)
+                    m_lump += w_lump
 
                 # Coupled mode: d_comb = 1-(1-d_own)(1-d_other); pre-declared so values escape ti.static.
                 d_other = 0.0
@@ -456,7 +518,7 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                     # and the energy is quadratic in it, so a degraded drive would give omega'(d) ws^2 psi
                     # and damage would suppress its own driving force. The plastic routes read Stress_eff;
                     # otherwise ws is taken at the mechanical damage (no dPhi; combined in coupled mode).
-                    # Either way H is frozen for PF_K's FD tangent.
+                    # Either way H is frozen for PF_K's tangent.
                     phi_mech_asb = self.Sim.element.val_at_GP(GPi, PhiVec_mech)
                     d_mech_asb = phi_mech_asb
                     if ti.static(self._pf_coupling_combined):
@@ -465,7 +527,9 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                     # Instantaneous drive (damage_solver / no history): irreversibility comes from
                     # the box constraint; otherwise max(H, H_old).
                     H_asb = self._shear_drive(element, GPi, K_el, mu_el, g_mech_asb, Hold)
-                    if ti.static(self._track_reaction_max):
+                    if ti.static(self._lump_reaction):
+                        h_asb += w_lump * H_asb
+                    if ti.static(self._track_reaction_max and not self._lump_reaction):
                         K2 += self._reaction_tangent(
                             self._constitutive.PF_ASB, PhiGP, d_comb, d_other, H_asb
                         )
@@ -489,7 +553,9 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                         Hold,
                         self.Sim.element.val_at_GP(GPi, PhiVec_mech),
                     )
-                    if ti.static(self._track_reaction_max):
+                    if ti.static(self._lump_reaction):
+                        h_spall += w_lump * H_spall
+                    if ti.static(self._track_reaction_max and not self._lump_reaction):
                         K2 += self._reaction_tangent(
                             self._constitutive.PF_Spall, PhiGP, d_comb, d_other, H_spall
                         )
@@ -504,26 +570,52 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                     R1 += a0_spall + s0_spall
                     R2 += k0_spall
 
-                if ti.static(self._track_reaction_max):
-                    if ti.static(self._checked_reaction):
-                        if finite_as(K2 * self._reaction_scale, self.float_ti):
-                            k2_max = ti.max(k2_max, K2)
-                        else:
-                            ti.atomic_max(self._reaction_trial_failure[None], 1)
-                    else:
-                        k2_max = ti.max(k2_max, K2)
+                if ti.static(self._track_reaction_max and not self._lump_reaction):
+                    k2_max = self._track_k2(k2_max, K2)
                 gradPhi = self.Sim.element.valGrad_at_GP(GPi, Nodes_xyz, PhiVec)
-                if ti.static(self._lump_reaction):
-                    SFl = self.Sim.element.SF_at_GP(GPi)
-                    wV = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
-                    wV_hrz = wV * self._hrz_point_scale(SFl)
-                    for i in ti.static(range(self.nverts)):
-                        Rpf_op[i] += R1 * SFl[i] * SFl[i] * wV_hrz
-                else:
+                if ti.static(not self._lump_reaction):
                     Rpf_op += self.Sim.element.Domain_SF_GScalar(
                         GPi, R1, self.Sim.Vol0[element, GPi]
                     )
-                Rpf_op += self.Sim.element.Domain_Grad_GVec(GPi, R2 * gradPhi, Nodes_xyz)
+                # Gradient term on the reference volume Vol0 (det J of the reference positions), as
+                # in PF_K and the energy.
+                _J, dN_dxyz = self.Sim.element.Jacobian_mat(GPi, Nodes_xyz)
+                Rpf_op += (
+                    dN_dxyz
+                    @ (R2 * gradPhi)
+                    * self.Sim.Vol0[element, GPi]
+                    * self.Sim.element.GPs[GPi][3]
+                )
+            if ti.static(self._lump_reaction):
+                PhiVec_o = self.Sim.element.Nvec(0.0)
+                if ti.static(self._pf_coupling_combined):
+                    PhiVec_o = self._gather_phase(element, phase_row, self._f_phi_other)
+                for i in range(self.nverts):
+                    d_i = PhiVec[i]
+                    d_o = PhiVec_o[i]
+                    d_c = d_i
+                    if ti.static(self._pf_coupling_combined):
+                        d_c = 1.0 - (1.0 - d_i) * (1.0 - d_o)
+                    K2_i = 0.0
+                    if ti.static(self._drive_shear and self._constitutive.has_asb):
+                        Rpf_op[i] += self._nodal_reaction(
+                            self._constitutive.PF_ASB, d_i, d_c, d_o, m_lump[i], h_asb[i]
+                        )
+                        if ti.static(self._track_reaction_max):
+                            K2_i += self._nodal_reaction_tangent(
+                                self._constitutive.PF_ASB, d_i, d_c, d_o, m_lump[i], h_asb[i]
+                            )
+                    if ti.static(self._drive_spall and self._constitutive.has_spall):
+                        Rpf_op[i] += self._nodal_reaction(
+                            self._constitutive.PF_Spall, d_i, d_c, d_o, m_lump[i], h_spall[i]
+                        )
+                        if ti.static(self._track_reaction_max):
+                            K2_i += self._nodal_reaction_tangent(
+                                self._constitutive.PF_Spall, d_i, d_c, d_o, m_lump[i], h_spall[i]
+                            )
+                    if ti.static(self._track_reaction_max):
+                        # Per unit weight: the local reaction tangent at the node.
+                        k2_max = self._track_k2(k2_max, K2_i / m_lump[i])
             for i in range(self.nverts):
                 node = self._phase_node(phase_row, i)
                 ti.atomic_add(self._f_force[node], Rpf_op[i])
@@ -542,10 +634,11 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
     def _pf_k_range(self, stop: ti.i32, clear: ti.template()):
         """Assemble per-element phase-field stiffness into ``self._f_kpf`` (same gating as ``PF_R``).
 
-        K_ij = int K2_a N_i N_j + K2_b B_i^T B_j dV, with K2_b = k0 and K2_a = d(a0 + s0)/dd by a
-        forward difference of ``phase_coeffs`` at frozen H (h = 1e-4: ~4 digits for AT1/AT2 and
-        safe in f32), since ``UniPF_Frac`` exposes no second derivatives. The diagonal
-        preconditioner is assembled separately in ``assemble_global_diag``.
+        K_ij = int K2_a N_i N_j + K2_b B_i^T B_j dV, with K2_b = k0 and K2_a = d(a0 + s0)/dd at
+        frozen H from the law's second derivatives (``_reaction_tangent``), so K is the Hessian
+        of the energy ``PF_R`` is the gradient of. HEX20 replaces the reaction part by the
+        diagonal ``K_ii = sum_families _nodal_reaction_tangent`` of its nodal reaction. The
+        diagonal preconditioner is assembled separately in ``assemble_global_diag``.
         """
         if ti.static(clear):
             self._f_kpf.fill(0.0)
@@ -564,17 +657,24 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                 PhiVec = PhiVec_mech + self._gather_phase(element, phase_row, self._f_dphi)
 
             K_local = ti.Matrix.zero(self.float_ti, self.nverts, self.nverts)
+            m_lump = self.Sim.element.Nvec(0.0)
+            h_asb = self.Sim.element.Nvec(0.0)
+            h_spall = self.Sim.element.Nvec(0.0)
 
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 # Per-material moduli, as in PF_R.
                 K_el = self.Sim.K_by_mat[self.Sim.mat_id_ti[element]]
                 mu_el = self.Sim.mu_by_mat[self.Sim.mat_id_ti[element]]
+                w_lump = self.Sim.element.Nvec(0.0)
+                if ti.static(self._lump_reaction):
+                    w_lump = self._lump_point_weights(element, GPi)
+                    m_lump += w_lump
 
                 SF = self.Sim.element.SF_at_GP(GPi)
                 _J, dN_dxyz = self.Sim.element.Jacobian_mat(GPi, Nodes_xyz)
                 PhiGP = self.Sim.element.val_at_GP(GPi, PhiVec)
 
-                # Coupled mode: combined damage, so the FD tangent matches the coupled residual.
+                # Coupled mode: combined damage, so the tangent matches the coupled residual.
                 d_other = 0.0
                 d_comb = PhiGP
                 if ti.static(self._pf_coupling_combined):
@@ -587,39 +687,29 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                 if ti.static(self._uses_history):
                     Hold = self._f_hist[phase_row, GPi]
 
-                h_fd = 1e-4
-                # Combined damage at the perturbed own damage (coupled mode).
-                d_comb_p = PhiGP + h_fd
-                if ti.static(self._pf_coupling_combined):
-                    d_comb_p = 1.0 - (1.0 - (PhiGP + h_fd)) * (1.0 - d_other)
-
                 K2_a = 0.0
                 K2_b = 0.0
 
                 if ti.static(self._drive_shear and self._constitutive.has_asb):
-                    # Undegraded ASB drive as in PF_R; ws at the mechanical damage keeps H frozen under h_fd.
+                    # Undegraded ASB drive as in PF_R, read at the mechanical damage so H stays frozen.
                     phi_mech_asb = self.Sim.element.val_at_GP(GPi, PhiVec_mech)
                     d_mech_asb = phi_mech_asb
                     if ti.static(self._pf_coupling_combined):
                         d_mech_asb = 1.0 - (1.0 - phi_mech_asb) * (1.0 - d_other)
                     g_mech_asb = self._constitutive.PF_ASB.degradation(d_mech_asb)
-                    # Same drive as PF_R, or the FD tangent and residual disagree.
+                    # Same drive as PF_R, or the tangent and residual disagree.
                     H_asb = self._shear_drive(element, GPi, K_el, mu_el, g_mech_asb, Hold)
-                    a0_asb, k0_asb, s0_asb = self._constitutive.PF_ASB.phase_coeffs(PhiGP, H_asb)
-                    a0_asb_p, _k0_asb_p, s0_asb_p = self._constitutive.PF_ASB.phase_coeffs(
-                        PhiGP + h_fd, H_asb
-                    )
-                    if ti.static(self._pf_coupling_combined):
-                        # Coupled mass coeff a0(d_own) + (1-d_other) s0(d_comb), differentiated w.r.t. d_own.
-                        _, _, s0_asb_c = self._constitutive.PF_ASB.phase_coeffs(d_comb, H_asb)
-                        _, _, s0_asb_cp = self._constitutive.PF_ASB.phase_coeffs(d_comb_p, H_asb)
-                        s0_asb = (1.0 - d_other) * s0_asb_c
-                        s0_asb_p = (1.0 - d_other) * s0_asb_cp
-                    K2_a += ((a0_asb_p + s0_asb_p) - (a0_asb + s0_asb)) / h_fd
+                    _a0_asb, k0_asb, _s0_asb = self._constitutive.PF_ASB.phase_coeffs(PhiGP, H_asb)
+                    if ti.static(self._lump_reaction):
+                        h_asb += w_lump * H_asb
+                    else:
+                        K2_a += self._reaction_tangent(
+                            self._constitutive.PF_ASB, PhiGP, d_comb, d_other, H_asb
+                        )
                     K2_b += k0_asb
 
                 if ti.static(self._drive_spall and self._constitutive.has_spall):
-                    # Same drive as PF_R, or the FD tangent and residual disagree.
+                    # Same drive as PF_R, or the tangent and residual disagree.
                     H_spall = self._spall_drive(
                         element,
                         GPi,
@@ -629,28 +719,36 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                         Hold,
                         self.Sim.element.val_at_GP(GPi, PhiVec_mech),
                     )
-                    a0_sp, k0_sp, s0_sp = self._constitutive.PF_Spall.phase_coeffs(PhiGP, H_spall)
-                    a0_sp_p, _k0_sp_p, s0_sp_p = self._constitutive.PF_Spall.phase_coeffs(
-                        PhiGP + h_fd, H_spall
-                    )
-                    if ti.static(self._pf_coupling_combined):
-                        # Coupled mass coeff a0(d_own) + (1-d_other) s0(d_comb), differentiated w.r.t. d_own.
-                        _, _, s0_sp_c = self._constitutive.PF_Spall.phase_coeffs(d_comb, H_spall)
-                        _, _, s0_sp_cp = self._constitutive.PF_Spall.phase_coeffs(d_comb_p, H_spall)
-                        s0_sp = (1.0 - d_other) * s0_sp_c
-                        s0_sp_p = (1.0 - d_other) * s0_sp_cp
-                    K2_a += ((a0_sp_p + s0_sp_p) - (a0_sp + s0_sp)) / h_fd
+                    _a0_sp, k0_sp, _s0_sp = self._constitutive.PF_Spall.phase_coeffs(PhiGP, H_spall)
+                    if ti.static(self._lump_reaction):
+                        h_spall += w_lump * H_spall
+                    else:
+                        K2_a += self._reaction_tangent(
+                            self._constitutive.PF_Spall, PhiGP, d_comb, d_other, H_spall
+                        )
                     K2_b += k0_sp
 
-                if ti.static(self._lump_reaction):
-                    # Diagonal (HRZ) reaction tangent, matching the lumped PF_R term.
-                    wV = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
-                    wV_hrz = wV * self._hrz_point_scale(SF)
-                    for i in ti.static(range(self.nverts)):
-                        K_local[i, i] += K2_a * SF[i] * SF[i] * wV_hrz
-                    self.KPF_op(K_local, GPi, 0.0, K2_b, SF, dN_dxyz, self.Sim.Vol0[element, GPi])
-                else:
-                    self.KPF_op(K_local, GPi, K2_a, K2_b, SF, dN_dxyz, self.Sim.Vol0[element, GPi])
+                self.KPF_op(K_local, GPi, K2_a, K2_b, SF, dN_dxyz, self.Sim.Vol0[element, GPi])
+
+            if ti.static(self._lump_reaction):
+                # Diagonal Hessian of the nodal reaction of PF_R.
+                PhiVec_o = self.Sim.element.Nvec(0.0)
+                if ti.static(self._pf_coupling_combined):
+                    PhiVec_o = self._gather_phase(element, phase_row, self._f_phi_other)
+                for i in range(self.nverts):
+                    d_i = PhiVec[i]
+                    d_o = PhiVec_o[i]
+                    d_c = d_i
+                    if ti.static(self._pf_coupling_combined):
+                        d_c = 1.0 - (1.0 - d_i) * (1.0 - d_o)
+                    if ti.static(self._drive_shear and self._constitutive.has_asb):
+                        K_local[i, i] += self._nodal_reaction_tangent(
+                            self._constitutive.PF_ASB, d_i, d_c, d_o, m_lump[i], h_asb[i]
+                        )
+                    if ti.static(self._drive_spall and self._constitutive.has_spall):
+                        K_local[i, i] += self._nodal_reaction_tangent(
+                            self._constitutive.PF_Spall, d_i, d_c, d_o, m_lump[i], h_spall[i]
+                        )
 
             for i, j in ti.ndrange(self.nverts, self.nverts):
                 self._f_kpf[phase_row, i, j] = K_local[i, j]
@@ -908,12 +1006,12 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
 
     @ti.func
     def _hrz_point_scale(self, SF):
-        """Per-point HRZ scale ``1 / sum_i N_i^2`` of the HEX20 reaction lump at one GP.
+        """Per-point HRZ scale ``1 / sum_i N_i^2`` of the HEX20 nodal reaction weights at one GP.
 
-        Each GP's reaction ``R1 w dV`` is shared out by ``N_i^2 / sum_j N_j^2`` (>= 0, sum 1), so
-        the lumped nodal reactions sum to the element quadrature ``sum_g R1_g w_g dV_g`` of any
-        GP field, i.e. exactly to the consistent total ``sum_i int R1 N_i dV`` (partition of
-        unity); every nodal weight ``sum_g w_g dV_g N_i^2 / sum_j N_j^2`` stays positive.
+        The weights ``N_i^2 / sum_j N_j^2`` are positive and sum to 1 at every point, so the
+        nodal weights ``m_i = sum_g w_g dV_g N_i^2 / sum_j N_j^2`` are positive and sum to the
+        element volume: at a uniform phase field the nodal reaction totals the consistent
+        ``sum_i int (a0 + s0) N_i dV``.
         """
         n2 = SF[0] * SF[0]
         for i in ti.static(range(1, self.nverts)):

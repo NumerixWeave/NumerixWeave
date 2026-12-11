@@ -26,7 +26,14 @@ COMBO_WU = {
     "E": 5.0e3,
     "kappa": 1.0e-8,
 }
-COMBO_AT1 = {"Gc": COMBO_WU["Gc"], "ell": COMBO_WU["ell"], "kappa": COMBO_WU["kappa"]}
+COMBO_AT1 = {
+    "Gc": COMBO_WU["Gc"],
+    "ell": COMBO_WU["ell"],
+    "xi": 1.0,
+    "a1": 1.0,
+    "a2": 0.0,
+    "kappa": COMBO_WU["kappa"],
+}
 
 
 def split_domains(bridge):

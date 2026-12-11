@@ -294,10 +294,9 @@ def contract_voigt_pattern2(C6: np.ndarray, strain: np.ndarray) -> np.ndarray:
     )
 
 
-def strain_energy(C4: np.ndarray, strain: np.ndarray) -> float:
-    """``ε : C : ε`` (twice the quadratic strain energy if ``C`` is major-symmetric)."""
-    eps = np.asarray(strain, dtype=np.float64)
-    return float(np.einsum("ij,ij->", eps, contract_C4(C4, eps)))
+def sym_outer(vector: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """``sym(v ⊗ n) = (v ⊗ n + n ⊗ v) / 2`` for two 3-vectors."""
+    return 0.5 * (np.outer(vector, normal) + np.outer(normal, vector))
 
 
 def orthotropic_C4_from_engineering_constants(
@@ -547,8 +546,8 @@ def modal_amor_basis_from_c4(
     mean eigenvalue per eigenspace), and within each eigenspace takes one mode along
     the projection of ``h`` plus an exactly ``h``-orthogonal complement. Do not widen
     ``eigenvalue_rtol`` to rescue a reconstruction miss: merging traceful modes
-    doubles ``psi+``. A Pattern-2 input must go through
-    :func:`modal_amor_basis_from_voigt_pattern2`.
+    doubles ``psi+``. A Pattern-2 input must be lifted
+    with :func:`voigt_pattern2_to_tensor4` first.
 
     Raises:
         ValueError: on skew, non-SPD, rank, or reconstruction failure.
@@ -672,36 +671,6 @@ def modal_amor_basis_from_c4(
             "svd_rank_rtol": float(svd_rank_rtol),
             "sign_atol": float(sign_atol),
         },
-    )
-
-
-def modal_amor_basis_from_voigt_pattern2(
-    C6: np.ndarray,
-    *,
-    eigenvalue_rtol: float = 1.0e-10,
-    eigenvalue_atol: float = 0.0,
-    lambda_min_floor: float = 0.0,
-    trace_atol: float = 1.0e-10,
-    reconstruction_rtol: float = 2.0e-10,
-    reconstruction_atol: float = 0.0,
-    symmetry_rtol: float = 1.0e-10,
-    symmetry_atol: float = 0.0,
-    svd_rank_rtol: float = 1.0e-10,
-    sign_atol: float = 1.0e-14,
-) -> ModalAmorBasis:
-    """:func:`modal_amor_basis_from_c4` for a stored Pattern-2 stiffness, lifted to ``C4`` first."""
-    return modal_amor_basis_from_c4(
-        voigt_pattern2_to_tensor4(C6),
-        eigenvalue_rtol=eigenvalue_rtol,
-        eigenvalue_atol=eigenvalue_atol,
-        lambda_min_floor=lambda_min_floor,
-        trace_atol=trace_atol,
-        reconstruction_rtol=reconstruction_rtol,
-        reconstruction_atol=reconstruction_atol,
-        symmetry_rtol=symmetry_rtol,
-        symmetry_atol=symmetry_atol,
-        svd_rank_rtol=svd_rank_rtol,
-        sign_atol=sign_atol,
     )
 
 

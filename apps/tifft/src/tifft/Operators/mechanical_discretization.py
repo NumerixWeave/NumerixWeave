@@ -189,6 +189,7 @@ class MechanicalDiscretization:
         default_fp=ti.f64,
         frequencies=None,
         device="cpu",
+        fft_backend=None,
     ):
         self.dims = tuple(int(v) for v in dims)
         if len(self.dims) != 3 or any(v < 1 for v in self.dims):
@@ -207,6 +208,21 @@ class MechanicalDiscretization:
         self.torch_dtype = _torch_dtype_from_ti(default_fp)
         self.complex_dtype = _complex_dtype(self.torch_dtype)
         self.device = torch.device(device)
+        if self.device.type == "cuda" and self.device.index is None:
+            self.device = torch.device("cuda", torch.cuda.current_device())
+        self._direct_fft = getattr(fft_backend, "backend_obj", fft_backend)
+        if self._direct_fft is not None:
+            if not callable(getattr(self._direct_fft, "transform_complex", None)):
+                raise TypeError("displacement FFT backend must expose transform_complex")
+            if (
+                tuple(self._direct_fft.dims) != self.dims
+                or self._direct_fft.dtype != self.torch_dtype
+                or self.device.type != "cuda"
+            ):
+                raise ValueError(
+                    "displacement cuFFT backend must match grid, precision and CUDA device"
+                )
+            self.fft_backend_id = "cufft"
         self.voxel_volume = float(self.spacing[0] * self.spacing[1] * self.spacing[2])
         self.n_voxels = int(self.dims[0] * self.dims[1] * self.dims[2])
 
@@ -445,16 +461,23 @@ class MechanicalDiscretization:
             adapter="gradient_numpy",
         )
 
+    def _transform(self, value, out, *, inverse=False):
+        if self._direct_fft is None:
+            transform = torch.fft.ifftn if inverse else torch.fft.fftn
+            transform(value, dim=(0, 1, 2), out=out)
+        else:
+            out.copy_(self._direct_fft.transform_complex(value, inverse=inverse))
+
     @torch.no_grad()
     def gradient(self, out: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
         """``out_ij = D_j u_i`` on the operator device. Does not symmetrize."""
         self._require_vec(u, "u")
         self._require_ten(out, "out")
-        torch.fft.fftn(u, dim=(0, 1, 2), out=self._work_u_hat)
+        self._transform(u, self._work_u_hat)
         torch.mul(
             self._work_u_hat.unsqueeze(-1), self._D_hat_torch.unsqueeze(-2), out=self._work_h_hat
         )
-        torch.fft.ifftn(self._work_h_hat, dim=(0, 1, 2), out=self._work_h_hat)
+        self._transform(self._work_h_hat, self._work_h_hat, inverse=True)
         out.copy_(self._work_h_hat.real)
         return out
 
@@ -473,10 +496,10 @@ class MechanicalDiscretization:
         """``out_i = Σ_j conj(D_j) T_ij`` on the operator device."""
         self._require_vec(out, "out")
         self._require_ten(tensor, "tensor")
-        torch.fft.fftn(tensor, dim=(0, 1, 2), out=self._work_h_hat)
+        self._transform(tensor, self._work_h_hat)
         self._work_h_hat.mul_(self._D_hat_conj.unsqueeze(-2))
         torch.sum(self._work_h_hat, dim=-1, out=self._work_u_hat)
-        torch.fft.ifftn(self._work_u_hat, dim=(0, 1, 2), out=self._work_u_hat)
+        self._transform(self._work_u_hat, self._work_u_hat, inverse=True)
         out.copy_(self._work_u_hat.real)
         return out
 
@@ -572,9 +595,9 @@ class MechanicalDiscretization:
         """Orthogonal Fourier projector Q_U on the operator device."""
         self._require_vec(u, "u")
         self._require_vec(out, "out")
-        torch.fft.fftn(u, dim=(0, 1, 2), out=self._work_u_hat)
+        self._transform(u, self._work_u_hat)
         self._work_u_hat[self._null_torch] = 0
-        torch.fft.ifftn(self._work_u_hat, dim=(0, 1, 2), out=self._work_u_hat)
+        self._transform(self._work_u_hat, self._work_u_hat, inverse=True)
         out.copy_(self._work_u_hat.real)
         return out
 

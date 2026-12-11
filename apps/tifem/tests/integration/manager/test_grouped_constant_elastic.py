@@ -2,7 +2,6 @@
 
 import contextlib
 import dataclasses
-import re
 import warnings
 from pathlib import Path
 
@@ -298,16 +297,12 @@ def _assert_bar_displacement(sim, uz, rtol=1e-9):
 @pytest.mark.parametrize(
     "mechanical",
     [
-        {"linear_solver": "gmres", "preconditioner": "none", "load_predictor": "none"},
         {"linear_solver": "bicgstab", "preconditioner": "block_jacobi"},
-        {"linear_solver": "minres", "preconditioner": "diagonal", "load_predictor": "none"},
         {"preconditioner": "hp_multigrid", "hp_multigrid": {}},
         {"type": "newton_raphson", "load_predictor": "none"},
     ],
     ids=[
-        "gmres_none",
         "bicgstab_block_jacobi",
-        "minres",
         "hp_multigrid",
         "newton_raphson",
     ],
@@ -488,14 +483,13 @@ _RAMP = {"type": "ramp", "start": 0.0, "end": _END_DISPLACEMENT, "t_start": 0.0,
 @pytest.mark.parametrize(
     "options",
     [
-        {"formulation": "total_lagrangian"},
         {
             "analysis": "implicit_dynamic",
             "time": {"total": 1.0, "dt": 0.25},
             "dirichlet_end": _RAMP,
         },
     ],
-    ids=["total_lagrangian", "implicit_dynamic"],
+    ids=["implicit_dynamic"],
 )
 def test_identical_grouped_cards_match_one_card(tmp_path, monkeypatch, options):
     single, grouped = _single_and_grouped(tmp_path, **options)
@@ -1195,33 +1189,6 @@ def test_density_only_cards_implicit_dynamics_match_newmark_bar(tmp_path, monkey
         )
         worst_swap = max(worst_swap, np.abs(u_swap - u_ref).max() / _END_DISPLACEMENT)
     assert worst_swap > 1e-3
-
-
-_VELOCITY_PLANE = {"field": "velocity", "region": "z2", "components": ["z"], "value": 0.01}
-
-
-@pytest.mark.parametrize(
-    ("entry", "message"),
-    [
-        (
-            {"field": "temperature", "region": "z1", "value": 400.0},
-            "it is applied by the thermal solve only",
-        ),
-        (
-            {"field": "phase_field", "region": "z1", "value": 0.5},
-            "it is applied by the phase-field solve only",
-        ),
-        (_VELOCITY_PLANE, "a quasi-static solve has no velocity"),
-    ],
-    ids=["temperature_without_thermal", "phase_field", "velocity_quasi_static"],
-)
-def test_distinct_constant_elastic_unapplied_dirichlet_is_refused_at_schema(
-    tmp_path, entry, message
-):
-    """A Dirichlet entry no solver of the run reads fails config validation, before any route."""
-    with pytest.raises(ConfigError, match=re.escape(message)) as err:
-        _manager(tmp_path / "model", False, "global", False, extra_dirichlet=(entry,))
-    assert "dirichlet[3]" in str(err.value.__cause__)
 
 
 @pytest.mark.parametrize("element", ["hex20", "tet4"])

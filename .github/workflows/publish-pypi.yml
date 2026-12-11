@@ -4,7 +4,7 @@ name: Publish to PyPI
 # (OIDC); no API token is stored anywhere.
 #
 # - A pushed tag `<distribution>-v<version>` (for example `nw-tifem-v0.7.1` or
-#   `numerixweave-v0.1.0`) publishes that distribution to PyPI. The run fails
+#   `numerixweave-engine-v0.1.0`) publishes that distribution to PyPI. The run fails
 #   unless the version in the tag equals the `[project] version` of the member's
 #   pyproject.toml and the tagged commit is on `main`.
 # - Manual dispatch publishes the chosen distribution, at the version in its
@@ -12,24 +12,30 @@ name: Publish to PyPI
 #   build, check and upload; a version already on TestPyPI is skipped.
 #
 # Libraries must reach PyPI before the applications that require them, and the
-# applications before the umbrella `numerixweave`: a wheel's requirements on
+# applications before the umbrella `numerixweave-engine`: a wheel's requirements on
 # other NumerixWeave distributions resolve from the index, not from this run.
 # `nw-flowtrace` is not published, so it has no tag pattern here.
 #
+# The engine bundle is built by path because it is outside the development workspace.
+# Users obtain its backend wheel from the NW_Engine release.
+#
 # The build job has no OIDC permission; only the upload jobs can mint a token,
-# and only from the `pypi` / `testpypi` environments named in the
-# trusted-publisher entries.
+# and only from the per-distribution environments `pypi-<distribution>` /
+# `testpypi-<distribution>` named in the trusted-publisher entries. PyPI refuses a
+# second pending publisher with the same repository, workflow and environment, so
+# each distribution has its own environment.
 on:
   push:
     tags:
       - "nw-ticonstit-v[0-9]*"
       - "nw-tisolvers-v[0-9]*"
       - "nw-tiprpo-v[0-9]*"
+      - "nw-tidist-v[0-9]*"
       - "nw-capabilities-v[0-9]*"
       - "nw-tifem-v[0-9]*"
       - "nw-tifft-v[0-9]*"
       - "nw-tipf-v[0-9]*"
-      - "numerixweave-v[0-9]*"
+      - "numerixweave-engine-v[0-9]*"
   workflow_dispatch:
     inputs:
       distribution:
@@ -40,11 +46,12 @@ on:
           - nw-ticonstit
           - nw-tisolvers
           - nw-tiprpo
+          - nw-tidist
           - nw-capabilities
           - nw-tifem
           - nw-tifft
           - nw-tipf
-          - numerixweave
+          - numerixweave-engine
 
 permissions:
   contents: read
@@ -57,8 +64,8 @@ concurrency:
 
 env:
   PUBLISHED: >-
-    nw-ticonstit nw-tisolvers nw-tiprpo nw-capabilities
-    nw-tifem nw-tifft nw-tipf numerixweave
+    nw-ticonstit nw-tisolvers nw-tiprpo nw-tidist nw-capabilities
+    nw-tifem nw-tifft nw-tipf numerixweave-engine
 
 jobs:
   build:
@@ -149,8 +156,8 @@ jobs:
       # the way an installer from the index sees the package.
       - name: Build sdist and wheel
         env:
-          DIST: ${{ steps.resolve.outputs.distribution }}
-        run: uv build --package "$DIST" --no-sources --out-dir dist
+          MEMBER: ${{ steps.resolve.outputs.member }}
+        run: uv build "$MEMBER" --no-sources --out-dir dist
 
       # tools/smoke_test_wheels.py --check-only requires every NumerixWeave
       # distribution a checked artifact names to be present in the same
@@ -175,9 +182,7 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, "tools")
-          from smoke_test_wheels import (
-              FIRST_PARTY_NAMES, FIRST_PARTY_PREFIX, _REQ_NAME, canonical, inspect_wheel,
-          )
+          from smoke_test_wheels import _REQ_NAME, canonical, inspect_wheel, is_first_party
 
           dist, version = sys.argv[1], sys.argv[2]
           check = Path("check")
@@ -190,8 +195,7 @@ jobs:
               for requirement in pending.pop().requires:
                   match = _REQ_NAME.match(requirement)
                   name = canonical(match.group(1)) if match else ""
-                  first_party = name.startswith(FIRST_PARTY_PREFIX) or name in FIRST_PARTY_NAMES
-                  if not first_party or name in reports:
+                  if not is_first_party(name) or name in reports:
                       continue
                   subprocess.run(
                       ["uv", "build", "--package", name, "--no-sources", "--wheel",
@@ -216,7 +220,7 @@ jobs:
     if: github.repository == 'NumerixWeave/NumerixWeave' && github.event_name == 'push'
     runs-on: ubuntu-latest
     environment:
-      name: pypi
+      name: pypi-${{ needs.build.outputs.distribution }}
       url: https://pypi.org/project/${{ needs.build.outputs.distribution }}/${{ needs.build.outputs.version }}/
     permissions:
       id-token: write
@@ -233,7 +237,7 @@ jobs:
     if: github.repository == 'NumerixWeave/NumerixWeave' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment:
-      name: testpypi
+      name: testpypi-${{ needs.build.outputs.distribution }}
       url: https://test.pypi.org/project/${{ needs.build.outputs.distribution }}/${{ needs.build.outputs.version }}/
     permissions:
       id-token: write

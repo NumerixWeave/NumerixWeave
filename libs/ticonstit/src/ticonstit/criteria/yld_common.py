@@ -3,6 +3,15 @@
 Entry points: :func:`make_stress_transformation`, :func:`transformed_spectral_state`,
 :func:`default_eigenvalue_gap_tolerance`. Stress is raw tensorial Voigt
 ``[xx, yy, zz, xy, xz, yz]``; coefficients are ordered ``(12, 13, 21, 23, 31, 32, 44, 55, 66)``.
+
+The eigenvalues and the eigenvalue gap of :func:`transformed_spectral_state` come from
+:func:`_stable_symmetric_eigvalsh_3x3` and :func:`minimum_normalized_eigenvalue_gap` by
+default. :func:`yld_spectral_selected_path` can switch a compiled kernel to the NW_Engine
+ports of the same two algorithms (``ti.nw.spectral.sym_eigvals3_scaled_jacobi`` and
+``eig3_min_normalized_gap``). That path is opt-in and off by default: it gives the same
+results on the states measured so far but runs slower (see ``YLD_SPECTRAL_QUALIFIED``).
+The gap threshold, the fallback choice and the derivative formulas of the criteria do not
+depend on the path.
 """
 
 from math import isfinite
@@ -11,7 +20,9 @@ from numbers import Real
 import numpy as np
 import taichi as ti
 
+from .. import _nw_engine
 from ..utils.exact_zero import exact_zero_like
+from .numerical import stress_scale
 
 TRANSFORMATION_COEFFICIENT_ORDER = (
     "c12",
@@ -346,6 +357,125 @@ def minimum_normalized_eigenvalue_gap(
     return gap
 
 
+# NW_Engine adapter of the eigenvalue solver and the gap rule above.
+#
+# ``ti.nw.spectral.sym_eigvals3_scaled_jacobi`` and ``eig3_min_normalized_gap`` port
+# :func:`_stable_symmetric_eigvalsh_3x3` and :func:`minimum_normalized_eigenvalue_gap`
+# operation for operation: the same scale (largest absolute entry of the diagonal and upper
+# triangle), the same division per entry, the same entries read (``[0, 1]``, ``[2, 0]``,
+# ``[2, 1]`` for the off-diagonal part), eight sweeps of the pairs (0, 1), (0, 2), (1, 2) with
+# the same tangent and the same "no rotation" conditions, the same three compare-and-swap
+# steps, and the same gap formula with the 64-eps zero band. Differences:
+# - Non-finite input: the engine reports it in ``status`` and returns zero eigenvalues; the
+#   adapter turns that into NaN, so the state cannot pass as inactive with ``q = 0`` and the
+#   criteria's finiteness checks take their fallback. The reference has no such check: its
+#   result follows the backend's NaN rules for ``max`` and comparisons (NaN or zeros). The
+#   criteria add NaN for non-finite stress on both paths, so only a transformed stress that
+#   overflows from finite stress reaches this case.
+# - Shape of the code: the engine unrolls the eight sweeps when the kernel is compiled and
+#   replaces the branches of a rotation by selects; the reference keeps one runtime sweep
+#   body. The arithmetic is the same, but a compiler that contracts ``a * b + c`` into a fused
+#   multiply-add may do so differently in the two shapes, so the two paths can round apart.
+# The adapter computes in ``ti_type``, like the reference.
+
+YLD_SPECTRAL_OPERATIONS = (
+    "spectral.sym_eigvals3_scaled_jacobi",
+    "spectral.eig3_min_normalized_gap",
+)
+
+# (operation, dtype, backend) triples that take the native path by default.
+#
+# Empty: the native path is opt-in and off by default. Every kernel compiles the reference
+# unless ``_nw_engine.set_path_override("native")`` is in force while it is compiled.
+#
+# Measured on a GB10 in f64, for Yld2004 and Yld2011: yield value, gradient and Hessian are
+# bit-identical to the reference, and on 400 states stepped across the gap threshold no
+# decision differs. The native path runs slower: 1.23 to 1.33 times the reference's warm
+# running time on CUDA and 1.03 to 1.43 times on the CPU. It compiles faster (first launch of
+# the Yld2004 Hessian: 7.9 s against 12.6 s). It is not qualified as a default.
+#
+# A triple is added only when the native path runs at least as fast as the reference there,
+# and the comparisons above have been repeated on an A100 and on x86_64: identical bits on
+# one processor do not guarantee them on another.
+YLD_SPECTRAL_QUALIFIED = frozenset()
+
+# The ported eigenvalue solver and gap rule exist from this engine capabilities version on.
+YLD_SPECTRAL_MIN_CAPABILITIES_VERSION = 18
+
+
+def _yld_spectral_engine_ready() -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and nw.CAPABILITIES_VERSION >= YLD_SPECTRAL_MIN_CAPABILITIES_VERSION
+
+
+def yld_spectral_selected_path(dtype=ti.f64) -> str:
+    """``"native"`` when every operation of ``YLD_SPECTRAL_OPERATIONS`` takes the native path
+    for ``dtype``, else ``"reference"``.
+
+    Call it while the kernel is compiled: the choice is fixed per compilation. An engine
+    older than ``YLD_SPECTRAL_MIN_CAPABILITIES_VERSION`` takes the reference, and raises
+    ``RuntimeError`` when the native path is forced.
+    """
+    ready = _yld_spectral_engine_ready()
+    qualified = YLD_SPECTRAL_QUALIFIED if ready else frozenset()
+    query = {
+        "dtype": str(dtype),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    paths = [_nw_engine.select_path(op, qualified, **query) for op in YLD_SPECTRAL_OPERATIONS]
+    native = all(path == _nw_engine.NATIVE for path in paths)
+    if native and not ready:
+        raise RuntimeError(
+            f"native Yld spectral helpers were requested but need NW_Engine capabilities "
+            f"version >= {YLD_SPECTRAL_MIN_CAPABILITIES_VERSION}"
+        )
+    return _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+
+
+def use_native_yld_spectral(dtype=ti.f64) -> bool:
+    """Compile-time switch of :func:`transformed_spectral_state`; ``False`` by default.
+
+    ``True`` only while the native path is forced, because ``YLD_SPECTRAL_QUALIFIED`` is
+    empty; the comment there gives the measurements and what qualification needs.
+    """
+    return yld_spectral_selected_path(dtype) == _nw_engine.NATIVE
+
+
+@ti.func
+def _engine_symmetric_eigvalsh_3x3(matrix, ti_type: ti.template()):
+    """:func:`_stable_symmetric_eigvalsh_3x3` on ``ti.nw.spectral``; NaN for non-finite input."""
+
+    eigenvalues, status = ti.nw.spectral.sym_eigvals3_scaled_jacobi(ti.cast(matrix, ti_type))
+    if status != 0:
+        for i in ti.static(range(3)):
+            eigenvalues[i] = ti.cast(ti.math.nan, ti_type)
+    return eigenvalues
+
+
+@ti.func
+def _engine_minimum_normalized_eigenvalue_gap(eigenvalues, ti_type: ti.template()):
+    """:func:`minimum_normalized_eigenvalue_gap` on ``ti.nw.spectral``."""
+
+    return ti.nw.spectral.eig3_min_normalized_gap(ti.cast(eigenvalues, ti_type))
+
+
+@ti.func
+def _ordered_eigenvalues_and_gap(matrix, ti_type: ti.template()):
+    """Ordered eigenvalues and their normalized gap, on the path chosen at compilation.
+
+    One switch serves both values, so the gap is always taken from eigenvalues of the
+    same solver.
+    """
+
+    if ti.static(use_native_yld_spectral(ti_type)):
+        eigenvalues = _engine_symmetric_eigvalsh_3x3(matrix, ti_type)
+        return eigenvalues, _engine_minimum_normalized_eigenvalue_gap(eigenvalues, ti_type)
+    else:
+        eigenvalues = _stable_symmetric_eigvalsh_3x3(matrix, ti_type)
+        return eigenvalues, minimum_normalized_eigenvalue_gap(eigenvalues, ti_type)
+
+
 @ti.func
 def transformed_spectral_state(
     sigma,
@@ -356,8 +486,7 @@ def transformed_spectral_state(
 
     transformed = transform_deviatoric_stress(sigma, transformation, ti_type)
     transformed_tensor = symmetric_matrix_from_raw_voigt(transformed)
-    eigenvalues = _stable_symmetric_eigvalsh_3x3(transformed_tensor, ti_type)
-    gap = minimum_normalized_eigenvalue_gap(eigenvalues, ti_type)
+    eigenvalues, gap = _ordered_eigenvalues_and_gap(transformed_tensor, ti_type)
     scale = ti.max(
         ti.abs(eigenvalues[0]),
         ti.max(ti.abs(eigenvalues[1]), ti.abs(eigenvalues[2])),
@@ -368,6 +497,10 @@ def transformed_spectral_state(
 
 __all__ = [
     "TRANSFORMATION_COEFFICIENT_ORDER",
+    "YLD_SPECTRAL_MIN_CAPABILITIES_VERSION",
+    "YLD_SPECTRAL_OPERATIONS",
+    "YLD_SPECTRAL_QUALIFIED",
+    "YldDeviceGuards",
     "default_eigenvalue_gap_tolerance",
     "deviatoric_stress",
     "make_stress_transformation",
@@ -376,5 +509,58 @@ __all__ = [
     "symmetric_matrix_from_raw_voigt",
     "transform_deviatoric_stress",
     "transformed_spectral_state",
+    "use_native_yld_spectral",
     "validate_eigenvalue_gap_tolerance",
+    "yld_spectral_selected_path",
 ]
+
+
+class YldDeviceGuards:
+    """Device finiteness guards and the stress perturbation step shared by Yld2004 and Yld2011.
+
+    The subclass provides ``float_ti``, ``sigma_ref``, ``stress_relative_step`` and
+    ``stress_absolute_step``.
+    """
+
+    @ti.func
+    def _scalar_is_finite(self, value):
+        """Return whether a device scalar is neither NaN nor infinite."""
+
+        return not ti.math.isnan(value) and not ti.math.isinf(value)
+
+    @ti.func
+    def _stress_is_finite(self, sigma):
+        """Return whether every raw stress coordinate is finite."""
+
+        finite = True
+        for coordinate in ti.static(range(6)):
+            finite = finite and self._scalar_is_finite(sigma[coordinate])
+        return finite
+
+    @ti.func
+    def _vector_is_finite(self, vector):
+        """Return whether every coordinate of a six-vector is finite."""
+
+        finite = True
+        for coordinate in ti.static(range(6)):
+            finite = finite and self._scalar_is_finite(vector[coordinate])
+        return finite
+
+    @ti.func
+    def _stress_poison(self, sigma):
+        """Return zero for finite stress and NaN otherwise, without branching."""
+
+        return ti.select(
+            self._stress_is_finite(sigma),
+            ti.cast(0.0, self.float_ti),
+            ti.cast(ti.math.nan, self.float_ti),
+        )
+
+    @ti.func
+    def _stress_step(self, sigma, q, coordinate):
+        """Return the dtype-aware source-central stress perturbation."""
+
+        scale = stress_scale(sigma, q, ti.cast(self.sigma_ref, self.float_ti))
+        relative = ti.cast(self.stress_relative_step, self.float_ti)
+        absolute = ti.cast(self.stress_absolute_step, self.float_ti)
+        return relative * ti.max(scale, ti.abs(sigma[coordinate])) + absolute

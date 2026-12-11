@@ -456,9 +456,17 @@ class TestComponentAware3DOperators:
             res = drv.run(u, h)
             errs_min.append(float(np.max(np.abs(res["grad_min"] - grad[0]))))
             errs_max.append(float(np.max(np.abs(res["grad_max"] - grad[nx - 1]))))
-            # Scalar and component normal forms agree bit-for-bit.
-            np.testing.assert_allclose(res["norm_min_c"], res["grad_min"][..., 0], rtol=0, atol=0)
-            np.testing.assert_allclose(res["norm_max_c"], res["grad_max"][..., 0], rtol=0, atol=0)
+            # Scalar and component normal forms evaluate the same formula in
+            # separate kernels. The backend may contract them into FMAs
+            # differently (seen on Linux arm64), so they agree to rounding
+            # rather than bit for bit. Rounding in a difference quotient scales
+            # with max|u| / h, not with the gradient it produces.
+            eps = np.finfo(np.float64).eps
+            atol = 8 * eps * float(np.max(np.abs(u))) / h
+            for face in ("min", "max"):
+                np.testing.assert_allclose(
+                    res[f"norm_{face}_c"], res[f"grad_{face}"][..., 0], rtol=8 * eps, atol=atol
+                )
         assert min(_order(errs_min)) >= 1.9, f"min-face orders {_order(errs_min)} ({errs_min})"
         assert min(_order(errs_max)) >= 1.9, f"max-face orders {_order(errs_max)} ({errs_max})"
 

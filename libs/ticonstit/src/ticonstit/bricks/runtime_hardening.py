@@ -3,8 +3,8 @@
 Taichi's offline cache keys a kernel on its frontend IR, so a hardening value read as a
 Python constant recompiles the kernel when it changes. :class:`RuntimeRowHardening` wraps a
 typed hardening law (one with ``eval_components_params`` and a ``PARAM_NAMES`` row:
-JohnsonCook, PowerLawModel, PowerLawSimp, VoceHardeningModel) and evaluates it from a
-one-row field, so a new row reuses the compiled kernel. :func:`runtime_hardening` picks the
+JohnsonCookGenerated and its JohnsonCook alias, PowerLawModel, PowerLawSimp,
+VoceHardeningModel) and evaluates it from a one-row field, so a new row reuses the compiled kernel. :func:`runtime_hardening` picks the
 runtime form a brick uses for a carrier and reports which one it chose.
 """
 

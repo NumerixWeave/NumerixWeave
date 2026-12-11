@@ -67,6 +67,8 @@ def _tiny_config_dict(out_dir: Path, n_steps: int = 1) -> dict[str, Any]:
     return {
         "version": "1.0",
         "name": "vti_round_trip",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "grid": {"dims": [4, 4, 4], "spacing": 0.25, "dim": 3, "periodic": True},
         "physics": {
             "mechanics": {
@@ -88,14 +90,20 @@ def _tiny_config_dict(out_dir: Path, n_steps: int = 1) -> dict[str, Any]:
                 "phase": "matrix",
                 "type": "Elastic",
                 "Elastic": {"K": 17.3e3, "G": 8.0e3},
-                "PF_model": {"pf_type": "spall", "params": {"Gc": 4.7, "ell": 0.125}},
+                "PF_model": {
+                    "pf_type": "spall",
+                    "params": {"Gc": 4.7, "ell": 0.125, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+                },
             },
             {
                 "id": 1,
                 "phase": "inclusion",
                 "type": "Elastic",
                 "Elastic": {"K": 5.77e3, "G": 1.0e3},
-                "PF_model": {"pf_type": "spall", "params": {"Gc": 1.7, "ell": 0.1875}},
+                "PF_model": {
+                    "pf_type": "spall",
+                    "params": {"Gc": 1.7, "ell": 0.1875, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+                },
             },
         ],
         "microstructure": {

@@ -77,6 +77,31 @@ class MeshConfig(BaseModel):
             "enforced by SimConfig."
         ),
     )
+    hourglass_tangent: Literal["assembled", "factored"] = Field(
+        default="assembled",
+        json_schema_extra=experimental_values("factored"),
+        description=(
+            "How the tangent of the hourglass stabilisation is applied. 'assembled' (default) "
+            "folds K_h into the stored element tangent. 'factored' is experimental (needs "
+            "allow_experimental: true): K_h stays out of "
+            "the element tangent and is applied matrix-free as H (A (H^T u)); the scalar and "
+            "block Jacobi diagonals and the hp_multigrid matrix receive their K_h part from "
+            "the factors, and the operator equals the assembled one to round-off, not bit for "
+            "bit. Requires hourglass_control, formulation='small_strain', a type='Elastic' "
+            "material and an implicit analysis (enforced by SimConfig). Status: not qualified "
+            "as a default. On a GB10 in f64, for one tangent assembly followed by K "
+            "applications at 4,096 and 262,144 elements, its time over the assembled form "
+            "was 0.25 and 0.54 (K = 1), 0.41 and 0.78 (K = 10), 0.77 and 1.04 (K = 50) on "
+            "CUDA, and 0.23 and 0.23, 0.72 and 0.68, 1.26 and 1.17 on the CPU: faster when a "
+            "tangent is applied a few times, slower when it is applied many times. The first "
+            "launch is slower (1.87 s against 1.51 s on CUDA). The small-strain operator "
+            "assembles its tangent once and reuses it, so applications per assembly are large "
+            "and the factored form is expected to be slower on this route. Still needed: the "
+            "measured "
+            "number of Krylov applications per tangent assembly on real decks, and the "
+            "total-Lagrangian route (its tangent stays assembled)."
+        ),
+    )
     cohesive_block: str | None = Field(
         default=None,
         description=(
@@ -96,6 +121,19 @@ class MeshConfig(BaseModel):
             "conditioning). 'gauss' is positive-weighted (better-conditioned "
             "for implicit/mode-I DCB) but can oscillate. Only consulted when "
             "cohesive_block is set."
+        ),
+    )
+    cohesive_tangent: Literal["assembled", "matrix_free"] = Field(
+        default="assembled",
+        json_schema_extra=experimental_values("matrix_free"),
+        description=(
+            "How the cohesive interface tangent is kept for the implicit solve. "
+            "'assembled' (default) stores the dense element matrix, (6*nface)^2 "
+            "values per element. 'matrix_free' stores one 3x3 modulus per "
+            "integration point (9*nGP values per element), refreshed at every "
+            "operator update, and applies it to a vector directly; the tangent "
+            "diagonal of the preconditioner is formed from the same moduli. Only "
+            "consulted when cohesive_block is set."
         ),
     )
     volumetric: Literal["standard", "fbar"] = Field(
@@ -177,6 +215,16 @@ class MeshConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _check_hourglass_tangent_needs_control(self) -> MeshConfig:
+        """``hourglass_tangent='factored'`` has nothing to apply without the stabilisation."""
+        if self.hourglass_tangent == "factored" and self.hourglass_control == "none":
+            raise ValueError(
+                "hourglass_tangent='factored' requires hourglass_control (got "
+                "hourglass_control='none'): without the stabilisation there is no K_h to apply."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_fbar_element(self) -> MeshConfig:
         """F-bar is the fully integrated HEX8's volumetric remedy; ``fbar_jbar`` needs it (default centroid)."""
         if self.volumetric == "standard":
@@ -215,7 +263,7 @@ class MechanicsConfig(BaseModel):
         default=True,
         description=(
             "Assemble K_geo (initial-stress / geometric tangent). On the corotational plastic "
-            "route, also include the PK2 stress pull-back modulus. "
+            "and phase-field plastic routes, also include the PK2 stress pull-back modulus. "
             "Meaningful only under formulation='total_lagrangian'. "
             "Has no effect when analysis_type='explicit_dynamic' (no assembled Newton tangent)."
         ),
@@ -969,7 +1017,7 @@ ElasticConfig = Annotated[
 class JohnsonCookParams(BaseModel):
     """Johnson-Cook material parameters.
 
-    sigma_y = (A + B * eps_p^n)(1 + C * ln(edot/edot0))(1 - T*^m)
+    sigma_y = (A + B * eps_p^n)(1 + C * ln(1 + edot/edot0))(1 - T*^m)
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1004,7 +1052,7 @@ class JohnsonCookParams(BaseModel):
 class PowerLawRateParams(BaseModel):
     """Power-law material parameters with rate sensitivity and thermal softening.
 
-    sigma_y = sigma0 * (eps_p / eps0)^n * (edot/edot0)^m * (1 - k*T*)
+    sigma_y = sigma0 * (1 + eps_p / eps0)^n * (1 + edot/edot0)^m * (1 - (T/T_melt)^k)
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1039,7 +1087,7 @@ class VoceHardeningParams(BaseModel):
     """Voce hardening material parameters.
 
     sigma_y = sigma0 + Q_inf * (1 - exp(-b * eps_p))
-    With optional rate sensitivity: sigma_y *= (edot/edot0)^m
+    With optional rate sensitivity: sigma_y *= (1 + edot/edot0)^m
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1889,12 +1937,20 @@ _PF_ZHANG_ONLY_FIELDS = ("Gf", "b", "volumetric_tangent")
 _PF_PRESET_XI = {"at2_miehe": 0.0, "wu_pfczm": 2.0, "zhang_spall_pfczm": 2.0}
 
 
+def _canonical_missing_coefficients(params: BaseModel) -> list[str]:
+    """``xi``, ``a1``, ``a2`` a canonical card leaves unset (``xi`` has a field default, so it
+    counts as set only when given)."""
+    missing = [] if "xi" in params.model_fields_set else ["xi"]
+    return missing + [name for name in ("a1", "a2") if getattr(params, name) is None]
+
+
 class PFParams(BaseModel):
     """Phase-field fracture parameters for one damage mechanism.
 
     ``model`` selects how ``ticonstit.PFF.normalize_pf_params`` builds the ``UniPF_Frac``
     coefficients: ``canonical`` passes ``Gc``, ``ell`` and the raw ``xi``, ``m``, ``a1``-``a3``,
-    ``c_alpha`` through; ``at2_miehe`` (``Gc``, ``ell``) is AT2 with ``(1 - d)^2``;
+    ``c_alpha`` through and selects no law, so ``xi``, ``a1`` and ``a2`` must be given (``m = 2``,
+    ``a3 = 0`` are defaulted); ``at2_miehe`` (``Gc``, ``ell``) is AT2 with ``(1 - d)^2``;
     ``wu_pfczm`` (``Gc``, ``ell``, ``ft``, ``softening``) is Wu's PF-CZM calibrated with the
     material's Young's modulus; ``zhang_spall_pfczm`` (``Gf``, ``ft``, ``b``) is the Zhang 2023
     spall PF-CZM calibrated with the volumetric modulus. A preset fixes ``xi`` and derives
@@ -1907,8 +1963,9 @@ class PFParams(BaseModel):
     model: Literal["canonical", "at2_miehe", "wu_pfczm", "zhang_spall_pfczm"] = Field(
         default="canonical",
         description=(
-            "Parameter normalization preset. 'canonical' expects the low-level UniPF_Frac "
-            "coefficients; 'at2_miehe' is AT2 (xi=0, omega=(1-d)^2, c_alpha=2) from {Gc, ell}; "
+            "Parameter normalization preset. 'canonical' passes the low-level UniPF_Frac "
+            "coefficients through and selects no law: xi, a1 and a2 are required (m=2, a3=0 "
+            "defaulted; (m, a1, a2, a3) = (2, 2, -0.5, 0) is omega=(1-d)^2); 'at2_miehe' is AT2 (xi=0, omega=(1-d)^2, c_alpha=2) from {Gc, ell}; "
             "'wu_pfczm' is Wu's PF-CZM (xi=2, a1=4 E Gc/(pi ell ft^2), c_alpha=pi) from "
             "{Gc, ell, ft, softening} and the isotropic Elastic E; 'zhang_spall_pfczm' expects "
             "the spall parameters {Gf, ft, b}."
@@ -1924,7 +1981,7 @@ class PFParams(BaseModel):
         default=1.0,
         description=(
             "Geometric crack function alpha = xi d + (1 - xi) d^2: 0 = AT2, 1 = AT1, "
-            "2 = PF-CZM. Only {0, 1, 2}; fixed by the presets."
+            "2 = PF-CZM. Only {0, 1, 2}; required with model='canonical', fixed by the presets."
         ),
     )
     softening: Literal["linear", "exponential", "cornelissen"] | None = Field(
@@ -1932,10 +1989,24 @@ class PFParams(BaseModel):
         description=("Softening law of model='wu_pfczm' (absent = 'linear'); sets (m, a2, a3)."),
     )
     m: float = Field(ge=0, default=2.0, description="PF degradation exponent")
-    a1: float | None = Field(default=None, description="Degradation coefficient a1")
-    a2: float | None = Field(default=None, description="Degradation coefficient a2")
-    a3: float | None = Field(default=None, description="Degradation coefficient a3")
-    eta_d: float = Field(ge=0, default=1e-6, description="Viscous regularization")
+    a1: float | None = Field(
+        default=None, description="Degradation coefficient a1 (required with model='canonical')"
+    )
+    a2: float | None = Field(
+        default=None, description="Degradation coefficient a2 (required with model='canonical')"
+    )
+    a3: float | None = Field(default=None, description="Degradation coefficient a3 (absent = 0)")
+    eta_d: float = Field(
+        ge=0,
+        default=1e-6,
+        description=(
+            "Stored with the phase-field coefficients; no solver applies it as a viscous "
+            "regularization. Its only effect is route admission: a canonical AT2 spall card "
+            "counts as plain AT2 only with eta_d = 0, which the grouped and partial spall "
+            "history routes require (results are not changed). For damage viscosity use "
+            "physics.damage.pf_viscosity."
+        ),
+    )
     c_alpha: float = Field(
         ge=0,
         default=0.0,
@@ -2002,6 +2073,14 @@ class PFParams(BaseModel):
     @model_validator(mode="after")
     def _validate_model_fields(self) -> PFParams:
         """Enforce the fields each model requires, accepts and derives."""
+        if self.model == "canonical":
+            missing = _canonical_missing_coefficients(self)
+            if missing:
+                from ticonstit.PFF.normalize_pf_params import canonical_coefficients_message
+
+                raise ValueError(
+                    canonical_coefficients_message(missing, presets=tuple(_PF_PRESET_XI))
+                )
         if self.model != "canonical":
             conflicts = self.model_fields_set.intersection(_PF_DERIVED_COEFFICIENTS)
             if conflicts:
@@ -3013,8 +3092,9 @@ class CutbackConfig(BaseModel):
     ``growth`` back towards the configured dt. Cut steps subdivide the configured step and end on
     its end time exactly, so the output and BC time grid is that of the uncut run. A failure that
     would need more than ``max_cuts`` cuts below the configured dt (or a dt below ``dt_min``)
-    stops the run with ``CutbackBudgetExhausted``. ``enabled: false`` restores the old behaviour:
-    log the unconverged step and continue from its iterate.
+    stops the run with ``CutbackBudgetExhausted``. With ``enabled: false`` a failed Newton
+    solve stops the run with a ``RuntimeError`` naming the step, its time and the Newton status;
+    the step is not committed. A 'stagnated' solve is kept and committed either way.
 
     A grouped explicit trial with a failed return map or nonfinite state is always rolled back.
     When enabled, retry reduces its dt by `factor` up to `max_cuts` and respects `dt_min`.
@@ -3478,6 +3558,21 @@ class MechanicalSolverConfig(BaseModel):
         gt=0,
         description="GMRES restart parameter for Newton-Krylov inner solves.",
     )
+    residual_floor_factor: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Newton-Krylov round-off floor of the mechanical residual. When set to C, the "
+            "operator also assembles a_i = sum_e |f^e_i| + |f_ext_i| (free DOFs) and Newton ends "
+            "as converged ('converged_at_floor') once an iteration with a converged inner solve "
+            "fails to halve ||R|| and ||R|| <= C * eps * ||a||_2 (eps of the run precision), "
+            "even if atol and rtol are not met. 64 is a typical value. None (default) keeps the "
+            "atol/rtol test alone. Read by the quasi-static Newton solve on the elastic, J2/EVP "
+            "plastic and phase-field mechanical integrators; other routes log that it is unused. "
+            "Experimental: needs allow_experimental: true."
+        ),
+        json_schema_extra=experimental_field(),
+    )
     reduction_mode: Literal["pairwise", "kahan"] = Field(
         default="kahan",
         description=(
@@ -3601,7 +3696,10 @@ class DamageSolverConfig(BaseModel):
             "after the mechanical pass that used phi_(k-1). 'accept_best': keep the iterate "
             "with the smallest residual (explicit dynamics re-runs that iterate's mechanical "
             "pass; quasi-static keeps the last one); 'accept_last': keep the last iterate; "
-            "'raise': stop the run. Every unconverged step logs its residual."
+            "'raise': stop the run. A kept step is committed like a converged one (phase-field "
+            "lower bound, drive history and plastic state advance) and reported as not "
+            "converged. With max_stagger 1 the single pass is always kept. Every unconverged "
+            "step logs its residual."
         ),
     )
     phi_solver: PhiSolverConfig = Field(default_factory=PhiSolverConfig)
@@ -3644,6 +3742,23 @@ class ThermalSolverConfig(BaseModel):
             "loop stops once ||T_k - T_(k-1)|| / max(||T_k||, 1 K * sqrt(n_nodes)) (nodal L2 "
             "norms) is below it, together with the displacement and phase-field checks. "
             "Dimensionless; the transient routes take one pass per step and do not read it."
+        ),
+    )
+    on_stagger_failure: Literal["accept_last", "raise"] = Field(
+        default="raise",
+        description=(
+            "What a quasi-static thermo-mechanical step does when its stagger has not met the "
+            "displacement, temperature and phase-field tolerances after solver.damage."
+            "max_stagger passes (10 without a solver.damage block). 'raise': stop the run with "
+            "the step, the pass count and each field change against its tolerance. "
+            "'accept_last': keep the last pass, commit it like a converged step (plastic "
+            "state, eigenstrain start temperature, phase field and drive history advance), "
+            "log a warning and report the step as not converged. The displacement check is "
+            "the mechanical convergence test of this route (one linear solve per pass), so an "
+            "accepted step is not in equilibrium to stagger_tol. A pass compares with the one "
+            "before it, the first with the step start: with max_stagger 1 any step in which a "
+            "field moves is unconverged. The transient routes take one pass per step and do "
+            "not read it."
         ),
     )
 
@@ -3889,6 +4004,38 @@ class OptimizationConfig(BaseModel):
         description="Sort within domains spatially; disabled when permutation is disabled.",
     )
     ti_type: Literal["f32", "f64"] = "f64"
+    native_gtn_tangent_store: bool = Field(
+        default=False,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Classical GTN only (experimental, needs allow_experimental: true): the "
+            "total-Lagrangian tangent store of the classical GTN integrators (the midpoint "
+            "rotation and the pull-back of the 6x6 tangent) uses the NW_Engine Mandel "
+            "transform (tensors.tensor4_transform) on every backend and dtype the engine "
+            "provides it for; without it the store falls back to the Taichi reference. The "
+            "Plastic and PF_Plastic stores are unaffected. The CUDA f64 store already takes "
+            "the engine transform by default. Results agree with the reference to rounding, "
+            "not bit for bit. Measured on one GB10 in f64 at 262,144 points (store and "
+            "material update, native over reference): 0.83 on CUDA, 0.81 on the CPU, first "
+            "launch 0.9 s against 2.5 s. Not run on an A100 or on x86_64."
+        ),
+    )
+    native_generalized_gtn_lu: bool = Field(
+        default=False,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Generalized GTN only (experimental, needs allow_experimental: true): the 9x9 "
+            "LU factor and solves of the generalized GTN local Newton (and of its exact "
+            "tangent) use the NW_Engine solvers.lu_factor and solvers.lu_solve (engine "
+            "capabilities version 7 or later) on every backend and dtype the engine provides "
+            "them for; without them the return falls back to the Taichi reference LU. The "
+            "generalized model's tangent store has no engine path and is unchanged. Results "
+            "agree with the reference to rounding, not bit for bit. Measured on one GB10 in "
+            "f64, native over reference: 0.82 on CUDA at 262,144 points, but 1.16 on CUDA at "
+            "4,096 points and 1.09 on the CPU, so it is slower on small fields and on the "
+            "CPU. Not run on an A100 or on x86_64."
+        ),
+    )
 
 
 class DebugConfig(BaseModel):
@@ -3916,6 +4063,92 @@ class DebugConfig(BaseModel):
         default=None,
         description="Optional CSV path for per-step diagnostics such as time and dt",
     )
+
+
+class ParallelConfig(BaseModel):
+    """Domain decomposition of a distributed run; the rank count comes from the launcher.
+
+    ``decomposition: centroid_slab`` sorts the elements by centroid along ``axis`` into one
+    piece of equal element count per rank (``tifem.parallel.decomposition``). It is
+    experimental (``allow_experimental: true``); ``axis``, ``transport``, ``check_ghosts`` and
+    ``debug`` are valid only with it. ``transport: nccl`` (device-resident exchange) is marked
+    experimental on its own as well, so it keeps that status until it has its own CUDA
+    reference run. The admitted routes are in ``tifem.parallel.admission``. Device binding and
+    rendezvous are launcher properties, not config.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    decomposition: Literal["none", "centroid_slab"] = Field(
+        default="none",
+        description=(
+            "Domain decomposition: 'none' (one process) or 'centroid_slab' (elements sorted by "
+            "centroid along parallel.axis into one piece of equal element count per rank). "
+            "centroid_slab runs f64 HEX8 explicit dynamics with one material card: Elastic "
+            "without damage, or PowerLawModel with forward-Euler spall damage (no erosion, no "
+            "damage subcycling, no initial_damage)."
+        ),
+        json_schema_extra=experimental_field(),
+    )
+    axis: Literal["auto", "x", "y", "z"] = Field(
+        default="auto",
+        description=(
+            "Axis the element centroids are sorted along; 'auto' takes the longest extent of "
+            "the mesh bounding box (the first of equal extents)."
+        ),
+    )
+    transport: Literal["auto", "host", "nccl", "cuda_mpi"] = Field(
+        default="auto",
+        description=(
+            "Transport for centroid_slab: 'auto' (serial on one rank, the launcher's loopback "
+            "connection under tidist.loopback, host otherwise), 'host' (mpi4py or gloo, "
+            "staged through host memory), 'nccl' (exchanged rows stay on the GPU; needs "
+            "TI_BACKEND=cuda, one GPU per rank and nw-tidist[torch]). 'cuda_mpi' is a reserved "
+            "name, refused while the config validates."
+        ),
+        json_schema_extra=experimental_values("nccl"),
+    )
+    check_ghosts: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Debug: every N steps refresh the ghost nodes into scratch storage and report the "
+            "largest difference from their owners in ulps (0 = off)."
+        ),
+    )
+    debug: bool = Field(
+        default=False,
+        description=(
+            "Debug mode: exchanges carry a sequence word and check their schedule signature, "
+            "and every step asserts that dt agrees bitwise across ranks."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _knobs_need_a_decomposition(self) -> ParallelConfig:
+        """Reject the knobs without a decomposition, and the reserved ``cuda_mpi``."""
+        if self.transport == "cuda_mpi":
+            raise ValueError(
+                "parallel.transport='cuda_mpi' is reserved and not implemented yet: no "
+                "CUDA-aware MPI has been qualified. Use 'auto', 'host' or 'nccl'."
+            )
+        if self.decomposition == "none":
+            set_knobs = [
+                name
+                for name, default in (
+                    ("axis", "auto"),
+                    ("transport", "auto"),
+                    ("check_ghosts", 0),
+                    ("debug", False),
+                )
+                if getattr(self, name) != default
+            ]
+            if set_knobs:
+                raise ValueError(
+                    f"parallel.{', parallel.'.join(set_knobs)} apply only with "
+                    "parallel.decomposition='centroid_slab'."
+                )
+        return self
 
 
 #: Plastic material types accepted with ``mesh.hourglass_control`` (small-strain J2 power law).
@@ -3955,6 +4188,89 @@ def _phase_dirichlet_refusal(damage: Any, dbc: DirichletBC) -> str | None:
     return None
 
 
+PFCZM_OVERRIDE_FIELD = "allow_pfczm_nonconvex_onset"
+_PFCZM_MODELS = ("wu_pfczm", "zhang_spall_pfczm")
+
+
+def pf_blocks(card: MaterialConfig) -> list[tuple[str, PFParams]]:
+    """``(label, params)`` of every phase-field block of one card (both drivers of a coupled card)."""
+    params = card.PF_model.params if card.PF_model is not None else None
+    if params is None:
+        return []
+    if isinstance(params, CoupledPFParams):
+        return [("PF_model.params.asb", params.asb), ("PF_model.params.spall", params.spall)]
+    return [("PF_model.params", params)]
+
+
+def pfczm_blocks(card: MaterialConfig) -> list[tuple[str, PFParams]]:
+    """``(label, params)`` of the ``wu_pfczm`` / ``zhang_spall_pfczm`` blocks of one card."""
+    return [(label, block) for label, block in pf_blocks(card) if block.model in _PFCZM_MODELS]
+
+
+def _pf_onset_convexities(card: MaterialConfig) -> list[tuple[str, Any]]:
+    """``(subject, PFOnsetConvexity)`` of each phase-field block of a card that can be checked.
+
+    Every model of the unified family is checked on its own law (``canonical`` on its explicit
+    or default coefficients). The PF-CZM presets use the moduli the build calibrates with: E
+    and ``K = E/(3(1-2nu))`` of an isotropic ``Elastic`` block, and the EOS tangent
+    ``rho0 C0^2`` except on a GTN card, whose builder calibrates without the EOS.
+    """
+    blocks = pf_blocks(card)
+    if not blocks:
+        return []
+    from ticonstit.PFF.normalize_pf_params import pf_onset_convexity
+
+    elastic_E = elastic_K = eos_Kvol = None
+    if isinstance(card.Elastic, ElasticParams):
+        elastic_E = float(card.Elastic.E)
+        elastic_K = elastic_E / (3.0 * (1.0 - 2.0 * float(card.Elastic.nu)))
+    if card.EOS is not None and card.GTN is None and card.EOS.rho0 is not None:
+        eos_Kvol = float(card.EOS.rho0) * float(card.EOS.C0) ** 2
+    checks = []
+    for label, block in blocks:
+        raw = block.model_dump(exclude_none=True)
+        raw.pop("drive", None)
+        check = pf_onset_convexity(raw, elastic_E=elastic_E, elastic_K=elastic_K, eos_Kvol=eos_Kvol)
+        if check is not None:
+            checks.append((f"material id={card.id} {label}", check))
+    return checks
+
+
+def check_pf_onset_convexity(materials: list[MaterialConfig], *, allow_nonconvex: bool) -> None:
+    """Apply the onset-convexity floor (and the PF-CZM advisory) to every material card.
+
+    A block whose ``a1`` is below the floor of its crack function (``m + a2`` for ``xi = 1``,
+    ``m + a2 + 1/2`` for ``xi = 2``; none for ``xi = 0``) raises unless ``allow_nonconvex``,
+    which turns the error into a warning. A PF-CZM block above ``b = l_ch/4`` that meets the
+    floor, and an ``xi = 0`` law whose homogeneous path jumps, warn. At most one
+    :class:`PFCZMLengthScaleWarning` per card.
+    """
+    from ticonstit.PFF.normalize_pf_params import PFCZMLengthScaleWarning
+
+    errors = []
+    for card in materials:
+        messages = []
+        for subject, check in _pf_onset_convexities(card):
+            if not check.floor_satisfied:
+                text = check.floor_message(subject)
+                if allow_nonconvex:
+                    messages.append(f"{text} Allowed by {PFCZM_OVERRIDE_FIELD}: true.")
+                else:
+                    errors.append(text)
+            else:
+                advisory = check.advisory_message(subject)
+                if advisory:
+                    messages.append(advisory)
+        if messages:
+            warnings.warn(" ".join(messages), PFCZMLengthScaleWarning, stacklevel=2)
+    if errors:
+        raise ValueError(
+            " ".join(errors)
+            + f" Set {PFCZM_OVERRIDE_FIELD}: true at the top level of the config to run it "
+            "anyway, with a warning."
+        )
+
+
 class SimConfig(BaseModel):
     """Root configuration model (``extra='forbid'`` catches YAML key typos)."""
 
@@ -3971,6 +4287,7 @@ class SimConfig(BaseModel):
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
     restart: RestartConfig = Field(default_factory=RestartConfig)
     debug: DebugConfig = Field(default_factory=DebugConfig)
+    parallel: ParallelConfig = Field(default_factory=ParallelConfig)
     composite_boxel: CompositeBoxelConfig | None = Field(
         default=None,
         json_schema_extra=experimental_field(),
@@ -3987,11 +4304,38 @@ class SimConfig(BaseModel):
             "of them is set to a non-default value."
         ),
     )
+    allow_pfczm_nonconvex_onset: bool = Field(
+        default=False,
+        description=(
+            "Run phase-field blocks whose local energy is non-convex at damage onset: a1 below "
+            "the floor of the crack function (m + a2 for xi = 1, m + a2 + 1/2 for xi = 2; none "
+            "for xi = 0). Covers every law of the unified family, canonical cards included, not "
+            "only the PF-CZM presets (whose floor is a largest length scale b). Their damage "
+            "jumps from 0 at onset; the run warns instead of failing validation and records the "
+            "override in run_metadata.json."
+        ),
+    )
 
     @model_validator(mode="after")
     def _require_experimental_opt_in(self) -> SimConfig:
         """Refuse experimental options set without ``allow_experimental: true``, naming each path."""
         require_experimental_opt_in(self, allowed=self.allow_experimental)
+        return self
+
+    @model_validator(mode="after")
+    def _check_pf_onset_convexity(self) -> SimConfig:
+        """Onset-convexity floor (error unless overridden) and advisories (warnings)."""
+        check_pf_onset_convexity(self.materials, allow_nonconvex=self.allow_pfczm_nonconvex_onset)
+        return self
+
+    @model_validator(mode="after")
+    def _admit_decomposition(self) -> SimConfig:
+        """Refuse a decomposition for combinations that have no distributed implementation."""
+        from tifem.parallel.admission import centroid_slab_refusals, refusal_message
+
+        reasons = centroid_slab_refusals(self)
+        if reasons:
+            raise ValueError(refusal_message(reasons))
         return self
 
     @model_validator(mode="after")
@@ -4962,6 +5306,39 @@ class SimConfig(BaseModel):
             )
         if mech.eigenstrains:
             raise ValueError(f"{prefix} does not support physics.mechanics.eigenstrains.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_hourglass_tangent_route(self) -> SimConfig:
+        """Restrict ``mesh.hourglass_tangent='factored'`` to the route that implements it.
+
+        Small-strain elasticity with an implicit analysis: there K_h is constant and the
+        elastic integrator serves every consumer of the tangent from the factors. The
+        total-Lagrangian tangent depends on the element rotation, the plastic integrator
+        assembles K_h, and explicit dynamics applies no tangent; a config that names the
+        factored form on one of these fails here instead of running in assembled form.
+        """
+        if self.mesh.hourglass_tangent != "factored":
+            return self
+        prefix = "mesh.hourglass_tangent='factored'"
+        mech = self.physics.mechanics
+        if mech.formulation != "small_strain":
+            raise ValueError(
+                f"{prefix} requires physics.mechanics.formulation='small_strain' (got "
+                f"'{mech.formulation}'): the total-Lagrangian stabilisation tangent depends on "
+                "the element rotation and is available in assembled form only."
+            )
+        if mech.analysis_type == "explicit_dynamic":
+            raise ValueError(
+                f"{prefix} does not apply to analysis_type='explicit_dynamic', which applies "
+                "no tangent; remove the key or use an implicit analysis."
+            )
+        types = sorted({mat.type for mat in self.materials})
+        if types != ["Elastic"]:
+            raise ValueError(
+                f"{prefix} is implemented for type='Elastic' materials only (got {types}): "
+                "the plastic integrator applies the stabilisation tangent in assembled form."
+            )
         return self
 
     @model_validator(mode="after")

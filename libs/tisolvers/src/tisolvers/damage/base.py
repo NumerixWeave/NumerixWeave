@@ -14,9 +14,10 @@ from typing import Any
 import taichi as ti
 
 from ..utils.backend import resolve_reduce_dtype
+from ..utils.collective import ReductionProvider, resolve_reductions
 from ..utils.layout import Layout
 from ..utils.partials import TwoPhasePartialsMixin
-from ..utils.snode_trees import finalize_tree
+from ..utils.snode_trees import finalize_tree, place_each
 
 # Opt-in call-site counter; env read once at import, zero cost when unset.
 _DOT_TRACE: bool = bool(os.environ.get("TISOLVERS_DOT_TRACE", ""))
@@ -82,6 +83,8 @@ class ConstrainedDamageBase(TwoPhasePartialsMixin):
         dtype=ti.f32,
         reduction_mode: str = "kahan",
         name: str = "ConstrainedDamageSolver",
+        *,
+        reductions: ReductionProvider | None = None,
     ):
         """
         Args:
@@ -89,7 +92,12 @@ class ConstrainedDamageBase(TwoPhasePartialsMixin):
                 still accumulate in f64 where the backend has it.
             reduction_mode: ``"kahan"`` (two-phase partitioned, compensated) or
                 ``"pairwise"`` (single-scalar ``ti.atomic_add``).
+            reductions: a reduction provider (:mod:`tisolvers.utils.collective`); ``None``
+                is the serial identity. This solver's reductions are not routed, so a
+                provider with ``world_size() > 1`` raises ``DistributedReductionsUnsupported``
+                before anything is allocated.
         """
+        self.reductions = resolve_reductions(reductions, solver=type(self).__name__, routed=False)
         assert reduction_mode in ("pairwise", "kahan")
         assert layout.kind in ("scalar", "vector")
 
@@ -186,8 +194,13 @@ class ConstrainedDamageBase(TwoPhasePartialsMixin):
             return ti.Vector.field(self._vdim, dtype=self.dtype, name=name)
 
     def place_fields(self, *fields):
+        """Place grid fields on the solver's builder, one dense node each (see ``place_each``).
+
+        Reopens a builder if the current one is finalized, so fields placed after
+        :meth:`finalize` land in a new tree.
+        """
         self._ensure_open_builder()
-        self.builder.dense(self.layout.axes(), self.layout.dims).place(*fields)
+        place_each(self.builder, self.layout.axes(), self.layout.dims, fields)
 
     def build_and_place(self, *names):
         """Create and place fields; return them as a list."""

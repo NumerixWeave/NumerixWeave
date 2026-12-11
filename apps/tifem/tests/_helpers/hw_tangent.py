@@ -57,7 +57,7 @@ def phase_field_card(
     material_id: int, pf_type: str, closure: str = "none", gc: float = 2.0e4
 ) -> dict:
     """``power_law_card`` with a phase-field model: ``pf_type`` in ``{"asb", "spall", "coupled"}``."""
-    params = {"model": "canonical", "Gc": gc, "ell": 5.0e-3}
+    params = {"model": "canonical", "Gc": gc, "ell": 5.0e-3, "xi": 1.0, "a1": 1.0, "a2": 0.0}
     card = power_law_card(material_id)
     card["PF_model"] = {
         "pf_type": pf_type,
@@ -313,6 +313,8 @@ def raw_config(
             "max_stagger": max_stagger,
             "phi_solver": {"type": "fista", "rtol": 1.0e-8, "maxiter": 200},
         }
+        # phase_field_card's canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        raw["allow_pfczm_nonconvex_onset"] = True
     if gtn:
         raw["physics"]["damage"] = {"enabled": True, "model": "gtn"}
     return raw

@@ -8,6 +8,7 @@ from typing import Any
 
 import taichi as ti
 
+from ..utils.collective import resolve_reductions
 from .base import DamageLayout
 from .fista import FISTASolver
 from .pdas_cg import PDASCGSolver
@@ -23,7 +24,11 @@ class HybridDamageSolver:
         dtype=ti.f32,
         reduction_mode: str = "kahan",
         name: str = "Hybrid(FISTA+PDAS)",
+        *,
+        reductions=None,
     ):
+        # Not routed: a provider spanning more than one rank is refused here.
+        self.reductions = resolve_reductions(reductions, solver=type(self).__name__, routed=False)
         self.layout = layout
         self.dtype = dtype
         self.reduction_mode = reduction_mode
@@ -100,7 +105,16 @@ class HybridDamageSolver:
             stop_units: FISTA stop units, ``"step"`` or ``"gradient"``.
         """
         t_start = time.time()
-        self.diagnostics["lipschitz_clamped"] = False
+        # Per-solve counts start at zero: a stage this solve skips must not report the
+        # iterations of an earlier solve.
+        self.diagnostics.update(
+            fista_iterations=0,
+            pdas_iterations=0,
+            total_cg_iterations=0,
+            fista_time=0.0,
+            pdas_time=0.0,
+            lipschitz_clamped=False,
+        )
 
         if not skip_fista:
             if verbose >= 1:

@@ -798,7 +798,7 @@ class TestPerMaterialModuliFields:
             Elastic=ElasticParams(E=210000.0, nu=0.3, rho=7850.0),
             PF_model=PFModelParams(
                 pf_type="asb",
-                params=PFParams(Gc=1.0, ell=1e-3),
+                params=PFParams(Gc=1.0, ell=1e-3, xi=1.0, a1=1.0, a2=0.0),
             ),
         )
         mat1 = MaterialConfig(
@@ -817,6 +817,8 @@ class TestPerMaterialModuliFields:
             materials=[mat0, mat1],
             boundary_conditions=BCConfig(),
             solver=SolverConfig(time=TimeConfig(total=1.0, dt=0.01)),
+            # the canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+            allow_pfczm_nonconvex_onset=True,
         )
         assert len(cfg.materials) == 2
         assert cfg.materials[0].PF_model is not None

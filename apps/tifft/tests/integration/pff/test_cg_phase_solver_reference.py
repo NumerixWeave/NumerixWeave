@@ -39,11 +39,20 @@ def _at2_deck(out_dir: Path, phi_solver: dict, *, dims, steps: int, end_strain: 
     raw["grid"]["dims"] = list(dims)
     raw["grid"]["spacing"] = 2.0 / dims[0]
     raw["physics"]["damage"].pop("initial_damage")
+    raw["physics"]["damage"]["frozen"] = False  # the demo's crack is frozen; this deck evolves
+    raw["solver"]["damage"] = {
+        "type": "staggered_iteration",
+        "max_stagger": 1,
+        "stagger_tol": 1.0e-4,
+    }
     raw["output"] = {"directory": str(out_dir), "format": "npz", "fields": ["damage"]}
     raw["solver"]["time"] = {"total": 1.0, "n_steps": steps, "dt": 1.0 / steps}
     raw["loading"]["components"][0]["value"]["end"] = end_strain
     for material in raw["materials"]:
-        material["PF_model"]["params"]["model"] = "at2_miehe"
+        params = material["PF_model"]["params"]
+        for key in ("xi", "m", "a1", "a2", "a3"):  # the preset derives them
+            params.pop(key, None)
+        params["model"] = "at2_miehe"
     raw["solver"]["damage"]["phi_solver"] = phi_solver
     return raw
 
@@ -99,10 +108,13 @@ def test_homogeneous_at2_cg_matches_closed_form(tmp_path: Path) -> None:
 def test_two_phase_at2_cg_matches_bound_constrained_solve(tmp_path: Path) -> None:
     common = {"dims": (16, 16, 16), "steps": 3, "end_strain": 0.02}
     cg = _run(_at2_deck(tmp_path / "cg", {"type": "cg", "rtol": 1e-12, "maxiter": 2000}, **common))
+    # The PDAS outer test compares the free-set CG residual, which the inner CG leaves near
+    # inner_rtol * ||r0|| (about 4e-9 here), so the outer tolerance sits above that; a tighter
+    # one would stop every reference solve at maxiter, which fails the stagger pass.
     bounded = _run(
         _at2_deck(
             tmp_path / "pdas",
-            {"type": "pdas_cg", "rtol": 1e-10, "maxiter": 50, "inner_rtol": 1e-12},
+            {"type": "pdas_cg", "rtol": 1e-8, "maxiter": 50, "inner_rtol": 1e-12},
             **common,
         )
     )

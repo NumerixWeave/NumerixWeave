@@ -46,7 +46,15 @@ INTERFACE = {
 
 
 def _pf_model(i: int, drive: str) -> dict[str, Any]:
-    params = {"model": "canonical", "Gc": GC[i], "ell": 1.0, "kappa": 1e-4}
+    params = {
+        "model": "canonical",
+        "Gc": GC[i],
+        "ell": 1.0,
+        "xi": 1.0,
+        "a1": 2.0,
+        "a2": -0.5,
+        "kappa": 1e-4,
+    }
     if drive == "amor":
         # The matched pair: modal-Amor mechanics (classical Amor on these isotropic phases).
         return {
@@ -290,7 +298,10 @@ def test_anderson_trials_reach_the_same_certified_state(tmp_path: Path) -> None:
 def test_anderson_with_the_cap_resets_its_window_on_a_cap_regime_change(tmp_path: Path) -> None:
     # A moderate interface: during step 1 its candidate damage z rises past k_cap and then
     # falls back below it as the bulk damage unloads it, so the cap active set changes
-    # between passes and the Anderson window must be reset.
+    # between passes and the Anderson window must be reset. With one law on both sides the
+    # release comes on the pass where the interface branch changes too, which is logged as a
+    # branch reset (the branch check comes first); the reason alone is pinned by the direct
+    # tests below.
     k_cap = 0.6
     deck = _deck(tmp_path / "out", drive="amor")
     deck["composite_boxel"]["interface"] = {
@@ -305,8 +316,14 @@ def test_anderson_with_the_cap_resets_its_window_on_a_cap_regime_change(tmp_path
     deck["composite_boxel"]["bulk_pf"]["anderson"] = {"depth": 3}
     route, lowers, results = _run_steps(_manager(deck))
     passes = [p for r in results for p in r.diagnostics["pff"]["passes"]]
-    actions = [p["anderson"]["history_action"] for p in passes if "anderson" in p]
-    assert "reset:cap_regime_transition" in actions
+    regime_changes = [p for p in passes if not p["bounds_stable"] and "anderson" in p]
+    assert regime_changes, "the cap active set must change between two passes"
+    for p in regime_changes:
+        assert p["anderson"]["history_action"] in (
+            "reset:cap_regime_transition",
+            "reset:branch_transition",
+        )
+        assert p["anderson"]["history_count"] == 0
     assert any(p["cap"]["n_cap_active"] > 0 for p in passes)
     for res in results:
         pff = res.diagnostics["pff"]
@@ -389,3 +406,110 @@ def test_fiber_modal_needs_the_monolithic_amor_route(tmp_path: Path) -> None:
     deck["composite_boxel"]["bulk_pf"]["fiber_modal"] = {"families": [family]}
     with pytest.raises(ValidationError, match="coupling='monolithic'"):
         SimConfig.model_validate(deck)
+
+
+class _ListWindow:
+    """An Anderson window kept as a list of observed pairs."""
+
+    def __init__(self, n: int) -> None:
+        self.pairs = [(np.zeros(2), np.zeros(2)) for _ in range(n)]
+
+    def ops(self):
+        from types import SimpleNamespace
+
+        from tifft.Sim_managers.strategies.chen21_anderson import AndersonMixerOps
+
+        def _unexpected(*_args):
+            raise AssertionError("no trial is reached in these passes")
+
+        return AndersonMixerOps(
+            observe=lambda d_k, d_p: self.pairs.append((d_k, d_p)),
+            # an unusable proposal keeps P without a trial
+            propose=lambda: SimpleNamespace(usable=False, reason="unusable"),
+            read_candidate=_unexpected,
+            accept=_unexpected,
+            discard_latest_observation=_unexpected,
+            reset=self.pairs.clear,
+            history_count=lambda: len(self.pairs),
+        )
+
+
+def _pass_with(*, z_before, z_after, branch_before: str, branch_after: str):
+    """One ordinary pass whose cap bounds go from ``z_before`` to ``z_after`` (one pair voxel,
+    k_cap = 0.6) and whose branch signature goes from ``branch_before`` to ``branch_after``."""
+    from tifft.Sim_managers.strategies.chen21_anderson import (
+        CandidateEvaluation,
+        cap_signature_from_bounds,
+        run_ordinary_pass_with_optional_acceleration,
+    )
+    from tifft.Sim_managers.wiring.composite_bulk_pf_route import _same_bounds
+    from tifft.Sim_managers.wiring.pf_czm_coupling import CapPolicy, build_cap_bounds
+
+    pair = np.array([True, False])
+    d = np.zeros(2)
+    policy = CapPolicy(k_cap=0.6)
+    before = build_cap_bounds(d, np.asarray(z_before, float), pair, policy)
+    after = build_cap_bounds(d, np.asarray(z_after, float), pair, policy)
+    p_eval = CandidateEvaluation(
+        candidate_id="P",
+        d=d,
+        drive=np.zeros(2),
+        bounds=after,
+        natural_map={"max": 1.0, "rms": 1.0},
+        certificate={"mechanical": {"normalized_residual": 1.0}, "interface": {"passed": True}},
+        mechanics_converged=True,
+        install_diagnostics={},
+        mechanics_diagnostics={},
+        branch_signature=branch_after,
+        cap_signature=cap_signature_from_bounds(after),
+        checkpoint=None,
+    )
+    window = _ListWindow(2)
+    outcome = run_ordinary_pass_with_optional_acceleration(
+        None,
+        window.ops(),
+        enabled=True,
+        d_k=d,
+        d_P=d,
+        P_eval=p_eval,
+        phase_subproblem_converged=True,
+        bounds_stable=_same_bounds(after, before),
+        evaluation_seed=None,
+        physical_anchor=None,
+        target=0.0,
+        candidate_id="P",
+        physical_gate=lambda _ev: False,
+        previous_branch=branch_before,
+    )
+    return outcome, window, before, after
+
+
+def test_a_cap_regime_change_alone_resets_the_window_as_a_cap_regime_transition():
+    # z of the pair voxel crosses k_cap = 0.6: the cap releases, the branch is unchanged
+    outcome, window, before, after = _pass_with(
+        z_before=[0.7, 0.0], z_after=[0.5, 0.0], branch_before="b0", branch_after="b0"
+    )
+    assert (before.n_active, after.n_active) == (1, 0)
+    assert outcome.history_action == "reset:cap_regime_transition"
+    assert outcome.eligibility_reason == "cap_regime_unstable"
+    assert window.pairs == [] and outcome.history_count == 0
+    assert not outcome.aa_attempted and outcome.retained == "P"
+
+
+def test_a_cap_and_branch_change_in_one_pass_reset_the_window_as_a_branch_transition():
+    # the branch check comes first, so a simultaneous cap release is logged as a branch reset
+    outcome, window, before, after = _pass_with(
+        z_before=[0.7, 0.0], z_after=[0.5, 0.0], branch_before="b0", branch_after="b1"
+    )
+    assert (before.n_active, after.n_active) == (1, 0)
+    assert outcome.history_action == "reset:branch_transition"
+    assert outcome.reason == "branch_transition"
+    assert window.pairs == [] and outcome.history_count == 0
+
+
+def test_a_stable_cap_and_branch_keep_the_window():
+    outcome, window, _before, _after = _pass_with(
+        z_before=[0.7, 0.0], z_after=[0.8, 0.0], branch_before="b0", branch_after="b0"
+    )
+    assert outcome.history_action == "observe"
+    assert len(window.pairs) == 3

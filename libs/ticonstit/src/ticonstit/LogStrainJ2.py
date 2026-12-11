@@ -18,8 +18,7 @@ from .bricks.hencky_anisotropic import (
     HenckyAssociativePlasticityBlock,  # noqa: F401 (import side effect: registers the brick)
 )
 from .criteria import J2Criterion
-from .utils.math_utils import R4
-from .utils.tensor_spectral import _idx, r4_to_voigt6_minor_sym
+from .utils.tensor_spectral import pk2_pullback
 
 _FINITE_STRAIN_BEHAVIOUR_NAME = "HenckyAssociativePlasticity"
 
@@ -293,46 +292,33 @@ class LogStrainJ2:
         return self._behaviour.eval_pk1(F, F_t, be_t, ep_t)
 
     @ti.func
+    def eval_pk1_converged(self, F, F_t, be_t, ep_t):
+        """``eval_pk1`` plus the brick's ``converged`` (1: admissible kinematics, converged local
+        return, finite result); the same values as ``eval_pk1``."""
+        (
+            P,
+            dPdF,
+            be_new,
+            ep_new,
+            _tau,
+            _dgamma,
+            _iterations,
+            converged,
+            _plastic,
+        ) = self._behaviour.eval_pk1_state_diagnostics(
+            self._behaviour._default_state(F, F_t, be_t, ep_t), 0.0
+        )
+        return P, dPdF, be_new, ep_new, converged
+
+    @ti.func
     def eval_pk2(self, F, F_t, be_t, ep_t):
         """``(S, ∂S/∂E as 6×6 Pattern-2 Voigt, be_new, ep_new)`` pulled back from the PK1 tangent.
 
         ``ℂ_MjlQ = Σ_ik F⁻¹_Mi F⁻¹_Qk (𝔸_ijkl − δ_ik S_lj)`` with ``𝔸 = ∂P/∂F``, ``S = F⁻¹ P``.
         """
         P, dPdF, be_new, ep_new = self._behaviour.eval_pk1(F, F_t, be_t, ep_t)
-        S, Cv = self._pk2_pullback(P, dPdF, F)
+        S, Cv = pk2_pullback(P, dPdF, F)
         return S, Cv, be_new, ep_new
-
-    @ti.func
-    def _pk2_pullback(self, P, dPdF, F):
-        """``(S, ∂S/∂E as 6×6 Voigt)`` from ``(P, ∂P/∂F)``."""
-
-        Finv = F.inverse()
-        S = Finv @ P  # symmetric
-
-        # G_ijkl = 𝔸_ijkl − δ_ik S_lj
-        G = R4(0.0)
-        for i, j, k, l in ti.ndrange(3, 3, 3, 3):
-            G[_idx(i, j, k, l)] = dPdF[_idx(i, j, k, l)] - float(i == k) * S[l, j]
-
-        # Two-stage contraction with dynamic free indices: unrolling all six blows
-        # up Taichi's WholeKernelCSE at compile time.
-        T = R4(0.0)
-        for M, j, k, l in ti.ndrange(3, 3, 3, 3):
-            s = 0.0
-            for i in ti.static(range(3)):
-                s += Finv[M, i] * G[_idx(i, j, k, l)]
-            T[_idx(M, j, k, l)] = s
-        Cmat = R4(0.0)
-        for M, j, l, Q in ti.ndrange(3, 3, 3, 3):
-            s = 0.0
-            for k in ti.static(range(3)):
-                s += Finv[Q, k] * T[_idx(M, j, k, l)]
-            Cmat[_idx(M, j, l, Q)] = s
-
-        # Symmetric projection, the same contract as LogStrainHill (a no-op up to
-        # rounding for J2, whose ℂ is minor-symmetric). see lesson L500
-        Cv = r4_to_voigt6_minor_sym(Cmat)
-        return S, Cv
 
     # Transaction surface. No rotation here: orientation is applied by the integrator.
     @ti.func
@@ -382,7 +368,7 @@ class LogStrainJ2:
         ) = self._behaviour.eval_pk1_state_diagnostics(
             self._behaviour._default_state(F, F_t, be_t, ep_t), 0.0
         )
-        S, Cv = self._pk2_pullback(P, dPdF, F)
+        S, Cv = pk2_pullback(P, dPdF, F)
         return S, Cv, be_new, ep_new, converged, plastic
 
     @ti.func

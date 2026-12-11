@@ -30,6 +30,7 @@ from ticonstit.utils.math_utils import R4, R4_rotate
 from ticonstit.utils.tensor_spectral import _idx, r4_to_voigt6
 
 from ..Elements.Kinematics import TLCorotated
+from ._abs_force import AbsForceMixin
 from ._block_jacobi_assembly import (
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
@@ -84,6 +85,7 @@ _UNIMPLEMENTED_FORMULATIONS = frozenset({"updated_lagrangian"})
 
 @ti.data_oriented
 class MechanicalIntegrator(
+    AbsForceMixin,
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
     TLAssemblerMixin,
@@ -99,6 +101,8 @@ class MechanicalIntegrator(
     (F_int = B^T sigma), ``Mat_Vec_Ku`` (y = K v) and the inherited diagonal ``Precon_Ku``.
     ``_formulation`` is a validating property (see ``_UNIMPLEMENTED_FORMULATIONS``).
     """
+
+    ABS_FORCE_SCATTER = True
 
     #: This class's corotational closest-point residual has a consistent TL tangent.
     CONSISTENT_TL_TANGENT_REFUSAL = ""
@@ -704,8 +708,8 @@ class MechanicalIntegrator(
             Cep_mid = self._constit.get_Cep_cpp_alg(
                 Dv, sigv_mid_prev, peeq_in, temp_in, self.Sim.dt_field[None]
             )
-            Cep_end = self._kinematics.update_Cep_from_MID(Cep_mid, R_half)
-            C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+            Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
+            C_mat = self._push_store_tangent(Cep_end, F)
             sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
             S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
             if ti.static(self._geometric_stiffness):
@@ -770,7 +774,7 @@ class MechanicalIntegrator(
                 self.Sim.dt_field[None],
             )
             # dS/dE in tensorial Voigt (metric diag(1,1,1,2,2,2)).
-            C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+            C_mat = self._push_store_tangent(Cep_end, F)
             sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
             S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
             if ti.static(self._geometric_stiffness):
@@ -1048,6 +1052,8 @@ class MechanicalIntegrator(
                 node = self.Sim.ICON[element, i]
                 for c in ti.static(range(self.dim)):
                     ti.atomic_add(self.Sim.Force[node][c], Forc_mat[i * self.dim + c])
+                    if ti.static(self._track_abs_force):
+                        ti.atomic_add(self._abs_force[node][c], ti.abs(Forc_mat[i * self.dim + c]))
 
     def Mat_Vec_Ku(self, x, Ax):
         """Apply the assembled tangent to x."""
@@ -1117,8 +1123,8 @@ class MechanicalIntegrator(
                 Cep_mid = self._constit.get_Cep_cpp_alg(
                     Dv, sigv_mid_prev, peeq_in, temp_in, self.Sim.dt_field[None]
                 )
-                Cep_end = self._kinematics.update_Cep_from_MID(Cep_mid, R_half)
-                C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+                Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
+                C_mat = self._push_store_tangent(Cep_end, F)
 
                 B = self.Sim.element.get_B(GPi, Nodes_xyz)
                 BNL = self.Sim.element.get_BNL(GPi, Nodes_xyz, D2)

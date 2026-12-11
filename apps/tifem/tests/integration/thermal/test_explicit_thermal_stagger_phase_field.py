@@ -169,6 +169,8 @@ def _manager(tmp_path, case, *, thermal, restart=None):
         }
     raw = {
         "name": "explicit_thermal_stagger_phase_field",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": str(_write_bar(tmp_path / "bar.inp")),
             "element_type": "hex8",
@@ -291,6 +293,7 @@ def _assert_same_run(plain, stagger):
     assert stagger["stagger_failures"] == plain["stagger_failures"]
 
 
+@pytest.mark.bit_identity
 def test_erosion_on_the_stagger_erodes_like_plain_explicit(tmp_path):
     plain = _execute(_manager(tmp_path / "plain", "erosion", thermal=False))
     stagger = _execute(_manager(tmp_path / "stagger", "erosion", thermal=True))
@@ -303,6 +306,7 @@ def test_erosion_on_the_stagger_erodes_like_plain_explicit(tmp_path):
     assert (tmp_path / "stagger" / "out" / "erosion_log.csv").is_file()
 
 
+@pytest.mark.bit_identity
 def test_iterated_phase_field_stagger_repeats_passes_like_plain_explicit(tmp_path):
     plain = _execute(_manager(tmp_path / "plain", "iterated", thermal=False))
     stagger = _execute(_manager(tmp_path / "stagger", "iterated", thermal=True))

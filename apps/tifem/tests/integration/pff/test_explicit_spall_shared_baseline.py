@@ -172,6 +172,8 @@ def _input(
     mesh_path.write_text("\n".join(lines) + "\n")
     raw = {
         "name": "explicit_spall_constant_matrix",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": str(mesh_path), "element_type": "hex8", "integration": "full"},
         "physics": {
             "mechanics": {"analysis_type": "explicit_dynamic", "formulation": "total_lagrangian"},

@@ -21,6 +21,7 @@ times the forward-Euler damage limit while the spall band forms (onset ~0.31 us)
 from __future__ import annotations
 
 import math
+from functools import partial
 
 import numpy as np
 import pytest
@@ -40,7 +41,8 @@ _CHECKPOINT_EVERY = 10
 
 
 @pytest.fixture(scope="module")
-def runs(tmp_path_factory):
+def runs(tmp_path_factory, bit_identity_init_kwargs):
+    run = partial(run_recorded, **bit_identity_init_kwargs)
     tmp = tmp_path_factory.mktemp("subcycled_column")
     off_block = {"enabled": False, "max_substeps": 3, "max_damage_increment": 0.2}
     capped = spall_column_raw(
@@ -54,20 +56,20 @@ def runs(tmp_path_factory):
         "keep_last": 100000,
     }
     out = {
-        "off": run_recorded(spall_column_raw(tmp / "off")),
-        "off_block": run_recorded(spall_column_raw(tmp / "off_block", subcycling=off_block)),
-        "one_sweep": run_recorded(
+        "off": run(spall_column_raw(tmp / "off")),
+        "off_block": run(spall_column_raw(tmp / "off_block", subcycling=off_block)),
+        "one_sweep": run(
             spall_column_raw(
                 tmp / "one_sweep",
                 subcycling={"enabled": True, "max_substeps": 1, "max_damage_increment": 1.0},
             )
         ),
-        "subcycled": run_recorded(spall_column_raw(tmp / "subcycled", subcycling=_PURE)),
-        "off_fine": run_recorded(spall_column_raw(tmp / "off_fine", dt=_FINE_DT)),
-        "subcycled_fine": run_recorded(
+        "subcycled": run(spall_column_raw(tmp / "subcycled", subcycling=_PURE)),
+        "off_fine": run(spall_column_raw(tmp / "off_fine", dt=_FINE_DT)),
+        "subcycled_fine": run(
             spall_column_raw(tmp / "subcycled_fine", dt=_FINE_DT, subcycling=_PURE)
         ),
-        "capped": run_recorded(capped),
+        "capped": run(capped),
     }
     # Restart from the first checkpoint whose step left the increment cap active. The
     # checkpoint of loop step k holds the state after record k (records count from 0).
@@ -82,7 +84,7 @@ def runs(tmp_path_factory):
         subcycling={"enabled": True, "max_substeps": 1000, "max_damage_increment": _CAP_LIMIT},
     )
     restarted["restart"] = {"restart_from": str(checkpoints), "restart_step": restart_step}
-    out["restarted"] = run_recorded(restarted)
+    out["restarted"] = run(restarted)
     out["restart_step"] = restart_step
     return out
 

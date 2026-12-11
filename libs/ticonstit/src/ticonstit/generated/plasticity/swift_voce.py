@@ -2,8 +2,9 @@
 """Swift–Voce isotropic hardening carrier :class:`SwiftVoce` (``VoceHardeningModel`` contract).
 
 ``R(p) = sigma0 + Qsat(1 − exp(−b p)) + K((p + p0)^n − p0^n)``; ``K = 0`` is exactly Voce.
-Rate ``H = (edot/edot0)^m`` and thermal ``Q = exp(−alpha(T − T_ref))`` factors are 1 when
-their parameters are absent. ``source_hash`` is the SHA-256 of the formula string, not of
+Rate ``H = (1 + edot/edot0)^m`` and thermal ``Q = exp(−alpha(T − T_ref))`` factors are 1 when
+their parameters are absent. ``H`` is 1 at ``edot = 0``, never below 1, has a finite slope there
+and tends to ``(edot/edot0)^m`` for ``edot >> edot0``. ``source_hash`` is the SHA-256 of the formula string, not of
 this file. ``exp(−b p)`` is unguarded: ``p ≥ 0`` is assumed. Imports only Taichi (``INV-DG-1``).
 """
 
@@ -19,8 +20,13 @@ class SwiftVoce:
     rate factor, ``alpha`` + ``T_ref`` the thermal factor.
     """
 
-    # Floor on the Swift base (p + p0). It caps but does not remove the n < 1
-    # singularity of dR: at the floor the term is K·n·(1e-12)^(n−1), finite.
+    # The Swift base is shifted, max(p + p0, 0) + 1e-12, and get_dR is the exact derivative
+    # of get_R: the form MechDSL's generator emits for a fractional power of the plastic
+    # strain. A floor max(p + p0, 1e-12) applied to R and dR separately would leave R flat
+    # below the floor for p0 = 0 while dR stayed K·n·1e-12^(n−1), and the radial return from
+    # a virgin point stalls on that pair. The parameter power p0^n is not differentiated, so
+    # it keeps the floor max(p0, 1e-12). R(0) = sigma0 + K((p0 + 1e-12)^n − max(p0, 1e-12)^n):
+    # exactly sigma0 for p0 = 0, and about sigma0 + K·n·p0^(n−1)·1e-12 for p0 ≫ 1e-12.
     _POW_FLOOR: float = 1e-12
 
     def __init__(self, params_dict, ti_type=ti.f64):
@@ -48,7 +54,7 @@ class SwiftVoce:
 
     @ti.func
     def get_R(self, peeq, yield_scale: ti.f64 = 1.0):
-        base = ti.max(peeq + self.p0, self._POW_FLOOR)
+        base = ti.max(peeq + self.p0, 0.0) + 1e-12
         p0_base = ti.max(self.p0, self._POW_FLOOR)
         return yield_scale * (
             self.sigma0
@@ -58,7 +64,7 @@ class SwiftVoce:
 
     @ti.func
     def get_dR(self, peeq, yield_scale: ti.f64 = 1.0):
-        base = ti.max(peeq + self.p0, self._POW_FLOOR)
+        base = ti.max(peeq + self.p0, 0.0) + 1e-12
         return yield_scale * (
             self.Qsat * self.b * ti.exp(-self.b * peeq)
             + self.K * self.n * ti.pow(base, self.n - 1.0)
@@ -68,22 +74,16 @@ class SwiftVoce:
     def get_H(self, edot):
         result = 1.0
         if ti.static(self._has_rate):
-            edot_ratio = ti.max(edot / self.edot0, 1e-12)
-            result = ti.pow(edot_ratio, self.m)
+            # ti.max keeps a round-off negative rate from putting the base below 1.
+            result = ti.pow(1.0 + ti.max(edot, 0.0) / self.edot0, self.m)
         return result
 
     @ti.func
     def get_dH(self, edot):
         result = 0.0
         if ti.static(self._has_rate):
-            # The select zeroes the m·ratio^(m−1) singularity at edot -> 0.
-            edot_ratio_raw = edot / self.edot0
-            edot_ratio = ti.max(edot_ratio_raw, 1e-12)
-            result = ti.select(
-                edot_ratio_raw > 1e-12,
-                self.m * ti.pow(edot_ratio, self.m - 1.0) / self.edot0,
-                0.0,
-            )
+            base = 1.0 + ti.max(edot, 0.0) / self.edot0
+            result = self.m * ti.pow(base, self.m - 1.0) / self.edot0
         return result
 
     @ti.func

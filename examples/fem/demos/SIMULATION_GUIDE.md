@@ -147,7 +147,7 @@ Output lands in `results/sim01_qs_tl_powerlaw_plastic/`.
 - **Kinematics:** Total-Lagrangian
 - **Constitutive model:** Linear elasticity + `PowerLawRate` EVP:
   $$\sigma_y = \sigma_0 \left(\tfrac{\varepsilon_p}{\varepsilon_0}\right)^n
-  \left(\tfrac{\dot{\varepsilon}}{\dot{\varepsilon}_0}\right)^m
+  \left(1 + \tfrac{\dot{\varepsilon}}{\dot{\varepsilon}_0}\right)^m
   (1 - k\,T^*)$$
 - **Coupling:** Full thermo-mechanical via `StaggeredMultiPhysicsStrategy`:
   - Plastic work drives adiabatic heating (Taylor-Quinney coefficient 0.9)
@@ -233,7 +233,7 @@ uv run python run.py
   adaptive `dt` (`dt: auto`, `cfl_factor: 0.6`)
 - **Kinematics:** Total-Lagrangian
 - **Constitutive model:** Johnson-Cook viscoplasticity with thermal softening:
-  $$\sigma_y = (A + B\,\varepsilon_p^n)(1 + C\ln(\dot{\varepsilon}/\dot{\varepsilon}_0))(1 - T^{*m})$$
+  $$\sigma_y = (A + B\,\varepsilon_p^n)(1 + C\ln(1 + \dot{\varepsilon}/\dot{\varepsilon}_0))(1 - T^{*m})$$
 - **Adiabatic heating:** Local-only. `physics.thermal.enabled` is
   deliberately **false**; temperature lives at each Gauss point via
   `El_Temp += QT·W_p/(ρ·C_p)` inside the constitutive update, feeding

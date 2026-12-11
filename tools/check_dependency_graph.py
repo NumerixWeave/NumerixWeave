@@ -3,7 +3,7 @@
 
 Per MONOREPO_LAYOUT.md §3, the monorepo enforces a strict DAG between workspace
 members. The rules are defined in INVARIANTS.md under the tags cited below
-(``INV-DG-1..5`` and ``INV-IMP-4``):
+(``INV-DG-1..6`` and ``INV-IMP-4``):
 
                   ticonstit  ◄──────┐
                       ▲              │
@@ -64,6 +64,10 @@ Rules enforced by this script:
       ``module-name = []`` so ``uv_build`` produces a wheel with metadata
       only. Without that setting uv_build demands a module, which is how a
       "temporary" ``__init__.py`` would creep in.
+
+  R7. Libraries and applications have no backend requirements or Taichi extra.
+      The sole bundle requires nw-engine in base dependencies. The workspace
+      root selects one development backend (INV-DG-6).
 
 Members are identified by their ``[project].name`` (the distribution name,
 ``nw-`` + the import name, e.g. ``nw-tifem`` for ``import tifem``), so the
@@ -293,6 +297,40 @@ class BundleViolation:
         return {"bundle": self.bundle, "reason": self.reason, "rule": BUNDLE_RULE_LABEL}
 
 
+BACKEND_RULE_LABEL = "R7: the Taichi backend is chosen by a bundle (INV-DG-6)"
+
+# The two distributions that provide the `taichi` import package.
+TAICHI = "taichi"
+NW_ENGINE = "nw-engine"
+BACKENDS: frozenset[str] = frozenset({TAICHI, NW_ENGINE})
+_REQUESTED_EXTRAS_RE = re.compile(r"^\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*\[([^\]]*)\]")
+
+
+@dataclass(frozen=True)
+class BackendViolation:
+    """A Taichi backend requirement in the wrong place (R7)."""
+
+    source: str  # raw name of the member or bundle, or "workspace root"
+    location: str
+    reason: str
+
+    def format_human(self) -> str:
+        return (
+            f"  ✗ {self.source}\n"
+            f"      located in:    [{self.location}]\n"
+            f"      problem:       {self.reason}\n"
+            f"      rule violated: {BACKEND_RULE_LABEL}"
+        )
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "source": self.source,
+            "location": self.location,
+            "reason": self.reason,
+            "rule": BACKEND_RULE_LABEL,
+        }
+
+
 BOUND_RULE_LABEL = "R5: workspace dependencies carry a SemVer-minor bound (INV-DG-4)"
 
 
@@ -330,6 +368,7 @@ class CheckResult:
     imp4_violations: list[Imp4Violation] = field(default_factory=list)
     bound_violations: list[BoundViolation] = field(default_factory=list)
     bundle_violations: list[BundleViolation] = field(default_factory=list)
+    backend_violations: list[BackendViolation] = field(default_factory=list)
     parse_errors: list[str] = field(default_factory=list)
 
     @property
@@ -339,6 +378,7 @@ class CheckResult:
             and not self.imp4_violations
             and not self.bound_violations
             and not self.bundle_violations
+            and not self.backend_violations
             and not self.parse_errors
         )
 
@@ -600,6 +640,10 @@ def check_workspace(root: Path) -> CheckResult:
 
     result.bound_violations.extend(check_bounds(members))
     result.bundle_violations.extend(check_bundles(root, members))
+    try:
+        result.backend_violations.extend(check_backend(root, members))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        result.parse_errors.append(f"{root / 'pyproject.toml'}: {exc}")
     return result
 
 
@@ -627,6 +671,50 @@ def check_bundles(root: Path, members: list[Member]) -> list[BundleViolation]:
         )
         if backend.get("module-name") != []:
             out.append(BundleViolation(rel, "[tool.uv.build-backend] must set module-name = []"))
+    return out
+
+
+def _requested_extras(requirement: str) -> set[str]:
+    match = _REQUESTED_EXTRAS_RE.match(requirement.split(";", 1)[0])
+    if not match:
+        return set()
+    return {canonicalize(extra.strip()) for extra in match.group(1).split(",") if extra.strip()}
+
+
+def check_backend(root: Path, members: list[Member]) -> list[BackendViolation]:
+    """Check release and development backend requirements (INV-DG-6)."""
+    out = []
+    bundles = [m.name for m in members if m.tier == TIER_BUNDLES]
+    if bundles != ["numerixweave-engine"]:
+        out.append(BackendViolation("workspace", "bundles", "expected only numerixweave-engine"))
+
+    member_names = {m.name for m in members}
+    for member in members:
+        bundle = member.tier == TIER_BUNDLES
+        if bundle and member.deps_core.count(NW_ENGINE) != 1:
+            out.append(
+                BackendViolation(member.raw_name, "dependencies", "bundle requires nw-engine")
+            )
+        if any(canonicalize(extra) == TAICHI for extra in member.deps_extras):
+            out.append(
+                BackendViolation(member.raw_name, "optional-dependencies", "obsolete taichi extra")
+            )
+        for requirement, location in member.requirements:
+            name = canonicalize(extract_dep_name(requirement))
+            if name in member_names and TAICHI in _requested_extras(requirement):
+                out.append(
+                    BackendViolation(member.raw_name, location, "requested obsolete taichi extra")
+                )
+            if name in BACKENDS and not (
+                bundle and name == NW_ENGINE and location == "dependencies"
+            ):
+                out.append(
+                    BackendViolation(member.raw_name, location, f"unexpected backend {name}")
+                )
+
+    deps = _load_pyproject(root / "pyproject.toml").get("project", {}).get("dependencies", [])
+    if sum(canonicalize(extract_dep_name(dep)) in BACKENDS for dep in deps) != 1:
+        out.append(BackendViolation("workspace", "dependencies", "select one development backend"))
     return out
 
 
@@ -670,7 +758,12 @@ def format_human_report(result: CheckResult, root: Path) -> str:
     lines.append("  " + "  ".join(f"{t}={tier_counts[t]}" for t in TIERS))
     lines.append("")
 
-    others = result.imp4_violations, result.bound_violations, result.bundle_violations
+    others = (
+        result.imp4_violations,
+        result.bound_violations,
+        result.bundle_violations,
+        result.backend_violations,
+    )
     if not result.violations and not any(others):
         lines.append("✓ no dependency-graph violations")
         return "\n".join(lines)
@@ -684,7 +777,7 @@ def format_human_report(result: CheckResult, root: Path) -> str:
     for v in result.imp4_violations:
         lines.append(v.format_human())
         lines.append("")
-    for v in (*result.bound_violations, *result.bundle_violations):
+    for v in (*result.bound_violations, *result.bundle_violations, *result.backend_violations):
         lines.append(v.format_human())
         lines.append("")
     return "\n".join(lines)
@@ -738,6 +831,7 @@ def main(argv: list[str] | None = None) -> int:
             "imp4_violations": [v.as_dict() for v in result.imp4_violations],
             "bound_violations": [v.as_dict() for v in result.bound_violations],
             "bundle_violations": [v.as_dict() for v in result.bundle_violations],
+            "backend_violations": [v.as_dict() for v in result.backend_violations],
             "parse_errors": result.parse_errors,
             "ok": result.ok,
         }

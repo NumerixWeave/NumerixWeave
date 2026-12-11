@@ -10,6 +10,10 @@ step's stiffness scale s and c = min(1, s_n+1 / s_n), applied through the same c
 stored energy, work and dissipation are tracked so that W_h = E_h + D_h, D_h non-decreasing
 (see docs/apps/tifem/workflows/hourglass-control.md). Host integrators set
 ``_hourglass_control`` before the first JIT; ``_hg_base_energy`` is supplied by the integrator.
+
+``enable_hourglass_factored_tangent`` is an opt-in alternative for the small-strain tangent: K_h
+stays out of the element tangent and every consumer of the tangent takes the stabilisation part
+from the factors.
 """
 
 import numpy as np
@@ -42,6 +46,9 @@ class HourglassAssemblerMixin:
         self._hg_energy = None
         # Incremental (state-scaled) TL form; set by ``_hg_enable_incremental_state``.
         self._hg_incremental = False
+        # K_h applied from the factors instead of assembled; set by
+        # ``enable_hourglass_factored_tangent``.
+        self._hg_factored_tangent = False
 
     def _hourglass_route_error(self):
         """Return a message if this integrator's configured route cannot carry the stabilisation."""
@@ -95,6 +102,80 @@ class HourglassAssemblerMixin:
         self._hg_gbar.from_numpy(arrays["mean_gradients"][0])
         self._hg_vol.from_numpy(arrays["volume"][0])
         self._hourglass_control = True
+
+    def _hourglass_factored_tangent_error(self):
+        """Return a message if this integrator cannot apply K_h from the factors."""
+        return "this integrator applies the stabilisation tangent in assembled form only"
+
+    def enable_hourglass_factored_tangent(self):
+        """Apply the stabilisation tangent as H (A (H^T u)) instead of assembling K_h.
+
+        Experimental, opt-in and off by default (``mesh.hourglass_tangent: factored`` with
+        ``allow_experimental: true``). Call after
+        ``enable_hourglass_control`` and before the first kernel JIT. With it on, the element
+        tangent ``Sim.Ktangent`` holds the mean-gradient bulk part only, and the stabilisation
+        part reaches each consumer of the tangent from the factors H and A:
+
+        - ``Mat_Vec_Ku`` adds the factored product to the bulk product;
+        - ``Sim.GlobalDiag`` (scalar Jacobi) receives the diagonal of K_h at each assembly;
+        - ``assemble_block_jacobi`` adds the nodal 3x3 blocks of K_h;
+        - ``hourglass_element_stiffness`` gives the dense K_h on the host, for a consumer
+          that needs whole element matrices (the global CSR matrix of the AMG preconditioner).
+
+        The operator equals the assembled one to round-off, not bit for bit. A reader of
+        ``Sim.Ktangent`` that is not in this list sees no stabilisation.
+
+        Status: not qualified as a default. Measured on a GB10 in f64 for one tangent assembly
+        followed by K applications, at 4,096 and 262,144 elements, the time of this form over
+        the assembled form was 0.25 and 0.54 (K = 1), 0.41 and 0.78 (K = 10), 0.77 and 1.04
+        (K = 50) on CUDA, and 0.23 and 0.23 (K = 1), 0.72 and 0.68 (K = 10), 1.26 and 1.17
+        (K = 50) on the CPU. It is faster when a tangent is applied a few times and slower
+        when it is applied many times, because the assembly it saves is paid back by a second
+        pass over the elements in every application. The first launch is slower (1.87 s
+        against 1.51 s on CUDA), since two more kernels are compiled.
+
+        The small-strain operator assembles its tangent once and reuses it until the stiffness
+        changes, so the number of applications per assembly is large on the only route this
+        form covers, and it is expected to be slower than the assembled form there.
+
+        Needed before it can be a default: the measured number of Krylov applications per
+        tangent assembly on real decks, and the total-Lagrangian route, whose tangent depends on the element rotation and is still
+        assembled column by column.
+        """
+        if not self._hourglass_control:
+            raise RuntimeError(
+                "the factored hourglass tangent needs enable_hourglass_control first"
+            )
+        message = self._hourglass_factored_tangent_error()
+        if message:
+            raise NotImplementedError(f"factored hourglass tangent: {message}")
+        self._hg_factored_tangent = True
+
+    def hourglass_element_stiffness(self):
+        """Dense K_h = Q A Q^T per element (NELM, 24, 24) on the host, node-major, from the factors."""
+        if not self._hourglass_control:
+            raise RuntimeError("hourglass control is not enabled on this integrator")
+        from tifem.Elements.hex8_hourglass import hourglass_stiffness_matrix
+
+        packed = self._hg_A.to_numpy()
+        rows, cols = np.triu_indices(12)
+        A = np.empty((self.NELM, 12, 12))
+        A[:, rows, cols] = packed
+        A[:, cols, rows] = packed
+        return hourglass_stiffness_matrix(self._hg_H.to_numpy(), A)
+
+    @ti.kernel
+    def _hg_add_block_diagonal(self, D: ti.template()):
+        """Atomic-add the nodal 3x3 diagonal blocks of K_h into the (NNODES,) 3x3 field ``D``."""
+        ti.loop_config(block_dim=256)
+        for element, a in ti.ndrange(self.NELM, 8):
+            H = self._hg_H[element]
+            node = self.Sim.ICON[element, a]
+            for i in ti.static(range(3)):
+                for j in ti.static(range(3)):
+                    ti.atomic_add(
+                        D[node][i, j], self._hg_stiffness_entry(element, H, 3 * a + i, 3 * a + j)
+                    )
 
     def hourglass_energies(self):
         """Per-element energies (NELM, 2) at ``Sim.Displacement``: base (column 0) and Pi_h (column 1).

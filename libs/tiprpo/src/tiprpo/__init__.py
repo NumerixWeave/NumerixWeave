@@ -5,6 +5,12 @@ Public API lives in :mod:`tiprpo.pre` and :mod:`tiprpo.post`.
 
 from __future__ import annotations
 
+# Raises ImportError unless exactly one of taichi / nw-engine is installed;
+# it must run before any import of Taichi.
+from . import _taichi_backend
+
+# isort: split
+
 import warnings
 from typing import Any
 

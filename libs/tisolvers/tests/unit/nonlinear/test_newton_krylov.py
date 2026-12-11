@@ -771,6 +771,29 @@ class TestDiagnostics:
         assert result["iters"] > 0
         assert result["total_krylov_iters"] > 0
 
+    def test_inner_solves_at_the_cap_are_counted(self):
+        """``krylov_cap_hits`` counts the iterations whose inner solve ended at the cap."""
+        prob = create_broyden_problem(n=30)
+        solver = prob.solver
+        solver.krylov_maxiter = 2
+        solver.eta_choice = "constant"
+        solver.eta_constant = 1e-10
+        prob.set_x(np.full(30, -1.0))
+
+        result = solver.solve(prob.x, prob.F, max_iters=4, tol=1e-30, collect_history=True)
+
+        capped = sum(int(h["krylov_info"]) == 1 for h in result["history"])
+        assert capped >= 1
+        assert result["krylov_cap_hits"] == capped
+        assert result["krylov_maxiter"] == 2
+        assert result["krylov_method"] == "gmres"
+
+        prob_free = create_broyden_problem(n=10)
+        prob_free.set_x(np.full(10, -1.0))
+        free = prob_free.solver.solve(prob_free.x, prob_free.F, max_iters=20, tol=1e-8)
+        assert free["status"] == "converged"
+        assert free["krylov_cap_hits"] == 0
+
     def test_verbose_output(self):
         """Test verbose output doesn't crash."""
         prob = create_scalar_cubic_problem(n=5)
@@ -2331,8 +2354,10 @@ def test_newton_checks_status_from_candidate_residual(line_search):
 def test_method_builds_the_named_inner_solver(method, expected):
     solver = NewtonKrylov(NonlinLayout.scalar(ndim=1, dims=(4,)), method=method, krylov_restart=4)
     assert type(solver.linear_solver).__name__ == expected
-    # Neither carries restart escalation; NewtonKrylov looks it up with hasattr.
-    assert not hasattr(solver.linear_solver, "escalate_restart")
+    if method == "gmres_fused":
+        assert not solver.linear_solver.can_escalate_restart()
+    else:
+        assert not hasattr(solver.linear_solver, "escalate_restart")
 
 
 def test_unknown_method_is_refused():

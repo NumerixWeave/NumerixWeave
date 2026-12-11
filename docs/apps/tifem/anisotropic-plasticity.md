@@ -32,7 +32,7 @@ id: 0
 regions: [1]
 type: PowerLawSimp
 Elastic: {E: 200000.0, nu: 0.3, rho: 7800.0}
-Plastic: {sigma0: 100.0, K: 200.0, n: 0.2, p0: 0.001}
+Plastic: {sigma0: 100.0, K: 200.0, n: 0.2}
 Criterion:
   model: hill48
   params: {F: 0.7, G: 0.45, H: 0.6, L: 1.4, M: 1.2, N: 1.6}
@@ -100,6 +100,15 @@ the two library CUDA failures of issue 909 are fixed (the issue is closed). This
 covers CPU and CUDA; it is not a certification of Metal or Vulkan. The
 finite-strain routes keep their explicit UL, grouped-dynamics and finite-strain
 Nixon restrictions.
+
+The registered finite-strain route refuses to start under Taichi's default CFG
+optimization: with `cfg_optimization`, `advanced_optimization` and
+`opt_level >= 1` all on, the fused dP/dF comes back near zero but finite with
+`converged == 1`, so a wrong tangent would go unnoticed (issue 889). Set
+`TI_CFG_OPTIMIZATION=0` before starting a CPU or CUDA run, or pass
+`cfg_optimization=False` to `ti.init`. Whole-kernel CSE and the other advanced
+optimizer passes stay on. Demo 24 (`examples/fem/demos/24_anisotropic_plasticity`)
+passes `cfg_optimization=False` (and also turns `advanced_optimization` off).
 
 ## Executable evidence and source map
 

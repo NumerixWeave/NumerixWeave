@@ -119,13 +119,11 @@ _PROBE = (0.2, 10.0, 500.0, 1.0)  # (peeq, edot, T, yield_scale)
 
 def _jc_components(p, peeq, edot, T, ys):
     """Independent numpy oracle of JohnsonCook.eval_components_params (6-tuple)."""
-    peeq_safe = max(peeq, 1e-12)
+    peeq_safe = max(peeq, 0.0) + 1e-12  # shifted base B (p + P0)^n, P0 = 1e-12
     R = ys * (p["A"] + p["B"] * peeq_safe ** p["n"])
     dR = ys * (p["B"] * p["n"] * peeq_safe ** p["n"] / peeq_safe)
-    edot_ratio = max(edot / p["edot0"], 1e-12)
-    rate = 1.0 + p["C"] * np.log(edot_ratio)
-    edot_floor = 1e-12 * p["edot0"]
-    drate = p["C"] / max(edot, edot_floor) if edot > edot_floor else 0.0
+    rate = 1.0 + p["C"] * np.log1p(max(edot, 0.0) / p["edot0"])
+    drate = p["C"] / (p["edot0"] + max(edot, 0.0))
     denom = p["T_melt"] - p["T_ref"] + 1e-30
     theta = (T - p["T_ref"]) / denom
     theta_c = max(0.0, min(theta, 1.0))

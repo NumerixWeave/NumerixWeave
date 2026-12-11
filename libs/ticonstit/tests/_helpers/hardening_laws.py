@@ -7,30 +7,31 @@ it). ``yield_scale`` is not included; callers multiply ``R`` and ``R_alpha`` by 
 
 Definitions (``T`` in kelvin):
 
-* Voce: ``R = sigma0 + Q_inf (1 - exp(-b alpha))``, ``H = (rate/edot0)^m``,
+* Voce: ``R = sigma0 + Q_inf (1 - exp(-b alpha))``, ``H = (1 + rate/edot0)^m``,
   ``Q = exp(-alpha_T (T - T_ref))``.
-* PowerLawModel: ``R = sigma0 (1 + alpha/eps0)^n``, ``H = (rate/edot0)^m``,
+* PowerLawModel: ``R = sigma0 (1 + alpha/eps0)^n``, ``H = (1 + rate/edot0)^m``,
   ``Q = 1 - (T/T_melt)^k`` with ``T/T_melt`` clipped to ``[0, 1]`` (``Q = 1`` for ``k = 0``).
 * PowerLawSimp: ``R = sigma0 + K ((alpha + p0)^n - p0^n)``, ``H = Q = 1``.
-* Johnson-Cook: ``R = A + B alpha^n``, ``H = 1 + C ln(rate/edot0)``,
+* Johnson-Cook: ``R = A + B alpha^n``, ``H = 1 + C ln(1 + rate/edot0)``,
   ``Q = 1 - theta^m`` with ``theta = (T - T_ref)/(T_melt - T_ref)`` clipped to ``[0, 1]``.
-  ``alpha`` is floored at ``1e-12`` in ``R`` (as the Johnson-Cook carrier documents), so
-  ``R_alpha = B n alpha^(n-1)`` stays finite at ``alpha = 0`` for ``n < 1``.
+  The hardening base is shifted, ``R = A + B (max(alpha, 0) + 1e-12)^n`` (as the Johnson-Cook
+  carrier documents), so ``R_alpha = B n (alpha + 1e-12)^(n-1)`` stays finite at
+  ``alpha = 0`` for ``n < 1``.
 """
 
 from __future__ import annotations
 
 import math
 
-# Smallest alpha the Johnson-Cook power is evaluated at (keeps n alpha^(n-1) finite).
-JC_ALPHA_FLOOR = 1.0e-12
+# Shift of the Johnson-Cook hardening base (keeps n alpha^(n-1) finite at alpha = 0).
+JC_ALPHA_SHIFT = 1.0e-12
 
 
 def _power_rate(rate, edot0, m):
     if m == 0.0:
         return 1.0, 0.0
-    h = (rate / edot0) ** m
-    return h, m * h / rate
+    h = (1.0 + rate / edot0) ** m
+    return h, m * h / (edot0 + rate)
 
 
 def voce(sigma0, Q_inf, b, edot0, m, alpha, T_ref):
@@ -71,13 +72,13 @@ def power_law_simp(sigma0, K, n, p0=1.0e-4):
 
 def johnson_cook(A, B, n, C, edot0, m, T_ref, T_melt):
     def components(a, rate, temperature):
-        a_safe = max(a, JC_ALPHA_FLOOR)
-        h = 1.0 + C * math.log(rate / edot0)
+        a_safe = max(a, 0.0) + JC_ALPHA_SHIFT
+        h = 1.0 + C * math.log1p(rate / edot0)
         theta = (temperature - T_ref) / (T_melt - T_ref)
         clipped = min(max(theta, 0.0), 1.0)
         q = 1.0 - clipped**m
         q_t = -m * theta ** (m - 1.0) / (T_melt - T_ref) if 0.0 < theta < 1.0 else 0.0
-        return A + B * a_safe**n, h, q, B * n * a_safe ** (n - 1.0), C / rate, q_t
+        return A + B * a_safe**n, h, q, B * n * a_safe ** (n - 1.0), C / (edot0 + rate), q_t
 
     return components
 
@@ -96,12 +97,7 @@ def from_card(law, params):
 
 
 def default_rate_floor(law, params, configured=None):
-    """Rate floor the porous behaviour uses: the reference rate for Johnson-Cook, else the
-    configured ``rate_floor`` or ``1e-12 edot0`` (0 for the rate-independent PowerLawSimp)."""
-    if law == "JohnsonCook":
-        return float(params["edot0"])
-    if configured is not None:
-        return float(configured)
-    if law == "PowerLawSimp":
-        return 0.0
-    return 1.0e-12 * float(params["edot0"])
+    """Rate floor the porous behaviour uses: the configured ``rate_floor``, else zero (every
+    rate factor here is 1 at zero rate)."""
+    del law, params
+    return 0.0 if configured is None else float(configured)

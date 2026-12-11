@@ -239,20 +239,6 @@ class FourierConduction(ThermalBase):
 
         return result
 
-    def get_conductivity_table(self, mat_id: int) -> tuple:
-        """Return the valid ``(T, k)`` conductivity table entries of one phase."""
-        n = int(self.table_size_k[mat_id])
-        T_all = self.T_table_k.to_numpy()[mat_id, :]
-        k_all = self.k_table.to_numpy()[mat_id, :]
-        return T_all[:n].copy(), k_all[:n].copy()
-
-    def get_heat_capacity_table(self, mat_id: int) -> tuple:
-        """Return the valid ``(T, rho_Cp)`` heat-capacity table entries of one phase."""
-        n = int(self.table_size_Cp[mat_id])
-        T_all = self.T_table_Cp.to_numpy()[mat_id, :]
-        Cp_all = self.rho_Cp_table.to_numpy()[mat_id, :]
-        return T_all[:n].copy(), Cp_all[:n].copy()
-
     def __repr__(self) -> str:
         lines = [
             f"FourierConduction(nphases={self.nphases}, max_table_entries={self.max_table_entries})"

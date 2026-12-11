@@ -2,7 +2,14 @@
 
 ``BoundaryPlan`` owns only policy/topology state and can therefore be compiled
 before a model exists. ``bind`` validates a complete model field mapping before
-allocating any lifting state, then returns a separate ``BoundBoundaryPlan``.
+creating any applicator, then returns a separate ``BoundBoundaryPlan``.
+
+The full-size lifting state of a field with a Dirichlet face (the prescribed field ``g``,
+the free mask and the lift scratch, 20 B per storage point for a scalar f64 field) is
+allocated on first use by a lifted solve: any of ``prescribed_field``, ``free_mask``,
+``lift_scratch``, ``project_free``, ``recover`` or ``lifted_operator``. ``writeback`` and
+the explicit strategies never need it, so an explicit run holds none. ``has_dirichlet``
+and ``lift_state_allocated`` ask without allocating.
 """
 
 from __future__ import annotations
@@ -15,9 +22,10 @@ from typing import Any
 
 import taichi as ti
 
-from tipf.bcs.apply import DirichletApplicator
+from tipf.bcs.apply import DirichletApplicator, SlabDirichletApplicator
 from tipf.bcs.neighbor_builder import build_field_neighbor_maps
 from tipf.bcs.schema import BCConfig, FieldBCConfig
+from tipf.grid.slab_grid import is_slab_grid
 
 _FACE_NAMES_2D = ("x_min", "x_max", "y_min", "y_max")
 _FACE_NAMES_3D = (*_FACE_NAMES_2D, "z_min", "z_max")
@@ -139,7 +147,10 @@ class BoundaryPlan:
         return self._policy(self._field(field_name))
 
     def bind(self, fields: Mapping[str, ti.Field]) -> BoundBoundaryPlan:
-        """Validate all model fields, then allocate field-dependent state."""
+        """Validate all model fields, then create one applicator per Dirichlet field.
+
+        No state at the grid size is allocated here; see the module docstring.
+        """
         supplied = set(fields)
         expected = {item.name for item in self.compiled_fields}
         if supplied != expected:
@@ -149,7 +160,7 @@ class BoundaryPlan:
             )
 
         # Complete the validation pass before constructing an applicator: its
-        # constructor allocates and initializes device-side lifting state.
+        # constructor uploads the face values to the device.
         for item in self.compiled_fields:
             field = fields[item.name]
             shape = tuple(field.shape)
@@ -176,16 +187,12 @@ class BoundaryPlan:
         for item in self.compiled_fields:
             field = bound_fields[item.name]
             applicator = None
-            scratch = None
             if "dirichlet" in item.face_codes:
-                applicator = DirichletApplicator(self._policy(item), self.grid, {item.name: field})
-                if item.components == 1:
-                    scratch = ti.field(dtype=self.dtype, shape=self.grid.d_size)
-                else:
-                    scratch = ti.Vector.field(
-                        item.components, dtype=self.dtype, shape=self.grid.d_size
-                    )
-            states.append(_BoundField(item, applicator, scratch))
+                applicator_cls = (
+                    SlabDirichletApplicator if is_slab_grid(self.grid) else DirichletApplicator
+                )
+                applicator = applicator_cls(self._policy(item), self.grid, {item.name: field})
+            states.append(_BoundField(item, applicator))
         return BoundBoundaryPlan(self, bound_fields, tuple(states))
 
     def _field(self, field_name: str) -> _CompiledField:
@@ -205,13 +212,16 @@ class BoundaryPlan:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(eq=False)
 class _BoundField:
-    """Field-dependent state kept outside the immutable compiled plan."""
+    """Field-dependent state kept outside the immutable compiled plan.
+
+    ``lift_scratch`` stays ``None`` until a lifted solve asks for the lifting state.
+    """
 
     compiled: _CompiledField
     applicator: DirichletApplicator | None
-    lift_scratch: Any | None
+    lift_scratch: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -226,23 +236,40 @@ class BoundBoundaryPlan:
         """Return the map selected during compilation."""
         return self.plan.neighbor_map(field_name)
 
+    def has_dirichlet(self, field_name: str) -> bool:
+        """Whether ``field_name`` has a Dirichlet face. Allocates nothing."""
+        return self._state(field_name).applicator is not None
+
+    def lift_state_allocated(self, field_name: str) -> bool:
+        """Whether the lifting state of ``field_name`` exists. Allocates nothing."""
+        return self._state(field_name).lift_scratch is not None
+
     def prescribed_field(self, field_name: str):
-        """Return prescribed values ``g``, or ``None`` on the fast path."""
-        applicator = self._state(field_name).applicator
-        return None if applicator is None else applicator.g
+        """Return prescribed values ``g``, or ``None`` on the fast path.
+
+        Allocates the field's lifting state on first call (see the module docstring).
+        """
+        state = self._lift_state(field_name)
+        return None if state.applicator is None else state.applicator.g
 
     def free_mask(self, field_name: str):
-        """Return the integer free mask, or ``None`` on the fast path."""
-        applicator = self._state(field_name).applicator
-        return None if applicator is None else applicator.free_mask
+        """Return the integer free mask, or ``None`` on the fast path.
+
+        Allocates the field's lifting state on first call.
+        """
+        state = self._lift_state(field_name)
+        return None if state.applicator is None else state.applicator.free_mask
 
     def lift_scratch(self, field_name: str):
-        """Return preallocated floating lift scratch, when required."""
-        return self._state(field_name).lift_scratch
+        """Return the floating lift scratch, or ``None`` on the fast path.
+
+        Allocates the field's lifting state on first call.
+        """
+        return self._lift_state(field_name).lift_scratch
 
     def project_free(self, source, destination, *, field_name: str = "phis") -> None:
         """Apply the field's free projector without host synchronization."""
-        applicator = self._state(field_name).applicator
+        applicator = self._lift_state(field_name).applicator
         if applicator is None:
             destination.copy_from(source)
         else:
@@ -250,7 +277,7 @@ class BoundBoundaryPlan:
 
     def recover(self, correction, destination, *, field_name: str = "phis") -> None:
         """Recover physical state as ``P(correction) + g``."""
-        applicator = self._state(field_name).applicator
+        applicator = self._lift_state(field_name).applicator
         if applicator is None:
             destination.copy_from(correction)
         else:
@@ -286,7 +313,7 @@ class BoundBoundaryPlan:
         factory: Callable[[Any, Callable[..., None], Callable[..., None], Any], Any] | None = None,
     ) -> Any:
         """Build a solver-specific lifted operator, preserving fast-path identity."""
-        state = self._state(field_name)
+        state = self._lift_state(field_name)
         if state.applicator is None:
             return base_operator
         if factory is None:
@@ -305,15 +332,41 @@ class BoundBoundaryPlan:
         )
 
     def floating_fields(self) -> dict[str, ti.Field]:
-        """Return every plan-owned floating field for precision validation."""
+        """Return every allocated plan-owned floating field for precision validation.
+
+        Lifting state not yet allocated is not listed, and listing allocates nothing.
+        """
         result: dict[str, ti.Field] = {}
         prefix = "tipf.bcs.runtime.BoundBoundaryPlan"
         for state in self._states:
             name = state.compiled.name
-            if state.applicator is not None:
+            if state.lift_scratch is not None:
                 result[f"{prefix}.{name}.g"] = state.applicator.g
                 result[f"{prefix}.{name}.lift_scratch"] = state.lift_scratch
         return result
+
+    def _lift_state(self, field_name: str) -> _BoundField:
+        """Return the field's state with its lifting state allocated, if it has a Dirichlet face.
+
+        The scratch is declared before the applicator's ``g`` and free mask, so the kernel
+        that initializes those materializes all three into one SNode tree.
+        """
+        state = self._state(field_name)
+        if state.applicator is None or state.lift_scratch is not None:
+            return state
+        shape = self.plan.grid.d_size
+        components = state.compiled.components
+        if components == 1:
+            state.lift_scratch = ti.field(dtype=self.plan.dtype, shape=shape)
+        else:
+            state.lift_scratch = ti.Vector.field(components, dtype=self.plan.dtype, shape=shape)
+        if state.applicator.lift_state_allocated:
+            # g and the mask came earlier, through the applicator itself: materialize the
+            # scratch now rather than leave it pending past this call.
+            ti.sync()
+        else:
+            state.applicator.ensure_lift_state()
+        return state
 
     def _state(self, field_name: str) -> _BoundField:
         for state in self._states:

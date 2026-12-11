@@ -50,7 +50,7 @@ ZERILLI_ARMSTRONG = {
 def _johnson_cook_flow(p, edot, temperature):
     c = JOHNSON_COOK
     resistance = c["A"] + c["B"] * max(p, 1.0e-12) ** c["n_JC"]
-    rate = 1.0 + c["C_JC"] * math.log(max(edot / c["edot_ref"], 1.0e-12))
+    rate = 1.0 + c["C_JC"] * math.log1p(max(edot, 0.0) / c["edot_ref"])
     theta = min(max((temperature - c["T_ref"]) / (c["T_melt"] - c["T_ref"]), 0.0), 1.0)
     return resistance * min(max(rate, 1.0), 1.0e8) * (1.0 - theta ** c["m_JC"])
 
@@ -115,7 +115,9 @@ def test_quasi_static_heating_matches_adiabatic_reference(tmp_path, law):
         steps=steps,
     )
     history = cube.run(cube.build_manager(raw), steps)
-    _check(history, flow, dt=1.0 / steps)
+    # The quasi-static strategy evaluates the constitutive rate with dt = 1 s, whatever the
+    # step's time, so the reference does too: the rate factor sees edot = dp per step.
+    _check(history, flow, dt=1.0)
 
 
 @pytest.mark.parametrize("law", list(LAWS))

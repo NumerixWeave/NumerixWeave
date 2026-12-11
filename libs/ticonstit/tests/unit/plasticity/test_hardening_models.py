@@ -46,8 +46,9 @@ def _jc_ref(p, e, T):
     c = _JC
     theta = np.clip((T - c["T_ref"]) / (c["T_melt"] - c["T_ref"]), 0.0, 1.0)
     return (
-        c["A"] + c["B"] * max(p, 1e-12) ** c["n"],
-        1.0 + c["C"] * np.log(max(e / c["edot0"], 1e-12)),
+        # Shifted hardening term B (p + P0)^n, P0 = 1e-12: finite slope at p = 0.
+        c["A"] + c["B"] * (max(p, 0.0) + 1e-12) ** c["n"],
+        1.0 + c["C"] * np.log1p(e / c["edot0"]),
         1.0 - theta ** c["m"],
     )
 
@@ -56,7 +57,7 @@ def _pl_ref(p, e, T):
     c = _PL
     return (
         c["sigma0"] * (1.0 + p / c["eps0"]) ** c["n"],
-        max(e / c["edot0"], 1e-12) ** c["m"],
+        (1.0 + e / c["edot0"]) ** c["m"],
         1.0 - np.clip(T / c["T_melt"], 0.0, 1.0) ** c["k"],
     )
 
@@ -70,7 +71,7 @@ def _voce_ref(p, e, T):
     c = _VOCE
     return (
         c["sigma0"] + c["Q_inf"] * (1.0 - np.exp(-c["b"] * p)),
-        max(e / c["edot0"], 1e-12) ** c["m"],
+        (1.0 + e / c["edot0"]) ** c["m"],
         np.exp(-c["alpha"] * (T - c["T_ref"])),
     )
 

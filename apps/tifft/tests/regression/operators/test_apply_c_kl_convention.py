@@ -5,9 +5,11 @@ exactly for isotropic elastic C; the output also matches numpy Hooke to 4 ULP.
 """
 
 import numpy as np
+import pytest
 
 
 class TestApplyCKLConvention:
+    @pytest.mark.bit_identity
     def test_kernel_lk_kl_bit_identical(self, tmp_path):
         import taichi as ti
         import torch

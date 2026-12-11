@@ -1,277 +1,88 @@
-"""Isotropic hardening carriers: ``JohnsonCook``, ``PowerLawModel``, ``PowerLawSimp``,
-``VoceHardeningModel`` and ``PureElastic``, registered under their ``MODEL_TABLE`` keys.
+"""Isotropic hardening carriers: ``PowerLawModel``, ``PowerLawSimp``, ``VoceHardeningModel``,
+``PureElastic`` and the deprecated ``JohnsonCook`` alias of the generated Johnson–Cook law,
+registered under their ``MODEL_TABLE`` keys.
 
 Flow resistance is ``R(peeq) H(edot) Q(T)``; ``eval_components`` returns
 ``(R, H, Q, dR, dH, dQ)``. ``eval_components_params`` evaluates the same from a
 runtime parameter row in ``PARAM_NAMES`` order (one compiled kernel, many rows).
+
+Rate factors follow one rule, with ``x = edot/edot0``: the logarithmic law uses
+``H = 1 + C ln(1 + x)`` and the power laws ``H = (1 + x)^m``. Each is 1 at ``edot = 0``, never
+below 1, smooth for ``edot >= 0`` with a finite slope there, and tends to the classical
+``1 + C ln x`` or ``x^m`` for ``x >> 1``. A factor floored at 1 below the reference rate has a
+kink at ``edot = edot0`` that stalls the radial return at explicit time steps.
 """
 
-import math
-from numbers import Real
+import warnings
 from typing import ClassVar
 
 import taichi as ti
 
-
-def _coerce_finite(name, value):
-    """Return ``value`` as a finite float; reject bools, non-reals and NaN/inf."""
-    if isinstance(value, bool):
-        raise TypeError(f"parameter {name!r} must be a real number, not a bool ({value!r})")
-    if not isinstance(value, Real):
-        raise TypeError(
-            f"parameter {name!r} must be a real number; got {type(value).__name__} ({value!r})"
-        )
-    fval = float(value)
-    if not math.isfinite(fval):
-        raise ValueError(f"parameter {name!r} must be finite; got {fval!r} (NaN/inf are rejected)")
-    return fval
-
-
-def _require_positive(model_name, row, names):
-    """Reject any listed parameter that is not strictly positive (divisors, pow bases)."""
-    for nm in names:
-        val = row[nm]
-        if not (val > 0.0):
-            raise ValueError(
-                f"{model_name} requires {nm} > 0 (got {val!r}); a non-positive "
-                "value drives a divide-by-zero or an out-of-domain power in the "
-                "return map"
-            )
-
-
-def _require_nonneg(model_name, row, names):
-    """Reject any listed parameter that is negative (e.g. ``pow(0, k<0) = inf`` at T = 0)."""
-    for nm in names:
-        val = row[nm]
-        if val < 0.0:
-            raise ValueError(
-                f"{model_name} requires {nm} >= 0 (got {val!r}); a negative "
-                "coefficient/exponent violates the material contract and can "
-                "drive a non-finite device evaluation (e.g. pow(0, negative))"
-            )
-
-
-class ImmutableParamRow:
-    """Validated, immutable named parameter row for a hardening carrier.
-
-    Every key must be in ``names``; ``required`` names may not be filled from
-    ``defaults``; each value goes through ``_coerce_finite``. Model domain checks live
-    in each carrier's ``make_params``. Indices follow ``names`` only, independent of
-    orientation. ``as_vector`` gives the dense Taichi vector for ``@ti.func`` use.
-    """
-
-    __slots__ = ("_names", "_pos", "_required", "_values")
-
-    def __init__(self, names, required, values, defaults=None):
-        names = tuple(names)
-        required = tuple(required)
-        defaults = dict(defaults or {})
-
-        if not isinstance(values, dict):
-            raise TypeError(
-                "ImmutableParamRow values must be a mapping of "
-                f"{{name: float}}; got {type(values).__name__}"
-            )
-
-        name_set = set(names)
-        unknown = [k for k in values if k not in name_set]
-        if unknown:
-            raise ValueError(f"unknown parameter(s) {sorted(unknown)} not in PARAM_NAMES {names}")
-        missing_required = [k for k in required if k not in values]
-        if missing_required:
-            raise ValueError(
-                f"missing required parameter(s) {sorted(missing_required)}; "
-                f"REQUIRED_PARAMS={required}"
-            )
-        merged = {}
-        for name in names:
-            if name in values:
-                merged[name] = _coerce_finite(name, values[name])
-            elif name in defaults:
-                merged[name] = _coerce_finite(name, defaults[name])
-            else:
-                raise ValueError(f"parameter {name!r} is neither supplied nor defaulted")
-
-        object.__setattr__(self, "_names", names)
-        object.__setattr__(self, "_required", required)
-        object.__setattr__(self, "_pos", {n: i for i, n in enumerate(names)})
-        object.__setattr__(self, "_values", tuple(merged[n] for n in names))
-
-    def __setattr__(self, name, value):
-        raise TypeError("ImmutableParamRow is immutable; rows may not be mutated")
-
-    def __delattr__(self, name):
-        raise TypeError("ImmutableParamRow is immutable; rows may not be mutated")
-
-    def __setitem__(self, key, value):
-        raise TypeError("ImmutableParamRow is immutable; rows may not be mutated")
-
-    @property
-    def names(self):
-        return self._names
-
-    @property
-    def values(self):
-        return self._values
-
-    def index(self, name):
-        """Position of ``name`` in the row."""
-        return self._pos[name]
-
-    def __getitem__(self, key):
-        if isinstance(key, str):
-            return self._values[self._pos[key]]
-        return self._values[key]
-
-    def __len__(self):
-        return len(self._values)
-
-    def as_dict(self):
-        return {n: self._values[i] for i, n in enumerate(self._names)}
-
-    def as_vector(self, ti_type=ti.f64):
-        """Return the row as a dense Taichi vector in ``names`` order."""
-        return ti.Vector(list(self._values), dt=ti_type)
-
-
-def _make_param_type(param_names, ti_type=ti.f64):
-    """Taichi vector type carrying one hardening parameter row."""
-    return ti.types.vector(len(param_names), ti_type)
+from ..generated.plasticity.johnson_cook import JohnsonCook as GeneratedJohnsonCook
+from ..param_rows import ImmutableParamRow
+from ..param_rows import make_param_type as _make_param_type
+from ..param_rows import require_nonneg as _require_nonneg
+from ..param_rows import require_positive as _require_positive
 
 
 @ti.data_oriented
-class JohnsonCook:
-    # Order fixes each parameter's index in a row and in ``default_params``.
-    PARAM_NAMES = ("A", "B", "n", "C", "edot0", "m", "T_ref", "T_melt")
-    REQUIRED_PARAMS = ("A", "B", "n", "C", "edot0", "m", "T_ref", "T_melt")
-    _PARAM_DEFAULTS: ClassVar[dict] = {}
+class JohnsonCook(GeneratedJohnsonCook):
+    """Deprecated alias of the generated Johnson–Cook law ``JohnsonCookGenerated``.
 
-    @classmethod
-    def make_param_type(cls, ti_type=ti.f64):
-        """Taichi vector type for one Johnson-Cook parameter row."""
-        return _make_param_type(cls.PARAM_NAMES, ti_type)
+    Same formulas, floors, rows and bits; only the key names differ:
+    ``n -> n_JC``, ``C -> C_JC``, ``edot0 -> edot_ref``, ``m -> m_JC`` (``A, B, T_ref, T_melt``
+    unchanged). Rows, palettes and errors use these alias names. Constructing one warns once
+    per call site with a ``DeprecationWarning``; the registry name ``"JohnsonCook"`` keeps
+    working for the deprecation window.
+    """
 
-    @classmethod
-    def make_params(cls, mapping):
-        """Return a validated Johnson-Cook row; requires ``edot0 > 0``, ``m > 0`` and ``T_melt > T_ref``."""
-        row = ImmutableParamRow(cls.PARAM_NAMES, cls.REQUIRED_PARAMS, mapping, cls._PARAM_DEFAULTS)
-        # m > 0: the thermal factor 1 - T*^m is zero for m = 0 and removes all strength.
-        _require_positive("JohnsonCook", row, ("edot0", "m"))
-        _require_nonneg("JohnsonCook", row, ("B", "n", "C"))
-        if not (row["T_melt"] > row["T_ref"]):
-            raise ValueError(
-                "JohnsonCook requires T_melt > T_ref (got "
-                f"T_melt={row['T_melt']!r}, T_ref={row['T_ref']!r}); a "
-                "non-positive interval makes the thermal-softening denominator "
-                "degenerate"
-            )
-        return row
+    PARAM_NAMES: ClassVar[tuple] = ("A", "B", "n", "C", "edot0", "m", "T_ref", "T_melt")
+    REQUIRED_PARAMS: ClassVar[tuple] = PARAM_NAMES
+    MODEL_NAME: ClassVar[str] = "JohnsonCook"
 
     def __init__(self, params_dict, ti_type=ti.f64):
-        self.float_ti = ti_type
-        self.A = float(params_dict["A"])
-        self.B = float(params_dict["B"])
-        self.n = float(params_dict["n"])
-        self.C = float(params_dict["C"])
-        self.edot0 = float(params_dict["edot0"])
-        self.m = float(params_dict["m"])
-        self.T_ref = float(params_dict["T_ref"])
-        self.T_melt = float(params_dict["T_melt"])
-        self.default_param_row = self.make_params(
-            {
-                "A": self.A,
-                "B": self.B,
-                "n": self.n,
-                "C": self.C,
-                "edot0": self.edot0,
-                "m": self.m,
-                "T_ref": self.T_ref,
-                "T_melt": self.T_melt,
-            }
+        warnings.warn(
+            "ticonstit JohnsonCook (keys n, C, edot0, m) is deprecated; use the registered law "
+            "'JohnsonCookGenerated' (ticonstit.generated.plasticity.JohnsonCook) with keys "
+            "n_JC, C_JC, edot_ref, m_JC. The formulas and results are the same.",
+            DeprecationWarning,
+            stacklevel=2,
         )
-        self.default_params = self.default_param_row.as_vector(ti_type)
+        super().__init__(params_dict, ti_type)
 
-    @ti.func
-    def get_R(self, peeq, yield_scale: ti.f64 = 1.0):
-        return yield_scale * (self.A + self.B * ti.pow(ti.max(peeq, 1e-12), self.n))
+    @property
+    def n(self):
+        return self.n_JC
 
-    @ti.func
-    def get_dR(self, peeq, yield_scale: ti.f64 = 1.0):
-        peeq_safe = ti.max(peeq, 1e-12)
-        return yield_scale * (self.B * self.n * ti.pow(peeq_safe, self.n) / peeq_safe)
+    @property
+    def C(self):
+        return self.C_JC
+
+    @property
+    def edot0(self):
+        return self.edot_ref
+
+    @property
+    def m(self):
+        return self.m_JC
+
+
+class _PowerRateFactor:
+    """Power-law rate factor ``H = (1 + edot/edot0)^m`` and its slope, from ``self.edot0``, ``self.m``."""
 
     @ti.func
     def get_H(self, edot):
-        edot_ratio = ti.max(edot / self.edot0, 1e-12)
-        return 1.0 + self.C * ti.log(edot_ratio)
+        # ti.max keeps a round-off negative rate from putting the base below 1.
+        return ti.pow(1.0 + ti.max(edot, 0.0) / self.edot0, self.m)
 
     @ti.func
     def get_dH(self, edot):
-        edot_floor = 1e-12 * self.edot0
-        edot_safe = ti.max(edot, edot_floor)
-        return ti.select(edot > edot_floor, self.C / edot_safe, 0.0)
-
-    @ti.func
-    def get_Q(self, T):
-        denom = self.T_melt - self.T_ref + 1e-30
-        theta = (T - self.T_ref) / denom
-        theta_c = ti.max(0.0, ti.min(theta, 1.0))
-        return 1.0 - ti.pow(theta_c, self.m)
-
-    @ti.func
-    def get_dQ(self, T):
-        denom = self.T_melt - self.T_ref + 1e-30
-        theta = (T - self.T_ref) / denom
-        inwin = (theta > 0.0) & (theta < 1.0)
-        theta_safe = ti.max(theta, 1e-30)
-        return ti.select(
-            inwin,
-            -self.m * (1.0 / theta_safe) * ti.pow(theta_safe, self.m) / denom,
-            0.0,
-        )
-
-    @ti.func
-    def eval_components_params(self, peeq, edot, T, yield_scale, params):
-        # Mirrors get_R..get_dQ term for term (identical result for the default row).
-        A = params[0]
-        B = params[1]
-        n = params[2]
-        C = params[3]
-        edot0 = params[4]
-        m = params[5]
-        T_ref = params[6]
-        T_melt = params[7]
-
-        peeq_safe = ti.max(peeq, 1e-12)
-        R = yield_scale * (A + B * ti.pow(peeq_safe, n))
-        dR = yield_scale * (B * n * ti.pow(peeq_safe, n) / peeq_safe)
-
-        edot_ratio = ti.max(edot / edot0, 1e-12)
-        rate = 1.0 + C * ti.log(edot_ratio)
-        edot_floor = 1e-12 * edot0
-        edot_safe = ti.max(edot, edot_floor)
-        drate = ti.select(edot > edot_floor, C / edot_safe, 0.0)
-
-        denom = T_melt - T_ref + 1e-30
-        theta = (T - T_ref) / denom
-        theta_c = ti.max(0.0, ti.min(theta, 1.0))
-        thermal = 1.0 - ti.pow(theta_c, m)
-        inwin = (theta > 0.0) & (theta < 1.0)
-        theta_safe = ti.max(theta, 1e-30)
-        dthermal = ti.select(
-            inwin,
-            -m * (1.0 / theta_safe) * ti.pow(theta_safe, m) / denom,
-            0.0,
-        )
-        return R, rate, thermal, dR, drate, dthermal
-
-    @ti.func
-    def eval_components(self, peeq, edot, T, yield_scale: ti.f64 = 1.0):
-        return self.eval_components_params(peeq, edot, T, yield_scale, self.default_params)
+        base = 1.0 + ti.max(edot, 0.0) / self.edot0
+        return self.m * ti.pow(base, self.m - 1.0) / self.edot0
 
 
 @ti.data_oriented
-class PowerLawModel:
+class PowerLawModel(_PowerRateFactor):
     PARAM_NAMES = ("sigma0", "eps0", "n", "edot0", "m", "k", "T_melt")
     REQUIRED_PARAMS = ("sigma0", "eps0", "n", "edot0", "m", "k", "T_melt")
     _PARAM_DEFAULTS: ClassVar[dict] = {}
@@ -327,21 +138,6 @@ class PowerLawModel:
         return yield_scale * (self.sigma0 * self.n * ti.pow(base, self.n - 1.0) / self.eps0)
 
     @ti.func
-    def get_H(self, edot):
-        edot_ratio = ti.max(edot / self.edot0, 1e-12)
-        return ti.pow(edot_ratio, self.m)
-
-    @ti.func
-    def get_dH(self, edot):
-        edot_ratio_raw = edot / self.edot0
-        edot_ratio = ti.max(edot_ratio_raw, 1e-12)
-        return ti.select(
-            edot_ratio_raw > 1e-12,
-            self.m * ti.pow(edot_ratio, self.m - 1.0) / self.edot0,
-            0.0,
-        )
-
-    @ti.func
     def get_Q(self, T):
         if ti.static(self.k == 0.0):
             return 1.0
@@ -376,14 +172,9 @@ class PowerLawModel:
         R = yield_scale * (sigma0 * ti.pow(base, n))
         dR = yield_scale * (sigma0 * n * ti.pow(base, n - 1.0) / eps0)
 
-        edot_ratio_raw = edot / edot0
-        edot_ratio = ti.max(edot_ratio_raw, 1e-12)
-        rate = ti.pow(edot_ratio, m)
-        drate = ti.select(
-            edot_ratio_raw > 1e-12,
-            m * ti.pow(edot_ratio, m - 1.0) / edot0,
-            0.0,
-        )
+        rate_base = 1.0 + ti.max(edot, 0.0) / edot0
+        rate = ti.pow(rate_base, m)
+        drate = m * ti.pow(rate_base, m - 1.0) / edot0
 
         denom = T_melt + 1e-30
         tr = T / denom
@@ -488,7 +279,7 @@ class PowerLawSimp:
 
 
 @ti.data_oriented
-class VoceHardeningModel:
+class VoceHardeningModel(_PowerRateFactor):
     PARAM_NAMES = ("sigma0", "Q_inf", "b", "edot0", "m", "alpha", "T_ref")
     REQUIRED_PARAMS = ("sigma0", "Q_inf", "b", "edot0", "m", "alpha", "T_ref")
     _PARAM_DEFAULTS: ClassVar[dict] = {}
@@ -537,21 +328,6 @@ class VoceHardeningModel:
         return yield_scale * (self.Q_inf * self.b * ti.exp(-self.b * peeq))
 
     @ti.func
-    def get_H(self, edot):
-        edot_ratio = ti.max(edot / self.edot0, 1e-12)
-        return ti.pow(edot_ratio, self.m)
-
-    @ti.func
-    def get_dH(self, edot):
-        edot_ratio_raw = edot / self.edot0
-        edot_ratio = ti.max(edot_ratio_raw, 1e-12)
-        return ti.select(
-            edot_ratio_raw > 1e-12,
-            self.m * ti.pow(edot_ratio, self.m - 1.0) / self.edot0,
-            0.0,
-        )
-
-    @ti.func
     def get_Q(self, T):
         return ti.exp(-self.alpha * (T - self.T_ref))
 
@@ -573,14 +349,9 @@ class VoceHardeningModel:
         R = yield_scale * (sigma0 + Q_inf * (1.0 - ti.exp(-b * peeq)))
         dR = yield_scale * (Q_inf * b * ti.exp(-b * peeq))
 
-        edot_ratio_raw = edot / edot0
-        edot_ratio = ti.max(edot_ratio_raw, 1e-12)
-        rate = ti.pow(edot_ratio, m)
-        drate = ti.select(
-            edot_ratio_raw > 1e-12,
-            m * ti.pow(edot_ratio, m - 1.0) / edot0,
-            0.0,
-        )
+        rate_base = 1.0 + ti.max(edot, 0.0) / edot0
+        rate = ti.pow(rate_base, m)
+        drate = m * ti.pow(rate_base, m - 1.0) / edot0
 
         thermal = ti.exp(-alpha * (T - T_ref))
         dthermal = -alpha * ti.exp(-alpha * (T - T_ref))

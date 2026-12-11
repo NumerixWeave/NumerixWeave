@@ -17,6 +17,29 @@ class TLAssemblerMixin:
     ``_tl_accumulate_tangent``) so the geometric term cannot lose its ``ti.static`` gate.
     """
 
+    # Compile-time switch so tests can compare against the original store calls.
+    _native_tangent_store = True
+    # Compile-time user opt-in: with the selected-path store, take the engine Mandel transform
+    # on every backend that provides it, not only on the qualified ones. Set per integrator
+    # before the first JIT (``optimization.native_gtn_tangent_store`` on the classical GTN).
+    _native_tangent_store_opt_in = False
+
+    @ti.func
+    def _rotate_store_tangent(self, C, R):
+        if ti.static(self._native_tangent_store):
+            return self._kinematics.rotate_tangent_selected_path(
+                C, R, self._native_tangent_store_opt_in
+            )
+        return self._kinematics.update_Cep_from_MID(C, R)
+
+    @ti.func
+    def _push_store_tangent(self, C, F):
+        if ti.static(self._native_tangent_store):
+            return self._kinematics.push_spatial_c_to_material_C_selected_path(
+                C, F, self._native_tangent_store_opt_in
+            )
+        return self._kinematics.push_spatial_c_to_material_C(C, F)
+
     @ti.func
     def _voigt_metric_like(self, scalar):
         """6x6 Voigt metric diag(1,1,1,2,2,2) in the dtype of ``scalar`` (keeps f32 routes f32)."""

@@ -38,15 +38,32 @@ class StrategyFactory:
         *,
         output_managers: tuple[Any, ...] | None = None,
         dtype: Any = None,
+        halo_exchange: Any | None = None,
+        step_boundary: Any | None = None,
+        context: Any | None = None,
+        check_halos: bool = False,
     ) -> Strategy:
         """Return the strategy selected by ``config.solver.kind``.
 
         ``output_managers`` is the ``(viz, handoff)`` pair; ``dtype`` defaults to ``ti.f64``.
+        ``halo_exchange``, ``step_boundary``, ``context`` and ``check_halos`` are the hooks of
+        a distributed run: ``explicit_fd`` takes ``halo_exchange`` and ``step_boundary``,
+        ``imex_fd`` takes ``context``, ``step_boundary`` and ``check_halos`` (its operator
+        builds its own exchange), and every other combination is refused. ``explicit_fd``
+        gets check mode through its ``halo_exchange``, so ``check_halos`` is refused there
+        and on a serial run, which has no exchange to check.
         """
         import taichi as ti
 
         kind = config.solver.kind
         dtype = dtype if dtype is not None else ti.f64
+
+        if check_halos and (kind != "imex_fd" or context is None):
+            raise ValueError(
+                f"check_halos applies only to an x-slab imex_fd run (got solver.kind={kind!r}"
+                f"{'' if context is not None else ' without a context'}); explicit_fd takes "
+                "check mode from its halo_exchange."
+            )
 
         # None only for runtime-free test models: explicit/implicit then skip writeback, imex rejects it.
         boundary = getattr(model, "boundary", None)
@@ -60,6 +77,29 @@ class StrategyFactory:
                     _FinalWritebackApplicator(boundary) if boundary is not None else None
                 ),
                 output_managers=output_managers,
+                halo_exchange=halo_exchange,
+                step_boundary=step_boundary,
+            )
+
+        if kind == "imex_fd" and halo_exchange is None:
+            from tipf.Sim_managers.config.schema import ImexOptions
+
+            opts = config.solver.imex or ImexOptions()
+            return StrategyFactory._create_imex(
+                model,
+                opts,
+                output_managers,
+                dtype,
+                context=context,
+                step_boundary=step_boundary,
+                check_halos=check_halos,
+            )
+
+        if halo_exchange is not None or step_boundary is not None or context is not None:
+            raise ValueError(
+                f"solver.kind={kind!r} has no distributed implementation with these hooks; "
+                "explicit_fd takes halo_exchange/step_boundary and imex_fd "
+                "context/step_boundary."
             )
 
         if kind == "implicit_fd":
@@ -108,12 +148,6 @@ class StrategyFactory:
                 concentration_linear=concentration_linear,
             )
 
-        if kind == "imex_fd":
-            from tipf.Sim_managers.config.schema import ImexOptions
-
-            opts = config.solver.imex or ImexOptions()
-            return StrategyFactory._create_imex(model, opts, output_managers, dtype)
-
         raise ValueError(  # pragma: no cover
             f"Unknown solver.kind {kind!r}. Expected one of "
             "'explicit_fd', 'imex_fd', 'implicit_fd'."
@@ -125,11 +159,16 @@ class StrategyFactory:
         opts: Any,
         output_managers: tuple[Any, ...] | None,
         dtype: Any,
+        *,
+        context: Any | None = None,
+        step_boundary: Any | None = None,
+        check_halos: bool = False,
     ) -> Strategy:
         """Wire :class:`ImexFDStrategy` from the model's ``imex_split()`` and ``model.boundary``.
 
         ``imex_split()`` returns ``state`` (scalar φ), ``dims``, ``dx``, ``stiff_coeff`` (``M·C``),
-        ``state_sync`` and optionally ``rate_callback``; its ``bc`` key is not read.
+        ``state_sync`` and optionally ``rate_callback``; its ``bc`` key is not read. An x-slab
+        run passes ``context``, ``step_boundary`` and ``check_halos`` through to the strategy.
 
         Raises:
             NotImplementedError: the model has no ``imex_split``.
@@ -191,6 +230,9 @@ class StrategyFactory:
             tol=opts.tol,
             output_managers=output_managers,
             dtype=dtype,
+            context=context,
+            step_boundary=step_boundary,
+            check_halos=check_halos,
         )
 
 

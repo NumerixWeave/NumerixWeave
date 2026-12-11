@@ -1,0 +1,58 @@
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[project]
+name = "nw-tidist"
+version = "0.1.0"
+description = "Distributed-memory building blocks for Taichi solvers: transports, partitions, halo exchange"
+readme = "README.md"
+requires-python = ">=3.12, <3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Shmuel Osovski" },
+]
+maintainers = [
+    { name = "Shmuel Osovski" },
+]
+keywords = [
+    "taichi-lang",
+    "distributed",
+    "halo-exchange",
+    "multi-gpu",
+    "domain-decomposition",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering",
+]
+
+# mpi4py and torch are imported lazily, only by the transport that needs them.
+dependencies = [
+    "numpy",
+]
+
+[project.optional-dependencies]
+# The `host` transport over mpi4py, used when the job is launched under MPI.
+mpi = ["mpi4py>=4.1"]
+# The `host` transport over torch.distributed (gloo) and the `nccl` device transport.
+torch = ["torch>=2.6"]
+full = ["nw-tidist[mpi,torch]"]
+
+[project.urls]
+Homepage = "https://github.com/NumerixWeave/NumerixWeave"
+Repository = "https://github.com/NumerixWeave/NumerixWeave"
+Issues = "https://github.com/NumerixWeave/NumerixWeave/issues"
+Documentation = "https://numerixweave.github.io/NumerixWeave/"
+Changelog = "https://github.com/NumerixWeave/NumerixWeave/blob/main/CHANGELOG.md"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "tidist"
+
+[tool.ruff]
+extend = "../../pyproject.toml"

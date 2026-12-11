@@ -174,13 +174,21 @@ class TestLinearTwoPass:
     @pytest.mark.parametrize(
         ("index", "pf_model", "anisotropic", "expected"),
         [
-            (1, {"pf_type": "spall", "params": {"Gc": 1.0, "ell": 0.1}}, False, None),
+            (
+                1,
+                {
+                    "pf_type": "spall",
+                    "params": {"Gc": 1.0, "ell": 0.1, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+                },
+                False,
+                None,
+            ),
             (
                 1,
                 {
                     "pf_type": "spectral",
                     "mechanical_degradation": "spectral",
-                    "params": {"Gc": 1.0, "ell": 0.1},
+                    "params": {"Gc": 1.0, "ell": 0.1, "xi": 1.0, "a1": 1.0, "a2": 0.0},
                 },
                 False,
                 "spectral",
@@ -366,7 +374,13 @@ class TestFiniteTwoPass:
     def test_phase_field_constituent_is_rejected(self) -> None:
         materials = _four_neo_hookean()
         materials[1] = _nh_config(
-            1, 2.4, 1.6, PF_model={"pf_type": "spall", "params": {"Gc": 1.0, "ell": 0.1}}
+            1,
+            2.4,
+            1.6,
+            PF_model={
+                "pf_type": "spall",
+                "params": {"Gc": 1.0, "ell": 0.1, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+            },
         )
         with pytest.raises(ValueError, match="phase-field"):
             _create_finite(materials)
@@ -427,7 +441,7 @@ class TestCompositeRuntimeMaterialsFor:
             materials=_PLANAR_X_MATERIALS,
             dims=tuple(fixture_meta("planar_x")["coarse_shape_xyz"]),
             damage={"enabled": True, "model": "phase_field", "coupling": "staggered"},
-            composite_boxel={"pf": {"Gc": 1.0e-3, "ell": 1.0}},
+            composite_boxel={"pf": {"Gc": 1.0e-3, "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0}},
         )
         assert [c.id for c in composite_runtime_materials_for(cfg)] == [4, 5, 6, 7, 8, 9, 10]
 

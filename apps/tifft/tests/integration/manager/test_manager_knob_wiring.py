@@ -25,9 +25,14 @@ _VOIGT = ("eps_xx", "eps_yy", "eps_zz", "eps_xy", "eps_yz", "eps_zx")
 
 
 def _deck(out: Path, *, damage: bool = False, n_steps: int = 1, eps_xx: float = 1e-3) -> dict:
-    pf = [{"Gc": 1.0, "ell": 0.5}, {"Gc": 2.0, "ell": 0.25}]
+    pf = [
+        {"Gc": 1.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+        {"Gc": 2.0, "ell": 0.25, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+    ]
     deck: dict[str, Any] = {
         "name": "knob_wiring",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         # Several knobs here are experimental; the opt-in is silent when none is used.
         "allow_experimental": True,
         "grid": {"dims": (4, 4, 4), "spacing": 0.25},
@@ -169,6 +174,21 @@ def test_stub_dead_staging_fields_shrinks_the_staging_fields(tmp_path: Path) -> 
     assert manager.run()[0].diagnostics["mech"]["converged"]
 
 
+def test_cache_cohesive_jump_inverses_reaches_simdata_and_needs_the_opt_in(
+    tmp_path: Path,
+) -> None:
+    deck = _deck(tmp_path / "out")
+    assert _manager(deck)._bridge.sim_data.cache_cohesive_jump_inverses is False
+    deck["optimization"] = {"cache_cohesive_jump_inverses": True}
+    sd = _manager(deck)._bridge.sim_data
+    assert sd.cache_cohesive_jump_inverses is True
+    # no cohesive domain in this deck: nothing is stored
+    assert sd._cohesive_jump_inverses == {}
+    deck["allow_experimental"] = False
+    with pytest.raises(ValidationError, match="cache_cohesive_jump_inverses"):
+        SimConfig.model_validate(deck)
+
+
 def test_gmres_takes_krylov_restart_and_max_restart(tmp_path: Path) -> None:
     deck = _deck(tmp_path / "out")
     deck["solver"]["mechanical"] = {
@@ -268,7 +288,10 @@ def test_anderson_acceleration_is_built_from_the_config(tmp_path: Path) -> None:
 def test_history_spectral_preconditioner_drives_the_history_cg(tmp_path: Path) -> None:
     deck = _deck(tmp_path / "out", damage=True, eps_xx=2e-2)
     for material in deck["materials"]:
-        material["PF_model"]["params"]["model"] = "at2_miehe"
+        params = material["PF_model"]["params"]
+        for key in ("xi", "a1", "a2"):  # the preset derives them
+            params.pop(key, None)
+        params["model"] = "at2_miehe"
     deck["solver"]["damage"] = {
         "max_stagger": 2,
         "irreversibility": "history",

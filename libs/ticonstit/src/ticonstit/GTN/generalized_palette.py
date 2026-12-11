@@ -6,8 +6,8 @@ criterion row, hardening row and rate floor, elastic matrix, heating factor) is 
 from a field, so a new card reuses the compiled kernel. ``GeneralizedGTNCard`` is the
 host form of one material card. ``GeneralizedHill48PaletteCriterion`` maps Hill48 rows
 onto J2; ``GeneralizedPowerLawHardening`` adapts the three power-law-rate carriers with
-a zero-rate gate and rate floor, and ``GeneralizedCarrierHardening`` adapts any
-separable carrier through its own ``eval_components`` with the same floor rule.
+an optional rate floor, and ``GeneralizedCarrierHardening`` adapts any separable carrier
+through its own ``eval_components`` with the same floor rule.
 """
 
 import math
@@ -173,9 +173,11 @@ class GeneralizedHill48PaletteCriterion:
 class GeneralizedPowerLawHardening:
     """Product hardening ``S = R H Q`` over an existing carrier, with its own rate factor ``H``.
 
-    ``H = (max(rate, floor)/edot0)^m`` with zero derivative below the floor.
-    Supports Voce, PowerLawModel and PowerLawSimp carriers only; other carriers
-    (Johnson-Cook's logarithmic rate factor) go through ``GeneralizedCarrierHardening``.
+    ``H = (1 + max(rate, floor)/edot0)^m`` with zero derivative below the floor; the floor is
+    zero by default, so ``H(0) = 1``, ``H >= 1`` and the slope ``m (1 + x)^(m-1)/edot0`` is
+    finite at zero rate. These are the carriers' own rate factors. Supports Voce,
+    PowerLawModel and PowerLawSimp carriers only; other carriers (Johnson-Cook's logarithmic
+    rate factor) go through ``GeneralizedCarrierHardening``.
     """
 
     CARRIERS = (VoceHardeningModel, PowerLawModel, PowerLawSimp)
@@ -202,8 +204,8 @@ class GeneralizedPowerLawHardening:
         self.rate_floor = float(chosen_floor)
 
     def default_floor(self, row):
-        """``1e-12 edot0`` for a rate-sensitive row, else zero."""
-        return 1e-12 * float(row["edot0"]) if self.rate_sensitive else 0.0
+        """Zero: the rate factor is 1 at zero rate and needs no floor."""
+        return 0.0
 
     def make_params(self, mapping):
         row = self.carrier.make_params(dict(mapping))
@@ -218,9 +220,6 @@ class GeneralizedPowerLawHardening:
     def validate_floor(self, row, floor):
         if isinstance(floor, bool) or not math.isfinite(float(floor)) or floor < 0:
             raise ValueError("rate_floor must be finite and nonnegative")
-        m = row["m"] if self.rate_sensitive else 0.0
-        if m > 0 and floor <= 0:
-            raise ValueError("rate-sensitive G0 row needs a positive rate_floor")
 
     @ti.func
     def eval_components_params(self, alpha, rate, temperature, yield_scale, params, rate_floor):
@@ -232,9 +231,11 @@ class GeneralizedPowerLawHardening:
         if ti.static(self.rate_sensitive):
             m, edot0 = params[self.m_index], params[self.edot_index]
             if m != ti.cast(0.0, self.float_ti):
-                H = ti.pow(ti.max(rate, rate_floor) / edot0, m)
+                # rate_floor >= 0 also keeps a round-off negative rate out of the base.
+                base = ti.cast(1.0, self.float_ti) + ti.max(rate, rate_floor) / edot0
+                H = ti.pow(base, m)
                 if rate >= rate_floor:
-                    Hr = m * H / rate
+                    Hr = m * H / (base * edot0)
         return R, H, Q, Ra, Hr, Qt
 
     @ti.func
@@ -309,19 +310,19 @@ class GeneralizedCarrierHardening:
     the same product order the core uses, so the two paths agree bit for bit. At the floor
     the right derivative is returned.
 
-    The floor is a property of the material law, chosen by the caller: for Johnson-Cook it
-    is the reference rate ``edot0``, so the logarithmic factor ``1 + C ln(rate/edot0)`` never
-    drops below one. Construction evaluates ``H(floor)`` once on the device and refuses a
-    non-positive or non-finite value, which would make the static strength vanish.
+    The floor is chosen by the caller. A carrier whose rate factor is 1 at zero rate and never
+    below it (Johnson-Cook's ``1 + C ln(1 + rate/edot0)``) needs none: with a zero floor the
+    static strength is ``R Q`` (``static_rate_factor`` is 1). Construction evaluates
+    ``H(floor)`` once on the device and refuses a non-positive or non-finite value, which
+    would make the static strength vanish.
 
     A carrier with typed rows (``PARAM_NAMES``, ``make_params`` and a device
     ``eval_components_params``, as Johnson-Cook has) supports palette rows
-    (``supports_param_rows``): its values then come from the payload. With
-    ``floor_at_reference_rate`` the rate floor of each row is that row's ``edot0``, the
-    rule Johnson-Cook needs; otherwise every row defaults to ``rate_floor``.
+    (``supports_param_rows``): its values then come from the payload, and every row
+    defaults to ``rate_floor``.
     """
 
-    def __init__(self, carrier, rate_floor, *, floor_at_reference_rate=False):
+    def __init__(self, carrier, rate_floor=0.0):
         bound = getattr(carrier, "eval_components", None)
         if not callable(bound):
             raise TypeError("hardening carrier must provide device eval_components")
@@ -338,11 +339,6 @@ class GeneralizedCarrierHardening:
             and hasattr(carrier, "PARAM_NAMES")
             and hasattr(carrier, "default_param_row")
         )
-        self.floor_at_reference_rate = bool(floor_at_reference_rate)
-        if self.floor_at_reference_rate and not (
-            self.supports_param_rows and "edot0" in carrier.PARAM_NAMES
-        ):
-            raise ValueError("floor_at_reference_rate needs a typed carrier with an edot0 value")
         probe = np.zeros(2, dtype=np.float64)
         if self.supports_param_rows:
             self.PARAM_NAMES = tuple(carrier.PARAM_NAMES)
@@ -364,9 +360,8 @@ class GeneralizedCarrierHardening:
         return self.carrier.make_params(dict(mapping))
 
     def default_floor(self, row):
-        """The row's ``edot0`` under ``floor_at_reference_rate``, else ``rate_floor``."""
-        if self.floor_at_reference_rate:
-            return float(row["edot0"])
+        """The adapter's ``rate_floor`` for every row."""
+        del row
         return self.rate_floor
 
     def validate_floor(self, row, floor):
@@ -768,23 +763,6 @@ class GeneralizedGTNPalette:
     @ti.func
     def rotation(self, orient_id):
         return self.rotation_field[orient_id]
-
-    @ti.func
-    def integrate_material(
-        self, sigma_n, delta_eps, state_n, dt, yield_scale, gtn_id, criterion_id, hardening_id
-    ):
-        row, payload = self.gather(gtn_id, criterion_id, hardening_id)
-        return self.core.integrate_step_p(
-            sigma_n,
-            delta_eps,
-            state_n,
-            dt,
-            yield_scale,
-            payload,
-            row,
-            -1,
-            ti.cast(-1.0, self.float_ti),
-        )
 
 
 __all__ = [

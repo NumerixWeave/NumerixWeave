@@ -27,7 +27,14 @@ from ticonstit.CompositeBoxel import (
 
 # Smeared-cohesive jump solve delta = (K_Gamma + eta A_L)^-1 t_L (ticonstit).
 from ticonstit.CompositeCohesive import cohesive_boxel_jump_ti
+from ticonstit.CompositeCohesiveJumpInverse import (
+    cohesive_boxel_scaled_inverse_ti,
+    sym3_packed_matvec_ti,
+    two_plane_scaled_inverses_ti,
+    two_plane_scaled_jumps_ti,
+)
 from ticonstit.CompositeCohesiveTwoPlane import two_plane_jump_ti
+from ticonstit.PFF.aniso_ell import DEFAULT_GRAD_EPS_REL, ell_ratio_from_structure_ti
 from ticonstit.utils.math_utils import R4, R4_rotate, from_voigt, to_voigt
 from tifft.domains import PHYS_PFF, PHYS_PLASTIC
 from tifft.domains.mechanical_response import apply_oriented_elastic
@@ -134,6 +141,60 @@ def _criterion_row(behaviour: ti.template()):
         return 0.0
 
 
+class CohesiveJumpInverses:
+    """Stored jump-solve inverses of one smeared-cohesive domain.
+
+    Selected by ``SimData(cache_cohesive_jump_inverses=True)``, in a deck
+    ``optimization.cache_cohesive_jump_inverses``. The composite and yarn cohesive tangents
+    solve a 3 by 3 jump system per voxel on every Krylov application (a yarn voxel with a
+    fiber plane: a transverse and a Schur system), although the matrix depends only on
+    inputs that stay frozen during a linear solve: material, geometry, damage weights,
+    contact flags and the operator floor. With the switch on, the inverses are built once
+    and every application reads them back.
+
+    Layout: one ``default_fp`` vector per domain slot, in the slot order the tangent kernel
+    loops over. Six values hold one symmetric inverse; twelve hold the transverse and the
+    Schur inverse of a two-plane voxel side by side. The values carry the crack density,
+    so an application reads neither ``eta`` nor the damage, contact and penalty fields.
+    48 or 96 bytes per cohesive voxel in f64, 24 or 48 in f32. Nothing is allocated before
+    the first tangent application with the switch on.
+
+    Refresh: the values are rebuilt at the first tangent application after
+    ``SimData.invalidate_cohesive_jump_inverses()``, and whenever the operator surrogate
+    (exact, floor, undamaged) or the floor differs from the one they were built for.
+    ``Calc_Stress`` and the field-path residual invalidate at every residual evaluation;
+    the bridge invalidates after each cohesive history update, which rewrites contact
+    flags and ``a1``. Code that edits damage, contact flags, ``a1`` or fiber state and then
+    applies the tangent with no residual evaluation in between must invalidate itself,
+    otherwise the tangent of the earlier state is applied.
+
+    Status: opt-in, off by default, not qualified as a default. Storing nine values per
+    inverse was measured against recomputation on a GB10 in f64 at 4,096 and 262,144
+    points; cached over recomputed time, per build followed by 1, 10 and 50 applications:
+    one plane 1.20 to 1.76, 0.97 to 1.25 and 0.91 to 1.01; two planes 1.22 to 2.20, 1.04 to
+    1.71 and 1.01 to 1.65. Reading the stored values back costs more than a 3 by 3
+    inverse. The six-value layout here has not been timed. To become a default it needs a
+    cheaper layout or a case with a costlier inverse, and a measured gain.
+
+    Not covered, recomputed as with the switch off: the penalty-free axial fiber route,
+    the direct-field tangent and finite strain.
+    """
+
+    def __init__(self, n_slots: int, n_values: int, dtype) -> None:
+        self.values = ti.Vector.field(n_values, dtype, shape=n_slots)
+        self.n_values = int(n_values)
+        self.build_count = 0
+        self._built_for = None
+
+    def needs_build(self, state) -> bool:
+        """Whether the values were built for another ``state``; records ``state`` if so."""
+        if state == self._built_for:
+            return False
+        self._built_for = state
+        self.build_count += 1
+        return True
+
+
 @ti.data_oriented
 class SimData:
     """Voxel-lattice state container for tifft FFT-Galerkin runs.
@@ -165,6 +226,7 @@ class SimData:
         pf_lipschitz_safety=1.05,
         *,
         stub_dead_staging_fields: bool = False,
+        cache_cohesive_jump_inverses: bool = False,
         **legacy_kwargs,
     ):
         # reject dropped legacy kwargs, all offenders in one TypeError
@@ -198,6 +260,10 @@ class SimData:
         # Opt-in: shrink the dead Dstrain/Ddamage/Stag_strain to 1-element stubs (strain_nr is live).
         # Off by default because tests pin their full-grid shape.
         self.stub_dead_staging_fields = bool(stub_dead_staging_fields)
+        # Opt-in, off by default: see ``CohesiveJumpInverses``.
+        self.cache_cohesive_jump_inverses = bool(cache_cohesive_jump_inverses)
+        self._cohesive_jump_inverses = {}
+        self._cohesive_jump_epoch = 0
         # solver-only composite Jacobian policy; the bridge sets the live value
         self.composite_jacobian_policy = "exact"
         self.composite_jacobian_floor = None
@@ -703,8 +769,147 @@ class SimData:
         self.fft.ifft_tensor(self.res1, self.res2)
         ti.sync()
 
+    def enable_mechanical_field_fft(self):
+        self._field_fft_enabled = True
+        self._field_projector = None
+        self.mechanical_cufft_calls = 0
+
+    def _mechanical_field_projector(self):
+        if self._field_projector is None:
+            from tifft.Math.cufft_fields import MechanicalFieldProjector
+
+            self._field_projector = MechanicalFieldProjector(self)
+        return self._field_projector
+
+    def close_mechanical_field_fft(self):
+        project = self._field_projector
+        if project is not None:
+            project.close()
+            self._field_projector = None
+
+    def mech_lhs_fields(self, y, x):
+        project = self._mechanical_field_projector()
+        self._calc_mechanical_tangent_fields(x, project.stress)
+        project.apply(y)
+        self.mechanical_cufft_calls += 2
+
+    def project_mechanical_fields(self, out, vector):
+        self._mechanical_field_projector().apply_green_field(out, vector)
+        self.mechanical_cufft_calls += 2
+
+    @ti.kernel
+    def _fill_mechanical_probe(
+        self, out: ti.template(), i: ti.template(), j: ti.template(), scale: ti.f64
+    ):
+        for I in ti.grouped(out):
+            value = ti.Matrix.zero(self.default_fp, 3, 3)
+            value[i, j] = scale
+            value[j, i] = scale
+            out[I] = value
+
+    def mechanical_tangent_probe_fields(self, i, j, scale=1.0):
+        """Produce a local tangent probe without FFTs or tensor staging."""
+        project = self._mechanical_field_projector()
+        probe = project.local_probe_workspace()
+        self._fill_mechanical_probe(probe, i, j, scale)
+        self._calc_mechanical_tangent_fields(probe, project.stress)
+        return project.stress
+
+    def _calc_mechanical_tangent_fields(self, x, out):
+        for domain in self.domain_manager.domains:
+            if not self.finite_strain and self._small_special_field(domain, x, out, False):
+                continue
+            kind = getattr(domain, "constitutive_kind", "standard")
+            if self.finite_strain and kind in ("composite_pair", "composite_multiphase"):
+                cache = domain.composite_finite_cache
+                if cache is None:
+                    raise RuntimeError(
+                        "Finite composite field tangent needs an attached local cache"
+                    )
+                self._finite_cached_tangent_field(
+                    domain.voxel_indices, cache.K4_cache, x, out, True
+                )
+                continue
+            cm = self.materials[domain.mat_id]
+            degr = self._select_degradation_func(cm)
+            if self.finite_strain:
+                if getattr(cm, "requires_history", False):
+                    self._finite_cached_tangent_field(
+                        domain.voxel_indices, self.K4_cache, x, out, False
+                    )
+                else:
+                    self._finite_tangent_field(domain.voxel_indices, cm, degr, x, out)
+            elif domain.phys_flags & PHYS_PLASTIC:
+                with _FastMathOffForF32(self.default_fp):
+                    self._plastic_tangent_field(domain.voxel_indices, x, out)
+            else:
+                self._elastic_tangent_field(
+                    domain.voxel_indices, cm.StressModel.elastic, degr, x, out
+                )
+
+    def _calc_mechanical_stress_fields(self, out):
+        """Evaluate stress and trial constitutive caches without spectral projection."""
+        self.invalidate_cohesive_jump_inverses()
+        if (
+            self.has_plastic_small_strain
+            or self.has_plastic_finite_strain
+            or self.has_composite_finite
+        ):
+            self.local_constitutive_failed[None] = 0
+        if self.has_composite_finite:
+            self.composite_failed_voxel[None] = _COMPOSITE_NO_FAILURE
+            self.composite_taylor_failed_reason[None] = 0
+        for domain in self.domain_manager.domains:
+            if not self.finite_strain and self._small_special_field(domain, self.strain, out, True):
+                continue
+            kind = getattr(domain, "constitutive_kind", "standard")
+            if self.finite_strain and kind in ("composite_pair", "composite_multiphase"):
+                if kind == "composite_pair":
+                    self._launch_composite_pair_solve(domain)
+                else:
+                    self._launch_composite_multiphase_taylor(domain)
+                self._finite_cached_stress_field(
+                    domain.voxel_indices,
+                    domain.composite_finite_cache.P_cache,
+                    out,
+                    True,
+                )
+                continue
+            cm = self.materials[domain.mat_id]
+            degr = self._select_degradation_func(cm)
+            if self.finite_strain:
+                if getattr(cm, "requires_history", False):
+                    self._eval_plastic_constitutive(domain.voxel_indices, cm)
+                    self._finite_cached_stress_field(domain.voxel_indices, self.P_cache, out, False)
+                else:
+                    self._finite_stress_field(domain.voxel_indices, cm, degr, out)
+            elif domain.phys_flags & PHYS_PLASTIC:
+                j2 = isinstance(cm, J2RadialReturnBehaviour)
+                if j2:
+                    self._plastic_stress_field(domain.voxel_indices, cm, out, True)
+                else:
+                    with _FastMathOffForF32(self.default_fp):
+                        self._plastic_stress_field(domain.voxel_indices, cm, out, False)
+            else:
+                self._elastic_stress_field(domain.voxel_indices, cm.StressModel.elastic, degr, out)
+
+    def refresh_final_mechanical_constitutive(self):
+        """Refresh trial state at the accepted Newton iterate, without another FFT."""
+        if getattr(self, "_field_fft_enabled", False):
+            self._calc_mechanical_stress_fields(self._mechanical_field_projector().stress)
+        else:
+            self.Calc_Stress(self.res1, self.res2)
+
     def Mech_RHS(self, *, capture_stress_norm: bool = False):
         """Build ``-F⁻¹[G:F[σᵢ]]`` and optionally retain ``||σᵢ||₂``."""
+        if getattr(self, "_field_fft_enabled", False):
+            project = self._mechanical_field_projector()
+            self._calc_mechanical_stress_fields(project.stress)
+            if capture_stress_norm:
+                self._last_mechanical_stress_l2 = float(np.sqrt(project.stress_norm_squared()))
+            project.apply(self.b_mech, sign=-1.0)
+            self.mechanical_cufft_calls += 2
+            return
         self.Calc_Stress(self.res1, self.res2)
         ti.sync()
         if capture_stress_norm:
@@ -712,6 +917,247 @@ class SimData:
         self.project_stress_perturbation()
         self.Copy_Stress(self.res1)
         ti.sync()
+
+    def _small_special_field(self, domain, x, out, residual):
+        """Apply nonstandard small-strain carriers using the same live coefficients."""
+        indices = domain.voxel_indices
+        policy = "exact" if residual else str(self.composite_jacobian_policy)
+        floor = self._composite_operator_floor() if policy == "floor" else 0.0
+        undamaged = policy == "undamaged"
+        C_eff = self._composite_linear_c_eff(domain)
+        if C_eff is not None:
+            local = self._local_czm_for(domain)
+            if local is not None:
+                if residual and str(getattr(local, "residual_mode", "nonlinear")) == "nonlinear":
+                    self._refresh_local_czm_state(domain, with_tangent=True, strict=False)
+                    self._finite_cached_stress_field(indices, local.stress_cache, out, True)
+                else:
+                    self._small_compact_field(
+                        indices, local.C_alg_p2, self._identity_degradation, x, out, residual, 0.0
+                    )
+                return True
+            cohesive = self._composite_cohesive_for(domain)
+            if cohesive is not None:
+                self._small_pair_cohesive_field(
+                    indices,
+                    C_eff,
+                    cohesive,
+                    domain.composite_pf.PF_Spall.degradation_local,
+                    float(cohesive.params["kappa_Gamma"]),
+                    x,
+                    out,
+                    residual,
+                    undamaged,
+                    floor,
+                )
+                return True
+            degr = (
+                self._identity_degradation
+                if undamaged
+                else self._composite_degradation_func(domain)
+            )
+            self._small_compact_field(indices, C_eff, degr, x, out, residual, floor)
+            return True
+
+        cm = self.materials[domain.mat_id]
+        yarn = self._yarn_cohesive_for(domain)
+        if yarn is not None:
+            self._small_yarn_cohesive_field(
+                indices,
+                cm.StressModel.elastic,
+                yarn,
+                cm.PF_Spall.degradation_local,
+                float(yarn.params["kappa_Gamma"]),
+                x,
+                out,
+                residual,
+                undamaged,
+                floor,
+            )
+            return True
+        if domain.phys_flags & PHYS_PLASTIC:
+            return False
+        fiber = getattr(cm, "fiber_modal", None)
+        if fiber is not None:
+            self._small_fiber_field(indices, fiber, cm.fiber_modal_phi, x, out, residual)
+            return True
+        if callable(getattr(cm, "eval_spectral_pf", None)):
+            self._small_spectral_field(indices, cm, x, out, residual)
+            return True
+        return False
+
+    @ti.func
+    def _field_current_strain(self, I):
+        eps = self.strain[I]
+        if ti.static(self.staggered):
+            eps = self.strain_nr[I]
+        return eps
+
+    @ti.kernel
+    def _small_compact_field(
+        self,
+        indices: ti.template(),
+        C: ti.template(),
+        degradation: ti.template(),
+        x: ti.template(),
+        out: ti.template(),
+        residual: ti.template(),
+        floor: ti.f64,
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            value = x[I]
+            if ti.static(residual):
+                value = self._field_current_strain(I)
+            g = self._degrade_at(degradation, self._read_damage_at(I), I)
+            if floor > 0.0:
+                g = ti.max(g, floor)
+            out[I] = g * self._contract_composite_C_eff_p2(C, k, value)
+
+    @ti.kernel
+    def _small_pair_cohesive_field(
+        self,
+        indices: ti.template(),
+        C: ti.template(),
+        coh: ti.template(),
+        degradation: ti.template(),
+        kappa: ti.f64,
+        x: ti.template(),
+        out: ti.template(),
+        residual: ti.template(),
+        undamaged: ti.template(),
+        floor: ti.f64,
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            value = x[I]
+            if ti.static(residual):
+                value = self._field_current_strain(I)
+            w = ti.cast(1.0, self.default_fp)
+            if ti.static(not undamaged):
+                w = degradation(self._read_damage_at(I), coh.a1[k], kappa, self._pf_ratio_at(I))
+                if ti.static(not residual):
+                    w = ti.max(w, floor)
+            sigma, _delta = self._cohesive_boxel_response(
+                C,
+                coh.acoustic_eff,
+                coh.normal_unit,
+                coh.eta_Gamma,
+                coh.K_n,
+                coh.K_s,
+                coh.contact_state,
+                k,
+                w,
+                value,
+            )
+            out[I] = sigma
+
+    @ti.kernel
+    def _small_yarn_cohesive_field(
+        self,
+        indices: ti.template(),
+        elastic: ti.template(),
+        coh: ti.template(),
+        degradation: ti.template(),
+        kappa: ti.f64,
+        x: ti.template(),
+        out: ti.template(),
+        residual: ti.template(),
+        undamaged: ti.template(),
+        floor: ti.f64,
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            value = x[I]
+            if ti.static(residual):
+                value = self._field_current_strain(I)
+            w, w_f = ti.cast(1.0, self.default_fp), ti.cast(1.0, self.default_fp)
+            if ti.static(not undamaged):
+                w = degradation(self._read_damage_at(I), coh.a1[k], kappa, self._pf_ratio_at(I))
+                if ti.static(not residual):
+                    w = ti.max(w, floor)
+                w_f = self._yarn_fiber_degradation(coh, k, floor)
+            sigma, _delta = self._yarn_boxel_response(elastic, coh, k, I, w, w_f, value)
+            out[I] = sigma
+
+    @ti.kernel
+    def _small_fiber_field(
+        self,
+        indices: ti.template(),
+        law: ti.template(),
+        phi: ti.template(),
+        x: ti.template(),
+        out: ti.template(),
+        residual: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            e = self._field_current_strain(I)
+            d = self._read_damage_at(I)
+            if ti.static(residual):
+                out[I] = law.stress(e, d, phi[I])
+            else:
+                out[I] = law.apply_tangent(e, d, phi[I], x[I])
+
+    @ti.kernel
+    def _small_spectral_field(
+        self,
+        indices: ti.template(),
+        material: ti.template(),
+        x: ti.template(),
+        out: ti.template(),
+        residual: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            e = self._field_current_strain(I)
+            d = self._read_damage_at(I)
+            if ti.static(residual):
+                sigma, _tangent, _plus, _minus = material.eval_spectral_pf(e, d)
+                out[I] = sigma
+            else:
+                out[I] = material.apply_spectral_pf_tangent(e, d, x[I])
+
+    @ti.kernel
+    def _finite_cached_stress_field(
+        self,
+        indices: ti.template(),
+        stress: ti.template(),
+        out: ti.template(),
+        compact: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            value = self.mat3(0.0)
+            if ti.static(compact):
+                for i, j in ti.static(ti.ndrange(3, 3)):
+                    value[i, j] = stress[k, i, j]
+            else:
+                value = stress[I]
+            out[I] = value
+
+    @ti.kernel
+    def _finite_cached_tangent_field(
+        self,
+        indices: ti.template(),
+        tangent: ti.template(),
+        x: ti.template(),
+        out: ti.template(),
+        compact: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            dF = x[I]
+            value = self.mat3(0.0)
+            for i, j in ti.static(ti.ndrange(3, 3)):
+                acc = ti.cast(0.0, self.default_fp)
+                for a, b in ti.static(ti.ndrange(3, 3)):
+                    if ti.static(compact):
+                        acc += tangent[k, 3 * i + j, 3 * a + b] * dF[a, b]
+                    else:
+                        acc += tangent[I][3 * i + j, 3 * a + b] * dF[a, b]
+                value[i, j] = acc
+            out[I] = value
 
     def _composite_linear_c_eff(self, domain):
         """Compact ``C_eff_p2`` of a composite domain (kind never inferred from a runtime id)."""
@@ -799,6 +1245,7 @@ class SimData:
         state/tangent; otherwise Hooke with ``g(d)``. Finite strain writes PK1 ``P`` (laminate/Taylor/
         return-map caches filled once here). Plastic history is committed only by ``SimManager``.
         """
+        self.invalidate_cohesive_jump_inverses()
         # failure flag covers this residual evaluation only; reset once so domains aggregate via atomic_max
         if (
             self.has_plastic_small_strain
@@ -940,19 +1387,35 @@ class SimData:
         """
         for k in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k])
-            F = self.strain[I]
-            P = self.mat3(0.0)
-            if ti.static(self.has_orientation):
-                # per-voxel rotate-in/out, R = R_palette[orient_id[I]] (indexed gather, no branch)
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                F_mat = R.transpose() @ F @ R
-                P_mat, _A_mat = constit.eval_pk1(F_mat)
-                P = R @ P_mat @ R.transpose()
-            else:
-                P, _dPdF = constit.eval_pk1(F)
-            d = self._read_damage_at(I)
-            res1[I] = self._degrade_at(degr_func, d, I) * P
+            res1[I] = self._finite_pk1(I, constit, degr_func)
             res2[I] = self.mat3(0.0)
+
+    @ti.kernel
+    def _finite_stress_field(
+        self,
+        idx_list: ti.template(),
+        constit: ti.template(),
+        degr_func: ti.template(),
+        out: ti.template(),
+    ):
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            out[I] = self._finite_pk1(I, constit, degr_func)
+
+    @ti.func
+    def _finite_pk1(self, I, constit: ti.template(), degr_func: ti.template()):
+        F = self.strain[I]
+        P = self.mat3(0.0)
+        if ti.static(self.has_orientation):
+            # per-voxel rotate-in/out, R = R_palette[orient_id[I]] (indexed gather, no branch)
+            R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
+            F_mat = R.transpose() @ F @ R
+            P_mat, _A_mat = constit.eval_pk1(F_mat)
+            P = R @ P_mat @ R.transpose()
+        else:
+            P, _dPdF = constit.eval_pk1(F)
+        d = self._read_damage_at(I)
+        return self._degrade_at(degr_func, d, I) * P
 
     @ti.kernel
     def _eval_plastic_constitutive(
@@ -1000,6 +1463,12 @@ class SimData:
                     ) = constit.eval_pk1_state_diagnostics(state, _criterion_row(constit))
                     if converged == 0:
                         ti.atomic_max(self.local_constitutive_failed[None], 1)
+                elif ti.static(callable(getattr(constit, "eval_pk1_converged", None))):
+                    P_mat, A_mat, be_n, ep_n, converged = constit.eval_pk1_converged(
+                        F_mat, F_t_mat, be_t, ep_t
+                    )
+                    if converged == 0:
+                        ti.atomic_max(self.local_constitutive_failed[None], 1)
                 else:
                     P_mat, A_mat, be_n, ep_n = constit.eval_pk1(F_mat, F_t_mat, be_t, ep_t)
                 # rotate P and the R4 tangent out once, before caching
@@ -1019,6 +1488,10 @@ class SimData:
                         converged,
                         _plastic,
                     ) = constit.eval_pk1_state_diagnostics(state, _criterion_row(constit))
+                    if converged == 0:
+                        ti.atomic_max(self.local_constitutive_failed[None], 1)
+                elif ti.static(callable(getattr(constit, "eval_pk1_converged", None))):
+                    P, dP_dF, be_n, ep_n, converged = constit.eval_pk1_converged(F, F_t, be_t, ep_t)
                     if converged == 0:
                         ti.atomic_max(self.local_constitutive_failed[None], 1)
                 else:
@@ -1288,15 +1761,47 @@ class SimData:
             eps = self.strain[I]
             if ti.static(self.staggered):
                 eps = self.strain_nr[I]
-            d = self._read_damage_at(I)
-            if ti.static(self.has_orientation):
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                res1[I] = self._degrade_at(degr_func, d, I) * apply_oriented_elastic(
-                    elastic, eps, R
-                )
-            else:
-                res1[I] = self._degrade_at(degr_func, d, I) * elastic.apply_C(eps)
+            res1[I] = self._elastic_action(I, eps, elastic, degr_func)
             res2[I] = self.mat3(0.0)
+
+    @ti.func
+    def _elastic_action(self, I, eps, elastic: ti.template(), degr_func: ti.template()):
+        d = self._read_damage_at(I)
+        stress = self.mat3(0.0)
+        if ti.static(self.has_orientation):
+            R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
+            stress = apply_oriented_elastic(elastic, eps, R)
+        else:
+            stress = elastic.apply_C(eps)
+        return self._degrade_at(degr_func, d, I) * stress
+
+    @ti.kernel
+    def _elastic_stress_field(
+        self,
+        indices: ti.template(),
+        elastic: ti.template(),
+        degr: ti.template(),
+        out: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            eps = self.strain[I]
+            if ti.static(self.staggered):
+                eps = self.strain_nr[I]
+            out[I] = self._elastic_action(I, eps, elastic, degr)
+
+    @ti.kernel
+    def _elastic_tangent_field(
+        self,
+        indices: ti.template(),
+        elastic: ti.template(),
+        degr: ti.template(),
+        vector: ti.template(),
+        out: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            out[I] = self._elastic_action(I, vector[I], elastic, degr)
 
     @ti.kernel
     def _calc_stress_domain_spectral(
@@ -1387,48 +1892,52 @@ class SimData:
         """Candidate J2 stress/state/tangent from one registered return map."""
         for k in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k])
-            eps = self.strain[I]
-            if ti.static(self.staggered):
-                eps = self.strain_nr[I]
-            dof = self.domain_manager.plastic_dof_map.voxel_to_dof[I]
-            deps_global = 0.5 * (eps + eps.transpose()) - self.strain_t[dof]
-            sigma_n_global = self.stress_t[dof]
-            deps_material = deps_global
-            sigma_n_material = sigma_n_global
-            R = self.mat3(0.0)
-            if ti.static(self.has_orientation):
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                deps_material = R.transpose() @ deps_global @ R
-                sigma_n_material = R.transpose() @ sigma_n_global @ R
-
-            C = cm.StressModel.elastic.get_Lmat(2)
-            _dl, sigma_v, peeq, Cep, converged = cm.update_with_tangent(
-                to_voigt(sigma_n_material),
-                to_voigt(deps_material),
-                self.peeq_t[dof],
-                self.constitutive_dt[None],
-                self.temperature_t[dof],
-                1.0,
-                C,
-                cm.StressModel.elastic.mu,
-            )
-            sigma_material = from_voigt(sigma_v)
-            sigma_global = sigma_material
-            if ti.static(self.has_orientation):
-                sigma_global = R @ sigma_material @ R.transpose()
-            if converged:
-                self.stress_new[dof] = sigma_global
-                self.peeq_new[dof] = peeq
-                self.temperature_new[dof] = self.temperature_t[dof]
-                self.Cep_cache[dof] = Cep
-            else:
-                self.stress_new[dof] = self.stress_t[dof]
-                self.peeq_new[dof] = self.peeq_t[dof]
-                self.temperature_new[dof] = self.temperature_t[dof]
-                self.Cep_cache[dof] *= 0.0
-                ti.atomic_max(self.local_constitutive_failed[None], 1)
-            res1[I] = self.stress_new[dof]
+            res1[I] = self._small_j2_candidate(I, cm)
             res2[I] = self.mat3(0.0)
+
+    @ti.func
+    def _small_j2_candidate(self, I, cm: ti.template()):
+        eps = self.strain[I]
+        if ti.static(self.staggered):
+            eps = self.strain_nr[I]
+        dof = self.domain_manager.plastic_dof_map.voxel_to_dof[I]
+        deps_global = 0.5 * (eps + eps.transpose()) - self.strain_t[dof]
+        sigma_n_global = self.stress_t[dof]
+        deps_material = deps_global
+        sigma_n_material = sigma_n_global
+        R = self.mat3(0.0)
+        if ti.static(self.has_orientation):
+            R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
+            deps_material = R.transpose() @ deps_global @ R
+            sigma_n_material = R.transpose() @ sigma_n_global @ R
+
+        C = cm.StressModel.elastic.get_Lmat(2)
+        _dl, sigma_v, peeq, Cep, converged = cm.update_with_tangent(
+            to_voigt(sigma_n_material),
+            to_voigt(deps_material),
+            self.peeq_t[dof],
+            self.constitutive_dt[None],
+            self.temperature_t[dof],
+            1.0,
+            C,
+            cm.StressModel.elastic.mu,
+        )
+        sigma_material = from_voigt(sigma_v)
+        sigma_global = sigma_material
+        if ti.static(self.has_orientation):
+            sigma_global = R @ sigma_material @ R.transpose()
+        if converged:
+            self.stress_new[dof] = sigma_global
+            self.peeq_new[dof] = peeq
+            self.temperature_new[dof] = self.temperature_t[dof]
+            self.Cep_cache[dof] = Cep
+        else:
+            self.stress_new[dof] = self.stress_t[dof]
+            self.peeq_new[dof] = self.peeq_t[dof]
+            self.temperature_new[dof] = self.temperature_t[dof]
+            self.Cep_cache[dof] *= 0.0
+            ti.atomic_max(self.local_constitutive_failed[None], 1)
+        return self.stress_new[dof]
 
     @ti.kernel
     def _calc_stress_domain_anisotropic(
@@ -1441,57 +1950,61 @@ class SimData:
         """Candidate Hill/Yld stress/state/tangent from one registered update."""
         for k in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k])
-            eps = self.strain[I]
-            if ti.static(self.staggered):
-                eps = self.strain_nr[I]
-            dof = self.domain_manager.plastic_dof_map.voxel_to_dof[I]
-            deps_global = 0.5 * (eps + eps.transpose()) - self.strain_t[dof]
-            sigma_n_global = self.stress_t[dof]
-            deps_material = deps_global
-            sigma_n_material = sigma_n_global
-            R = self.mat3(0.0)
-            if ti.static(self.has_orientation):
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                deps_material = R.transpose() @ deps_global @ R
-                sigma_n_material = R.transpose() @ sigma_n_global @ R
-            (
-                sigma_v,
-                peeq,
-                _edot,
-                _eqv,
-                _j2vm,
-                _dlam,
-                _work,
-                _iters,
-                _substeps,
-                converged,
-                Cep,
-            ) = cm.update_with_tangent(
-                to_voigt(sigma_n_material),
-                to_voigt(deps_material),
-                self.peeq_t[dof],
-                self.constitutive_dt[None],
-                self.temperature_t[dof],
-                1.0,
-                _criterion_row(cm),
-            )
-            sigma_material = from_voigt(sigma_v)
-            sigma_global = sigma_material
-            if ti.static(self.has_orientation):
-                sigma_global = R @ sigma_material @ R.transpose()
-            if converged:
-                self.stress_new[dof] = sigma_global
-                self.peeq_new[dof] = peeq
-                self.temperature_new[dof] = self.temperature_t[dof]
-                self.Cep_cache[dof] = Cep
-            else:
-                self.stress_new[dof] = self.stress_t[dof]
-                self.peeq_new[dof] = self.peeq_t[dof]
-                self.temperature_new[dof] = self.temperature_t[dof]
-                self.Cep_cache[dof] *= 0.0
-                ti.atomic_max(self.local_constitutive_failed[None], 1)
-            res1[I] = self.stress_new[dof]
+            res1[I] = self._small_anisotropic_candidate(I, cm)
             res2[I] = self.mat3(0.0)
+
+    @ti.func
+    def _small_anisotropic_candidate(self, I, cm: ti.template()):
+        eps = self.strain[I]
+        if ti.static(self.staggered):
+            eps = self.strain_nr[I]
+        dof = self.domain_manager.plastic_dof_map.voxel_to_dof[I]
+        deps_global = 0.5 * (eps + eps.transpose()) - self.strain_t[dof]
+        sigma_n_global = self.stress_t[dof]
+        deps_material = deps_global
+        sigma_n_material = sigma_n_global
+        R = self.mat3(0.0)
+        if ti.static(self.has_orientation):
+            R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
+            deps_material = R.transpose() @ deps_global @ R
+            sigma_n_material = R.transpose() @ sigma_n_global @ R
+        (
+            sigma_v,
+            peeq,
+            _edot,
+            _eqv,
+            _j2vm,
+            _dlam,
+            _work,
+            _iters,
+            _substeps,
+            converged,
+            Cep,
+        ) = cm.update_with_tangent(
+            to_voigt(sigma_n_material),
+            to_voigt(deps_material),
+            self.peeq_t[dof],
+            self.constitutive_dt[None],
+            self.temperature_t[dof],
+            1.0,
+            _criterion_row(cm),
+        )
+        sigma_material = from_voigt(sigma_v)
+        sigma_global = sigma_material
+        if ti.static(self.has_orientation):
+            sigma_global = R @ sigma_material @ R.transpose()
+        if converged:
+            self.stress_new[dof] = sigma_global
+            self.peeq_new[dof] = peeq
+            self.temperature_new[dof] = self.temperature_t[dof]
+            self.Cep_cache[dof] = Cep
+        else:
+            self.stress_new[dof] = self.stress_t[dof]
+            self.peeq_new[dof] = self.peeq_t[dof]
+            self.temperature_new[dof] = self.temperature_t[dof]
+            self.Cep_cache[dof] *= 0.0
+            ti.atomic_max(self.local_constitutive_failed[None], 1)
+        return self.stress_new[dof]
 
     @ti.kernel
     def Stress_to_res(self, res1: _res_ndarray, res2: _res_ndarray):
@@ -1617,6 +2130,18 @@ class SimData:
                 if coh is not None:
                     # same condensation as Calc_Stress at frozen (phi, contact); surrogates pin w = 1 or clamp w >= floor
                     pf = domain.composite_pf.PF_Spall
+                    if self._apply_stored_composite_cohesive_tangent(
+                        domain,
+                        C_eff,
+                        coh,
+                        pf.degradation_local,
+                        1 if composite_surrogate == "undamaged" else 0,
+                        g_floor,
+                        x,
+                        res1,
+                        res2,
+                    ):
+                        continue
                     self._apply_C_deps_domain_composite_cohesive(
                         domain.voxel_indices,
                         C_eff,
@@ -1653,6 +2178,18 @@ class SimData:
             sm = cm.StressModel
             yarn = self._yarn_cohesive_for(domain)
             if yarn is not None:
+                if self._apply_stored_yarn_cohesive_tangent(
+                    domain,
+                    sm.elastic,
+                    yarn,
+                    cm.PF_Spall.degradation_local,
+                    1 if composite_surrogate == "undamaged" else 0,
+                    g_floor,
+                    x,
+                    res1,
+                    res2,
+                ):
+                    continue
                 self._apply_C_deps_domain_yarn_cohesive(
                     domain.voxel_indices,
                     sm.elastic,
@@ -1707,27 +2244,43 @@ class SimData:
         """
         for k_idx in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k_idx])
-            F = self.strain[I]
-            dF = x[I]
-            dP_dF = R4(0.0)
-            if ti.static(self.has_orientation):
-                # rotate in/out exactly as the stress kernel, so tangent and stress share one frame
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                F_mat = R.transpose() @ F @ R
-                _P_mat, A_mat = constit.eval_pk1(F_mat)
-                dP_dF = R4_rotate(A_mat, R)
-            else:
-                _P, dP_dF = constit.eval_pk1(F)
-            temp = self.mat3(0.0)
-            for i, j in ti.static(ti.ndrange(self.ndim, self.ndim)):
-                acc = 0.0
-                for k, l in ti.static(ti.ndrange(self.ndim, self.ndim)):
-                    # last-pair contraction, flat index i*27+j*9+k*3+l
-                    acc += dP_dF[i * 27 + j * 9 + k * 3 + l] * dF[k, l]
-                temp[i, j] = acc
-            d = self._read_damage_at(I)
-            res1[I] = self._degrade_at(degr_func, d, I) * temp
+            res1[I] = self._finite_dpk1(I, x[I], constit, degr_func)
             res2[I] = self.mat3(0.0)
+
+    @ti.kernel
+    def _finite_tangent_field(
+        self,
+        idx_list: ti.template(),
+        constit: ti.template(),
+        degr_func: ti.template(),
+        x: ti.template(),
+        out: ti.template(),
+    ):
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            out[I] = self._finite_dpk1(I, x[I], constit, degr_func)
+
+    @ti.func
+    def _finite_dpk1(self, I, dF, constit: ti.template(), degr_func: ti.template()):
+        F = self.strain[I]
+        dP_dF = R4(0.0)
+        if ti.static(self.has_orientation):
+            # rotate in/out exactly as the stress kernel, so tangent and stress share one frame
+            R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
+            F_mat = R.transpose() @ F @ R
+            _P_mat, A_mat = constit.eval_pk1(F_mat)
+            dP_dF = R4_rotate(A_mat, R)
+        else:
+            _P, dP_dF = constit.eval_pk1(F)
+        temp = self.mat3(0.0)
+        for i, j in ti.static(ti.ndrange(self.ndim, self.ndim)):
+            acc = 0.0
+            for k, l in ti.static(ti.ndrange(self.ndim, self.ndim)):
+                # last-pair contraction, flat index i*27+j*9+k*3+l
+                acc += dP_dF[i * 27 + j * 9 + k * 3 + l] * dF[k, l]
+            temp[i, j] = acc
+        d = self._read_damage_at(I)
+        return self._degrade_at(degr_func, d, I) * temp
 
     @ti.kernel
     def _apply_C_deps_domain_finite_plastic(
@@ -1770,14 +2323,7 @@ class SimData:
         """
         for k_idx in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k_idx])
-            d = self._read_damage_at(I)
-            if ti.static(self.has_orientation):
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                res1[I] = self._degrade_at(degr_func, d, I) * apply_oriented_elastic(
-                    elastic, x[I], R
-                )
-            else:
-                res1[I] = self._degrade_at(degr_func, d, I) * elastic.apply_C(x[I])
+            res1[I] = self._elastic_action(I, x[I], elastic, degr_func)
             res2[I] = self.mat3(0.0)
 
     @ti.kernel
@@ -2162,6 +2708,202 @@ class SimData:
             res1[I] = sig
             res2[I] = self.mat3(0.0)
 
+    def invalidate_cohesive_jump_inverses(self) -> None:
+        """Mark stored cohesive jump inverses stale; the next tangent application rebuilds them.
+
+        Call after any change of damage, contact flags, ``a1`` or fiber state that is not
+        followed by a residual evaluation. See :class:`CohesiveJumpInverses`.
+        """
+        self._cohesive_jump_epoch = getattr(self, "_cohesive_jump_epoch", 0) + 1
+
+    def _cohesive_jump_inverses_for(self, domain, n_values: int, undamaged: int, g_floor: float):
+        """``(record, rebuild)`` of ``domain``; ``(None, False)`` with the switch off or no voxel."""
+        if not getattr(self, "cache_cohesive_jump_inverses", False):
+            return None, False
+        n_slots = int(domain.voxel_indices.shape[0])
+        if n_slots == 0:
+            return None, False
+        if not hasattr(self, "_cohesive_jump_inverses"):
+            self._cohesive_jump_inverses = {}
+        record = self._cohesive_jump_inverses.get(domain.mat_id)
+        if record is None:
+            record = CohesiveJumpInverses(n_slots, n_values, self.default_fp)
+            self._cohesive_jump_inverses[domain.mat_id] = record
+        state = (getattr(self, "_cohesive_jump_epoch", 0), int(undamaged), float(g_floor))
+        return record, record.needs_build(state)
+
+    def _apply_stored_composite_cohesive_tangent(
+        self, domain, C_eff_p2, coh, degr_local, undamaged, g_floor, x, res1, res2
+    ) -> bool:
+        """Composite cohesive tangent from stored inverses; ``False`` when the switch is off."""
+        record, rebuild = self._cohesive_jump_inverses_for(domain, 6, undamaged, g_floor)
+        if record is None:
+            return False
+        if rebuild:
+            self._store_composite_cohesive_jump_inverses(
+                domain.voxel_indices,
+                coh.acoustic_eff,
+                coh.normal_unit,
+                coh.eta_Gamma,
+                coh.K_n,
+                coh.K_s,
+                coh.contact_state,
+                coh.a1,
+                degr_local,
+                coh.params["kappa_Gamma"],
+                undamaged,
+                g_floor,
+                record.values,
+            )
+        self._apply_C_deps_domain_composite_cohesive_stored(
+            domain.voxel_indices, C_eff_p2, coh.normal_unit, record.values, x, res1, res2
+        )
+        return True
+
+    def _apply_stored_yarn_cohesive_tangent(
+        self, domain, elastic, coh, degr_local, undamaged, g_floor, x, res1, res2
+    ) -> bool:
+        """Yarn cohesive tangent from stored inverses; ``False`` when the switch is off.
+
+        Also ``False`` on the penalty-free axial fiber route, whose stress needs the live
+        fiber degradation and branch flag at every application.
+        """
+        two_plane = bool(coh.has_fiber)
+        if two_plane and coh.fiber.is_axial_pf:
+            return False
+        record, rebuild = self._cohesive_jump_inverses_for(
+            domain, 12 if two_plane else 6, undamaged, g_floor
+        )
+        if record is None:
+            return False
+        if rebuild:
+            self._store_yarn_cohesive_jump_inverses(
+                domain.voxel_indices,
+                elastic,
+                coh,
+                degr_local,
+                coh.params["kappa_Gamma"],
+                undamaged,
+                g_floor,
+                record.values,
+            )
+        self._apply_C_deps_domain_yarn_cohesive_stored(
+            domain.voxel_indices, elastic, coh, record.values, x, res1, res2
+        )
+        return True
+
+    @ti.kernel
+    def _store_composite_cohesive_jump_inverses(
+        self,
+        idx_list: ti.template(),
+        coh_A: ti.template(),
+        coh_n: ti.template(),
+        coh_eta: ti.template(),
+        coh_Kn: ti.template(),
+        coh_Ks: ti.template(),
+        coh_contact: ti.template(),
+        coh_a1: ti.template(),
+        degr_local: ti.template(),
+        kappa_G: float,
+        undamaged: ti.template(),
+        g_floor: float,
+        stored: ti.template(),
+    ):
+        """Fill ``stored`` with ``eta J^-1`` at the degradation the tangent kernel would use."""
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            w = 1.0
+            if ti.static(undamaged == 0):
+                d = self._read_damage_at(I)
+                w = ti.max(degr_local(d, coh_a1[k], kappa_G, self._pf_ratio_at(I)), g_floor)
+            stored[k] = cohesive_boxel_scaled_inverse_ti(
+                coh_n[k], coh_A[k], coh_eta[k], coh_Kn[k], coh_Ks[k], w, coh_contact[k]
+            )
+
+    @ti.kernel
+    def _apply_C_deps_domain_composite_cohesive_stored(
+        self,
+        idx_list: ti.template(),
+        C_eff_p2: ti.template(),
+        coh_n: ti.template(),
+        stored: ti.template(),
+        x: _res_ndarray,
+        res1: _res_ndarray,
+        res2: _res_ndarray,
+    ):
+        """The operator of ``_apply_C_deps_domain_composite_cohesive`` with the jump read from ``stored``."""
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            sig_L = self._contract_composite_C_eff_p2(C_eff_p2, k, x[I])
+            n = coh_n[k]
+            u = sym3_packed_matvec_ti(stored[k], 0, sig_L @ n)
+            ds = 0.5 * (u.outer_product(n) + n.outer_product(u))
+            res1[I] = sig_L - self._contract_composite_C_eff_p2(C_eff_p2, k, ds)
+            res2[I] = self.mat3(0.0)
+
+    @ti.kernel
+    def _store_yarn_cohesive_jump_inverses(
+        self,
+        idx_list: ti.template(),
+        elastic: ti.template(),
+        coh: ti.template(),
+        degr_local: ti.template(),
+        kappa_G: float,
+        undamaged: ti.template(),
+        g_floor: float,
+        stored: ti.template(),
+    ):
+        """Fill ``stored`` for a yarn plane, or for its transverse and fiber plane pair."""
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            w = 1.0
+            w_F = 1.0
+            if ti.static(undamaged == 0):
+                d = self._read_damage_at(I)
+                w = ti.max(degr_local(d, coh.a1[k], kappa_G, self._pf_ratio_at(I)), g_floor)
+                w_F = self._yarn_fiber_degradation(coh, k, g_floor)
+            n, eta, A_L, K_n, K_s = coh.plane_at(I, elastic.apply_C)
+            if ti.static(coh.has_fiber):
+                a, eta_F, A_FF, A_TF, K_nF, K_sF = coh.fiber.plane_at(I, n, elastic.apply_C)
+                stored[k] = two_plane_scaled_inverses_ti(
+                    n, a, A_L, A_FF, A_TF, eta, eta_F,
+                    K_n, K_s, w, coh.contact_state[k],
+                    K_nF, K_sF, w_F, coh.fiber.contact_state[k],
+                )  # fmt: skip
+            else:
+                stored[k] = cohesive_boxel_scaled_inverse_ti(
+                    n, A_L, eta, K_n, K_s, w, coh.contact_state[k]
+                )
+
+    @ti.kernel
+    def _apply_C_deps_domain_yarn_cohesive_stored(
+        self,
+        idx_list: ti.template(),
+        elastic: ti.template(),
+        coh: ti.template(),
+        stored: ti.template(),
+        x: _res_ndarray,
+        res1: _res_ndarray,
+        res2: _res_ndarray,
+    ):
+        """The operator of ``_apply_C_deps_domain_yarn_cohesive`` with the jumps read from ``stored``."""
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            n = coh.normal_at(I)
+            sig_L = elastic.apply_C(x[I])
+            u_T = ti.Vector.zero(self.default_fp, 3)
+            u = self.mat3(0.0)
+            if ti.static(coh.has_fiber):
+                a, _eta_F, _A_FF, A_TF, _K_nF, _K_sF = coh.fiber.plane_at(I, n, elastic.apply_C)
+                u_F = ti.Vector.zero(self.default_fp, 3)
+                u_T, u_F = two_plane_scaled_jumps_ti(stored[k], A_TF, sig_L @ n, sig_L @ a)
+                u = 0.5 * (u_F.outer_product(a) + a.outer_product(u_F))
+            else:
+                u_T = sym3_packed_matvec_ti(stored[k], 0, sig_L @ n)
+            u += 0.5 * (u_T.outer_product(n) + n.outer_product(u_T))
+            res1[I] = sig_L - elastic.apply_C(u)
+            res2[I] = self.mat3(0.0)
+
     @ti.kernel
     def _apply_C_deps_domain_plastic(
         self,
@@ -2173,19 +2915,40 @@ class SimData:
         """Apply the tangent cached by the residual's constitutive update."""
         for k_idx in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k_idx])
-            dof = self.domain_manager.plastic_dof_map.voxel_to_dof[I]
-            deps_global = 0.5 * (x[I] + x[I].transpose())
-            deps_material = deps_global
-            R = self.mat3(0.0)
-            if ti.static(self.has_orientation):
-                R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
-                deps_material = R.transpose() @ deps_global @ R
-            dsigma_material = from_voigt(self.Cep_cache[dof] @ to_voigt(deps_material))
-            dsigma_global = dsigma_material
-            if ti.static(self.has_orientation):
-                dsigma_global = R @ dsigma_material @ R.transpose()
-            res1[I] = dsigma_global
+            res1[I] = self._small_plastic_tangent(I, x[I])
             res2[I] = self.mat3(0.0)
+
+    @ti.func
+    def _small_plastic_tangent(self, I, value):
+        dof = self.domain_manager.plastic_dof_map.voxel_to_dof[I]
+        deps_global = 0.5 * (value + value.transpose())
+        deps_material = deps_global
+        R = self.mat3(0.0)
+        if ti.static(self.has_orientation):
+            R = self.domain_manager.R_palette[self.domain_manager.orient_id[I]]
+            deps_material = R.transpose() @ deps_global @ R
+        dsigma_material = from_voigt(self.Cep_cache[dof] @ to_voigt(deps_material))
+        dsigma_global = dsigma_material
+        if ti.static(self.has_orientation):
+            dsigma_global = R @ dsigma_material @ R.transpose()
+        return dsigma_global
+
+    @ti.kernel
+    def _plastic_tangent_field(self, indices: ti.template(), x: ti.template(), out: ti.template()):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            out[I] = self._small_plastic_tangent(I, x[I])
+
+    @ti.kernel
+    def _plastic_stress_field(
+        self, indices: ti.template(), material: ti.template(), out: ti.template(), j2: ti.template()
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            if ti.static(j2):
+                out[I] = self._small_j2_candidate(I, material)
+            else:
+                out[I] = self._small_anisotropic_candidate(I, material)
 
     @ti.kernel
     def Apply_Gop(self, res1: _res_ndarray, res2: _res_ndarray):
@@ -2462,8 +3225,156 @@ class SimData:
             ti.atomic_max(self._pf_mass_max_field[None], K_mass)
             ti.atomic_max(self._pf_k0_max_field[None], k0 / self._pf_ratio_at(I))
 
+    def standard_phase_gradient_field(self, x, spacing, *, nyquist_plane):
+        """Reuse the FP64 flux workspace when possible; keep the host reference precision."""
+        if not getattr(self, "_phase_field_fft_enabled", False):
+            raise RuntimeError("Field-native phase FFT is not enabled")
+        if self.default_fp == ti.f64 and self._phase_field_fft_heterogeneous:
+            projector = self._phase_field_workspace()
+        else:
+            projector = self._standard_phase_projector
+            if projector is None:
+                from tifft.Math.cufft_fields import MechanicalFieldProjector
+
+                projector = MechanicalFieldProjector(
+                    self, scalar_phase=True, phase_flux=True, dtype=ti.f64
+                )
+                self._standard_phase_projector = projector
+        out = projector.standard_phase_gradient(x, spacing, nyquist_plane=nyquist_plane)
+        self.phase_cufft_calls += 2
+        return out
+
+    def enable_phase_field_fft(self, *, heterogeneous=False):
+        self._phase_field_fft_enabled = True
+        self._phase_projector = None
+        self._standard_phase_projector = None
+        self._phase_ell_stats = None
+        self._phase_energy_stats = None
+        self._phase_field_fft_heterogeneous = heterogeneous
+        self._phase_coefficient = None
+        self._phase_coefficient_tree = None
+        self.phase_cufft_calls = 0
+
+    def close_phase_field_fft(self):
+        standard = getattr(self, "_standard_phase_projector", None)
+        if standard is not None:
+            standard.close()
+            self._standard_phase_projector = None
+        self._phase_ell_stats = None
+        self._phase_energy_stats = None
+        projector = getattr(self, "_phase_projector", None)
+        if projector is not None:
+            projector.close()
+            self._phase_projector = None
+        if getattr(self, "_phase_coefficient_tree", None) is not None:
+            self._phase_coefficient_tree.destroy()
+            self._phase_coefficient = None
+            self._phase_coefficient_tree = None
+
+    def _phase_field_workspace(self):
+        if self._phase_projector is None:
+            from tifft.Math.cufft_fields import MechanicalFieldProjector
+
+            self._phase_projector = MechanicalFieldProjector(
+                self, scalar_phase=True, phase_flux=self._phase_field_fft_heterogeneous
+            )
+        return self._phase_projector
+
+    def phase_laplacian_field(self, x):
+        out = self._phase_field_workspace().phase_laplacian(x)
+        self.phase_cufft_calls += 2
+        return out
+
+    @ti.kernel
+    def _copy_phase_fft_field(self, out: ti.template(), source: ti.template()):
+        for I in ti.grouped(out):
+            out[I] = source[I]
+
+    def apply_phase_inverse_field(self, out, vector, mass, gradient, floor=0.0, *, legacy_q=False):
+        source = self._phase_field_workspace().phase_inverse(
+            vector, mass, gradient, floor, legacy_q=legacy_q
+        )
+        self._copy_phase_fft_field(out, source)
+        self.phase_cufft_calls += 2
+
+    @ti.kernel
+    def _set_phase_coefficient(
+        self,
+        indices: ti.template(),
+        q: ti.f64,
+        ratio: ti.template(),
+        out: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            out[I] = q
+            if ti.static(ratio):
+                out[I] *= self._pf_ratio_at(I)
+
+    @ti.kernel
+    def _set_phase_coefficient_cohesive(
+        self,
+        indices: ti.template(),
+        q: ti.f64,
+        scale: ti.template(),
+        out: ti.template(),
+    ):
+        for k in range(indices.shape[0]):
+            I = self._unflatten(indices[k])
+            out[I] = q * scale[k] * self._pf_ratio_at(I)
+
+    def _phase_gradient_coefficient(self):
+        dm = self.domain_manager
+        if self._pf_bulk_k is not None:
+            return self._pf_bulk_k
+        if self._phase_coefficient is None:
+            coefficient = ti.field(ti.f64)
+            builder = ti.FieldsBuilder()
+            builder.dense(ti.ijk, tuple(self.dims)).place(coefficient)
+            self._phase_coefficient_tree = finalize_tree(builder)
+            self._phase_coefficient = coefficient
+        coefficient = self._phase_coefficient
+        ratio = self._pf_ell_ratio is not None
+        for d in dm.domains:
+            q = 0.0
+            if d.phys_flags & PHYS_PFF:
+                q = (
+                    (2.0 / self._c_alpha_for(d.mat_id))
+                    * dm.Gc_by_mat[d.mat_id]
+                    * dm.lc_by_mat[d.mat_id]
+                )
+                cohesive = self._pf_cohesive_for(d)
+                if cohesive is not None:
+                    self._set_phase_coefficient_cohesive(
+                        d.voxel_indices, float(q), cohesive.gc_scale, coefficient
+                    )
+                    continue
+            self._set_phase_coefficient(d.voxel_indices, float(q), ratio, coefficient)
+        return coefficient
+
+    def phase_gradient_diagonal_field(self, delta):
+        out = self._phase_field_workspace().phase_gradient_diagonal(
+            delta, self._phase_gradient_coefficient()
+        )
+        self.phase_cufft_calls += 5
+        return out
+
+    def phase_gradient_field(self, x):
+        out = self._phase_field_workspace().phase_gradient(x)
+        self.phase_cufft_calls += 2
+        return out
+
+    def phase_gradient_form_field(self, x):
+        coefficient = self._phase_gradient_coefficient()
+        out = self._phase_field_workspace().phase_gradient_form(x, coefficient)
+        self.phase_cufft_calls += 4
+        return out
+
     def PF_LHS_Hom(self, x):
         """Homogeneous-PFF LHS operator (``Make_LHS_pf``)."""
+        if getattr(self, "_phase_field_fft_enabled", False):
+            self.Make_LHS_pf(x, self.phase_laplacian_field(x), field_laplacian=True)
+            return
         self.Copy_PF(x, self.res1, self.res2)
         ti.sync()
         self.fft.fft3d(self.res1, self.res2, component=(0, 0))
@@ -2475,6 +3386,11 @@ class SimData:
 
     def PF_LHS_Het(self, x):
         """Heterogeneous-PFF LHS using standard physical Fourier frequencies."""
+        if getattr(self, "_phase_field_fft_enabled", False):
+            if not self._phase_field_fft_heterogeneous:
+                raise ValueError("Heterogeneous phase requires a field-native flux workspace")
+            self.Make_LHS_pf_Het(x, self.phase_gradient_form_field(x), field_laplacian=True)
+            return
         self.PF_Grad_Form_Het(x)
         self.Make_LHS_pf_Het(x, self.res1)
 
@@ -2667,6 +3583,123 @@ class SimData:
         """Reference length the ratio field is measured against."""
         return self._pf_ell_ref
 
+    @ti.kernel
+    def _phase_gradient_peak(
+        self, grad: ti.template(), stats: ti.types.ndarray(dtype=ti.f64, ndim=1)
+    ):
+        stats[1] = 1.0e300
+        for I in ti.grouped(grad):
+            magnitude_sq = grad[I].norm_sqr()
+            if ti.math.isnan(magnitude_sq) or ti.math.isinf(magnitude_sq):
+                ti.atomic_add(stats[4], 1.0)
+            else:
+                ti.atomic_max(stats[0], magnitude_sq)
+
+    @ti.func
+    def _phase_length_ratio(self, grad: ti.template(), I, axes, ell_ref, peak):
+        # Radius-one edge-replicated box average, matching aniso_ell._box_smooth.
+        diagonal = ti.Vector.zero(ti.f64, 3)
+        for a, b, c in ti.ndrange((-1, 2), (-1, 2), (-1, 2)):
+            J = I + ti.Vector([a, b, c])
+            for d in ti.static(range(3)):
+                J[d] = ti.min(ti.max(J[d], 0), grad.shape[d] - 1)
+            g = grad[J]
+            diagonal += g * g
+        cutoff_sq = ti.static(DEFAULT_GRAD_EPS_REL**2) * peak
+        ratio = ell_ratio_from_structure_ti(diagonal / 27.0, axes, ell_ref, cutoff_sq)
+        if axes[0] == axes[1] and axes[1] == axes[2]:
+            ratio = axes[0] / ell_ref
+        return ratio
+
+    @ti.kernel
+    def _write_phase_length_ratio(
+        self,
+        grad: ti.template(),
+        axes: ti.types.vector(3, ti.f64),
+        ell_ref: ti.f64,
+        stats: ti.types.ndarray(dtype=ti.f64, ndim=1),
+    ):
+        for I in ti.grouped(grad):
+            ratio = self._phase_length_ratio(grad, I, axes, ell_ref, stats[0])
+            self._pf_ell_ratio[I] = ratio
+            ti.atomic_min(stats[1], ratio)
+            ti.atomic_max(stats[2], ratio)
+            ti.atomic_add(stats[3], ratio)
+
+    def set_pf_ell_ratio_from_gradient(self, grad) -> dict[str, float]:
+        """Update the lagged live ratio and reduce its diagnostics without a lattice readback."""
+        stats = self._phase_ell_statistics(grad)
+        self._write_phase_length_ratio(
+            grad, ti.Vector(self.pf_ell_axes, dt=ti.f64), self.pf_ell_ref, stats
+        )
+        _, r_min, r_max, r_sum, nonfinite = stats.to_numpy()
+        if nonfinite or not np.all(np.isfinite((r_min, r_max, r_sum))) or r_min <= 0.0:
+            raise ValueError("The ell ratio must be finite and strictly positive")
+        return self._record_pf_ell_ratio(
+            float(r_min), float(r_max), float(r_sum) / math.prod(self.dims)
+        )
+
+    def _phase_ell_statistics(self, grad):
+        if self._phase_ell_stats is None:
+            self._phase_ell_stats = ti.ndarray(ti.f64, shape=5)
+        stats = self._phase_ell_stats
+        stats.fill(0.0)
+        self._phase_gradient_peak(grad, stats)
+        return stats
+
+    @ti.kernel
+    def _reduce_native_phase_energy(
+        self,
+        damage: ti.template(),
+        grad: ti.template(),
+        elastic: ti.template(),
+        pf: ti.template(),
+        anisotropic: ti.template(),
+        ell: ti.f64,
+        axes: ti.types.vector(3, ti.f64),
+        ell_ref: ti.f64,
+        ell_stats: ti.types.ndarray(dtype=ti.f64, ndim=1),
+        out: ti.types.ndarray(dtype=ti.f64, ndim=1),
+    ):
+        for I in ti.grouped(damage):
+            d = ti.cast(damage[I], ti.f64)
+            strain = ti.cast(self.strain[I], ti.f64)
+            strain = 0.5 * (strain + strain.transpose())
+            # The diagnostics use the unmodified degradation, as in the host reference.
+            stress = pf.degradation(d) * elastic.apply_C(strain)
+            length = ell
+            if ti.static(anisotropic):
+                length = ell_ref * self._phase_length_ratio(grad, I, axes, ell_ref, ell_stats[0])
+            crack = (ti.cast(pf.Params.Gc, ti.f64) / ti.cast(pf.Params.c_alpha, ti.f64)) * (
+                pf.alpha(d) / length + length * grad[I].norm_sqr()
+            )
+            ti.atomic_add(out[0], 0.5 * (stress * strain).sum())
+            ti.atomic_add(out[1], crack)
+            for a, b in ti.static(ti.ndrange(3, 3)):
+                ti.atomic_add(out[2 + 3 * a + b], stress[a, b])
+
+    def reduce_native_phase_energy(self, damage, grad, elastic, pf):
+        """Read back only energy sums and the nine stress sums."""
+        if self._phase_energy_stats is None:
+            self._phase_energy_stats = ti.ndarray(ti.f64, shape=11)
+        out = self._phase_energy_stats
+        out.fill(0.0)
+        anisotropic = self.pf_ell_ratio is not None
+        stats = self._phase_ell_statistics(grad) if anisotropic else out
+        self._reduce_native_phase_energy(
+            damage,
+            grad,
+            elastic,
+            pf,
+            anisotropic,
+            float(pf.Params.ell),
+            ti.Vector(self.pf_ell_axes or (1.0, 1.0, 1.0), dt=ti.f64),
+            self.pf_ell_ref or 1.0,
+            stats,
+            out,
+        )
+        return out.to_numpy()
+
     def set_pf_ell_ratio(self, ratio_np) -> dict[str, float]:
         """Upload a host ``r(x)`` and refresh its max (Lipschitz bound) and mean (preconditioner)."""
         if self._pf_ell_ratio is None:
@@ -2688,13 +3721,18 @@ class SimData:
             )
         np_fp = np.float64 if self.default_fp == ti.f64 else np.float32
         self._pf_ell_ratio.from_numpy(ratio_np.astype(np_fp, copy=False))
-        self._pf_ell_ratio_max = float(ratio_np.max())
-        self._pf_ell_ratio_mean = float(ratio_np.mean())
+        return self._record_pf_ell_ratio(
+            float(ratio_np.min()), float(ratio_np.max()), float(ratio_np.mean())
+        )
+
+    def _record_pf_ell_ratio(self, minimum, maximum, mean):
+        self._pf_ell_ratio_max = maximum
+        self._pf_ell_ratio_mean = mean
         self._pf_ell_generation += 1
         return {
-            "ell_ratio_min": float(ratio_np.min()),
-            "ell_ratio_max": self._pf_ell_ratio_max,
-            "ell_ratio_mean": self._pf_ell_ratio_mean,
+            "ell_ratio_min": minimum,
+            "ell_ratio_max": maximum,
+            "ell_ratio_mean": mean,
         }
 
     def Mult_Q(self, res1, res2):
@@ -2955,7 +3993,7 @@ class SimData:
                     "is degenerate. Check MaterialConfig.PF_model.params."
                 )
 
-    def Make_LHS_pf(self, x, res1):
+    def Make_LHS_pf(self, x, res1, *, field_laplacian=False):
         """Per-domain homogeneous PFF LHS: ``Ap_pf[I] = K_mass(d, H) x[I] + k0 res1[I][0, 0]``.
 
         ``res1`` carries ``-lap x`` in real space; coupled materials add both branches.
@@ -2967,18 +4005,21 @@ class SimData:
         mass_scale = float(getattr(self, "_pf_mass_scale", 1.0))
         # non-PFF voxels leave with Ap_pf = 0
         self.Ap_pf.fill(0.0)
+        apply_domain = (
+            self._make_lhs_pf_domain_hom_field if field_laplacian else self._make_lhs_pf_domain_hom
+        )
         for domain in dm.domains:
             if not (domain.phys_flags & PHYS_PFF):
                 continue
             # composite boxels resolve UniPF_Frac off the domain
             cm = self._pf_carrier_for(domain)
             pf_tang_func, pf_name, pf_tang_func2, pf_name2 = self._select_pf_tang_func(cm, visc)
-            self._make_lhs_pf_domain_hom(
+            apply_domain(
                 domain.voxel_indices, pf_tang_func, x, res1, self.Ap_pf, visc, mu, mass_scale
             )
             if pf_tang_func2 is not None:
                 # coupled: viscosity mu enters once (first branch); the second runs with mu = 0
-                self._make_lhs_pf_domain_hom(
+                apply_domain(
                     domain.voxel_indices, pf_tang_func2, x, res1, self.Ap_pf, visc, 0.0, mass_scale
                 )
             label = f"{pf_name}+{pf_name2}" if pf_name2 is not None else pf_name
@@ -3008,16 +4049,63 @@ class SimData:
         """
         for k in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k])
-            d = self._read_damage_at(I)
-            H = self._read_history_at(I)
-            if ti.static(visc):
-                K_mass, _a0, k0, _s0 = self._tangent_visc_at(pf_tang_func, d, H, mu, I)
-                Ap_pf[I] += mass_scale * K_mass * x[I] + k0 * res1[I][0, 0]
-            else:
-                K_mass, _a0, k0, _s0 = self._tangent_at(pf_tang_func, d, H, I)
-                Ap_pf[I] += mass_scale * K_mass * x[I] + k0 * res1[I][0, 0]
+            Ap_pf[I] += self._homogeneous_phase_action(
+                I,
+                pf_tang_func,
+                visc,
+                mu,
+                mass_scale,
+                x[I],
+                res1[I][0, 0],
+            )
 
-    def Make_LHS_pf_Het(self, x, res1):
+    @ti.kernel
+    def _make_lhs_pf_domain_hom_field(
+        self,
+        idx_list: ti.template(),
+        pf_tang_func: ti.template(),
+        x: ti.template(),
+        lap: ti.template(),
+        Ap_pf: ti.template(),
+        visc: ti.template(),
+        mu: float,
+        mass_scale: float,
+    ):
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            Ap_pf[I] += self._homogeneous_phase_action(
+                I,
+                pf_tang_func,
+                visc,
+                mu,
+                mass_scale,
+                x[I],
+                lap[I],
+            )
+
+    @ti.func
+    def _homogeneous_phase_action(
+        self,
+        I,
+        pf_tang_func: ti.template(),
+        visc: ti.template(),
+        mu,
+        mass_scale,
+        value,
+        lap,
+    ):
+        d = self._read_damage_at(I)
+        H = self._read_history_at(I)
+        action = 0.0
+        if ti.static(visc):
+            K_mass, _a0, k0, _s0 = self._tangent_visc_at(pf_tang_func, d, H, mu, I)
+            action = mass_scale * K_mass * value + k0 * lap
+        else:
+            K_mass, _a0, k0, _s0 = self._tangent_at(pf_tang_func, d, H, I)
+            action = mass_scale * K_mass * value + k0 * lap
+        return action
+
+    def Make_LHS_pf_Het(self, x, res1, *, field_laplacian=False):
         """Add the frozen local tangent mass to the already normalized gradient action.
 
         ``Mult_Q`` supplies the complete k0; nothing may rescale its divergence output (L246).
@@ -3028,6 +4116,9 @@ class SimData:
         mu = self._pf_visc_mu
         mass_scale = float(getattr(self, "_pf_mass_scale", 1.0))
         self.Ap_pf.fill(0.0)
+        apply_domain = (
+            self._make_lhs_pf_domain_het_field if field_laplacian else self._make_lhs_pf_domain_het
+        )
         for domain in dm.domains:
             if not (domain.phys_flags & PHYS_PFF):
                 continue
@@ -3037,7 +4128,12 @@ class SimData:
             coh = self._pf_cohesive_for(domain)
             if coh is not None:
                 # smeared-cohesive: per-boxel (gc_scale, a1)
-                self._make_lhs_pf_domain_smeared(
+                apply_smeared = (
+                    self._make_lhs_pf_domain_smeared_field
+                    if field_laplacian
+                    else self._make_lhs_pf_domain_smeared
+                )
+                apply_smeared(
                     domain.voxel_indices,
                     cm.PF_Spall,
                     coh.gc_scale,
@@ -3061,12 +4157,12 @@ class SimData:
                     }
                 )
                 continue
-            self._make_lhs_pf_domain_het(
+            apply_domain(
                 domain.voxel_indices, pf_tang_func, scale, x, res1, self.Ap_pf, visc, mu, mass_scale
             )
             if pf_tang_func2 is not None:
                 # coupled second branch: ``mu`` once, on the first branch only
-                self._make_lhs_pf_domain_het(
+                apply_domain(
                     domain.voxel_indices,
                     pf_tang_func2,
                     scale,
@@ -3105,14 +4201,62 @@ class SimData:
         """
         for k in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k])
-            d = self._read_damage_at(I)
-            H = self._read_history_at(I)
-            if ti.static(visc):
-                K_mass, _a0, _k0, _s0 = self._tangent_visc_at(pf_tang_func, d, H, mu, I)
-                Ap_pf[I] += mass_scale * K_mass * x[I] + grad_scale * res1[I][0, 0]
-            else:
-                K_mass, _a0, _k0, _s0 = self._tangent_at(pf_tang_func, d, H, I)
-                Ap_pf[I] += mass_scale * K_mass * x[I] + grad_scale * res1[I][0, 0]
+            Ap_pf[I] += self._heterogeneous_phase_action(
+                I,
+                pf_tang_func,
+                visc,
+                mu,
+                mass_scale,
+                x[I],
+                grad_scale * res1[I][0, 0],
+            )
+
+    @ti.kernel
+    def _make_lhs_pf_domain_het_field(
+        self,
+        idx_list: ti.template(),
+        pf_tang_func: ti.template(),
+        grad_scale: float,
+        x: ti.template(),
+        lap: ti.template(),
+        Ap_pf: ti.template(),
+        visc: ti.template(),
+        mu: float,
+        mass_scale: float,
+    ):
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            Ap_pf[I] += self._heterogeneous_phase_action(
+                I,
+                pf_tang_func,
+                visc,
+                mu,
+                mass_scale,
+                x[I],
+                grad_scale * lap[I],
+            )
+
+    @ti.func
+    def _heterogeneous_phase_action(
+        self,
+        I,
+        pf_tang_func: ti.template(),
+        visc: ti.template(),
+        mu,
+        mass_scale,
+        value,
+        gradient,
+    ):
+        d = self._read_damage_at(I)
+        H = self._read_history_at(I)
+        action = 0.0
+        if ti.static(visc):
+            K_mass, _a0, _k0, _s0 = self._tangent_visc_at(pf_tang_func, d, H, mu, I)
+            action = mass_scale * K_mass * value + gradient
+        else:
+            K_mass, _a0, _k0, _s0 = self._tangent_at(pf_tang_func, d, H, I)
+            action = mass_scale * K_mass * value + gradient
+        return action
 
     @ti.kernel
     def _make_lhs_pf_domain_smeared(
@@ -3135,42 +4279,85 @@ class SimData:
         """Cohesive mass (viscosity added before the floor; interface ``kappa/beta``) plus the gradient action."""
         for k in range(idx_list.shape[0]):
             I = self._unflatten(idx_list[k])
-            d = self._read_damage_at(I)
-            H = self._read_history_at(I)
-            K_mass = 0.0
-            if ti.static(reduced):
-                if ti.static(visc):
-                    K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local_reduced_visc(
-                        d,
-                        H,
-                        gc_scale[k],
-                        a1[k],
-                        kappa_G,
-                        drive_derivative[k],
-                        mu,
-                        self._pf_ratio_at(I),
-                    )
-                else:
-                    K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local_reduced(
-                        d,
-                        H,
-                        gc_scale[k],
-                        a1[k],
-                        kappa_G,
-                        drive_derivative[k],
-                        self._pf_ratio_at(I),
-                    )
-                Ap_pf[I] += mass_scale * K_mass * x[I] + grad_scale * res1[I][0, 0]
-            elif ti.static(visc):
-                K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local_visc(
-                    d, H, gc_scale[k], a1[k], kappa_G, mu, self._pf_ratio_at(I)
+            mass = self._smeared_mass_at(
+                I, k, pf, gc_scale, a1, drive_derivative, reduced, kappa_G, visc, mu
+            )
+            Ap_pf[I] += mass_scale * mass * x[I] + grad_scale * res1[I][0, 0]
+
+    @ti.kernel
+    def _make_lhs_pf_domain_smeared_field(
+        self,
+        idx_list: ti.template(),
+        pf: ti.template(),
+        gc_scale: ti.template(),
+        a1: ti.template(),
+        drive_derivative: ti.template(),
+        reduced: ti.template(),
+        kappa_G: float,
+        grad_scale: float,
+        x: ti.template(),
+        lap: ti.template(),
+        Ap_pf: ti.template(),
+        visc: ti.template(),
+        mu: float,
+        mass_scale: float,
+    ):
+        """Cohesive mass (viscosity added before the floor; interface ``kappa/beta``) plus the gradient action."""
+        for k in range(idx_list.shape[0]):
+            I = self._unflatten(idx_list[k])
+            mass = self._smeared_mass_at(
+                I, k, pf, gc_scale, a1, drive_derivative, reduced, kappa_G, visc, mu
+            )
+            Ap_pf[I] += mass_scale * mass * x[I] + grad_scale * lap[I]
+
+    @ti.func
+    def _smeared_mass_at(
+        self,
+        I,
+        k,
+        pf: ti.template(),
+        gc_scale: ti.template(),
+        a1: ti.template(),
+        drive_derivative: ti.template(),
+        reduced: ti.template(),
+        kappa_G,
+        visc: ti.template(),
+        mu,
+    ):
+        d = self._read_damage_at(I)
+        H = self._read_history_at(I)
+        K_mass = 0.0
+        if ti.static(reduced):
+            if ti.static(visc):
+                K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local_reduced_visc(
+                    d,
+                    H,
+                    gc_scale[k],
+                    a1[k],
+                    kappa_G,
+                    drive_derivative[k],
+                    mu,
+                    self._pf_ratio_at(I),
                 )
-                Ap_pf[I] += mass_scale * K_mass * x[I] + grad_scale * res1[I][0, 0]
             else:
-                K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local(
-                    d, H, gc_scale[k], a1[k], kappa_G, self._pf_ratio_at(I)
+                K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local_reduced(
+                    d,
+                    H,
+                    gc_scale[k],
+                    a1[k],
+                    kappa_G,
+                    drive_derivative[k],
+                    self._pf_ratio_at(I),
                 )
-                Ap_pf[I] += mass_scale * K_mass * x[I] + grad_scale * res1[I][0, 0]
+        elif ti.static(visc):
+            K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local_visc(
+                d, H, gc_scale[k], a1[k], kappa_G, mu, self._pf_ratio_at(I)
+            )
+        else:
+            K_mass, _a0, _k0, _s0 = pf.phase_tangent_coeffs_local(
+                d, H, gc_scale[k], a1[k], kappa_G, self._pf_ratio_at(I)
+            )
+        return K_mass
 
     # PF preconditioner. Spectral coefficients of the tangent K_mass + k0 |xi|^2; single material, N voxels:
     #   sum_k_mass = alpha'' Gc / (c_alpha ell) N  with alpha'' = 2(1 - xi);  sum_k0 = 2 Gc ell / c_alpha N
@@ -3284,6 +4471,16 @@ class SimData:
     def Apply_PF_precond(self, r: ti.template(), z: ti.template()):
         """Apply the PF preconditioner ``z = P⁻¹ r``."""
         self.get_A_avg()
+        if getattr(self, "_phase_field_fft_enabled", False):
+            self.apply_phase_inverse_field(
+                z,
+                r,
+                2.0 * float(self.A_avg[None]) + float(self.G_over_L[None]),
+                float(self.G_times_L[None]),
+                self.safety,
+                legacy_q=True,
+            )
+            return
         self.Copy_r(r, self.res1, self.res2)
         ti.sync()
         self.fft.fft3d(self.res1, self.res2, component=(0, 0))

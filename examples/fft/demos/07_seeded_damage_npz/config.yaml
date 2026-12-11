@@ -42,12 +42,17 @@ materials:
     phase: matrix
     type: Elastic
     Elastic: { K: 17.3e3, G: 8.0e3 }
-    PF_model: { pf_type: spall, params: { Gc: 0.3, ell: 0.125, kappa: 1.0e-3 } }
+    # AT1 with the quadratic degradation omega = (1-d)^2, in both phases.
+    PF_model:
+      pf_type: spall
+      params: { Gc: 0.3, ell: 0.125, kappa: 1.0e-3, xi: 1.0, m: 2.0, a1: 2.0, a2: -0.5, a3: 0.0 }
   - id: 1
     phase: inclusion
     type: Elastic
     Elastic: { K: 5.77e3, G: 1.0e3 }
-    PF_model: { pf_type: spall, params: { Gc: 0.1, ell: 0.1875, kappa: 1.0e-3 } }
+    PF_model:
+      pf_type: spall
+      params: { Gc: 0.1, ell: 0.1875, kappa: 1.0e-3, xi: 1.0, m: 2.0, a1: 2.0, a2: -0.5, a3: 0.0 }
 
 microstructure:
   type: random_spheres

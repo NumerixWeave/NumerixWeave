@@ -5,6 +5,13 @@ The predictor must solve the Dirichlet lifting ``K_ff du_f = -(R_f + K_fd du_d)`
 converged state (the linearised residual at the predicted start vanishes), lower the start
 residual, and cut the Newton iterations of the ramp against ``load_predictor='none'``
 with the same converged answer.
+
+The same file checks ``solver.mechanical.residual_floor_factor`` (experimental). A stiff HEX8
+column (E = 200 GPa, 50 mm x 50 mm x 150 mm) stretched by 1 nm has element forces of order
+1 N, so ``||R||`` cannot go below about ``eps * ||sum_e |f^e| ||``. With ``atol`` and ``rtol``
+far below that, every step ends ``'stagnated'`` (kept but reported unconverged). With the
+factor set the operator assembles the scale and every step ends ``'converged_at_floor'``, at
+the same displacement.
 """
 
 from __future__ import annotations
@@ -16,6 +23,10 @@ import meshio
 import numpy as np
 import pytest
 import taichi as ti
+import yaml
+from _helpers.tiny_hex8_mesh import hex8_box
+
+from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
 L = 0.01  # block side, m
 H = 0.005  # block height, m
@@ -233,3 +244,134 @@ def test_predictor_cuts_newton_iterations_and_keeps_the_answer(tmp_path):
     )
     assert sum(pred_iters) < sum(plain_iters), (pred_iters, plain_iters)
     np.testing.assert_allclose(u_pred, u_plain, rtol=0.0, atol=1e-10 * np.abs(u_plain).max())
+
+
+# Residual round-off floor (solver.mechanical.residual_floor_factor).
+
+_FLOOR_EPS = {"f64": 2.0**-52, "f32": 2.0**-23}
+_FLOOR_FACTOR = 64.0
+
+
+def _write_floor_column(directory: Path) -> Path:
+    mesh = hex8_box((2, 2, 6), (0.05, 0.05, 0.15), {})
+    xyz = mesh.XYZnp
+    hexes = mesh.get_connectivity_per_type()[0]
+    lines = ["*NODE"]
+    lines.extend(
+        f"{i}, {float(x)!r}, {float(y)!r}, {float(z)!r}" for i, (x, y, z) in enumerate(xyz, 1)
+    )
+    lines.append("*ELEMENT, TYPE=C3D8")
+    lines.extend(", ".join(map(str, (i, *(cell + 1)))) for i, cell in enumerate(hexes, 1))
+    lines.extend(("*ELSET, ELSET=1", ", ".join(str(i) for i in range(1, len(hexes) + 1))))
+    for name, z in (("bottom", xyz[:, 2].min()), ("top", xyz[:, 2].max())):
+        nodes = np.flatnonzero(np.isclose(xyz[:, 2], z)) + 1
+        lines.extend((f"*NSET, NSET={name}", ", ".join(map(str, nodes))))
+    path = directory / "column.inp"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _run_floor(directory: Path, ti_type: str, factor: float | None):
+    directory.mkdir()
+    mechanical = {
+        "type": "newton_krylov",
+        "linear_solver": "cg",
+        "preconditioner": "diagonal",
+        "atol": 1e-20,
+        "rtol": 1e-20,
+        "maxiter": 30,
+    }
+    if factor is not None:
+        mechanical["residual_floor_factor"] = factor
+    raw = {
+        "name": "residual_floor",
+        **({} if factor is None else {"allow_experimental": True}),
+        "mesh": {"file": str(_write_floor_column(directory)), "element_type": "hex8"},
+        "physics": {"mechanics": {"analysis_type": "quasi_static", "formulation": "small_strain"}},
+        "materials": [
+            {
+                "id": 1,
+                "regions": [1],
+                "type": "Elastic",
+                "Elastic": {"E": 2.0e11, "nu": 0.3, "rho": 7800.0},
+            }
+        ],
+        "boundary_conditions": {
+            "dirichlet": [
+                {
+                    "field": "displacement",
+                    "region": "bottom",
+                    "components": ["x", "y", "z"],
+                    "value": 0.0,
+                },
+                {"field": "displacement", "region": "top", "components": ["z"], "value": 1e-9},
+            ]
+        },
+        "solver": {"time": {"total": 1.0, "dt": 1.0 / 3.0}, "mechanical": mechanical},
+        "optimization": {"ti_type": ti_type},
+        "output": {"directory": str(directory / "out"), "format": "npz"},
+    }
+    config_path = directory / "column.yaml"
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    sim = UnifiedSimManager(config_path=config_path)
+    strategy = sim.strategy
+    steps = []
+    real_step = strategy._step
+
+    def step():
+        result = real_step()
+        steps.append((result, dict(strategy._last_newton_diagnostics)))
+        return result
+
+    strategy._step = step
+    sim.run()
+    return sim, steps
+
+
+@pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
+@pytest.mark.parametrize("ti_type", ["f64", "f32"])
+def test_steps_below_the_floor_end_converged_at_floor(tmp_path, ti_type):
+    plain_sim, plain = _run_floor(tmp_path / "plain", ti_type, None)
+    floor_sim, floor = _run_floor(tmp_path / "floor", ti_type, _FLOOR_FACTOR)
+    assert len(plain) == len(floor) == 3
+
+    # Without the scale the tolerance is out of reach: kept, unconverged, at the floor.
+    for result, diag in plain:
+        assert diag["status"] == "stagnated"
+        assert result.converged is False and result.solver_failed is False
+
+    op = floor_sim.components.fe_operators["mechanical"]
+    for (result, diag), (_plain_result, plain_diag) in zip(floor, plain, strict=True):
+        assert diag["status"] == "converged_at_floor", diag["reason"]
+        assert result.converged is True and result.solver_failed is False
+        assert result.metadata["newton"]["status"] == "converged_at_floor"
+        floor_value = diag["residual_floor"]
+        assert result.metadata["newton"]["residual_floor"] == floor_value
+        assert diag["F_norm"] <= floor_value
+        # eps * S tracks the residual the plain solve stagnated at.
+        roundoff = floor_value / _FLOOR_FACTOR
+        assert 0.25 < roundoff / plain_diag["F_norm"] < 4.0
+
+    scale = op.residual_scale(floor_sim.strategy._get_constraints())
+    assert scale == pytest.approx(
+        floor[-1][1]["residual_floor"] / (_FLOOR_FACTOR * _FLOOR_EPS[ti_type]), rel=1e-2
+    )
+
+    u_plain = plain_sim.Displacement.to_numpy()
+    u_floor = floor_sim.Displacement.to_numpy()
+    rtol = 1e-10 if ti_type == "f64" else 1e-4
+    np.testing.assert_allclose(u_floor, u_plain, rtol=0, atol=rtol * np.abs(u_plain).max())
+
+
+def test_integrators_without_the_scatter_refuse_the_scale():
+    from tifem.FE_integrators.FE_integrator_Disp_CompositeBoxel import CompositeBoxelIntegrator
+    from tifem.FE_integrators.FE_integrator_Disp_Elastic import MechanicalIntegrator as Elastic
+    from tifem.FE_integrators.FE_integrator_Disp_GTN import MechanicalIntegrator as GTN
+    from tifem.fe_operators.residual_scale import supports_abs_force
+
+    assert Elastic.ABS_FORCE_SCATTER is True
+    assert GTN.ABS_FORCE_SCATTER is False
+    assert CompositeBoxelIntegrator.ABS_FORCE_SCATTER is False
+    assert not supports_abs_force(())
+    with pytest.raises(NotImplementedError):
+        GTN.enable_abs_force(object.__new__(GTN), object())

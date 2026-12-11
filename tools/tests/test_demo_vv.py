@@ -650,7 +650,7 @@ def test_staged_meshes_cover_every_lane_config_and_all_demo_meshes_cover_them(vv
         assert Path(os.path.normpath(rmt / mesh)) in lane, cfg
     every = set(vv.all_demo_mesh_files())
     assert lane <= every
-    # the tifem suite reads the retired fem/05 mesh, which no lane runs
+    # the tifem suite reads fem/05's coarse mesh, which no lane runs
     fem05 = REPO_ROOT / "examples/fem/demos/05_quench_block/meshes/block_eighth.inp"
     assert fem05 in every and fem05 not in lane
     # demos whose meshes directory links to another demo's are listed under their own name

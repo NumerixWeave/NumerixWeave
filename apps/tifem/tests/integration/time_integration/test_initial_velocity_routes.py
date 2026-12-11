@@ -16,8 +16,6 @@ Quasi-static and thermal-only configurations have no inertia to carry the veloci
 schema refuses ``initial_velocity`` there instead of dropping it.
 
 A new dynamic route belongs in ``ROUTES``: a route that ignores the key then fails here.
-``SinglePhysicsStrategy`` is in it although no config selects it (the orchestrator never returns
-it): its routes build the plain explicit or implicit run and replace the strategy by it.
 """
 
 from __future__ import annotations
@@ -133,9 +131,7 @@ _IMPLICIT_SOLVER = {
 }
 
 
-def _route(
-    analysis, cards, *, damage=None, thermal=False, solver=None, formulation=None, single=False
-):
+def _route(analysis, cards, *, damage=None, thermal=False, solver=None, formulation=None):
     return {
         "analysis": analysis,
         "cards": cards,
@@ -143,8 +139,6 @@ def _route(
         "thermal": thermal,
         "solver": solver or {},
         "formulation": formulation or "total_lagrangian",
-        # Replace the orchestrator's strategy by SinglePhysicsStrategy on the same components.
-        "single": single,
     }
 
 
@@ -237,16 +231,6 @@ ROUTES = {
         "ImplicitDynamicStrategy",
         None,
     ),
-    "single_physics_explicit": (
-        _route("explicit_dynamic", [_POWERLAW], solver=_EXPLICIT_SOLVER, single=True),
-        "SinglePhysicsStrategy",
-        None,
-    ),
-    "single_physics_implicit": (
-        _route("implicit_dynamic", [_POWERLAW], solver=_IMPLICIT_SOLVER, single=True),
-        "SinglePhysicsStrategy",
-        None,
-    ),
     "staggered_implicit": (
         _route(
             "implicit_dynamic",
@@ -308,6 +292,8 @@ def _raw(tmp_path, route, boundary):
         time["cfl_factor"] = 0.8
     return {
         "name": "initial_velocity_routes",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": str(_write_bar(tmp_path / "bar.inp", len(materials))),
             "element_type": "hex8",
@@ -333,10 +319,6 @@ def _manager(tmp_path, route_id, boundary):
 
     route, strategy_name, operator_name = ROUTES[route_id]
     manager = UnifiedSimManager(config=SimConfig(**_raw(tmp_path, route, boundary)))
-    if route["single"]:
-        from tifem.Sim_managers.strategies.single_physics import SinglePhysicsStrategy
-
-        manager.strategy = SinglePhysicsStrategy(manager.config, manager.components)
     assert type(manager.strategy).__name__ == strategy_name
     if operator_name is not None:
         operator = manager.components.fe_operators["mechanical"]

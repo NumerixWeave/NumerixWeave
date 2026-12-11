@@ -30,8 +30,9 @@ from inspect import getattr_static, isfunction, signature
 import numpy as np
 import taichi as ti
 
+from ..utils.elastic_tensor import VOIGT_INDICES
+
 RAW_TENSORIAL_VOIGT_ORDER = ("xx", "yy", "zz", "xy", "xz", "yz")
-_VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 
 
 @dataclass(frozen=True)
@@ -181,7 +182,7 @@ def as_rotation_np(Q) -> np.ndarray:
 def sym_to_voigt_np(A) -> np.ndarray:
     """Raw tensorial Voigt of a symmetric 3x3 array."""
     A = np.asarray(A, dtype=float)
-    return np.array([A[i, j] for i, j in _VOIGT_PAIRS])
+    return np.array([A[i, j] for i, j in VOIGT_INDICES])
 
 
 def voigt_to_sym_np(v) -> np.ndarray:

@@ -116,12 +116,16 @@ uv run python tools/check_dependency_graph.py --json
 
 The checker evaluates core and optional dependencies for every library,
 application, and bundle. It also requires bounded requirements between members
-(`nw-ticonstit>=0.18.0,<0.19`, `INV-DG-4`) and code-free bundles (`INV-DG-5`).
+(`nw-ticonstit>=0.18.0,<0.19`, `INV-DG-4`), code-free bundles (`INV-DG-5`) and
+nw-engine in the base dependencies of the sole bundle. It checks the bundle by directory
+even though it is outside the development workspace (`INV-DG-6`).
 
 ### Wheel smoke test
 
 ```bash
+# Set NW_ENGINE_WHEEL to the local path of the CPython 3.12 NW_Engine release wheel.
 uv build --all-packages --out-dir /tmp/nw-dist
+uv build bundles/numerixweave-engine --no-sources --out-dir /tmp/nw-dist
 for p in nw-tifem nw-tifft nw-tipf; do
     extra=; [ $p = nw-tifem ] && extra="--extra mesh"
     uv export --frozen --package $p $extra --no-dev --no-hashes \

@@ -239,6 +239,7 @@ class SimDataBridge:
         snapback_fence: str = "reject",
         cohesive_phase_mass: str = "reduced",
         stub_dead_staging_fields: bool = False,
+        cache_cohesive_jump_inverses: bool = False,
     ) -> None:
         self._grid = grid
         self._materials = dict(materials) if materials is not None else {}
@@ -293,6 +294,7 @@ class SimDataBridge:
         # Opt-in: stub the dead staging fields ``Dstrain``/``Ddamage``/``Stag_strain`` (~660 MiB on
         # a 256x256x66 grid); off by default because tests pin their full-grid shape.
         self._stub_dead_staging_fields = bool(stub_dead_staging_fields)
+        self._cache_cohesive_jump_inverses = bool(cache_cohesive_jump_inverses)
         self._sim_name = sim_name
         self._output_folder = output_folder if output_folder is not None else "Output"
         self._loading_fn = loading_fn
@@ -750,6 +752,7 @@ class SimDataBridge:
             torch_device=self._torch_device,
             pf_lipschitz_safety=self._lipschitz_safety,
             stub_dead_staging_fields=self._stub_dead_staging_fields,
+            cache_cohesive_jump_inverses=self._cache_cohesive_jump_inverses,
         )
         # No public 'finalized' flag; an allocated ``stress`` stands in for it.
         if not hasattr(sim_data, "stress") or sim_data.stress is None:
@@ -3040,6 +3043,8 @@ class SimDataBridge:
             use_accepted_snapshot,
             self._history_threshold,
         )
+        # the kernel rewrites contact flags and a1, which the stored jump inverses depend on
+        sd.invalidate_cohesive_jump_inverses()
 
     @ti.kernel
     def _snapshot_stress_domain_plastic(
@@ -3284,6 +3289,8 @@ class SimDataBridge:
             use_accepted_snapshot,
             self._history_threshold,
         )
+        # the kernel rewrites contact flags and a1, which the stored jump inverses depend on
+        sd.invalidate_cohesive_jump_inverses()
 
     def snapshot_stress_all_domains(self) -> None:
         """Write the post-Newton Cauchy stress into ``sd.stress`` for every domain.
@@ -4009,6 +4016,7 @@ class SimDataBridge:
         spacing: tuple[float, float, float],
         *,
         nyquist_plane: bool,
+        fft_backend=None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return the standard physical Fourier gradient of a real field.
 
@@ -4030,14 +4038,25 @@ class SimDataBridge:
             wave_numbers.append(q.reshape(shape))
             nyquist_masks.append(mask_1d.reshape(shape))
 
-        phi_hat = np.fft.fftn(phi)
         plane_mask = nyquist_masks[0] | nyquist_masks[1] | nyquist_masks[2]
         gradients: list[np.ndarray] = []
-        for q in wave_numbers:
-            symbol = q
-            if nyquist_plane:
-                symbol = np.where(plane_mask, 0.0, symbol)
-            gradients.append(np.fft.ifftn(1j * symbol * phi_hat).real)
+        direct = getattr(fft_backend, "host_precision_backend", None)
+        if direct is not None:
+            import torch
+
+            fft = direct()
+            phi_hat = fft.transform_complex(
+                torch.as_tensor(phi, dtype=torch.float64, device=fft.device)
+            )
+            for q in wave_numbers:
+                symbol = np.where(plane_mask, 0.0, q) if nyquist_plane else q
+                derivative = phi_hat * (1j * torch.as_tensor(symbol, device=fft.device))
+                gradients.append(fft.transform_complex(derivative, inverse=True).real.cpu().numpy())
+        else:
+            phi_hat = np.fft.fftn(phi)
+            for q in wave_numbers:
+                symbol = np.where(plane_mask, 0.0, q) if nyquist_plane else q
+                gradients.append(np.fft.ifftn(1j * symbol * phi_hat).real)
         return gradients[0], gradients[1], gradients[2]
 
     def pff_energy_diagnostics_provider(self, step_idx: int) -> dict:
@@ -4110,10 +4129,11 @@ class SimDataBridge:
             }
 
         self._scatter_damage_to_full()
-        phi = np.asarray(self._damage_full.to_numpy(), dtype=np.float64)
-        strain = np.asarray(self._sim_data.strain.to_numpy(), dtype=np.float64)
+        sd = self._sim_data
         spacing = tuple(float(v) for v in self._grid.spacing)
-        if phi.shape != tuple(self._grid.dims) or strain.shape != (*phi.shape, 3, 3):
+        if tuple(self._damage_full.shape) != tuple(self._grid.dims) or tuple(
+            sd.strain.shape
+        ) != tuple(self._grid.dims):
             return {
                 "available": False,
                 "reason": "The accepted damage/strain fields do not match the configured grid.",
@@ -4129,38 +4149,52 @@ class SimDataBridge:
                 "reason": "Phase-field energy parameters Gc, ell, and c_alpha must be positive.",
             }
 
-        # Pointwise constitutive algebra comes from ticonstit's host twins (INV-IMP-4).
-        sym_strain = 0.5 * (strain + np.swapaxes(strain, -1, -2))
-        undamaged_stress = hooke_stress_host(sym_strain, elastic.Lame, elastic.mu)
-        degradation = degradation_host(phi, params.kappa, params.m, params.a1, params.a2, params.a3)
-        stress = degradation[..., None, None] * undamaged_stress
-        elastic_density = 0.5 * np.einsum("...ij,...ij->...", sym_strain, stress)
-
-        grad_phi = self._standard_phase_gradient(
-            phi,
-            spacing,
-            nyquist_plane=bool(self._gops.Freq.nyquist_plane),
-        )
-        grad_norm_sq = sum(component * component for component in grad_phi)
-        # Anisotropic ell: integrate the solver's own ell(x) density, at the accepted phi.
-        ell_for_density = ell
-        if self._sim_data is not None and self._sim_data.pf_ell_ratio is not None:
-            from ticonstit.PFF.aniso_ell import ell_field_from_gradient
-
-            ell_for_density = ell_field_from_gradient(
-                grad_phi,
-                ell_axes=self._sim_data.pf_ell_axes,
-                ell_ref=self._sim_data.pf_ell_ref,
-            )
-        fracture_density = fracture_density_host(
-            phi, grad_norm_sq, Gc, ell_for_density, c_alpha, params.xi
-        )
-
         voxel_volume = float(np.prod(spacing))
-        elastic_energy = voxel_volume * float(np.sum(elastic_density))
-        fracture_energy = voxel_volume * float(np.sum(fracture_density))
+        if getattr(sd, "_phase_field_fft_enabled", False):
+            grad = sd.standard_phase_gradient_field(
+                self._damage_full, spacing, nyquist_plane=bool(self._gops.Freq.nyquist_plane)
+            )
+            sums = sd.reduce_native_phase_energy(self._damage_full, grad, elastic, pf_model)
+            elastic_energy = voxel_volume * float(sums[0])
+            fracture_energy = voxel_volume * float(sums[1])
+            macro_stress = sums[2:].reshape(3, 3) / expected_voxels
+        else:
+            phi = np.asarray(self._damage_full.to_numpy(), dtype=np.float64)
+            strain = np.asarray(sd.strain.to_numpy(), dtype=np.float64)
+            # Pointwise constitutive algebra comes from ticonstit's host twins (INV-IMP-4).
+            sym_strain = 0.5 * (strain + np.swapaxes(strain, -1, -2))
+            undamaged_stress = hooke_stress_host(sym_strain, elastic.Lame, elastic.mu)
+            degradation = degradation_host(
+                phi, params.kappa, params.m, params.a1, params.a2, params.a3
+            )
+            stress = degradation[..., None, None] * undamaged_stress
+            elastic_density = 0.5 * np.einsum("...ij,...ij->...", sym_strain, stress)
+
+            grad_phi = self._standard_phase_gradient(
+                phi,
+                spacing,
+                nyquist_plane=bool(self._gops.Freq.nyquist_plane),
+                fft_backend=self._sim_data.fft,
+            )
+            grad_norm_sq = sum(component * component for component in grad_phi)
+            # Anisotropic ell: integrate the solver's own ell(x) density, at the accepted phi.
+            ell_for_density = ell
+            if self._sim_data is not None and self._sim_data.pf_ell_ratio is not None:
+                from ticonstit.PFF.aniso_ell import ell_field_from_gradient
+
+                ell_for_density = ell_field_from_gradient(
+                    grad_phi,
+                    ell_axes=self._sim_data.pf_ell_axes,
+                    ell_ref=self._sim_data.pf_ell_ref,
+                )
+            fracture_density = fracture_density_host(
+                phi, grad_norm_sq, Gc, ell_for_density, c_alpha, params.xi
+            )
+
+            elastic_energy = voxel_volume * float(np.sum(elastic_density))
+            fracture_energy = voxel_volume * float(np.sum(fracture_density))
+            macro_stress = np.mean(stress, axis=(0, 1, 2))
         total_energy = elastic_energy + fracture_energy
-        macro_stress = np.mean(stress, axis=(0, 1, 2))
         volume = voxel_volume * expected_voxels
         values = np.array(
             [elastic_energy, fracture_energy, total_energy, volume, *macro_stress.ravel()],
@@ -4296,6 +4330,14 @@ class SimDataBridge:
         if sd is None or sd.pf_ell_ratio is None:
             return {}
 
+        if getattr(sd, "_phase_field_fft_enabled", False):
+            grad = sd.standard_phase_gradient_field(
+                phi,
+                tuple(float(v) for v in self._grid.spacing),
+                nyquist_plane=bool(self._gops.Freq.nyquist_plane),
+            )
+            return sd.set_pf_ell_ratio_from_gradient(grad)
+
         from ticonstit.PFF.aniso_ell import ell_ratio_field
 
         phi_np = np.ascontiguousarray(phi.to_numpy(), dtype=float)
@@ -4304,6 +4346,7 @@ class SimDataBridge:
             phi_np,
             spacing,
             nyquist_plane=bool(self._gops.Freq.nyquist_plane),
+            fft_backend=self._sim_data.fft,
         )
         ratio = ell_ratio_field(
             grad,
@@ -4866,6 +4909,9 @@ class SimDataBridge:
         """``y = A x`` via the torch inbox, the legacy ``Mech_LHS`` and ``sd.res1``."""
         sd = self._sim_data
         assert sd is not None
+        if getattr(sd, "_field_fft_enabled", False):
+            sd.mech_lhs_fields(y, x)
+            return
         _copy_field_to_torch_kernel(sd._lhs_x_torch, x)
         sd._legacy_mech_lhs(sd._lhs_x_torch)
         _copy_torch_to_field_kernel(y, sd.res1)
@@ -6059,9 +6105,7 @@ class MechanicalSensitivity:
         return self._band_coarse
 
     def _fields(self):
-        """Three lattice matrix fields plus two torch FFT mirrors, allocated once outside
-        transactions.
-        """
+        """Lattice fields allocated once outside transactions."""
         if self._scratch is None:
             sd = self._bridge.sim_data
             builder = ti.FieldsBuilder()
@@ -6069,14 +6113,27 @@ class MechanicalSensitivity:
             for f in work:
                 builder.dense(ti.axes(*range(sd.ndim)), sd.b_mech.shape).place(f)
             builder.finalize()
-            self._scratch = (
-                work[0],
-                work[1],
-                work[2],
-                sd.res1.detach().clone(),
-                sd.res2.detach().clone(),
-            )
+            self._scratch = (*work, None, None)
         return self._scratch
+
+    def _save_legacy_fft_workspace(self):
+        sd = self._bridge.sim_data
+        if getattr(sd, "_field_fft_enabled", False):
+            return None
+        a, b, c, real, imag = self._fields()
+        if real is None:
+            real, imag = sd.res1.detach().clone(), sd.res2.detach().clone()
+            self._scratch = (a, b, c, real, imag)
+        else:
+            real.copy_(sd.res1)
+            imag.copy_(sd.res2)
+        return real, imag
+
+    def _restore_legacy_fft_workspace(self, saved):
+        if saved is not None:
+            sd = self._bridge.sim_data
+            sd.res1.copy_(saved[0])
+            sd.res2.copy_(saved[1])
 
     def _check(self, field, name: str) -> None:
         sd = self._bridge.sim_data
@@ -6090,14 +6147,11 @@ class MechanicalSensitivity:
         self._check(out, "out")
         self._check(v, "v")
         sd = self._bridge.sim_data
-        _a, _b, _c, fft_real, fft_imag = self._fields()
-        fft_real.copy_(sd.res1)
-        fft_imag.copy_(sd.res2)
+        saved = self._save_legacy_fft_workspace()
         try:
             sd.Mech_LHS(out, v)
         finally:
-            sd.res1.copy_(fft_real)
-            sd.res2.copy_(fft_imag)
+            self._restore_legacy_fft_workspace(saved)
         self._applications += 1
 
     def solve_A(self, rhs, out, tol: float, *, maxiter: int | None = None) -> dict[str, Any]:
@@ -6108,7 +6162,7 @@ class MechanicalSensitivity:
         self._check(rhs, "rhs")
         self._check(out, "out")
         bridge = self._bridge
-        sd, manager = bridge.sim_data, bridge.sim_manager
+        manager = bridge.sim_manager
         solver = manager.solver
         if solver is None:
             raise RuntimeError("no mechanical linear solver is registered on this bridge")
@@ -6121,25 +6175,24 @@ class MechanicalSensitivity:
                 f"composite_jacobian_policy={policy!r} installs a surrogate operator; "
                 "the reduced Schur route must fail closed rather than solve against it"
             )
-        work, _b, _c, fft_real, fft_imag = self._fields()
+        work, _b, _c, _r, _i = self._fields()
         if maxiter is None:
             maxiter = int(
                 getattr(getattr(bridge, "_mech_solver_cfg", None), "krylov_maxiter", 2000)
             )
         saved_diag = getattr(solver, "last_solve_diagnostics", None)
-        fft_real.copy_(sd.res1)
-        fft_imag.copy_(sd.res2)
-        # Sensitivity preconditioner first: assembled once per base linearization, not per solve.
-        precond = self._frozen_preconditioner()
-        kwargs = {}
-        if precond is not None:
-            kwargs["precond"] = precond
-        else:
-            precond = getattr(manager, "mechanical_preconditioner", None)
-            if precond is not None:
-                precond.assemble()
-                kwargs["precond"] = precond
+        saved = self._save_legacy_fft_workspace()
         try:
+            # Sensitivity preconditioner first: assembled once per base linearization, not per solve.
+            precond = self._frozen_preconditioner()
+            kwargs = {}
+            if precond is not None:
+                kwargs["precond"] = precond
+            else:
+                precond = getattr(manager, "mechanical_preconditioner", None)
+                if precond is not None:
+                    precond.assemble()
+                    kwargs["precond"] = precond
             # Bypass SimManager's application counter; sensitivity applications are counted here.
             solver.set_operator(lambda y, x: self._raw_apply(y, x))
             solver.zero_fields(out)
@@ -6150,8 +6203,7 @@ class MechanicalSensitivity:
             solver.set_operator(manager._apply_mechanical_operator)
             if saved_diag is not None:
                 solver.last_solve_diagnostics = saved_diag
-            sd.res1.copy_(fft_real)
-            sd.res2.copy_(fft_imag)
+            self._restore_legacy_fft_workspace(saved)
         # True residual, recomputed -- never the Krylov recurrence.
         self.apply_A(work, out)
         true_residual = self._residual_norm(work, rhs)

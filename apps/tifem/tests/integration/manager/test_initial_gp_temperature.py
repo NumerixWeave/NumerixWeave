@@ -15,6 +15,7 @@ ti = pytest.importorskip("taichi")
 
 T_MELT = 1793.0
 SIGMA0, EPS0, N_HARD = 350.0e6, 1.0e-3, 0.3
+EDOT0, M_RATE = 1.0, 0.02
 
 
 def _write_cube(path):
@@ -37,8 +38,8 @@ def _raw(mesh, out, route, thermal, strain):
             "sigma0": SIGMA0,
             "eps0": EPS0,
             "n": N_HARD,
-            "edot0": 1.0,
-            "m": 0.02,
+            "edot0": EDOT0,
+            "m": M_RATE,
             "k": 1.0,
             "T_ref": 293.0,
             "T_melt": T_MELT,
@@ -124,8 +125,9 @@ def test_gp_temperature_is_seeded_at_setup(tmp_path, route, thermal, expected):
 
 
 def test_first_plastic_step_softens_at_room_temperature(tmp_path):
-    """One quasi-static uniaxial-strain step: VM = sigma0 (1 + p/eps0)^n (1 - T0/T_melt) with
-    T0 = 293.15 K (rate factor 1 below edot0); at 0 K the softening factor would be 1."""
+    """One quasi-static uniaxial-strain step: VM = sigma0 (1 + p/eps0)^n (1 + x)^m (1 - T0/T_melt)
+    with T0 = 293.15 K and x = p / (edot0 dt), dt = 1 s being the step over which the quasi-static
+    strategy evaluates the rate; at 0 K the softening factor would be 1."""
     mgr = _manager(tmp_path, "quasi_static", strain=0.01)
     mgr.run()
     sim = mgr.strategy._get_sim()
@@ -141,5 +143,6 @@ def test_first_plastic_step_softens_at_room_temperature(tmp_path):
         + 3.0 * (s[..., 3] ** 2 + s[..., 4] ** 2 + s[..., 5] ** 2)
     )
     assert peeq.min() > 1e-3
-    flow = SIGMA0 * (1.0 + peeq / EPS0) ** N_HARD * (1.0 - 293.15 / T_MELT)
+    rate_factor = (1.0 + peeq / (EDOT0 * 1.0)) ** M_RATE
+    flow = SIGMA0 * (1.0 + peeq / EPS0) ** N_HARD * rate_factor * (1.0 - 293.15 / T_MELT)
     np.testing.assert_allclose(vm, flow, rtol=1e-5)

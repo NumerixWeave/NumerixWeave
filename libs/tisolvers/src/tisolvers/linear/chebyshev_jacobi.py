@@ -12,6 +12,7 @@ import numpy as np
 import taichi as ti
 
 from ..utils.eig3 import sym_eig3 as _robust_sym_eig3
+from ..utils.eig3 import sym_invsqrt3_nw, use_native_eig3
 from ..utils.snode_trees import OwnedFields
 from .base import LayoutSpec, PreconditionerBase
 
@@ -222,21 +223,27 @@ class ChebyshevJacobi(PreconditionerBase):
         A[0, 0] += eps_a
         A[1, 1] += eps_a
         A[2, 2] += eps_a
-        # Robust (Eberly) eig: correct eigenvectors on the near-exact double roots a
-        # partial-node symmetry BC creates (a naive eig gave ~1e168 blow-ups).
-        evals, V = _robust_sym_eig3(A)
-        # Floor eigenvalues so a rank-deficient block stays bounded.
-        inv_sqrt = ti.Vector.zero(self.dtype, 3)
-        for k in ti.static(range(3)):
-            lam = ti.max(evals[k], eps_a)
-            inv_sqrt[k] = ti.cast(1.0, self.dtype) / ti.sqrt(lam)
         Rmat = ti.Matrix.zero(self.dtype, 3, 3)
-        for ii in ti.static(range(3)):
-            for jj in ti.static(range(3)):
-                s = ti.cast(0.0, self.dtype)
-                for k in ti.static(range(3)):
-                    s += V[ii, k] * inv_sqrt[k] * V[jj, k]
-                Rmat[ii, jj] = s
+        # Path fixed when the kernel is compiled (``use_native_eig3``): the reference below
+        # by default, else the NW_Engine decomposition with the same floor. Both are robust
+        # at the near-double roots below; both give a non-finite R for non-finite input.
+        if ti.static(use_native_eig3()):
+            Rmat = sym_invsqrt3_nw(A, eps_a)
+        else:
+            # Robust (Eberly) eig: correct eigenvectors on the near-exact double roots a
+            # partial-node symmetry BC creates (a naive eig gave ~1e168 blow-ups).
+            evals, V = _robust_sym_eig3(A)
+            # Floor eigenvalues so a rank-deficient block stays bounded.
+            inv_sqrt = ti.Vector.zero(self.dtype, 3)
+            for k in ti.static(range(3)):
+                lam = ti.max(evals[k], eps_a)
+                inv_sqrt[k] = ti.cast(1.0, self.dtype) / ti.sqrt(lam)
+            for ii in ti.static(range(3)):
+                for jj in ti.static(range(3)):
+                    s = ti.cast(0.0, self.dtype)
+                    for k in ti.static(range(3)):
+                        s += V[ii, k] * inv_sqrt[k] * V[jj, k]
+                    Rmat[ii, jj] = s
         return Rmat
 
     @ti.kernel

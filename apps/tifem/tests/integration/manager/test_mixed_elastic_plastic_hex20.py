@@ -181,6 +181,7 @@ _OWNER_IDS = [
 
 
 @pytest.mark.parametrize("case", _OWNER_CASES, ids=_OWNER_IDS)
+@pytest.mark.bit_identity  # These histories also feed the exact layout comparison.
 def test_hex20_elements_match_their_owner_card(tmp_path, record_property, case):
     """Every HEX20 element matches the one-card run of its owner, Elastic or plastic.
 
@@ -242,6 +243,7 @@ def _check_same_state(observed, expected, ulps=8):
     [case for case in _OWNER_CASES if case[-1] != "global"],
     ids=[name for name, case in zip(_OWNER_IDS, _OWNER_CASES, strict=True) if case[-1] != "global"],
 )
+@pytest.mark.bit_identity
 def test_hex20_partial_rows_match_the_global_layout(tmp_path, case):
     """The plastic state stored on its owners advances as the state stored on every element."""
     partial = _mixed(tmp_path, case)
@@ -278,7 +280,8 @@ def _bar_reference(cards, owners, temperature):
         def trial(eps, state=state):
             strain = np.zeros((1, 8, 6))
             strain[..., 2] = eps
-            return advance_powerlaw(state, strain, _DT, cards, (plastic_owner,))
+            # The quasi-static strategy evaluates the constitutive rate with dt = 1 s.
+            return advance_powerlaw(state, strain, 1.0, cards, (plastic_owner,))
 
         def gap(eps, end=end, trial=trial):
             stress = trial(eps)["Stress"][0, 0, 2]

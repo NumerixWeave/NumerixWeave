@@ -74,5 +74,8 @@ def test_run_with_experimental_options_warns_once_and_writes_metadata(tmp_path: 
 def test_run_without_experimental_options_neither_warns_nor_writes(tmp_path: Path) -> None:
     raw = _config()
     raw["output"]["directory"] = str(tmp_path)
+    # the override would also be recorded in run_metadata.json: use an admissible law instead
+    del raw["allow_pfczm_nonconvex_onset"]
+    raw["materials"][0]["PF_model"]["params"].update({"a1": 2.0, "a2": -0.5})
     assert _run(SimConfig(**raw)) == []
     assert not (tmp_path / "run_metadata.json").exists()

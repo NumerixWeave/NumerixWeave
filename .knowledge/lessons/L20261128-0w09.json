@@ -1,0 +1,30 @@
+{
+  "id": "L20261128-0w09",
+  "date_found": "2026-11-24",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-24",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Sim_managers.unified_manager",
+    "file": "apps/tipf/src/tipf/Sim_managers/unified_manager.py",
+    "symbol": "UnifiedSimManager._build_strategy",
+    "line_hint": "ti.sync() at the end of _build_strategy"
+  },
+  "found_by": {
+    "type": "multi-rank test run",
+    "trigger": "The first kernel of the next manager after one had built its strategy, in the first multi-rank runs."
+  },
+  "symptom": "Setup of a manager failed with 'different shapes' errors or a segfault in the first kernel, mainly on multi-rank runs and when several managers were built one after the other in a process.",
+  "root_cause": "Taichi checks the fields declared since its last materialize (a kernel launch or the first host access of a field) only at the next one, and keeps them in program-wide pending lists meanwhile. The strategy and its solvers declare fields after the model's last kernel; those workspace fields stayed pending past their owner, and the next manager's first kernel then checked fields that no longer existed or had other shapes.",
+  "fix": "_build_strategy ends with ti.sync(), which materializes the pending fields while their owners are alive. For slab IMEX the build runs inside a setup status gather, so a failure there raises on every rank.",
+  "prevention": "After building any object that declares Taichi fields without launching a kernel, call ti.sync() before the object can be dropped or another program-wide build starts. For an error that appears only in the next, unrelated construction, look for fields still pending from the previous one.",
+  "references": {
+    "commit": "e4fe0d3c7; a9e361d64",
+    "issue": "",
+    "pr": "1266",
+    "plan": "multi-GPU plan, Phase 3"
+  },
+  "related": []
+}

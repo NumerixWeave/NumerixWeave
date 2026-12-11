@@ -12,18 +12,9 @@ from typing import Literal
 import numpy as np
 import taichi as ti
 
-from .utils.elastic_tensor import tensor4_to_voigt_pattern2
+from .utils.elastic_tensor import VOIGT_INDICES, tensor4_to_voigt_pattern2
 from .utils.math_utils import R4, R4_contract_R2
 from .utils.tensor_spectral import II, I4s, r4_to_voigt6
-
-_VOIGT_INDICES = (
-    (0, 0),
-    (1, 1),
-    (2, 2),
-    (0, 1),
-    (0, 2),
-    (1, 2),
-)
 
 
 def _to_voigt_sym(mat: np.ndarray) -> np.ndarray:
@@ -46,7 +37,43 @@ def _tensor4_to_voigt(C: np.ndarray) -> np.ndarray:
 
 
 @ti.data_oriented
-class HyperElasticNeoHookean:
+class _StressMeasureDispatch:
+    """Shared ``eval(F)``: needs ``is_pk1``, ``eval_pk1`` and ``eval_pk2`` on the subclass."""
+
+    @ti.func
+    def eval(self, F):
+        """PK1 or PK2 pair per ``stress_measure``; the branch must be static (tangent shapes differ)."""
+        if ti.static(self.is_pk1):
+            return self.eval_pk1(F)
+        else:
+            return self.eval_pk2(F)
+
+
+@ti.data_oriented
+class _PK1FromPK2(_StressMeasureDispatch):
+    """Shared ``eval_pk1(F)`` from the subclass's ``stress_ti(F)`` (PK2) and ``_dS_dC_ti(F)``."""
+
+    @ti.func
+    def eval_pk1(self, F):
+        """``(P, ∂P/∂F as R4)`` with ``P = F · S``."""
+        S = self.stress_ti(F)
+        P = F @ S
+        dS_dC = self._dS_dC_ti(F)
+
+        dP_dF = R4(0.0)
+        for i, j, k, l in ti.ndrange(3, 3, 3, 3):
+            # Geometric term δ_ik S_jl + material term F_im (2 ∂S/∂C)_mjpq ½(δ_lp F_kq + δ_lq F_kp).
+            val = float(i == k) * S[j, l]
+            for m, p, q in ti.ndrange(3, 3, 3):
+                dSmj_dEpq = 2.0 * dS_dC[m * 27 + j * 9 + p * 3 + q]
+                dE_dF = 0.5 * (float(l == p) * F[k, q] + float(l == q) * F[k, p])
+                val += F[i, m] * dSmj_dEpq * dE_dF
+            dP_dF[i * 27 + j * 9 + k * 3 + l] = val
+        return P, dP_dF
+
+
+@ti.data_oriented
+class HyperElasticNeoHookean(_PK1FromPK2):
     """Total Lagrangian compressible Neo-Hookean model (isochoric + volumetric split)."""
 
     # Elastic laws take only F; history-carrying laws (LogStrainJ2) set this True.
@@ -163,11 +190,11 @@ class HyperElasticNeoHookean:
         A1 = I1 / 3.0
 
         C_voigt = ti.Matrix.zero(self.float_ti, 6, 6)
-        # Static for cannot destructure tuples, so (i, j)/(k, l) come from _VOIGT_INDICES.
+        # Static for cannot destructure tuples, so (i, j)/(k, l) come from VOIGT_INDICES.
         for a in ti.static(range(6)):
-            i, j = ti.static(_VOIGT_INDICES[a])
+            i, j = ti.static(VOIGT_INDICES[a])
             for b in ti.static(range(6)):
-                k, l = ti.static(_VOIGT_INDICES[b])
+                k, l = ti.static(VOIGT_INDICES[b])
                 # ∂C⁻¹_ij/∂C_kl, minor-symmetrized for symmetric C
                 dCinv_dC = -0.5 * (C_inv[i, k] * C_inv[l, j] + C_inv[i, l] * C_inv[k, j])
                 term1 = -self.mu * (1.0 / 3.0) * Jm23 * C_inv[k, l] * I[i, j]
@@ -224,39 +251,13 @@ class HyperElasticNeoHookean:
         return dS_dC
 
     @ti.func
-    def eval_pk1(self, F):
-        """``(P, ∂P/∂F as R4)`` with ``P = F · S``."""
-        S = self.stress_ti(F)
-        P = F @ S
-        dS_dC = self._dS_dC_ti(F)
-
-        dP_dF = R4(0.0)
-        for i, j, k, l in ti.ndrange(3, 3, 3, 3):
-            # Geometric term δ_ik S_jl + material term F_im (2 ∂S/∂C)_mjpq ½(δ_lp F_kq + δ_lq F_kp).
-            val = float(i == k) * S[j, l]
-            for m, p, q in ti.ndrange(3, 3, 3):
-                dSmj_dEpq = 2.0 * dS_dC[m * 27 + j * 9 + p * 3 + q]
-                dE_dF = 0.5 * (float(l == p) * F[k, q] + float(l == q) * F[k, p])
-                val += F[i, m] * dSmj_dEpq * dE_dF
-            dP_dF[i * 27 + j * 9 + k * 3 + l] = val
-        return P, dP_dF
-
-    @ti.func
     def eval_pk2(self, F):
         """``(S, ∂S/∂E as 6×6 Pattern-2 Voigt)``; the path tifem assembly uses."""
         return self.stress_ti(F), self.tangent_voigt_ti(F)
 
-    @ti.func
-    def eval(self, F):
-        """PK1 or PK2 pair per ``stress_measure``; the branch must be static (tangent shapes differ)."""
-        if ti.static(self.is_pk1):
-            return self.eval_pk1(F)
-        else:
-            return self.eval_pk2(F)
-
 
 @ti.data_oriented
-class HyperElasticHGO:
+class HyperElasticHGO(_PK1FromPK2):
     """Holzapfel–Gasser–Ogden fibre-reinforced law: Neo-Hookean matrix plus tension-only fibres.
 
     ``W = W_NH(C) + Σ_i k1_i/(2 k2_i) (exp(k2_i ⟨I4_i − 1⟩₊²) − 1)``, ``I4_i = a_i·C·a_i``.
@@ -430,38 +431,13 @@ class HyperElasticHGO:
         return r4_to_voigt6(2.0 * dS_dC)
 
     @ti.func
-    def eval_pk1(self, F):
-        """``(P, ∂P/∂F as R4)`` with ``P = F · S``."""
-        S = self.stress_ti(F)
-        P = F @ S
-        dS_dC = self._dS_dC_ti(F)
-
-        dP_dF = R4(0.0)
-        for i, j, k, l in ti.ndrange(3, 3, 3, 3):
-            val = float(i == k) * S[j, l]
-            for m, p, q in ti.ndrange(3, 3, 3):
-                dSmj_dEpq = 2.0 * dS_dC[m * 27 + j * 9 + p * 3 + q]
-                dE_dF = 0.5 * (float(l == p) * F[k, q] + float(l == q) * F[k, p])
-                val += F[i, m] * dSmj_dEpq * dE_dF
-            dP_dF[i * 27 + j * 9 + k * 3 + l] = val
-        return P, dP_dF
-
-    @ti.func
     def eval_pk2(self, F):
         """``(S, ∂S/∂E as 6×6 Pattern-2 Voigt)``."""
         return self.stress_ti(F), self.tangent_voigt_ti(F)
 
-    @ti.func
-    def eval(self, F):
-        """PK1 or PK2 pair per ``stress_measure`` (static branch)."""
-        if ti.static(self.is_pk1):
-            return self.eval_pk1(F)
-        else:
-            return self.eval_pk2(F)
-
 
 @ti.data_oriented
-class StVenantKirchhoff:
+class StVenantKirchhoff(_StressMeasureDispatch):
     """St.-Venant–Kirchhoff: ``S = C4 : E``, ``C4 = K II + 2μ (I4s − II/3)``, ``E = ½(FᵀF − I)``.
 
     Transcribed from GooseFFT ``finite-strain/hyper-elasticity.py`` for golden parity;
@@ -560,11 +536,3 @@ class StVenantKirchhoff:
     def eval_pk2(self, F):
         """``(S, C4 as 6×6 Pattern-2 Voigt)``."""
         return self.stress_ti(F), r4_to_voigt6(self._C4_ti())
-
-    @ti.func
-    def eval(self, F):
-        """PK1 or PK2 pair per ``stress_measure`` (static branch)."""
-        if ti.static(self.is_pk1):
-            return self.eval_pk1(F)
-        else:
-            return self.eval_pk2(F)

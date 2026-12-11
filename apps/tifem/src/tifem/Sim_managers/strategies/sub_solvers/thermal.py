@@ -103,17 +103,6 @@ class ThermalSubSolver:
         else:
             raise ValueError(f"Unknown thermal solver type: {self._solver_type}")
 
-    def swap_state(self) -> None:
-        """Copy Temperature into its old-state field (pair from the field registry)."""
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
-
-        sim = self._sim
-        pairs = get_old_state_pairs(self._config.physics)
-        for current, old in pairs:
-            if current == "Temperature" and hasattr(sim, current) and hasattr(sim, old):
-                data = getattr(sim, current).to_numpy()
-                getattr(sim, old).from_numpy(data)
-
     def _implicit_step(self, t: float, dt: float) -> SubSolveResult:
         """Backward-Euler step from the current temperature ``T_n``: one projected linear solve.
 
@@ -540,21 +529,30 @@ class ThermalSubSolver:
             return solver.solve(b, x)
 
 
-def raise_on_failed_linear_solve(outcome: Any, scheme: str, t: float, dt: float) -> None:
-    """Raise when a thermal linear solve reports failure.
+def linear_solve_failed(outcome: Any) -> bool:
+    """Whether a linear solve outcome reports failure.
 
     The tisolvers Krylov solvers return ``(info, iterations, residual)`` with ``info == 0`` on
-    convergence; a nonzero ``info`` (iteration cap, breakdown) or a nonfinite residual leaves
-    the temperature increment unconverged, and the step must not be accepted as if it were.
-    Any other return value (a solver without that contract) is not judged here.
+    convergence; a nonzero ``info`` (iteration cap, breakdown) or a nonfinite residual is a
+    failure. Any other return value (a solver without that contract) is not judged: False.
     """
     if not isinstance(outcome, tuple) or len(outcome) < 3:
+        return False
+    info, _, residual = outcome[:3]
+    if not isinstance(info, (int, np.integer)) or isinstance(info, bool):
+        return False
+    return info != 0 or not math.isfinite(float(residual))
+
+
+def raise_on_failed_linear_solve(outcome: Any, scheme: str, t: float, dt: float) -> None:
+    """Raise when a thermal linear solve reports failure (:func:`linear_solve_failed`).
+
+    A failed solve leaves the temperature increment unconverged, and the step must not be
+    accepted as if it were.
+    """
+    if not linear_solve_failed(outcome):
         return
     info, iterations, residual = outcome[:3]
-    if not isinstance(info, (int, np.integer)) or isinstance(info, bool):
-        return
-    if info == 0 and math.isfinite(float(residual)):
-        return
     raise RuntimeError(
         f"Thermal {scheme} linear solve failed at t={t:.6g}, dt={dt:.6g} "
         f"(info={int(info)}, iterations={iterations}, residual={float(residual):.6g}); "

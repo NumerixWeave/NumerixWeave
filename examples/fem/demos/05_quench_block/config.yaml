@@ -1,19 +1,22 @@
 # ============================================================================
-# Demo 05: Quench of a Hot Block — Thermo-Mechanical Residual Stresses
+# Demo 05: Quench of a Hot Block — Thermo-Mechanical Stresses (reference config)
 # ============================================================================
-# A 1/8-symmetry steel block initially at 800 °C is quenched by rapid
-# surface cooling.  Thermal gradients drive differential contraction,
-# producing residual stresses (surface compression, core tension).
+# One eighth of a 50 mm steel cube at 800 °C; its three free faces are cooled
+# linearly to 20 °C over 10 s. The surface contracts against the hot core,
+# yields in tension, and the core goes into compression.
 #
-# Multi-physics: staggered thermo-mechanical coupling.
+# Multi-physics: staggered thermo-mechanical coupling, thermal eigenstrain.
 # Material: Johnson-Cook (temperature-dependent yield) + Fourier conduction.
 # Element:  HEX8, Total Lagrangian, implicit dynamics (Newmark).
+# Mesh:     uniform 32^3 HEX8 (h = 0.78125 mm), dt = 2.5 ms (4000 steps).
+#           The README lists the measured accuracy; coarse_config.yaml is the
+#           quick 16^3 / 10 ms variant.
 # ============================================================================
 
 name: quench_block
 
 mesh:
-  file: meshes/block_eighth.inp
+  file: meshes/refined_block_eighth.inp
   element_type: hex8
   dim: 3
   scale_factor: 1.0e-3
@@ -23,6 +26,7 @@ physics:
     enabled: true
     formulation: total_lagrangian
     analysis_type: implicit_dynamic
+    eigenstrains: [thermal]                  # thermal strain alpha (T - T_sf) enters the kinematics
   thermal:
     enabled: true
     coupling: staggered
@@ -47,6 +51,7 @@ materials:
       T_melt: 1793.0                         # Melting temperature [K]
     Thermal:
       thermal_expansion: 12.0e-6             # CTE [1/K]
+      stress_free_temperature: 1073.15       # no thermal strain at the initial temperature [K]
       specific_heat: 460.0                   # Cp [J/(kg·K)]
       QT_factor: 0.9                         # Taylor-Quinney coefficient
       conductivity: 45.0                     # k [W/(m·K)]
@@ -79,7 +84,7 @@ boundary_conditions:
 solver:
   time:
     total: 10.0
-    dt: 0.01
+    dt: 0.0025                               # 2.5 ms: see the README time-step study
     integrator:
       type: newmark_average_accel
   mechanical:
@@ -96,5 +101,6 @@ solver:
 
 output:
   directory: results/quench
-  frequency: 10
+  mode: time_interval
+  time_interval: 0.5                         # frames at 0.5, 1.0, ..., 10.0 s
   fields: [displacement, stress, temperature, peeq]

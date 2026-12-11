@@ -291,13 +291,14 @@ def test_independent_oracles_detect_radial_and_raw_shear_mutations():
     assert base._rel(res["sigma"], expected["sig"]) < 1e-9
 
 
-def test_strong_rate_root_and_second_attempt():
+def test_strong_rate_root_from_the_first_seed():
+    """The strong-rate card converges from Delta_alpha = 0: (1 + x)^m has a finite slope there."""
     mat, hist, deps = base._strong_card()
     dt = 1.0
     res, counts = run(mat, hist, deps, dt, tol=base.TOL_TIGHT)
     piece = base.piece_of(mat, hist, deps, dt)
     z = base._numpy_floor_seed_root(mat, piece, base.TOL_TIGHT)
-    assert res["converged"] == 1 and res["last.attempt"] == 1
+    assert res["converged"] == 1 and res["last.attempt"] == 0
     assert base._rel(res["last.z"], z) < 1e-9
     assert counts[0] == res["newton_evaluations"] and counts[1] < counts[0]
 

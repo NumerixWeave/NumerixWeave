@@ -90,9 +90,20 @@ penalty method or ghost-cell approximation:
 - `tipf.bcs.runtime.BoundaryPlan.compile(...)` resolves the per-field
   neighbor maps and face policies from a validated `BCConfig` plus grid
   dimensionality, without allocating any lifting state.
-- `BoundaryPlan.bind(fields)` allocates device-side lifting state
-  (`tipf.bcs.apply.DirichletApplicator`) per field with a Dirichlet face and
-  returns a `BoundBoundaryPlan`.
+- `BoundaryPlan.bind(fields)` creates one applicator
+  (`tipf.bcs.apply.DirichletApplicator`) per field with a Dirichlet face,
+  holding only that field's per-face values on the device, and returns a
+  `BoundBoundaryPlan`. `.writeback` writes the Dirichlet faces from those
+  face values, so an explicit run holds no lifting state at the grid size.
+- The full-size lifting state of a field (the prescribed field `g`, zero off
+  the Dirichlet faces; the integer free mask; the lift scratch, together
+  20 bytes per storage point for a scalar f64 field) is allocated on first
+  use by a lifted solve: the first call to `prescribed_field`, `free_mask`,
+  `lift_scratch`, `project_free`, `recover` or `lifted_operator` for that
+  field allocates all three in one SNode tree. The IMEX and implicit
+  integrators make that call while the strategy is built.
+  `has_dirichlet(name)` and `lift_state_allocated(name)` ask without
+  allocating.
 - The solve state used by an integrator/solver is the **homogeneous free
   correction**; `BoundBoundaryPlan.project_free` / `.recover` move between
   the free correction and the full physical field, and `.writeback` /
@@ -101,10 +112,11 @@ penalty method or ghost-cell approximation:
   makes the operator seen by the linear/nonlinear solver symmetric,
   positive-definite where the underlying continuous operator is, and free of
   boundary residual leakage.
-- `BoundBoundaryPlan.floating_fields()` exposes the lifting-owned fields
-  (`g`, lift scratch, free mask) so `UnifiedSimManager._collect_allocated_fields`
-  can register them before `assert_precision_invariant()` — they are real
-  device allocations, not incidental scratch.
+- `BoundBoundaryPlan.floating_fields()` exposes the allocated floating
+  lifting fields (`g`, lift scratch) so
+  `UnifiedSimManager._collect_allocated_fields` can register them before
+  `assert_precision_invariant()` — they are real device allocations, not
+  incidental scratch. Lifting state not yet allocated is not listed.
 
 ## Direct Python construction (no string fallback)
 

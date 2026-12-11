@@ -70,6 +70,8 @@ def _wu_canonical() -> dict[str, Any]:
 def _explicit_raw(pf_params: dict[str, Any], out) -> dict[str, Any]:
     return {
         "name": "pf_family_explicit",
+        # the PF-CZM card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "unused.inp", "element_type": "hex8", "integration": "full"},
         "physics": {
             "mechanics": {

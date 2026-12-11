@@ -8,7 +8,7 @@ thermal physics stated **once**, then each demo (10–23).
 > documentation; `nw-flowtrace` (see its CLI page) produces a demo's call trace
 > locally.
 
-> **Demos retired from the current release.** Demos 03, 05 and 13–18 are
+> **Demos retired from the current release.** Demos 03 and 13–18 are
 > not validated for this release and `tools/run_all_demos.py` skips them; the
 > reason for each is in `examples/retired_demos.toml` and in the demo's
 > README. Their sections below describe the intended physics, not a validated
@@ -77,10 +77,14 @@ Tet4, Tet10**.
       (`update_flag: rate_tangent`, `corrector: newton_sbar`).
     - **Updated-Lagrangian** is a placeholder; the shipped finite-strain path
       is total-Lagrangian.
-    - **No contact mechanics.** Loading is via Dirichlet / traction /
-      radiation BCs.
-    - The **MCV hyperbolic heat equation** is documented below as a
-      generalization — the shipped conduction model is Fourier (parabolic).
+    - **Contact is a frictionless rigid wall only.** A velocity Dirichlet BC
+      with `after_ramp: contact` becomes a rigid wall at the end of its ramp
+      (explicit dynamics only); there is no body-to-body contact. Other
+      loading is via Dirichlet / traction / radiation BCs.
+    - The **MCV hyperbolic heat equation** ships as the experimental
+      `solver.thermal.type: implicit_mcv`; every thermal material needs
+      `Thermal.tau_relaxation`, and all active domains must share one value
+      (#1000). The default conduction model is Fourier (parabolic).
 
 ## The demo matrix
 
@@ -283,9 +287,13 @@ $\mathbf{K}_{\text{geo}}$ carries $\delta\mathbf{F}\,\mathbf{S}$. What remains s
 $\mathbb{C}$, so it costs no extra accumulation kernel. It is compiled in under
 `geometric_stiffness: true`, together with $\mathbf{K}_{\text{geo}}$: the two are the
 initial-stress pair, and either one alone is no closer to the residual (on the probe, item 3
-without $\mathbf{K}_{\text{geo}}$ gives $0.87\,\varepsilon$ instead of $0.5\,\varepsilon$). It reads $\mathbf{S}$ from the
-last residual, as $\mathbf{K}_{\text{geo}}$ does; Newton–Krylov evaluates the residual before it
-rebuilds the tangent.
+without $\mathbf{K}_{\text{geo}}$ gives $0.87\,\varepsilon$ instead of $0.5\,\varepsilon$). The implicit
+phase-field plastic route adds the symmetric part of the same modulus, built from its degraded
+$\mathbf{S}$. It reads $\mathbf{S}$ from the
+last residual, as $\mathbf{K}_{\text{geo}}$ does. Every tangent consumer therefore evaluates the
+residual at the assembly displacement first: Newton–Krylov before it rebuilds the tangent, the
+quasi-static load predictor at $\mathbf{u}_n$, and the quasi-static thermo-mechanical stagger
+at its iterate.
 
 The $-\mathbf{C}^{-1}\delta\mathbf{E}\,\mathbf{S}-\mathbf{S}\,\delta\mathbf{E}\,\mathbf{C}^{-1}$ part is
 major-symmetric. $\mathbf{S}\otimes\mathbf{C}^{-1}$ is not, because a hypoelastic Cauchy update is not
@@ -375,10 +383,10 @@ respect to $\phi$, and eigenstrains are not wired on this route. Library Jacobia
 differences of `Closest_Point_Projection_eff` to 2.4e-10 (carried stress) and 1.2e-10 (strain
 increment); the assembled tangent matches central differences of the force at a fixed non-uniform nodal
 phase field to 1.8e-10 to 6.9e-10 (HEX8 and HEX20, each coupling, tension and compression), where
-the default tangent of that integrator stops at 2.9e-2. On a sheared 3x3x3 cube with a
+the default tangent of that integrator stops at 5.8e-3. On a sheared 3x3x3 cube with a
 heterogeneous phase field (0.1 to 0.5) the residual norms of the first step are
-$1.5\cdot10^{3},\ 4.1,\ 2.2\cdot10^{-4},\ 3.5\cdot10^{-10}$; the default tangent needs 10 to
-21 iterations per solve at a contraction of 0.1 to 0.3.
+$1.5\cdot10^{3},\ 4.1,\ 2.2\cdot10^{-4},\ 3.5\cdot10^{-10}$; the default tangent needs 5 or 6
+iterations per solve at a contraction of about 0.01.
 
 The implicit classical GTN route (`damage.model: gtn`, implicit return map) uses the same chain
 with the Jacobians of the porous return. The return solves
@@ -489,7 +497,8 @@ R(p)=\sigma_0+K\big[(p+p_0)^n-p_0^n\big]\quad(\text{power-law J2}),
 $$
 
 $$
-\sigma_y=\big(A+B\,p^{\,n}\big)\big(1+C\ln\dot p^{*}\big)\big(1-\theta^{\,m}\big),
+\sigma_y=\big(A+B\,p^{\,n}\big)\big(1+C\ln(1+\dot p^{*})\big)\big(1-\theta^{\,m}\big),
+\qquad \dot p^{*}=\dot p/\dot\varepsilon_0,
 \qquad \theta=\frac{T-T_{\text{ref}}}{T_{\text{melt}}-T_{\text{ref}}}\quad(\text{Johnson-Cook}),
 $$
 
@@ -562,8 +571,8 @@ follow directly from the definition of $\alpha$:
 
 | Model | $\alpha(d)$ | $\xi$ | $m$ | $a_1$ | $a_2$ | $c_\alpha$ | Character |
 |---|---|---|---|---|---|---|---|
-| **AT2** | $d^2$ | $0$ | $2$ | $1$ | $0$ | $2$ | no elastic stage; damage from first load |
-| **AT1** | $d$ | $1$ | $2$ | $1$ | $0$ | $8/3$ | linear dissipation; elastic threshold before damage |
+| **AT2** | $d^2$ | $0$ | $2$ | $2$ | $-0.5$ | $2$ | no elastic stage; damage from first load |
+| **AT1** | $d$ | $1$ | $2$ | $2$ | $-0.5$ | $8/3$ | linear dissipation; elastic threshold before damage |
 | **PF-CZM** (Zhang) | $2d-d^2$ | $2$ | $2.5$ | $a_t$ | $0.1748$ | $\pi$ | cohesive: bounded peak stress, length-insensitive |
 
 The same `alpha` / `omega` code evaluates all three; only $(\xi,m,a_1,a_2,a_3,c_\alpha)$
@@ -576,10 +585,10 @@ $$
 
 !!! warning "A note on the ξ convention"
     In this `ticonstit` kernel $\alpha(d)=\xi d+(1-\xi)d^2$, so $\xi=0$ is AT2
-    and $\xi=1$ is AT1 — read straight off $\alpha$. The `tifft` app uses the
-    opposite $\xi$ labelling and currently rejects AT1 at validation
-    (issue #264); that is a separate, out-of-scope member. The demos here run
-    the kernel convention shown.
+    and $\xi=1$ is AT1 — read straight off $\alpha$. `ticonstit`, `tifem` and
+    `tifft` share this convention: $\xi=0$ is AT2, $\xi=1$ is AT1 and $\xi=2$ is
+    PF-CZM. With $m=2$, the AT1 and AT2 rows above use $a_1=2$, $a_2=-0.5$,
+    $a_3=0$, which is the quadratic degradation $\omega=(1-d)^2$.
 
 ## Drivers, coupling &amp; the three damage solvers
 
@@ -635,7 +644,12 @@ When `max_stagger` iterations leave the stagger residual `max|phi_k - phi_(k-1)|
 iterate with the smallest residual (explicit dynamics re-runs its mechanical pass;
 quasi-static keeps the last iterate), `accept_last` the last one, `raise` stops the run; every
 unconverged step is logged with its residuals, explicit runs write the accepted one to the
-`stagger_residual` column of `step_diagnostics.csv` and count the failures at the end.
+`stagger_residual` column of `step_diagnostics.csv` and count the failures at the end. A kept
+step is committed like a converged one: the phase-field lower bound, the crack-driving history
+and the plastic state advance to it, so damage does not decrease on the next step. It is still
+reported as not converged. Quasi-static keeps a step only when its mechanical solves
+converged. With `max_stagger: 1` the single pass is kept and committed whatever the policy, on
+both routes.
 
 ```text
 Algorithm 6 — FISTA box-constrained damage (min Π(d), 0 ≤ d ≤ 1)
@@ -665,7 +679,7 @@ the solver starts. A list of seeds is combined by voxel-wise maximum.
 
 ## Heat transfer — conduction, radiation &amp; the hyperbolic (MCV) generalization
 
-Demo 11 (and the excluded quench demo) solve a genuine heat equation rather
+Demos 05 (quench block) and 11 solve a genuine heat equation rather
 than the locally-adiabatic shortcut. The shipped conduction model is **Fourier
 (parabolic)** with a temperature-dependent conductivity, a plastic-work source,
 and a Stefan–Boltzmann radiation sink:
@@ -688,13 +702,16 @@ under uniform plastic flow then heats at every node by exactly the adiabatic inc
 heat *input* $-q_{rad}A$ in the residual convention $R=KT-Q-f_{ext}$; its face areas default to
 1 m², so call `compute_face_areas(position)` after `set_bc_from_surface`.
 
-!!! warning "MCV hyperbolic heat — generalization, not yet shipped"
+!!! warning "MCV hyperbolic heat — experimental"
     The Maxwell–Cattaneo–Vernotte (MCV) model replaces the instantaneous
     Fourier flux with a relaxed flux carrying a finite thermal relaxation time
     $\tau_q$, giving a **hyperbolic** heat equation with a finite thermal-wave
-    speed (no infinite signal speed). It is included here for completeness; a
-    search of the current source finds **no** MCV / Cattaneo implementation —
-    the shipped thermal integrator is the $\tau_q\to0$ Fourier limit above.
+    speed (no infinite signal speed). tifem ships it as the experimental
+    `solver.thermal.type: implicit_mcv` (Newmark in time, `mcv_beta` /
+    `mcv_gamma`, with $2\beta\ge\gamma\ge1/2$ enforced). Every active thermal
+    material needs `Thermal.tau_relaxation`, and all active domains must share
+    one value: unequal relaxation times are refused (#1000). No demo here uses
+    it; the demos run the Fourier model above, its $\tau_q\to0$ limit.
 
     $$
     \tau_q\,\dot{\mathbf{q}}+\mathbf{q}=-k\nabla T
@@ -714,7 +731,7 @@ whole capability set, not only the deck.
 | elastic smoke / linear-elastic verification | `examples/fem/demos/00_*` | shipped |
 | Taylor impact (no fracture) | `examples/fem/demos/01_*` | shipped |
 | plate with a hole (stress concentration) | `examples/fem/demos/02_*` | shipped |
-| notched-bar phase-field fracture | `examples/fem/demos/03_*` | shipped |
+| notched-bar phase-field fracture | `examples/fem/demos/03_*` | retired |
 | GTN porous-plasticity round bar (explicit + quasi-static) | `examples/fem/demos/04_gtn_round_bar` · `examples/fem/demos/04b_gtn_round_bar_quasistatic` · `ticonstit` GTN | shipped |
 | quench block (transient thermo-mechanics) | `examples/fem/demos/05_*` | shipped (Fourier) |
 | cohesive-interface (traction–separation) | `examples/fem/demos/24_cohesive_interface` · `ticonstit` CohesiveLaw | shipped |
@@ -853,8 +870,7 @@ $$
 
 Configured path: HEX8 `impact_bar.inp`; `johnson_cook` (4340: $A=792$, $B=510$
 MPa, $n=0.26$); `pf_type: coupled`, `solver_approach: damage_solver`, AT2,
-$\ell=0.5$ mm; initial `v_z=-200 m/s`, cosine-ramp brake, `cfl=0.6`. This
-checked-in dataset stays elastic (never crosses the 792 MPa yield). Algorithm:
+$\ell=0.5$ mm; initial `v_z=-200 m/s`, cosine-ramp brake, `cfl=0.6`. Algorithm:
 Part I Algorithm 5 + Algorithm 6 over the two drivers.
 
 ```bash
@@ -1124,7 +1140,8 @@ yield multiplier U[0.8, 1.2] (`yield_scatter_halfwidth: 0.2`). `config.yaml`
 is a quick 2-D run (h = 25 µm), `config_2d.yaml` the paper's 2-D resolution
 (h = 5 µm), `config_3d.yaml` a 1 mm high 3-D shell to 4 µs (Fig. 10)
 at h = 10 µm. The 2-D runs stop at 4.5 µs (Fig. 11's last slice): past ~4.7 µs
-the fully damaged fragments invert, and tifem has no PF element erosion. The
+the fully damaged fragments invert, and these two configs do not enable
+phase-field element erosion (see the demo README for the eroding variants). The
 second-stage pressure p2 is not in the paper; 1.3 GPa is inferred from Table 2's
 R_f (demo README). `postprocess.py` maps the cracks (d > 0.9 removed), counts the
 ASBs per quarter and reads the outer-surface pullback and bifurcation times.
@@ -1216,7 +1233,7 @@ What each config axis controls:
 |---|---|---|
 | `analysis_type` | strategy class / time integration | quasi_static · implicit_dynamic · explicit_dynamic |
 | `formulation` | kinematics | small_strain · total_lagrangian |
-| `material.type` | constitutive law | power_law · johnson_cook · EVP · GTN · cohesive |
+| `materials[].type` | constitutive law | Elastic · PowerLawSimp · PowerLawModel · JohnsonCook · VoceHardening · HyperElastic · Cohesive (GTN is a `GTN` block on a plastic card) |
 | `damage.pf_type` | crack driver(s) | spall · coupled (spall+ASB) |
 | `damage.solver_approach` | how the phase field advances | history · damage_solver (FISTA) · explicit (forward-Euler) |
 | `initial_damage` | pre-existing flaws | penny · cylinder_conic · curved_band · sphere · ellipsoid · superellipsoid · list (max-combine) |

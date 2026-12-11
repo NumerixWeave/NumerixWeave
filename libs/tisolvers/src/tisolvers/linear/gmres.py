@@ -1,8 +1,12 @@
 import math
 import warnings
+from typing import Literal
 
 import taichi as ti
 
+from ..utils import transfer_guard
+from ..utils.backend import resolve_reduce_dtype
+from ..utils.reductions import finite_as, isnan_as
 from ..utils.snode_trees import finalize_tree
 from .base import (
     IdentityPreconditioner,
@@ -11,14 +15,51 @@ from .base import (
     PreconditionerBase,
 )
 
+STEP_CONTINUE, STEP_REORTH, STEP_NONFINITE, STEP_HAPPY_BREAKDOWN, STEP_CONVERGED, STEP_SINGULAR = (
+    range(6)
+)
+SINGLE_PASS, CHECK_REORTH, ADD_CORRECTION = range(3)
+
+
+def _gmres_small_solve_backend(request: str, dtype) -> str:
+    if request == "host":
+        return "host"
+    if request not in ("auto", "device"):
+        raise ValueError(f"unknown small_solve_backend {request!r}")
+    nw = getattr(ti, "nw", None)
+    if nw is not None and hasattr(nw, "capabilities") and hasattr(nw, "supports"):
+        arch = ti.lang.impl.current_cfg().arch
+        if (
+            arch in (ti.cpu, ti.cuda)
+            and int(nw.capabilities().get("version", 0)) >= 7
+            and nw.supports("solvers.givens_rotation", dtype=resolve_reduce_dtype(dtype), arch=arch)
+        ):
+            return "device"
+    if request == "device":
+        raise ValueError(
+            "device GMRES requires capabilities version 7 and solvers.givens_rotation on CPU or CUDA"
+        )
+    return "host"
+
 
 @ti.data_oriented
 class GMRESSolver(LinearSolverBase):
     """Restarted left-preconditioned GMRES with a monolithic Krylov basis and block-MGS Arnoldi.
 
+    With ``reorth=True``, ``reorth_policy="dgks"`` repeats the block pass if the norm
+    falls below 70% of its incoming value. ``"always"`` repeats it on every step.
+    GMRESSolverFused and GMRESSolverFusedV2 default to the unconditional second pass
+    and restart 30, with host and auto small-solve backends respectively.
+
     Convergence is certified on the TRUE residual; ``solve`` returns
     ``(info, iters, rnorm)`` (0 converged, 1 maxiter, 2 breakdown/non-finite, -1 no operator).
+    With ``small_solve_backend="device"`` (including automatic selection), a non-finite
+    Givens coefficient or rotated diagonal causes immediate breakdown. With a finite
+    residual estimate the host can reach back-substitution and count a singular pivot.
     """
+
+    _transfer_guard_name = "gmres"
+    _warn_large_restart = True
 
     def __init__(
         self,
@@ -31,6 +72,10 @@ class GMRESSolver(LinearSolverBase):
         reorth: bool = False,  # off by default: doubles orthogonalization launches
         residual_replace_period: int = 0,
         name="GMRES",
+        *,
+        reductions=None,
+        small_solve_backend: str = "auto",
+        reorth_policy: Literal["dgks", "always"] = "dgks",
     ):
         # ``restart`` is the effective cycle length; ``max_restart`` the basis capacity
         # that escalate_restart() may grow it to without reallocating.
@@ -38,21 +83,22 @@ class GMRESSolver(LinearSolverBase):
             max_restart = restart
         assert restart >= 2, "restart must be >= 2"
         assert max_restart >= restart, "max_restart must be >= restart"
-        assert max_restart <= 100, (
-            "max_restart > 100 causes severe performance issues (quadratic kernel calls)"
-        )
+        assert max_restart <= 100, "max_restart must be <= 100"
+        if reorth_policy not in ("dgks", "always"):
+            raise ValueError(f"unknown reorth_policy {reorth_policy!r}")
+        self.reorth_policy = reorth_policy
 
-        # Warn on the effective restart (O(restart^2) launches per cycle), not on the
-        # capacity, which is only paid when stagnation recovery escalates into it.
-        if restart > 40:
+        # The effective restart determines cycle work. Spare capacity allows later escalation.
+        if self._warn_large_restart and restart > 40:
             warnings.warn(
                 f"GMRES restart={restart} is large and may cause timeouts. "
-                "Kernel calls per iteration grow as O(restart²). "
+                "Larger bases need more memory and more orthogonalization work. "
                 "Consider using restart=20 or restart=30.",
                 UserWarning,
                 stacklevel=2,
             )
 
+        self.small_solve_backend = _gmres_small_solve_backend(small_solve_backend, dtype)
         self.restart = restart
         self._base_restart = restart
         self._max_restart = max_restart
@@ -61,14 +107,19 @@ class GMRESSolver(LinearSolverBase):
         self.residual_replace_period = residual_replace_period
         # Test seam: False uses the per-i _dot_V / _axpy_V MGS loop instead of block-MGS.
         self._block_mgs = True
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
     def allocate_workspace(self):
         self.w = self.build_field("w")
         self.r0 = self.build_field("r0")
         self.z0 = self.build_field("z0")
         self.v_tmp = self.build_field("v_tmp")
-        self.w_cgs = self.build_field("w_cgs")
 
         # Scalar layouts: Vector.field so V.get_scalar_field(k) is a zero-copy view;
         # vector/matrix layouts: a (restart+1, *dims) field and copies.
@@ -76,6 +127,11 @@ class GMRESSolver(LinearSolverBase):
             self.V = ti.Vector.field(self._max_restart + 1, dtype=self.dtype, name="V_basis")
             self.builder.dense(self.layout.axes(), self.layout.dims).place(self.V)
             self._V_uses_get_scalar_field = True
+            if self.reorth_policy == "always":
+                # Taichi specializes template operators on the field wrapper's identity.
+                self._basis_views = tuple(
+                    self.V.get_scalar_field(k) for k in range(self._max_restart + 1)
+                )
         elif self.layout.kind == "vector":
             self.V = ti.Vector.field(self.layout.vec_dim, dtype=self.dtype, name="V_basis")
             v_dims = (self._max_restart + 1, *self.layout.dims)
@@ -106,8 +162,35 @@ class GMRESSolver(LinearSolverBase):
 
         self.h_device = ti.field(dtype=self.dtype, name="h_device")
         self.builder.dense(ti.i, self._max_restart + 1).place(self.h_device)
+        if self.small_solve_backend == "device":
+            n = self._max_restart
+            self.H = ti.field(self._reduce_dtype)
+            self.cs = ti.field(self._reduce_dtype)
+            self.sn = ti.field(self._reduce_dtype)
+            self.y = ti.field(self._reduce_dtype)
+            self.g = ti.field(self._reduce_dtype)
+            self._est_tol = ti.field(self._reduce_dtype)
+            self._inv_h_next = ti.field(self._reduce_dtype)
+            # The squared norm can exceed the range of an f32 Arnoldi coefficient.
+            self._w_before_sq = ti.field(self._reduce_dtype)
+            self._step_status = ti.field(ti.i32)
+            self._backsolve_ok = ti.field(ti.i32)
+            self.builder.dense(ti.ij, (n + 1, n)).place(self.H)
+            self.builder.dense(ti.i, n).place(self.cs, self.sn, self.y)
+            self.builder.dense(ti.i, n + 1).place(self.g)
+            self.builder.place(
+                self._est_tol,
+                self._inv_h_next,
+                self._w_before_sq,
+                self._step_status,
+                self._backsolve_ok,
+            )
+        elif self.reorth_policy == "always":
+            # Both projections and the final squared norm travel in one host read.
+            self._host_column = ti.field(self._reduce_dtype)
+            self.builder.dense(ti.i, self._max_restart + 1).place(self._host_column)
 
-        self.place_fields(self.w, self.r0, self.z0, self.v_tmp, self.w_cgs)
+        self.place_fields(self.w, self.r0, self.z0, self.v_tmp)
         self.fields = finalize_tree(self.builder)
 
     # Restart escalation: an outer driver (NewtonKrylov) widens the Krylov space up to
@@ -140,18 +223,21 @@ class GMRESSolver(LinearSolverBase):
                 return self.V[k, I[0], I[1], I[2]]
             return self.V[k, I]
 
+    @ti.func
+    def _set_V_val(self, k, I, value):
+        if ti.static(self.layout.kind == "scalar"):
+            self.V[I][k] = value
+        elif ti.static(self.layout.ndim == 1):
+            self.V[k, I[0]] = value
+        elif ti.static(self.layout.ndim == 2):
+            self.V[k, I[0], I[1]] = value
+        else:
+            self.V[k, I[0], I[1], I[2]] = value
+
     @ti.kernel
     def _copy_to_V(self, k: ti.i32, src: ti.template()):
         for I in ti.grouped(src):
-            if ti.static(self.layout.kind == "scalar"):
-                self.V[I][k] = src[I]
-            else:
-                if ti.static(self.layout.ndim == 1):
-                    self.V[k, I] = src[I]
-                elif ti.static(self.layout.ndim == 2):
-                    self.V[k, I[0], I[1]] = src[I]
-                elif ti.static(self.layout.ndim == 3):
-                    self.V[k, I[0], I[1], I[2]] = src[I]
+            self._set_V_val(k, I, src[I])
 
     @ti.kernel
     def _copy_from_V(self, k: ti.i32, dst: ti.template()):
@@ -174,6 +260,8 @@ class GMRESSolver(LinearSolverBase):
     def _get_V_view(self, k: int):
         """``V[k]``: a zero-copy view (scalar layout) or a copy into ``v_tmp``."""
         if self._V_uses_get_scalar_field:
+            if self.reorth_policy == "always":
+                return self._basis_views[k]
             return self.V.get_scalar_field(k)
         else:
             self._copy_from_V(k, self.v_tmp)
@@ -227,13 +315,13 @@ class GMRESSolver(LinearSolverBase):
             val_v = self._get_V_val(k, I)
             dst[I] += alpha * val_v
 
-    # Block-MGS: one block-dot + one block-axpy per Arnoldi step (3 launches instead of
-    # 2(j+1)), optional CGS2 re-orthogonalization when ||w_after|| < 0.7 ||w_before||.
+    # Each block-MGS pass uses one block dot and one block axpy. With reorth enabled,
+    # always repeats the pass, while DGKS repeats it when ||w_after|| < 0.7 ||w_before||.
     # Loop scalars are runtime ints, never ti.template(): see lesson L034
 
     def _partials_lanes_needed(self) -> int:
-        """One partials lane per Arnoldi coefficient (``max_restart + 1``, at least 2)."""
-        return max(2, self._max_restart + 1)
+        """Reserve lanes for the Arnoldi coefficients and the incoming squared norm."""
+        return max(2, self._max_restart + 2)
 
     @ti.kernel
     def _arnoldi_block_dot_atomic(self, j: int, w: ti.template()):
@@ -276,6 +364,255 @@ class GMRESSolver(LinearSolverBase):
                 val_v = self._get_V_val(i, I)
                 w[I] -= self.h_device[i] * val_v
 
+    @ti.kernel
+    def _init_cycle_and_seed_V0(self, beta: ti.f64, inv_beta: float, est_tol: ti.f64):
+        self._est_tol[None] = est_tol
+        for i in self.g:
+            self.g[i] = 0
+        self.g[0] = beta
+        for I in ti.grouped(self.z0):
+            self._set_V_val(0, I, self.z0[I] * inv_beta)
+
+    @ti.func
+    def _norm_term(self, value):
+        total = 0.0
+        if ti.static(self.layout.kind == "scalar"):
+            total = value * value
+        elif ti.static(self.layout.kind == "vector"):
+            for p in ti.static(range(self.layout.vec_dim)):
+                total += value[p] * value[p]
+        else:
+            for p, q in ti.static(ti.ndrange(self.layout.mat_dim, self.layout.mat_dim)):
+                total += value[p, q] * value[p, q]
+        return total
+
+    @ti.kernel
+    def _arnoldi_block_dot_with_norm(self, j: ti.i32):
+        if ti.static(self.reduction_mode == "pairwise"):
+            self._w_before_sq[None] = 0
+            for i in range(j + 1):
+                self.h_device[i] = 0
+        else:
+            for i, c in ti.ndrange(j + 2, ti.static(self._num_partials)):
+                self.acc_partials[i, c * ti.static(self._partial_stride)] = 0
+        for I in ti.grouped(self.w):
+            slot = self._partial_slot(self._lin_index(I))
+            for i in range(j + 1):
+                prod = self._calc_prod(i, self.w, I)
+                if ti.static(self.reduction_mode == "pairwise"):
+                    ti.atomic_add(self.h_device[i], prod)
+                else:
+                    ti.atomic_add(self.acc_partials[i, slot], prod)
+            sq = self._norm_term(self.w[I])
+            if ti.static(self.reduction_mode == "pairwise"):
+                ti.atomic_add(self._w_before_sq[None], sq)
+            else:
+                ti.atomic_add(self.acc_partials[j + 1, slot], sq)
+
+    @ti.kernel
+    def _arnoldi_block_axpy_and_reorth_dot(self, j: ti.i32):
+        """Save the first projection and gather the second from the updated vector."""
+        for i in range(j + 1):
+            if ti.static(self.small_solve_backend == "host"):
+                self._host_column[i] = self.h_device[i]
+            else:
+                self.H[i, j] = self.h_device[i]
+            self.h_device[i] = 0
+        if ti.static(self.reduction_mode != "pairwise"):
+            for i, c in ti.ndrange(j + 1, ti.static(self._num_partials)):
+                self.acc_partials[i, c * ti.static(self._partial_stride)] = 0
+        for I in ti.grouped(self.w):
+            value = self.w[I]
+            for i in range(j + 1):
+                coeff = ti.cast(0, self.dtype)
+                if ti.static(self.small_solve_backend == "host"):
+                    coeff = self._host_column[i]
+                else:
+                    coeff = self.H[i, j]
+                value -= ti.cast(coeff, self.dtype) * self._get_V_val(i, I)
+            self.w[I] = value
+            for i in range(j + 1):
+                prod = self._calc_prod(i, self.w, I)
+                if ti.static(self.reduction_mode == "pairwise"):
+                    ti.atomic_add(self.h_device[i], prod)
+                else:
+                    slot = self._partial_slot(self._lin_index(I))
+                    ti.atomic_add(self.acc_partials[i, slot], prod)
+
+    def _project_twice(self, j):
+        self._arnoldi_block_dot(j, self.w)
+        self._arnoldi_block_axpy_and_reorth_dot(j)
+        if self.reduction_mode != "pairwise":
+            self._reduce_lanes_into(self.h_device, j + 1)
+
+    @ti.func
+    def _subtract_projection_and_sum_squares(self, j):
+        if ti.static(self.reduction_mode == "pairwise"):
+            self.dot_acc[None] = 0
+        else:
+            for c in range(ti.static(self._num_partials)):
+                self.acc_partials[0, c * ti.static(self._partial_stride)] = 0
+        for I in ti.grouped(self.w):
+            value = self.w[I]
+            for i in range(j + 1):
+                value -= self.h_device[i] * self._get_V_val(i, I)
+            self.w[I] = value
+            sq = self._norm_term(value)
+            if ti.static(self.reduction_mode == "pairwise"):
+                ti.atomic_add(self.dot_acc[None], sq)
+            else:
+                ti.atomic_add(self.acc_partials[0, self._partial_slot(self._lin_index(I))], sq)
+
+    @ti.kernel
+    def _arnoldi_block_axpy_and_norm(self, j: ti.i32):
+        self._subtract_projection_and_sum_squares(j)
+
+    @ti.kernel
+    def _finish_host_column(self, j: ti.i32):
+        self._subtract_projection_and_sum_squares(j)
+        if ti.static(self.reduction_mode != "pairwise"):
+            self._fold_lane_into(self.dot_acc, self.dot_comp, 0, j)
+        self._host_column[j + 1] = self.dot_acc[None]
+        for i in range(j + 1):
+            self._host_column[i] += self.h_device[i]
+
+    @ti.kernel
+    def _finish_arnoldi_step(self, j: ti.i32, pass_kind: ti.i32) -> ti.i32:
+        return self._finish_column(j, pass_kind)
+
+    @ti.kernel
+    def _finish_reorthogonalized_step(self, j: ti.i32) -> ti.i32:
+        self._subtract_projection_and_sum_squares(j)
+        return self._finish_column(j, ADD_CORRECTION)
+
+    @ti.func
+    def _finish_column(self, j, pass_kind):
+        if ti.static(self.reduction_mode != "pairwise"):
+            if pass_kind == CHECK_REORTH:
+                self._fold_lane_into(self._w_before_sq, self.dot_comp, j + 1, j)
+            self._fold_lane_into(self.dot_acc, self.dot_comp, 0, j)
+        h_next = ti.sqrt(self.dot_acc[None])
+        ok = finite_as(h_next, self._reduce_dtype)
+        self.H[j + 1, j] = h_next
+        ti.loop_config(serialize=True)
+        for i in range(j + 1):
+            h = ti.cast(self.h_device[i], self._reduce_dtype)
+            if pass_kind == ADD_CORRECTION:
+                h += self.H[i, j]
+            self.H[i, j] = h
+            ok = ok and finite_as(h, self._reduce_dtype)
+        status = STEP_NONFINITE
+        if ok:
+            status = STEP_CONTINUE
+            if pass_kind == CHECK_REORTH and h_next < ti.f64(0.7) * ti.sqrt(
+                self._w_before_sq[None]
+            ):
+                status = STEP_REORTH
+                if ti.static(self.reduction_mode == "pairwise"):
+                    for i in range(j + 1):
+                        self.h_device[i] = 0
+                else:
+                    for i, c in ti.ndrange(j + 1, ti.static(self._num_partials)):
+                        self.acc_partials[i, c * ti.static(self._partial_stride)] = 0
+            if status != STEP_REORTH:
+                for i in range(j):
+                    a, b = self.H[i, j], self.H[i + 1, j]
+                    self.H[i, j] = self.cs[i] * a + self.sn[i] * b
+                    self.H[i + 1, j] = -self.sn[i] * a + self.cs[i] * b
+                a = self.H[j, j]
+                if finite_as(a, self._reduce_dtype):
+                    c, s, r = ti.nw.solvers.givens_rotation(a, h_next)
+                    self.cs[j], self.sn[j] = c, s
+                    self.H[j, j], self.H[j + 1, j] = r, 0
+                    gj = self.g[j]
+                    self.g[j], self.g[j + 1] = c * gj, -s * gj
+                    if not (
+                        finite_as(c, self._reduce_dtype)
+                        and finite_as(s, self._reduce_dtype)
+                        and finite_as(r, self._reduce_dtype)
+                        and finite_as(self.g[j], self._reduce_dtype)
+                        and finite_as(self.g[j + 1], self._reduce_dtype)
+                    ):
+                        status = STEP_NONFINITE
+                    elif h_next == 0:
+                        status = STEP_HAPPY_BREAKDOWN
+                    else:
+                        self._inv_h_next[None] = 1 / h_next
+                        if not finite_as(self._inv_h_next[None], self._reduce_dtype):
+                            status = STEP_NONFINITE
+                        elif abs(self.g[j + 1]) <= self._est_tol[None]:
+                            status = STEP_CONVERGED
+                elif h_next == 0 or not isnan_as(a, self._reduce_dtype):
+                    # A zero sine leaves the estimate at zero. The non-finite
+                    # diagonal then fails the candidate's triangular solve.
+                    status = STEP_SINGULAR
+                else:
+                    status = STEP_NONFINITE
+        self._step_status[None] = status
+        for I in ti.grouped(self.w):
+            if (
+                self._step_status[None] == STEP_CONTINUE
+                or self._step_status[None] == STEP_CONVERGED
+            ):
+                self._set_V_val(j + 1, I, self.w[I] * ti.cast(self._inv_h_next[None], float))
+            elif ti.static(self.reorth) and self._step_status[None] == STEP_REORTH:
+                for i in range(j + 1):
+                    prod = self._calc_prod(i, self.w, I)
+                    if ti.static(self.reduction_mode == "pairwise"):
+                        ti.atomic_add(self.h_device[i], prod)
+                    else:
+                        slot = self._partial_slot(self._lin_index(I))
+                        ti.atomic_add(self.acc_partials[i, slot], prod)
+        return self._step_status[None]
+
+    @ti.func
+    def _back_solve_device(self, k):
+        scale = ti.cast(0, self._reduce_dtype)
+        ok = 1
+        for i in range(k):
+            ok = ok and finite_as(self.g[i], self._reduce_dtype)
+            for col in range(i, k):
+                h = self.H[i, col]
+                if finite_as(h, self._reduce_dtype):
+                    scale = ti.max(scale, abs(h))
+                else:
+                    ok = 0
+        eps = ti.static(1.1920928955078125e-7 if self.dtype == ti.f32 else 2.220446049250313e-16)
+        tol = 64 * eps * ti.max(scale, ti.f64(1e-300))
+        if ok:
+            for offset in range(k):
+                row = k - 1 - offset
+                pivot = self.H[row, row]
+                if abs(pivot) <= tol:
+                    ok = 0
+                    break
+                value = self.g[row]
+                for col in range(row + 1, k):
+                    value -= self.H[row, col] * self.y[col]
+                self.y[row] = value / pivot
+                if not finite_as(self.y[row], self._reduce_dtype):
+                    ok = 0
+                    break
+        if not ok:
+            for i in range(k):
+                self.y[i] = 0
+        self._backsolve_ok[None] = ok
+
+    @ti.kernel
+    def _back_solve_and_accumulate(self, k: ti.i32, x: ti.template()) -> ti.i32:
+        # Enclose substitution in a serial task so dependent rows stay ordered.
+        ti.loop_config(serialize=True)
+        for _ in range(1):
+            self._back_solve_device(k)
+        for I in ti.grouped(x):
+            if self._backsolve_ok[None]:
+                value = x[I]
+                for i in range(k):
+                    if abs(self.y[i]) > ti.f64(1e-30):
+                        value += ti.cast(self.y[i], float) * self._get_V_val(i, I)
+                x[I] = value
+        return self._backsolve_ok[None]
+
     def _h_device_to_H_column(self, j: int, H: list[list[float]]) -> None:
         """Copy ``h_device[0..j]`` into ``H[:, j]`` with one host transfer."""
         h_vals = self.h_device.to_numpy()
@@ -285,10 +622,18 @@ class GMRESSolver(LinearSolverBase):
     def orthonormalize_block_mgs(self, j: int, H: list[list[float]]) -> float:
         """Block-MGS Arnoldi step; returns ``||w||`` after orthogonalization.
 
-        With ``reorth`` the block pass repeats once (CGS2) when
+        With ``reorth`` the block pass repeats unconditionally for ``always``, or when
         ``||w_after|| < 0.7 ||w_before||``; without it this is classical GS, which
         loses orthogonality on ill-conditioned operators.
         """
+        if self.reorth and self.reorth_policy == "always":
+            self._project_twice(j)
+            self._finish_host_column(j)
+            column = self._host_column.to_numpy()
+            for i in range(j + 1):
+                H[i][j] = float(column[i])
+            return float(column[j + 1]) ** 0.5
+
         w_before = self.norm2(self.w)
         self._arnoldi_block_dot(j, self.w)
         self._arnoldi_block_axpy(j, self.w)
@@ -321,28 +666,6 @@ class GMRESSolver(LinearSolverBase):
                 H[i][j] += corr
                 self._axpy_V(i, -corr, self.w)
             h_next = self.norm2(self.w)
-        return h_next
-
-    def orthonormalize_mgs_with_views(self, j: int, H: list[list[float]]) -> float:
-        """Sequential MGS through :meth:`_get_V_view` (more stable, slower)."""
-        for i in range(j + 1):
-            V_i = self._get_V_view(i)
-            hij = self.dot(self.w, V_i)
-            H[i][j] = hij
-            if abs(hij) > 1e-30:
-                self._axpy(self.w, -hij, V_i)
-
-        h_next = self.norm2(self.w)
-
-        if self.reorth and h_next > 0:
-            for i in range(j + 1):
-                V_i = self._get_V_view(i)
-                corr = self.dot(self.w, V_i)
-                H[i][j] += corr
-                if abs(corr) > 1e-30:
-                    self._axpy(self.w, -corr, V_i)
-            h_next = self.norm2(self.w)
-
         return h_next
 
     def orthonormalize(self, j: int, H: list[list[float]]) -> float:
@@ -442,10 +765,6 @@ class GMRESSolver(LinearSolverBase):
         self.finalize()
         precond = precond or IdentityPreconditioner()
         self.set_preconditioner(precond)
-        pivot_rtol = (
-            64.0 * 1.1920928955078125e-7 if self.dtype == ti.f32 else 64.0 * 2.220446049250313e-16
-        )
-
         # Arnoldi runs on the preconditioned residual; success is certified on the true one.
         self._count_gmres_work("true_residual_verification_applications")
         self.recompute_residual(self.r0, b, x)
@@ -479,6 +798,21 @@ class GMRESSolver(LinearSolverBase):
         if not math.isfinite(beta) or beta <= 0.0:
             return self._finish_gmres(2, 0, initial_true_rnorm)
 
+        if self.small_solve_backend == "device" and self._block_mgs:
+            return self._solve_device(
+                b, x, initial_true_rnorm, bnorm, beta, estimate_atol, rtol, atol, maxiter
+            )
+        return self._solve_host(
+            b, x, initial_true_rnorm, bnorm, beta, estimate_atol, rtol, atol, maxiter
+        )
+
+    def _solve_host(
+        self, b, x, initial_true_rnorm, bnorm, beta, estimate_atol, rtol, atol, maxiter
+    ):
+        pivot_rtol = (
+            64.0 * 1.1920928955078125e-7 if self.dtype == ti.f32 else 64.0 * 2.220446049250313e-16
+        )
+
         self._copy_to_V(0, self.z0)
         self._scale_V(0, 1.0 / beta)
 
@@ -499,6 +833,8 @@ class GMRESSolver(LinearSolverBase):
             candidate_needs_restart = False
 
             for j in range(m):
+                if transfer_guard.iteration_started:
+                    transfer_guard.iteration_started()
                 V_j = self._get_V_view(j)
                 self._count_gmres_work("arnoldi_operator_applications")
                 self.apply_A(self.w, V_j)
@@ -640,3 +976,145 @@ class GMRESSolver(LinearSolverBase):
             self._scale_V(0, 1.0 / max(beta, 1e-300))
 
         return self._finish_gmres(info, total_iters, final_rnorm)
+
+    def _solve_device(
+        self, b, x, initial_true_rnorm, bnorm, beta, estimate_atol, rtol, atol, maxiter
+    ):
+        total_iters = 0
+        final_rnorm = initial_true_rnorm
+        inv_beta = 1.0 / beta
+        while total_iters < maxiter:
+            self._init_cycle_and_seed_V0(beta, inv_beta, max(estimate_atol, rtol * beta))
+            m = min(self.restart, maxiter - total_iters)
+            for j in range(m):
+                if transfer_guard.iteration_started:
+                    transfer_guard.iteration_started()
+                v = self._get_V_view(j)
+                self._count_gmres_work("arnoldi_operator_applications")
+                self.apply_A(self.w, v)
+                self.apply_precond(self.w, self.w)
+                if self.reorth and self.reorth_policy == "always":
+                    self._project_twice(j)
+                    status = self._finish_reorthogonalized_step(j)
+                else:
+                    pass_kind = SINGLE_PASS
+                    if self.reorth:
+                        pass_kind = CHECK_REORTH
+                        self._arnoldi_block_dot_with_norm(j)
+                        if self.reduction_mode != "pairwise":
+                            self._reduce_lanes_into(self.h_device, j + 1)
+                    else:
+                        self._arnoldi_block_dot(j, self.w)
+                    self._arnoldi_block_axpy_and_norm(j)
+                    status = self._finish_arnoldi_step(j, pass_kind)
+                    if status == STEP_REORTH:
+                        if self.reduction_mode != "pairwise":
+                            self._reduce_lanes_into(self.h_device, j + 1)
+                        self._arnoldi_block_axpy_and_norm(j)
+                        status = self._finish_arnoldi_step(j, ADD_CORRECTION)
+                total_iters += 1
+                if status == STEP_SINGULAR:
+                    self._count_gmres_work("singular_pivot_rejections")
+                    return self._finish_gmres(2, total_iters, final_rnorm)
+                if status == STEP_NONFINITE:
+                    return self._finish_gmres(2, total_iters, final_rnorm)
+                if status != STEP_CONTINUE:
+                    break
+
+            if not self._back_solve_and_accumulate(j + 1, x):
+                self._count_gmres_work("singular_pivot_rejections")
+                return self._finish_gmres(2, total_iters, final_rnorm)
+            self._count_gmres_work("true_residual_verification_applications")
+            self.recompute_residual(self.r0, b, x)
+            final_rnorm, converged = self.norm2_and_stopping(
+                self.r0, initial_true_rnorm, bnorm, rtol, atol
+            )
+            if not math.isfinite(final_rnorm):
+                return self._finish_gmres(2, total_iters, final_rnorm)
+            if converged:
+                return self._finish_gmres(0, total_iters, final_rnorm)
+            if status != STEP_CONTINUE:
+                self._count_gmres_work("estimated_pass_true_fail_events")
+                if total_iters >= maxiter:
+                    break
+                self._count_gmres_work("residual_replacement_restarts")
+            self.apply_precond(self.z0, self.r0)
+            beta = self.norm2(self.z0)
+            if not math.isfinite(beta) or beta <= 0:
+                return self._finish_gmres(2, total_iters, final_rnorm)
+            inv_beta = 1.0 / (max(beta, 1e-300) if status == STEP_CONTINUE else beta)
+        return self._finish_gmres(1, total_iters, final_rnorm)
+
+
+@ti.data_oriented
+class GMRESSolverFused(GMRESSolver):
+    """GMRES with unconditional reorthogonalization and the host small-solve backend."""
+
+    _transfer_guard_name = "gmres_fused"
+    _warn_large_restart = False
+
+    def __init__(
+        self,
+        layout: LayoutSpec,
+        dtype=ti.f64,
+        reduction_mode="kahan",
+        restart: int = 30,
+        use_two_phase: bool = False,
+        reorth: bool = True,
+        name="GMRES_Fused",
+        *,
+        reductions=None,
+        max_restart: int | None = None,
+        small_solve_backend: str = "host",
+        reorth_policy: Literal["dgks", "always"] = "always",
+    ):
+        self.use_two_phase = bool(use_two_phase)
+        if use_two_phase:
+            reduction_mode = "kahan"
+        super().__init__(
+            layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            restart=restart,
+            max_restart=max_restart,
+            reorth=reorth,
+            name=name,
+            reductions=reductions,
+            small_solve_backend=small_solve_backend,
+            reorth_policy=reorth_policy,
+        )
+
+
+@ti.data_oriented
+class GMRESSolverFusedV2(GMRESSolver):
+    """GMRES with unconditional reorthogonalization and the auto small-solve backend."""
+
+    _transfer_guard_name = "gmres_fused_v2"
+    _warn_large_restart = False
+
+    def __init__(
+        self,
+        layout: LayoutSpec,
+        dtype=ti.f64,
+        reduction_mode="kahan",
+        restart: int = 30,
+        reorth: bool = True,
+        name="GMRES_FusedV2",
+        *,
+        reductions=None,
+        max_restart: int | None = None,
+        small_solve_backend: str = "auto",
+        reorth_policy: Literal["dgks", "always"] = "always",
+    ):
+        super().__init__(
+            layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            restart=restart,
+            max_restart=max_restart,
+            reorth=reorth,
+            name=name,
+            reductions=reductions,
+            small_solve_backend=small_solve_backend,
+            reorth_policy=reorth_policy,
+        )

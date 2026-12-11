@@ -6,14 +6,17 @@
 front velocity ``v = 6 L δ Δf``.
 """
 
-from __future__ import annotations
+# No `from __future__ import annotations`: the owned-range kernels take typed runtime
+# arguments, which Taichi 1.7.4 reads as live annotations.
 
 import os
+from functools import partial
 
 import numpy as np
 import taichi as ti
 
 from tipf.bcs.runtime import BoundaryPlan
+from tipf.grid.slab_grid import is_slab_grid
 from tipf.integrators import ForwardEulerIntegrator
 from tipf.Models.contracts import ExplicitFDStepPlan, MechanicalDrivingForce
 from tipf.stencils.gradient import gradient_3pt_2d, gradient_3pt_3d_component
@@ -51,6 +54,12 @@ class BinaryAllenCahn:
     Legacy-dict keys read: ``dimensions``, ``number_of_cells_in_the_interface``,
     ``time_step`` (upper bound on dt), ``interface_energy_01``, ``mobility_01`` and optional
     ``bulk_driving_force`` (Δf). Geometry comes from ``grid``.
+
+    On a :class:`~tipf.grid.slab_grid.SlabGrid` the fields have the rank's padded storage
+    shape, the initial front is evaluated at global x indices, and the step plan runs the
+    rate and advance kernels on the owned planes only (the owned range is a runtime kernel
+    argument). The rate stage reads ``phis`` at a neighbour, which the plan declares so a
+    distributed strategy refreshes the ghost planes first; the advance is pointwise.
     """
 
     def __init__(
@@ -92,7 +101,10 @@ class BinaryAllenCahn:
         # the dict would diverge from the geometry the compiled neighbor map was built on.
         self.grid = grid
         self.dx = grid.dx
+        # Storage shape: the whole grid serially, the padded slab on a SlabGrid.
         self.grid_size = grid.d_size
+        self._slab = grid if is_slab_grid(grid) else None
+        self.global_size = grid.global_size if self._slab is not None else grid.d_size
         self.compiled_boundary_plan = _binary_boundary_plan(grid, boundary_plan)
         phis_codes = self.compiled_boundary_plan.face_codes("phis")
         # Metadata only; no kernel branches on this string.
@@ -149,6 +161,10 @@ class BinaryAllenCahn:
             dt = min(dt, float(user_dt))
         self.dt[None] = dt
 
+        if self._slab is not None:
+            self._seed_owned_front()
+            return
+
         nx = self.grid_size[0]
         x = (np.arange(nx) * self.dx).astype(np.float64)
         x_center = 0.5 * (nx - 1) * self.dx
@@ -160,6 +176,28 @@ class BinaryAllenCahn:
         self.phis_rates.from_numpy(np.zeros((*self.grid_size, 1), dtype=self._np_dtype))
         self.energy_density.from_numpy(np.zeros(self.grid_size, dtype=self._np_dtype))
 
+    def _seed_owned_front(self) -> None:
+        """Seed the tanh front on the owned planes of a slab from global x indices.
+
+        The profile is evaluated in f64 exactly as the serial path does, then cast, so each
+        owned cell gets the serial value. Only the owned 1-D profile is staged on the host.
+        Ghost planes start at zero and are filled by the first halo exchange.
+        """
+        grid = self._slab
+        x = np.arange(grid.owned_start, grid.owned_stop, dtype=np.float64) * self.dx
+        x_center = 0.5 * (self.global_size[0] - 1) * self.dx
+        profile = 0.5 * (1.0 + np.tanh((x - x_center) / (2.0 * self.delta)))
+        self.phis.fill(0.0)
+        self.phis_rates.fill(0.0)
+        self.energy_density.fill(0.0)
+        self._seed_x_profile(profile.astype(self._np_dtype), grid.owned_storage[0])
+
+    @ti.kernel
+    def _seed_x_profile(self, profile: ti.types.ndarray(), x_lo: ti.i32):
+        for I in ti.grouped(self.phis):
+            if I[0] >= x_lo and I[0] < x_lo + profile.shape[0]:
+                self.phis[I][0] = profile[I[0] - x_lo]
+
     @ti.kernel
     def compute_phi_rate(self):
         """``∂φ/∂t = Lκ∇²φ - L W g'(φ) - L Δf p'(φ)`` and the energy density at every cell.
@@ -167,36 +205,51 @@ class BinaryAllenCahn:
         2-D uses the Karma-compact 9-point Laplacian, 3-D the isotropic 19-point one.
         """
         for I in ti.grouped(self.phis):
-            phi = self.phis[I][0]
-            # Hoisted: Taichi scopes names assigned inside a (static) branch.
-            lap0 = phi * 0.0
-            if ti.static(self.dims == 2):
-                lap0 = iso_laplacian_compact_karma(self.phis, I, self._phis_map, self.dx, 0)
-            else:
-                lap0 = iso_laplacian_19pt_3d(self.phis, I, self._phis_map, self.dx, 0)
+            self._phi_rate_cell(I)
 
-            g_prime = 2.0 * phi * (1.0 - phi) * (1.0 - 2.0 * phi)
-            p_prime = 6.0 * phi * (1.0 - phi)
-            effective_delta_f = self.delta_f
-            if ti.static(self.has_mechanical_driving_force):
-                effective_delta_f += ti.static(self.mechanical_driving_force.delta_f(1, 0))[I]
-            dF_dphi = self.W * g_prime - self.kappa * lap0 + effective_delta_f * p_prime
-            self.phis_rates[I][0] = -self.L * dF_dphi
+    @ti.kernel
+    def compute_phi_rate_owned(self, x_lo: ti.i32, x_hi: ti.i32):
+        """:meth:`compute_phi_rate` on the storage planes ``[x_lo, x_hi)`` of a slab."""
+        if ti.static(self.dims == 2):
+            for i, j in ti.ndrange((x_lo, x_hi), self.grid_size[1]):
+                self._phi_rate_cell(ti.Vector([i, j]))
+        else:
+            for i, j, k in ti.ndrange((x_lo, x_hi), self.grid_size[1], self.grid_size[2]):
+                self._phi_rate_cell(ti.Vector([i, j, k]))
 
-            # Neumann boundary cells see an O(dx) one-sided normal gradient through the clamped
-            # map, so energy_density is approximate there; the dynamics are unaffected.
-            grad_mag_sq = phi * 0.0
-            if ti.static(self.dims == 2):
-                grad0 = gradient_3pt_2d(self.phis, I, self._phis_map, self.dx, 0)
-                grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2
-            else:
-                grad0 = gradient_3pt_3d_component(self.phis, I, self._phis_map, self.dx, 0)
-                grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2 + grad0[2] ** 2
-            g_val = (phi**2) * (1.0 - phi) ** 2
-            p_val = (phi**2) * (3.0 - 2.0 * phi)
-            self.energy_density[I] = (
-                self.W * g_val + 0.5 * self.kappa * grad_mag_sq + effective_delta_f * p_val
-            )
+    @ti.func
+    def _phi_rate_cell(self, I):
+        """Rate and energy density of cell ``I`` (storage index)."""
+        phi = self.phis[I][0]
+        # Hoisted: Taichi scopes names assigned inside a (static) branch.
+        lap0 = phi * 0.0
+        if ti.static(self.dims == 2):
+            lap0 = iso_laplacian_compact_karma(self.phis, I, self._phis_map, self.dx, 0)
+        else:
+            lap0 = iso_laplacian_19pt_3d(self.phis, I, self._phis_map, self.dx, 0)
+
+        g_prime = 2.0 * phi * (1.0 - phi) * (1.0 - 2.0 * phi)
+        p_prime = 6.0 * phi * (1.0 - phi)
+        effective_delta_f = self.delta_f
+        if ti.static(self.has_mechanical_driving_force):
+            effective_delta_f += ti.static(self.mechanical_driving_force.delta_f(1, 0))[I]
+        dF_dphi = self.W * g_prime - self.kappa * lap0 + effective_delta_f * p_prime
+        self.phis_rates[I][0] = -self.L * dF_dphi
+
+        # Neumann boundary cells see an O(dx) one-sided normal gradient through the clamped
+        # map, so energy_density is approximate there; the dynamics are unaffected.
+        grad_mag_sq = phi * 0.0
+        if ti.static(self.dims == 2):
+            grad0 = gradient_3pt_2d(self.phis, I, self._phis_map, self.dx, 0)
+            grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2
+        else:
+            grad0 = gradient_3pt_3d_component(self.phis, I, self._phis_map, self.dx, 0)
+            grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2 + grad0[2] ** 2
+        g_val = (phi**2) * (1.0 - phi) ** 2
+        p_val = (phi**2) * (3.0 - 2.0 * phi)
+        self.energy_density[I] = (
+            self.W * g_val + 0.5 * self.kappa * grad_mag_sq + effective_delta_f * p_val
+        )
 
     @ti.kernel
     def advance_phi(self):
@@ -206,11 +259,36 @@ class BinaryAllenCahn:
                 self.phis[I][0], self.phis_rates[I][0], self.dt[None]
             )
 
+    @ti.kernel
+    def advance_phi_owned(self, x_lo: ti.i32, x_hi: ti.i32):
+        """:meth:`advance_phi` on the storage planes ``[x_lo, x_hi)`` of a slab."""
+        if ti.static(self.dims == 2):
+            for i, j in ti.ndrange((x_lo, x_hi), self.grid_size[1]):
+                self.phis[i, j][0] = self._integrator.apply_inline(
+                    self.phis[i, j][0], self.phis_rates[i, j][0], self.dt[None]
+                )
+        else:
+            for i, j, k in ti.ndrange((x_lo, x_hi), self.grid_size[1], self.grid_size[2]):
+                self.phis[i, j, k][0] = self._integrator.apply_inline(
+                    self.phis[i, j, k][0], self.phis_rates[i, j, k][0], self.dt[None]
+                )
+
     def explicit_fd_step_plan(self) -> ExplicitFDStepPlan:
-        """Return the two real Allen-Cahn stages for an explicit step."""
+        """Return the two real Allen-Cahn stages for an explicit step.
+
+        The rate stage reads ``phis`` at a neighbour (``pre_advance_halos``); on a slab both
+        stages run on the owned planes only.
+        """
+        if self._slab is None:
+            rate, advance = self.compute_phi_rate, self.advance_phi
+        else:
+            x_lo, x_hi = self._slab.owned_storage
+            rate = partial(self.compute_phi_rate_owned, x_lo, x_hi)
+            advance = partial(self.advance_phi_owned, x_lo, x_hi)
         return ExplicitFDStepPlan(
-            pre_advance=(self.compute_phi_rate,),
-            advance=self.advance_phi,
+            pre_advance=(rate,),
+            advance=advance,
+            pre_advance_halos=(("phis",),),
         )
 
     def boundary_state_fields(self) -> dict[str, object]:
@@ -299,7 +377,6 @@ class BinaryAllenCahn:
         explicit kernel the Karma-compact one; they coincide on fields uniform along one axis.
         """
         self._ensure_imex_fields()
-        # No ti.template() argument, so ``from __future__ import annotations`` stays valid.
         self._imex_seed_kernel()
         return {
             "state": self._imex_phi,

@@ -3,8 +3,9 @@
 ## Supported versions
 
 Security fixes are made for the latest 0.x release of each package:
-`nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`, `nw-capabilities`, `nw-tifem`,
-`nw-tifft`, `nw-tipf` and the `numerixweave` bundle. Older releases do not receive
+`nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`, `nw-tidist` (experimental),
+`nw-capabilities`, `nw-tifem`, `nw-tifft`, `nw-tipf` and the `numerixweave-engine`
+bundle. Older releases do not receive
 fixes; please upgrade first.
 
 ## Reporting a vulnerability

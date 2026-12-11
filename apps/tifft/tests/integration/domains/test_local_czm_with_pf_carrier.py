@@ -31,7 +31,7 @@ from tisolvers.utils.layout import Layout
 pytest.importorskip("yaml")
 
 FIXTURE = "multiphase_junction"
-CARRIER_PF = {"Gc": 1.0e-2, "ell": 2.5}
+CARRIER_PF = {"Gc": 1.0e-2, "ell": 2.5, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 # A stiff, tough interface: the pins below are about who serves which boxel,
 # not about interface damage, so the local CZM solve stays comfortably convergent.
 INTERFACE = {

@@ -1,0 +1,33 @@
+{
+  "id": "L20261130-favn",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit palette integration tests (numpy oracles of JohnsonCook)",
+    "file": "libs/ticonstit/tests/integration/palettes/test_constitutive_parameter_palette.py and libs/ticonstit/tests/integration/palettes/test_parametric_hardening_rows.py and libs/ticonstit/tests/_helpers/hardening_laws.py",
+    "symbol": "_jc_components; _numpy_components('JohnsonCook', ...); hardening_laws.johnson_cook",
+    "line_hint": "peeq_safe = max(peeq, 0.0) + 1e-12 in the two palette oracles and a_safe = max(a, 0.0) + JC_ALPHA_SHIFT in the helper; each was max(.., 1e-12) before the fix"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Two palette tests red on main (test_composed_palette_multiple_rows_independent_indices: f64 gather worst rel 4.0e-12 > 1e-12; test_standalone_get_R_and_get_dR_match_oracle: 205362206.1583643 vs 205362206.15764904 at rel 1e-12); first bad commit a9b55ca83. A third copy, libs/ticonstit/tests/_helpers/hardening_laws.py, failed the Johnson-Cook adapter test of libs/ticonstit/tests/unit/gtn/test_generalized_carrier_hardening.py (rel 5.0e-12 > 1e-13; the test is now test_johnson_cook_adapter_uses_its_own_smooth_rate_factor_without_a_floor)."
+  },
+  "symptom": "Exact-equality palette tests that compare the device JohnsonCook R/dR with a numpy oracle fail at the 1e-12 relative level after the Johnson-Cook hardening change; nothing in the device code is wrong.",
+  "root_cause": "a9b55ca83 (lesson L20261130-9z9j) changed JohnsonCook's hardening term from B max(p, 1e-12)^n to B (max(p, 0) + 1e-12)^n with its exact derivative and updated the oracle in libs/ticonstit/tests/unit/plasticity/test_hardening_models.py, but three more independent numpy copies of the law (two in libs/ticonstit/tests/integration/palettes, one in libs/ticonstit/tests/_helpers/hardening_laws.py) kept the floored form. The change moves R by up to B 1e-12^n and by about B n 1e-12 p^(n-1) at p > 0, which an rtol=1e-12 oracle detects. The palette files are in no cluster deck and were not in the local run of the change.",
+  "fix": "efdd99456: the two palette oracles use the shifted base peeq_safe = max(peeq, 0) + 1e-12; R and dR follow from it unchanged. 52b044a3f: the closed-form helper hardening_laws.johnson_cook uses the same shifted base. Device code untouched.",
+  "prevention": "When a constitutive law's formula changes, find every independent oracle copy before landing: rg for the old expression (here 'max(peeq, 1e-12)' and 'max(p, 1e-12)') and for named floor constants (the helper used max(a, JC_ALPHA_FLOOR), now JC_ALPHA_SHIFT) across libs/*/tests and apps/*/tests, and run every file that matches, including integration/palettes and the files that import libs/ticonstit/tests/_helpers/hardening_laws.py.",
+  "references": {
+    "commit": "efdd99456; 52b044a3f",
+    "issue": "",
+    "pr": "1295",
+    "plan": ""
+  },
+  "related": [
+    "L20261130-9z9j"
+  ],
+  "notes": "The same pull request fixed two unrelated stale expectations (a GTN_Uni store-type check and a symmetric-constraint power-law check); they are not part of this lesson."
+}

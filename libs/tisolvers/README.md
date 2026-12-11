@@ -9,7 +9,7 @@ The canonical package manual is
 
 ## Public Areas
 
-- `tisolvers.linear`: CG/PCG, GMRES variants, flexible GMRES, BiCGSTAB,
+- `tisolvers.linear`: CG/PCG, restarted GMRES with Fused and FusedV2 presets, flexible GMRES, BiCGSTAB,
   MINRES, and preconditioners.
 - `tisolvers.nonlinear`: Newton-Krylov, L-BFGS, Fletcher-Reeves NCG, Type-II
   Anderson mixer, arc-length (Riks / Crisfield) path following.
@@ -21,10 +21,8 @@ The canonical package manual is
 
 ## Install
 
-```bash
-pip install nw-tisolvers            # taichi + numpy
-pip install "nw-tisolvers[scipy]"   # adds SciPy
-```
+Install the beta engine bundle using the [installation guide](../../docs/installation.md).
+To add SciPy to that environment, run `pip install "nw-tisolvers[scipy]"`.
 
 SciPy is needed only by `TwoLevelSchwarzPreconditioner`,
 `SparseA1Operator.assemble` and `tisolvers.nonlinear.lbfgsb_reference`; without

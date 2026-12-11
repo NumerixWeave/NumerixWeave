@@ -642,3 +642,138 @@ def test_coefficient_refresh_rejects_a_non_callable() -> None:
     sub, _ = _build(_BoundedSolver({"converged": True}), kind="fista")
     with pytest.raises(TypeError, match="callable or None"):
         sub.set_coefficient_refresh("update_history_for_domain")
+
+
+# A failed phase solve: what each solver reports at its cap, and what the strategy reads.
+
+
+@pytest.mark.parametrize(
+    ("kind", "raw", "residual", "tolerance"),
+    [
+        (
+            "fista",
+            {"converged": False, "iterations": 37, "residual_norm": 3e-3, "stop_thresh": 2e-7},
+            3e-3,
+            2e-7,
+        ),
+        (
+            "fista",
+            {
+                "converged": False,
+                "iterations": 37,
+                "residual_norm": 3e-3,
+                "atol_state": 1e-6,
+                "state_residual": 4e-4,
+            },
+            4e-4,
+            1e-6,
+        ),
+        (
+            "pdas_cg",
+            {
+                "converged": False,
+                "stop_reason": "maxiter",
+                "iterations": 37,
+                "residual_norm": 5e-2,
+                "outer_residual": 2e-3,
+                "outer_tolerance": 2e-7,
+            },
+            2e-3,
+            2e-7,
+        ),
+        (
+            "pdas_vi",
+            {"status": "max_iters", "pdas_iters": 37, "pg_metric": 7e-4, "pg_thresh": 2e-7},
+            7e-4,
+            2e-7,
+        ),
+        (
+            "hybrid",
+            {
+                "converged": False,
+                "fista_iterations": 37,
+                "pdas_iterations": 37,
+                "residual_norm": 6e-3,
+            },
+            6e-3,
+            2e-7,
+        ),
+    ],
+)
+def test_a_bounded_solve_at_its_cap_is_a_failed_phase_solve(
+    kind: str, raw: dict[str, Any], residual: float, tolerance: float
+) -> None:
+    sub, _ = _build(_BoundedSolver(raw), kind=kind)
+
+    diagnostics = _solve(sub)
+
+    assert diagnostics["phase_solve_converged"] is False
+    failure = diagnostics["phase_solve_failure"]
+    assert failure["solver"] == kind
+    assert failure["stop_reason"] in ("maxiter", "max_iters")
+    assert failure["maxiter"] == 37
+    assert failure["residual"] == pytest.approx(residual)
+    assert failure["tolerance"] == pytest.approx(tolerance)
+
+
+@pytest.mark.parametrize("status", ["inner_failed", "infeasible"])
+def test_pdas_vi_breakdowns_fail_the_phase_solve(status: str) -> None:
+    raw = {"status": status, "pdas_iters": 3, "pg_metric": 1.0, "pg_thresh": 2e-7}
+    sub, _ = _build(_BoundedSolver(raw), kind="pdas_vi")
+    failure = _solve(sub)["phase_solve_failure"]
+    assert failure["stop_reason"] == status
+
+
+@pytest.mark.parametrize("kind", ["fista", "pdas_cg", "pdas_vi", "hybrid"])
+def test_a_converged_bounded_solve_is_not_a_failure(kind: str) -> None:
+    raw = {"converged": True, "status": "converged", "iterations": 37, "residual_norm": 1e-9}
+    sub, _ = _build(_BoundedSolver(raw), kind=kind)
+    diagnostics = _solve(sub)
+    assert diagnostics["phase_solve_converged"] is True
+    assert diagnostics["phase_solve_failure"] is None
+
+
+@pytest.mark.parametrize(
+    "reason", ["active_frac_cap", "dtol_uncertified", "atol_state_uncertified"]
+)
+def test_relief_exits_a_deck_opts_into_do_not_fail_the_phase_solve(reason: str) -> None:
+    raw = {"converged": False, "iterations": 12, "residual_norm": 1e-2, "stop_reason": reason}
+    sub, _ = _build(_BoundedSolver(raw), kind="fista")
+    diagnostics = _solve(sub)
+    assert diagnostics["solver_converged"] is False
+    assert diagnostics["phase_solve_converged"] is True
+
+
+@pytest.mark.parametrize(
+    ("info", "failed"), [(0, False), (1, True), (2, True)], ids=["ok", "maxiter", "breakdown"]
+)
+def test_linear_cg_phase_solve_fails_unless_cg_converged(info: int, failed: bool) -> None:
+    sub, _ = _build(_LinearSolver((info, 37, 1.5)), kind="cg")
+    diagnostics = _solve(sub)
+    assert diagnostics["phase_solve_converged"] is (not failed)
+    if failed:
+        assert diagnostics["phase_solve_failure"]["iterations"] == 37
+        assert diagnostics["phase_solve_failure"]["residual"] == pytest.approx(1.5)
+
+
+def test_newton_loop_out_of_builds_fails_the_phase_solve() -> None:
+    solver = _BoundedSolver({"converged": True, "iterations": 1, "residual_norm": 0.0}, step=0.1)
+    sub, _ = _build(
+        solver, kind="fista", lhs_mode="newton", newton_inner_maxiter=3, newton_inner_tol=1e-3
+    )
+    failure = _solve(sub)["phase_solve_failure"]
+    assert len(solver.calls) == 3
+    assert failure["stop_reason"] == "newton_inner_maxiter"
+
+
+def test_newton_loop_that_settles_or_runs_one_build_does_not_fail() -> None:
+    settled = _BoundedSolver({"converged": True, "iterations": 1, "residual_norm": 0.0})
+    sub, _ = _build(
+        settled, kind="fista", lhs_mode="newton", newton_inner_maxiter=3, newton_inner_tol=1e-3
+    )
+    assert _solve(sub)["phase_solve_converged"] is True
+    assert len(settled.calls) == 1
+
+    single = _BoundedSolver({"converged": True, "iterations": 1, "residual_norm": 0.0}, step=0.1)
+    sub, _ = _build(single, kind="fista", lhs_mode="newton", newton_inner_maxiter=1)
+    assert _solve(sub)["phase_solve_converged"] is True

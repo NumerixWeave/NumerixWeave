@@ -1,0 +1,30 @@
+{
+  "id": "L20261130-az2k",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Models.kks; tipf.Sim_managers.strategies.guards",
+    "file": "apps/tipf/src/tipf/Models/kks.py and apps/tipf/src/tipf/Sim_managers/strategies/guards.py",
+    "symbol": "KKSModel._scan_nonfinite, KKSModel.nonfinite_state_fields, check_finite_state",
+    "line_hint": "the c_range bit (mask 8) of _scan_nonfinite; _STATE_FIELDS"
+  },
+  "found_by": {
+    "type": "reproduction of an issue",
+    "trigger": "Re-checking that a KKS run past the explicit concentration limit stops with an error: with the dt refusal bypassed the explicit run at 7 dt_c raised nothing, and linearly_implicit at 100 dt_c passed its 5-step finiteness test."
+  },
+  "symptom": "No error, finite fields, but c far outside [0, 1]: max c = 6.6 after 80 explicit steps at 7 dt_c; c = -0.019 after 5 linearly implicit steps at 100 dt_c and -2.2 after 20, with tens of thousands of unconverged partition-Newton calls counted but not acted on.",
+  "root_cause": "The guard checked only for inf/NaN. Once the partition Newton was bounded to keep every log term finite, an unstable or inconsistent concentration update no longer produced NaN: the Newton returned clamped, unconverged phase concentrations and the run continued with a c for which no partition root exists.",
+  "fix": "f2b8f68ee: the KKS state scan gains a c_range check (finite c outside [0, 1]), reported by the same mask, guard, sub-cycle retry and x-slab step boundary, with the message 'c outside [0, 1]'; dt_c is documented as a sufficient bound. a34504260: concentration_update linearly_implicit is marked experimental (it is only conditionally stable: reliable to about 20 dt_c on the 2-D fixture), and the range check is tested in 3-D and in f32. a3e1bf269: docs.",
+  "prevention": "When a solver is made robust by clamping (bounded Newton, positivity limiter), a finiteness check stops being a correctness check. Pair it with a check of the admissible set the clamp protects, and test the failure path with the clamp in place, not only the NaN path. Regression tests in apps/tipf/tests/regression/test_kks_concentration_stability.py: test_explicit_c_above_its_limit_is_refused_by_the_state_check, test_out_of_range_c_is_named_after_the_non_finite_fields, test_range_check_in_3d, test_range_check_in_f32.",
+  "references": {
+    "commit": "f2b8f68ee; a34504260; a3e1bf269",
+    "issue": "977",
+    "pr": "1288",
+    "plan": ""
+  },
+  "related": []
+}

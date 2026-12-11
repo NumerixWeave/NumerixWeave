@@ -17,7 +17,7 @@ All presets use the `UniPF_Frac` functions
 
 | `model` | inputs | `xi` | `m` | `a1` | `a2` | `a3` | `c_alpha` | status |
 |---|---|---|---|---|---|---|---|---|
-| `canonical` | `Gc`, `ell`, raw `xi`, `m`, `a1`-`a3`, `c_alpha` | 0, 1 or 2 | raw | raw (absent: 1) | raw (absent: 0) | raw (absent: 0) | raw (0: computed from `xi`) | stable |
+| `canonical` | `Gc`, `ell`, raw `xi`, `m`, `a1`-`a3`, `c_alpha` | 0, 1 or 2 (required) | raw (absent: 2) | raw (required) | raw (required) | raw (absent: 0) | raw (0: computed from `xi`) | stable |
 | `at2_miehe` | `Gc`, `ell` | 0 | 2 | 2 | -1/2 | 0 | 2 | stable |
 | `wu_pfczm` | `Gc`, `ell`, `ft`, `softening` | 2 | by softening | `4 E Gc/(pi ell ft^2)` | by softening | by softening | `pi` | stable |
 | `zhang_spall_pfczm` | `Gf`, `ft`, `b`, `volumetric_tangent` | 2 | 2.5 | `4 K_vol Gf/(pi b ft^2)` | 0.1748 | 0 | `pi` | stable |
@@ -28,6 +28,17 @@ All presets use the `UniPF_Frac` functions
 `(1 - d)^2` exactly. `zhang_spall_pfczm` is Wu's exponential PF-CZM calibrated with the
 volumetric modulus (`l_ch = K_vol Gf / ft^2`) instead of `E`.
 
+`canonical` is a coefficient pass-through and selects no law, so a `canonical` card must state
+`xi`, `a1` and `a2`; only `m = 2` and `a3 = 0` are filled in. A card meaning one of the classical
+laws states its coefficients:
+
+| law | card |
+|---|---|
+| AT1 (`alpha = d`, `omega = (1-d)^2`) | `model: canonical`, `xi: 1`, `m: 2`, `a1: 2`, `a2: -0.5`, `a3: 0` (there is no AT1 preset) |
+| AT2 (`alpha = d^2`, `omega = (1-d)^2`) | `model: at2_miehe`, or `canonical` with `xi: 0` and the same `m`, `a1`, `a2`, `a3` and `c_alpha: 2` |
+| Wu PF-CZM | `model: wu_pfczm` |
+| Zhang 2023 spall PF-CZM | `model: zhang_spall_pfczm` |
+
 Rules the schema enforces:
 
 - `xi` is one of {0, 1, 2}. A preset fixes it (`at2_miehe` 0, `wu_pfczm` and
@@ -37,10 +48,101 @@ Rules the schema enforces:
   them, so it parses again.
 - `ft` belongs to `wu_pfczm` and `zhang_spall_pfczm`; `softening` to `wu_pfczm`; `Gf`, `b` and
   `volumetric_tangent` to `zhang_spall_pfczm`.
+- `eta_d` (default `1e-6`) is not a viscosity: no solver applies it, and it does not change a
+  result. It only matters for route admission: the grouped and partial spall history routes accept
+  an AT2 card only with `eta_d: 0`. Damage viscosity is `physics.damage.pf_viscosity`.
 - `wu_pfczm` needs the scalar `E` of an isotropic `Elastic` block; an anisotropic or field
   stiffness has none and is refused.
-- `canonical` without `a1` normalises to `a1 = 1`, so `xi = 1` alone is not the quadratic AT1
-  law (`(1-d)^2` needs `a1 = 2`, `a2 = -1/2`).
+- A `canonical` card (also one without a `model` key, each driver of a coupled card, and in tifft
+  `composite_boxel.pf`) that leaves out `xi`, `a1` or `a2` fails validation. The message says
+  that `canonical` selects no law, gives the quadratic set for `(1-d)^2` and names the presets.
+  `ticonstit.PFF.normalize_pf_params` raises the same error for a direct Python caller.
+
+### Onset-convexity floor (every law of the family)
+
+The local energy of one damage driver is `f(d; H) = c alpha(d) + H omega(d)` with
+`c = Gc/(c_alpha ell)` and the drive `H`. From the definitions, `omega'(0) = -a1` and
+`omega''(0) = 2 a1 (a1 - m - a2)` (`a3` does not enter either). Damage starts where
+`f'(0; H) = 0`, at `H_c = xi c/a1`, and the curvature there is
+
+`f''(0; H_c) = 2c (1 - xi + xi (a1 - m - a2))`.
+
+If it is negative, the local energy is concave at damage onset: once the drive reaches `H_c`
+the damage jumps from 0 to a finite value instead of growing continuously. Requiring
+`f''(0; H_c) >= 0` gives, for `xi > 0`, the floor `a1 >= m + a2 + 1 - 1/xi`:
+
+| crack function | `xi` | onset drive `H_c` | floor on `a1` | quadratic set `(2, 2, -1/2, 0)` |
+|---|---|---|---|---|
+| AT2, `alpha = d^2` | 0 | `0` (no threshold) | none (see below) | admissible, `f''(0; 0) = 2c` |
+| AT1, `alpha = d` | 1 | `c/a1` | `m + a2` | admissible, `f''(0; H_c) = c` |
+| PF-CZM, `alpha = 2d - d^2` | 2 | `2c/a1` | `m + a2 + 1/2` | admissible, `f''(0; H_c) = 0` (on the floor) |
+
+The quadratic set `(m, a1, a2, a3) = (2, 2, -1/2, 0)`, i.e. `omega = (1-d)^2`, meets the floor
+for every crack function. The schemas admit only `xi` in {0, 1, 2}; the formula holds for any
+`xi` in (0, 2]. `(m, a1, a2) = (2, 1, 0)` is below the AT1 floor 2.
+
+`xi = 0` has no onset floor: damage starts at `H = 0+`, where `f''(0; 0) = 2c > 0` for any
+`a1`. For `a1 < m + a2`, convexity at `d = 0` is lost at `H* = c/(a1 (m + a2 - a1))`, but by
+then the damage is already positive, so that alone is not a jump. What matters is the
+homogeneous path `H(d) = -c alpha'(d)/omega'(d)`: `f''(d; H(d)) >= 0` exactly where `H(d)`
+does not decrease, and where it turns down the damage jumps. The check samples the path on
+`0 < d <= 0.99` and warns (it is not an error) when `H(d)` decreases. `(2, 1, 0)` and demo 26's `(2, 0.8, -1/2)` do not jump; `a1 = 0.2` with `m = 2`, `a2 = 0` jumps
+at `d = 0.27`.
+
+Each driver is checked on its own law: both drivers of a coupled card, and in tifft also
+`composite_boxel.pf`. A block below its floor fails `SimConfig` validation; the message names
+the material and driver, the law (`xi`, `m`, `a1`-`a3`, which of them are defaults), the
+floor and `H_c`. For a `canonical` card the remedy is coefficients that meet the floor (for
+example the quadratic set); for a PF-CZM preset it is a smaller length scale (below). The
+top-level `allow_pfczm_nonconvex_onset: true` turns the error into a warning for every law of
+the family, `canonical` cards included, despite the PF-CZM name; the run then records
+`"allow_pfczm_nonconvex_onset": true` in `run_metadata.json` in the output directory. The
+switch is not an experimental-option opt-in and is independent of `allow_experimental`.
+Warnings are `ticonstit.PFF.normalize_pf_params.PFCZMLengthScaleWarning` (a `UserWarning`, used
+for every law despite its name), at most one per material and check. `smeared_cohesive` (tifft)
+is not checked: its pair boxels compute their own `a1(x)`.
+
+### Length-scale rules of the PF-CZM presets
+
+`wu_pfczm` and `zhang_spall_pfczm` calibrate `a1 = 4 l_ch/(pi b)` (`b` is `ell` for `wu_pfczm`,
+`b` for `zhang_spall_pfczm`; `l_ch = E Gc/ft^2`, respectively `K_vol Gf/ft^2`). A large `b`
+makes `a1` small. Three rules apply; the messages name the material, the driver, `a1` with
+`l_ch` and `b`, and the limit.
+
+1. **Onset-convexity floor, `a1 >= m + a2 + 1/2` (an error).** The `xi = 2` row above: with
+   `c = Gc/(pi b)`, damage starts at `H_c = 2 Gc/(pi b a1)` and
+   `f''(0; H_c) = 2 Gc/(pi b) (2 (a1 - m - a2) - 1)`. Below the floor the result is not the
+   cohesive law the preset names. Validation fails, naming the largest admissible
+   `b = 4 l_ch/(pi a1_min)`; the override applies as above.
+2. **Advisory, `b <= l_ch/4` (a warning).** When the floor holds but `b > l_ch/4`
+   (`a1 < 16/pi`, about 5.09). Published PF-CZM results use `b` between about 0.1 and 0.38 of
+   `l_ch`; length-scale insensitivity is not established for a larger `b`.
+3. **Resolution, `h <= b/5` (a warning).** Checked when the manager reads the mesh: `h` is the
+   smallest element characteristic length of the material's elements (`V / A_max`, halved on
+   HEX20 and TET10, the measure of the explicit CFL estimate). The papers use `h` between `b/5`
+   and `b/10`. The check is necessary, not sufficient: a graded mesh can be coarse where the
+   crack runs while its finest element passes.
+
+| law | `m` | `a2` | floor `a1 >=` | `b_max / l_ch` |
+|---|---|---|---|---|
+| `wu_pfczm` `linear` | 2 | -1/2 | 2 | 0.637 |
+| `wu_pfczm` `exponential` | 2.5 | `2^(5/3) - 3` | 3.175 | 0.401 |
+| `wu_pfczm` `cornelissen` | 2 | 1.3868 | 3.887 | 0.328 |
+| `zhang_spall_pfczm` | 2.5 | 0.1748 | 3.175 | 0.401 |
+
+Wu and Nguyen, "A length scale insensitive phase-field damage model for brittle fracture",
+J. Mech. Phys. Solids 119 (2018) 20-42, eq. (2.39), give `a1 >= 3/2` (`b <= 8 l_ch/(3 pi)`) for
+the convexity of the degradation function of the linear law; the floor is stricter because the
+crack geometric function `alpha = 2d - d^2` is concave, and for the linear law it is `a1 = 2`,
+the case `omega = (1-d)^2` (Wu, J. Mech. Phys. Solids 103 (2017) 72-99, Remark 3.4, where the
+localization band keeps a constant width).
+
+The moduli are those the build calibrates with: `E` and `K = E/(3(1-2nu))` of the isotropic
+`Elastic` block, and for `zhang_spall_pfczm` the EOS tangent `rho0 C0^2` unless
+`volumetric_tangent: elastic_bulk` or the card is a GTN card. The floor and the advisory are
+`SimConfig` checks (a `MaterialConfig` validated alone is not checked); the data and messages
+come from `ticonstit.PFF.normalize_pf_params.pf_onset_convexity` (with `pfczm_length_scale`
+for the presets) and `pfczm_resolution_message`.
 
 Because `xi` is fixed by the preset, everything that reads `xi` sees the right family: the
 `history` + `phi_solver.type: cg` warning (AT1 and PF-CZM can leave [0, 1] in the linear
@@ -150,3 +252,37 @@ it restores the deviator fully in compression, switches on the trial mean stress
 deviatoric term in the drive. The degraded-elastic route has no return map, so the schema
 refuses the closure there (a config without a `Plastic` card or GTN damage); use the
 `modal_amor` or `spectral` split instead.
+
+## Discrete energy, residual and tangent (tifem)
+
+Within one phase-field solve the drive `H_g` is frozen at the Gauss points (read at the
+mechanical damage `Phi`). The residual `PF_R` is then the exact gradient of one discrete
+energy and the tangent `PF_K` its Hessian, for every law of the family:
+
+    E(phi) = sum_e sum_g w_g Vol0_g [ f_g(phi) + (k0 / 2) |grad phi(X_g)|^2 ],
+    f(d; H) = Gc/(c_alpha ell) alpha(d) + (1 - kappa) omega(d) H,   k0 = 2 Gc ell / c_alpha.
+
+- HEX8, Tet4, Tet10 (consistent quadrature): `f_g = f(phi(x_g); H_g)`, so
+  `R_i = sum_g w_g Vol0_g N_i f'(d_g) + k0 (B^T grad phi)_i` and
+  `K_ij = sum_g w_g Vol0_g N_i N_j f''(d_g) + k0 (B^T B)_ij`.
+- HEX20 (reaction at the nodes): serendipity HEX20 has `int N_i dV < 0` at its corners, so the
+  consistent reaction load `int a0 N_i dV` (`a0 > 0` for AT1 and PF-CZM) would push the corner
+  nodes into damage at zero drive under the `d >= 0` box. HEX20 uses
+  `f_g = sum_i W_gi f(phi_i; H_g)` with the positive HRZ weights `W_gi = N_i^2 / sum_j N_j^2`.
+  With `m_i = sum_g w_g Vol0_g W_gi > 0` and `Hbar_i = sum_g w_g Vol0_g W_gi H_g`:
+  `R_i = m_i Gc/(c_alpha ell) alpha'(phi_i) + (1 - kappa) omega'(phi_i) Hbar_i + k0 (B^T grad phi)_i`
+  and the reaction part of `K` is diagonal,
+  `K_ii += m_i Gc/(c_alpha ell) alpha''(phi_i) + (1 - kappa) omega''(phi_i) Hbar_i`.
+  The gradient term stays consistent.
+- The phase field lives on the reference configuration: `X` are the reference positions
+  (`get_el_pos`, never updated), gradients are taken with respect to `X`, and `Vol0` is
+  `det J` of the reference map, in `PF_R`, `PF_K` and `E` alike.
+- Combined dual-damage coupling evaluates `omega` at `d_c = 1 - (1 - d)(1 - d_o)` and scales
+  `s0` by `(1 - d_o)` (`(1 - d_o)^2` in the tangent), at the Gauss points or, on HEX20, at the
+  nodes.
+
+`K` takes `alpha''` and `omega''` from `UniPF_Frac` (`ddalpha`, `ddomega`), not from a difference
+quotient, so it is the Hessian to round-off for PF-CZM too. The unit test
+`apps/tifem/tests/unit/pff/test_pf_reaction_lumping_hex20.py` checks `R` against difference
+quotients of `E`, and `K` against those of `R`, on distorted elements of every type for AT1, AT2
+and PF-CZM.

@@ -9,7 +9,7 @@ solve. Each damage coupling of the single-field route is covered in tension and 
 compression (the spall weight and the ``mean_stress_unilateral`` closure act in tension only). With
 the local return converged to 1e-13 the error falls as h^2 to a round-off plateau near 1e-10.
 The default tangent of the same integrator, which treats the rotations and the midpoint
-kinematics as constants, stops at 1e-3 to 1e-2 on the same state and is pinned unchanged.
+kinematics as constants, stops at 1e-3 to 1e-2 on the same state and is pinned.
 """
 
 import gc
@@ -209,14 +209,14 @@ def test_tangent_assembly_reads_the_archive_and_writes_no_state(tmp_path_factory
     assert np.abs(step.tangent_action(direction) - action).max() > 1e-3 * np.abs(action).max()
 
 
-# Element tangents of the default mode at the fixed state of ``_state(step, 1.0)``, evaluated
-# with the kernels as they were before the consistent mode existed on this integrator:
-# Frobenius norm of ``Ktangent`` [N/m], sum of ``GlobalDiag`` [N/m] and ``d . K d`` [N m] for
-# the random direction scaled to unit maximum component.
+# Element tangents of the default mode (K_mat with the pull-back stress modulus, plus K_geo) at
+# the fixed state of ``_state(step, 1.0)``: Frobenius norm of ``Ktangent`` [N/m], sum of
+# ``GlobalDiag`` [N/m] and ``d . K d`` [N m] for the random direction scaled to unit maximum
+# component. The law uses the smooth rate factor ``(1 + edot/edot0)^m``.
 _DEFAULT_TANGENT_REFERENCE = {
-    "frobenius": 7.625129644525e09,
-    "diagonal_sum": 3.933119111043e10,
-    "quadratic_form": 3.670991503374e09,
+    "frobenius": 7.635272591646e09,
+    "diagonal_sum": 3.839895578462e10,
+    "quadratic_form": 3.485744751016e09,
 }
 
 

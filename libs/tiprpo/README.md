@@ -5,10 +5,12 @@ owns the mesh/voxel/microstructure preprocessing and the output-management /
 binary-dump / VTU/VTI/NPZ postprocessing surfaces consumed by the `tifem`,
 `tifft`, and `tipf` apps in the NumerixWeave monorepo.
 
-Pure leaf per `INV-DG-1` — runtime deps are `numpy`, `pydantic`, `taichi`,
+Pure leaf per `INV-DG-1` — runtime deps are `numpy`, `pydantic`,
 `pyvista`, `vtk` and `scipy`, with the optional extras `viz` (`vtk`,
 `plotly`), `ml` (`torch`), `mesh` (`meshio`), `notebooks` (`ipykernel`) and
-`full` (all of them). No back-imports to any other workspace member.
+`full` (all of them). No back-imports to any other workspace member. It uses
+Taichi but does not declare it (`INV-DG-6`): the Taichi backend, NW_Engine
+(`nw-engine`), comes from the `numerixweave-engine` bundle.
 
 ## Public API
 
@@ -31,10 +33,13 @@ from tiprpo.pre import (
     poisson_disk_3d, draw_gaussians_with_poisson,
     # Microstructure generation and schemas
     MicrostructureConfig, RandomSpheresParams, VoxelFileParams,
-    OrderParameterVoxelParams,
-    random_spheres, voxel_file, order_parameter_voxel,
+    OrderParameterVoxelParams, CompositeBoxelBundleParams,
+    FinePhaseLabels, PairResultEntry,
+    random_spheres, voxel_file, voxel_file_spacing, order_parameter_voxel,
     # Mesh topology and quadrature helpers
     MeshTopology, QuadratureTable,
+    # Time-varying load values
+    evaluate_time_varying,
 )
 ```
 
@@ -43,7 +48,7 @@ from tiprpo.pre import (
 ```python
 from tiprpo.post import (
     # Output management and asynchronous binary dumps
-    Output, FastDumpManager,
+    Output, FastDumpManager, VoxelFieldDumper,
     # Manifests
     ManifestEntry, ManifestFormat, MeshManifest, VoxelManifest,
     # Voxel / ImageData output
@@ -83,7 +88,7 @@ equilibrium swap.
 ## Documentation
 
 `tiprpo` is a first-class member of the NumerixWeave MkDocs site (Libraries →
-tiPRPO, between tiSolvers and nw-flowtrace). Build the docs from the repo root:
+tiPRPO, between tiSolvers and tiDist). Build the docs from the repo root:
 
 ```bash
 uv run --group docs mkdocs build -f mkdocs.yml

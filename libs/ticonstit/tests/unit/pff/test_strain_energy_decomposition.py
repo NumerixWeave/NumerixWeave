@@ -6,6 +6,7 @@ import gc
 import numpy as np
 import pytest
 import taichi as ti
+from _helpers.energy_oracles import strain_energy
 
 from ticonstit.PFF.SEdecomposition import (
     amor_crack_driving_energy_host,
@@ -19,7 +20,6 @@ from ticonstit.utils.elastic_tensor import (
     isotropic_C4_from_KG,
     orthotropic_C4_from_engineering_constants,
     shear_modulus_from_tensor4,
-    strain_energy,
 )
 
 K_ISO = 120.0e9

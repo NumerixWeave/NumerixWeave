@@ -17,6 +17,8 @@
 # =============================================================================
 
 name: sim17_expdyn_jc_pff_seeded_penny
+# b = 0.0005 is above the onset-convexity limit b <= 0.0002623 for l_ch = 0.000654 (a1 = 1.665 < 3.175): damage onset is discontinuous.
+allow_pfczm_nonconvex_onset: true
 
 mesh:
   # 10 x 10 x 100 cubes, h = 0.5 mm. The committed impact_bar.inp has 0.5 x 0.5 x 1.0 mm

@@ -1,7 +1,8 @@
 """Boundary conditions: the :class:`BCConfig` schema, the neighbor-map builder for
 periodic/Neumann faces, and :class:`DirichletApplicator` for write-back faces.
 
-:class:`DirichletApplicator` allocates Taichi state only when ``bc_cfg.has_dirichlet()``.
+:class:`DirichletApplicator` holds device state only when ``bc_cfg.has_dirichlet()``: the
+per-face values, plus the full-size lifting state once a lifted solve asks for it.
 """
 
 from tipf.bcs.schema import (

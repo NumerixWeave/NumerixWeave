@@ -30,9 +30,7 @@ from .deflation import (
 from .dense_block_operator import PackedTriangularBlockOperator, pack_triangles
 from .fgmres import FGMRESSolver
 from .fixed_multicycle import CholeskyCoarseSolve, FixedMulticycle
-from .gmres import GMRESSolver
-from .gmres_fused import GMRESSolverFused
-from .gmres_fused_v2 import GMRESSolverFusedV2
+from .gmres import GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2
 from .minres import MINRESSolver
 from .multigrid_vcycle import (
     MultigridVCyclePreconditioner,

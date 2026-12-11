@@ -154,10 +154,14 @@ Important nested models include `GridConfig`, `LoadingConfig`,
 
 Source-visible constraints include:
 
-- `FFTSolverConfig.backend` dispatches to `pytorch` or `taichi_f64`.
+- `FFTSolverConfig.backend` accepts `auto`, `pytorch`, `cufft`, and `taichi_f64`.
 - `PhiSolverConfig.type` accepts `cg`, `fista`, `pdas_cg`, `pdas_vi`,
   `hybrid`, or `lbfgs_b`; the default is `pdas_cg`.
-- `DamageSolverConfig.type` is `staggered_iteration`.
+- `DamageSolverConfig.type` is `staggered_iteration`. A phase-field solve that stops without
+  meeting its own tolerance fails its stagger pass: under the default
+  `on_stagger_failure: raise` the load step is rolled back and the run stops; `accept_last`
+  keeps the iterate and records `phase_solve_failures`
+  ([config reference](api/config-reference.md#solverdamageon_stagger_failure-a-failed-stagger-pass)).
 - `OutputConfig.format` is `vtu | npz | vti | fastdump`, defaulting to `vti`.
   `vtu` is accepted by the schema but rejected at write time (`OutputFactory`
   treats it as FEM-side only). `fastdump` streams raw per-field binaries
@@ -175,13 +179,12 @@ Source-visible constraints include:
 | `UnifiedSimManager.__init__` | `(config, *, loading_fn=None, mech_step=None, mech_reequilibrate=None, pff_operator_builder=None, pff_rhs_builder=None, pff_state_provider=None, pff_lipschitz_provider=None, field_provider=None, begin_load_step_fn=None, rollback_load_step_fn=None, commit_load_step_fn=None, config_dir=None)` | Wire factories, bridge or overrides, solvers, output, precision invariant, and strategy. |
 | `UnifiedSimManager.run` | `() -> list[StepResult]` | Execute strategy, write manifest, finalize output. |
 | `_has_override_callables` | keyword-only hooks | Returns true if any override hook is supplied. |
-| `_evaluate_time_varying` | `(value, t)` | Source implements `ramp`; other types return `start`. |
+| `_evaluate_time_varying` | `(value, t)` | Evaluates every `TimeVaryingValue` type (`ramp`, `cosine_ramp`, `cyclic`, `tabular`) through `value.evaluate(t)`. |
 
 ### FFT backend
 
 `FFTBackendFactory.build(cfg, dims, ti_type="f64")` returns an `FFTBackend`
-wrapper with `forward(real, imag)` and `backward(real, imag)`. The default
-backend is `pytorch`; `taichi_f64` is the explicit reference path.
+wrapper with `forward(real, imag)` and `backward(real, imag)`. The manager defaults to cuFFT for qualified FP64 CUDA field routes and PyTorch elsewhere. Direct factory calls without a route use PyTorch. Select `taichi_f64` for the reference path.
 
 ## 6. Class and Function Reference
 
@@ -190,7 +193,7 @@ backend is `pytorch`; `taichi_f64` is the explicit reference path.
 | `UnifiedSimManager` | manager | User-facing YAML/config runtime entry point. |
 | `ConfigLoader`, `load_config` | config | YAML-to-`SimConfig` loading. |
 | `GridFactory`, `MaterialFactory`, `MicrostructureFactory`, `FFTBackendFactory`, `OperatorFactory`, `SolverFactory`, `OutputFactory` | factories | Build runtime components from typed config. |
-| `FFTBackend`, `FFT3D_PyTorch`, `FFT3D` | FFT | Uniform wrapper over production PyTorch and Taichi reference FFT backends. |
+| `FFTBackend`, `FFT3D_PyTorch`, `FFT3D` | FFT | Uniform interface for PyTorch, direct cuFFT, and the Taichi reference FFT. |
 | `GOps`, `Frequencies` | operators | Frequency vectors and Green-operator application. |
 | `MacroStrainStrategy` | strategy | Active implemented macro-control strategy. |
 | `MacroStressStrategy`, `MacroDisplacementStrategy`, `MacroMixedStrategy` | strategies | Stub/routing strategy classes; unsupported modes raise through orchestrator paths as source states. |
@@ -222,11 +225,14 @@ Input: SimConfig and optional override hooks.
 ```text
 Input: LoadingComponentEntry and time t.
 1. If value is a float, return it.
-2. If value is TimeVaryingValue(type="ramp"), linearly interpolate between
-   (t_start, start) and (t_end, end), with clamping outside the interval.
-3. Other TimeVaryingValue types currently return start unless a production
-   loading_fn override is supplied.
+2. If value is a TimeVaryingValue, return value.evaluate(t): ramp, cosine_ramp,
+   cyclic and tabular are all evaluated by tiprpo.pre.loading.evaluate_time_varying,
+   the evaluator tifem also uses.
+3. A loading_fn override, when supplied, replaces this evaluation.
 ```
+
+The keys of each type are in the
+[configuration reference](api/config-reference.md) (`loading.components[].value`).
 
 Detailed FFT-Galerkin residual/update derivations are not restated here unless
 the equations are explicit in the source.
@@ -255,7 +261,7 @@ Example entry points:
 |---|---|---|
 | Grid | `GridConfig`, `grid.dims` | Structured FFT grid dimensions and spacing. |
 | Microstructure | `MicrostructureConfig`, phase array | Voxel phase assignment. |
-| FFT backend | `FFTBackend.backend_name` | `pytorch` production or `taichi_f64` reference backend. |
+| FFT backend | `FFTBackend.backend_name` | `pytorch`, `cufft`, or the `taichi_f64` reference backend. |
 | Green operator | `GOps`, `Frequencies` | Fourier-space operator machinery. |
 | Macro strain | `LoadingConfig`, `LoadingComponentEntry`, `_VOIGT_INDICES` | Symmetric macroscopic strain driver. |
 | Damage | `DamagePhysicsConfig`, `PFFSubSolver` | Optional phase-field staggered damage arm. |

@@ -1,0 +1,32 @@
+{
+  "id": "L20261130-36ya",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.generated.plasticity (johnson_cook, zerilli_armstrong, swift_voce)",
+    "file": "libs/ticonstit/src/ticonstit/generated/plasticity/johnson_cook.py and libs/ticonstit/src/ticonstit/generated/plasticity/zerilli_armstrong.py and libs/ticonstit/src/ticonstit/generated/plasticity/swift_voce.py",
+    "symbol": "JohnsonCook.get_R/get_dR (registered JohnsonCookGenerated); ZerilliArmstrong.get_R/get_dR (BCC C5 p^n, FCC C2 sqrt(p)); SwiftVoce.get_R/get_dR (K (p + p0)^n)",
+    "line_hint": "ti.max(peeq, 1e-12) (SwiftVoce: ti.max(peeq + p0, 1e-12)) applied separately in get_R and get_dR"
+  },
+  "found_by": {
+    "type": "audit",
+    "trigger": "2026-11-30, after the hand-written JohnsonCook fix (PR 1249, lesson L20261130-9z9j): the same 6001-point virgin-point overstress sweep (1e-8..1e-2 of the flow stress) run through EVP_Uni on the hand-authored generated carriers gave, in f64, 1131 unconverged local solves for JohnsonCookGenerated, 409 (763 at 800 K) for ZerilliArmstrong BCC and 927 for SwiftVoce with p0 = 0. The tifem test test_explicit_johnson_cook_generated_runs_like_typed_johnson_cook (apps/tifem/tests/integration/thermal/test_generated_law_card_thermal_pde.py) was red on main at the same time."
+  },
+  "symptom": "From a virgin point (p = 0) the EVP_Uni radial return with a generated power-law hardening carrier returns converged = 0 and sets simulation_failed_flag for a band of small overstresses (f64); f32 converged because its stop tolerance is wider. Unconverged of 6001 sweep points in f64: Johnson-Cook 1131, Zerilli-Armstrong BCC 409, Swift-Voce with p0 = 0: 927. Separately, the generated and hand-written Johnson-Cook no longer gave the same run: stress differed by 2.2e-3 against atol 7.9e-4 in the tifem comparison test.",
+  "root_cause": "Each carrier floored the strain base at 1e-12 in get_R and again in get_dR (SwiftVoce floored p + p0, so it is affected when p0 is below 1e-12). Below the floor R is flat while dR stays at its floor value (B n 1e-12^(n-1), about 5e15 Pa for n = 0.36), so the value and slope are not a derivative pair; Newton steps from p = 0 barely move R and the line search stalls. The MechDSL generator produced the same pattern because it injected guards after differentiation, so a hard floor bound the value and the derivative independently. This is the defect lesson L20261130-9z9j fixed in the hand-written JohnsonCook (PR 1249); that fix changed only the hand-written law, so the generated carrier registered as JohnsonCookGenerated kept the floor, the two laws stopped agreeing, and test_explicit_johnson_cook_generated_runs_like_typed_johnson_cook stayed red on main from PR 1249 until PR 1262.",
+  "fix": "The base of every fractional power of the plastic strain in R is now (ti.max(p + c, 0.0) + 1e-12) with c = 0 (JC, ZA) or p0 (SwiftVoce), and get_dR is its exact derivative. R(0) is unchanged for JC, ZA and SwiftVoce with p0 = 0; with p0 > 0 SwiftVoce's R moves by about K n p0^(n-1) 1e-12. Sweep result after the fix, unconverged of 6001 in f64, before -> after: Johnson-Cook 1131 -> 0, Zerilli-Armstrong BCC 409 -> 0, Swift-Voce with p0 = 0: 927 -> 0; f32 has 0 before and after; generated JC equals the hand-written JohnsonCook to 16 eps, which turns the tifem comparison test green again. The three hand-authored carriers were edited in place to the rule of MechDSL's regularise_hardening (shift the hardening base before differentiation); the generator cannot yet reproduce the shipped carriers. A remaining 1.4e-9-relative onset step for ZA FCC at 800 K belongs to the EVP_Uni final Newton update (second-order error with a 1/(k sqrt(p)) constant), not to the carrier.",
+  "prevention": "Two guards. (1) Generator rule: MechDSL's lawgen regularise_hardening rewrites a fractional power of the plastic strain to a GuardShift base, (max(p + c, 0) + eps)^e, before sympy.diff, so get_dR is the exact derivative of get_R; a floor injected after differentiation is not allowed on a hardening power. The rule is in the public MechDSL repository on branch fix/guard-floor-consistent-slope (commit 4605675), not yet merged or released (latest release 0.2.2), so until a release carries it the hand-authored carriers must follow it by hand. (2) Tests: libs/ticonstit/tests/integration/generated/test_generated_virgin_point_convergence.py sweeps virgin points over overstress 1e-8..1e-2 of the flow stress in f64 and f32 for zero unconverged flags (test_virgin_point_converges_for_every_overstress), checks get_dR against a finite difference of get_R near p = 0 (test_dR_is_the_derivative_of_R_near_zero) and compares the generated with the hand-written Johnson-Cook to 16 eps (test_generated_johnson_cook_equals_hand_written); apps/tifem/tests/integration/thermal/test_generated_law_card_thermal_pde.py::test_explicit_johnson_cook_generated_runs_like_typed_johnson_cook compares the two in an explicit run. When a hardening law that exists both hand-written and generated is changed, change both in the same pull request and run both comparison tests.",
+  "references": {
+    "commit": "ff7288646",
+    "issue": "",
+    "pr": "1262",
+    "plan": "owner decision 2026-11-30: apply the same shift by hand to the three carriers for the beta, with the virgin-point test; extending the emitter until it reproduces the shipped laws is a post-beta MechDSL task; branch fix/generated-law-hardening-floor-r2"
+  },
+  "related": [
+    "L20261130-9z9j"
+  ]
+}

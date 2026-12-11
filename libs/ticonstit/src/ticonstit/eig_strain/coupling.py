@@ -60,7 +60,8 @@ from an elastic bulk modulus needs ``"total"`` mode.
 import numpy as np
 import taichi as ti
 
-from .base import _VOIGT_PAIRS, as_rotation_np, sym_to_voigt, sym_to_voigt_np
+from ..utils.elastic_tensor import VOIGT_INDICES
+from .base import as_rotation_np, sym_to_voigt, sym_to_voigt_np
 from .bundle import EigenstrainBundle, ZeroEigenstrain
 
 
@@ -72,9 +73,9 @@ def _sym_congruence_voigt(G, float_ti: ti.template()):
     """
     T = ti.Matrix.zero(float_ti, 6, 6)
     for a in ti.static(range(6)):
-        i, j = ti.static(_VOIGT_PAIRS[a])
+        i, j = ti.static(VOIGT_INDICES[a])
         for b in ti.static(range(6)):
-            k, l = ti.static(_VOIGT_PAIRS[b])
+            k, l = ti.static(VOIGT_INDICES[b])
             if ti.static(k == l):
                 T[a, b] = G[i, k] * G[j, k]
             else:
@@ -86,8 +87,8 @@ def _pattern2_to_r4_np(C6) -> np.ndarray:
     """Minor-symmetric 3x3x3x3 tensor of a Pattern-2 Voigt tangent (shear columns doubled)."""
     C6 = np.asarray(C6, dtype=float)
     C4 = np.zeros((3, 3, 3, 3))
-    for a, (i, j) in enumerate(_VOIGT_PAIRS):
-        for b, (k, l) in enumerate(_VOIGT_PAIRS):
+    for a, (i, j) in enumerate(VOIGT_INDICES):
+        for b, (k, l) in enumerate(VOIGT_INDICES):
             v = C6[a, b] / (1.0 if k == l else 2.0)
             C4[i, j, k, l] = C4[j, i, k, l] = C4[i, j, l, k] = C4[j, i, l, k] = v
     return C4
@@ -96,8 +97,8 @@ def _pattern2_to_r4_np(C6) -> np.ndarray:
 def _r4_to_pattern2_np(C4) -> np.ndarray:
     """Pattern-2 Voigt matrix of a minor-symmetric 3x3x3x3 tensor."""
     C6 = np.zeros((6, 6))
-    for a, (i, j) in enumerate(_VOIGT_PAIRS):
-        for b, (k, l) in enumerate(_VOIGT_PAIRS):
+    for a, (i, j) in enumerate(VOIGT_INDICES):
+        for b, (k, l) in enumerate(VOIGT_INDICES):
             C6[a, b] = C4[i, j, k, l] * (1.0 if k == l else 2.0)
     return C6
 

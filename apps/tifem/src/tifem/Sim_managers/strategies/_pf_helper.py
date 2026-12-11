@@ -77,7 +77,7 @@ def _linear_history_pf_solve(
     require_converged: bool = False,
     prescribed: Any | None = None,
 ) -> None:
-    """One linear *history* PF Newton increment: ``K_phi dPhi = -R``, ``Phi += dPhi``.
+    """One linear *history* PF Newton increment: ``K_phi dPhi = -R``, ``Phi += dPhi``, then the bounds.
 
     For a ``LinearSolverBase`` damage solver (``set_operator`` + ``solve(b, x)``,
     no ``set_rhs``). The caller has assembled the operator and left ``R`` in the
@@ -85,6 +85,14 @@ def _linear_history_pf_solve(
     exceptions so the trial can be rolled back without applying a second solve.
     ``prescribed`` (a ``PrescribedPhase``) holds its dofs at ``max(phi_bar, Phi0)`` by
     elimination: the increment there is the held value minus ``Phi``.
+
+    The CG increment is unconstrained, so ``Phi`` is clamped to ``[Phi0, 1]`` afterwards
+    (``Phi <= 1`` alone when the sim has no ``Phi0`` field). The field left in ``Phi`` is the
+    enforced one, and a change measured on it is the change the stagger actually makes: the
+    part of an increment that the bounds undo does not count. A strict solve
+    (``require_converged``) rejects a non-finite field or one above 1 with
+    ``PhaseFieldSolveError`` before clamping, so the step is cut back instead.
+    see lesson L20261203-j3fg
     """
     phi_field = getattr(sim, fields.phi)
     dphi_field = getattr(sim, fields.dphi)
@@ -144,6 +152,32 @@ def _linear_history_pf_solve(
         solver.axpy(phi_field, 1.0, dphi_field)
     else:
         phi_field.from_numpy(phi_field.to_numpy() + dphi_field.to_numpy())
+    _clamp_history_phi(sim, fields, strict=require_converged)
+
+
+def _clamp_history_phi(sim: Any, fields: FieldTriplet, *, strict: bool) -> None:
+    """Clamp ``Phi`` to ``[Phi0, 1]`` after a history increment (``Phi <= 1`` without ``Phi0``).
+
+    Taichi fields are checked and clamped on the device; only the count of invalid entries
+    comes back to the host. The numpy path is for numpy-backed test stubs.
+    """
+    from taichi.lang.field import Field
+
+    from tifem.utils.field_ops import clamp_field, count_invalid_above
+
+    phi_field = getattr(sim, fields.phi)
+    phi0_field = getattr(sim, fields.phi0, None)
+    if isinstance(phi_field, Field) and (phi0_field is None or isinstance(phi0_field, Field)):
+        if strict and count_invalid_above(phi_field, 1.0) > 0:
+            raise PhaseFieldSolveError(f"{fields.phi} history CG produced an invalid phase field")
+        clamp_field(phi_field, phi0_field, 1.0)
+        return
+    phi = np.asarray(phi_field.to_numpy())
+    if strict and not (np.all(np.isfinite(phi)) and float(np.max(phi, initial=0.0)) <= 1.0):
+        raise PhaseFieldSolveError(f"{fields.phi} history CG produced an invalid phase field")
+    lower = None if phi0_field is None else np.asarray(phi0_field.to_numpy())
+    # Non-finite entries stay as they are, as on the device path.
+    phi_field.from_numpy(np.where(np.isfinite(phi), np.clip(phi, lower, 1.0), phi))
 
 
 def damage_solve_kwargs_of(solvers: Any) -> dict[str, Any] | None:
@@ -169,6 +203,22 @@ def box_solve_converged(result: Any) -> bool:
     if "status" in result:
         return result["status"] == "converged"
     return True
+
+
+def box_solve_iterations(result: Any) -> int:
+    """Iterations a tisolvers damage-solver result reports (0 when it reports none).
+
+    The hybrid solver reports its two stages apart (``fista_iterations`` + ``pdas_iterations``);
+    FISTA and PDAS-CG report ``iterations``, PDAS-VI ``pdas_iters``.
+    """
+    if not isinstance(result, dict):
+        return 0
+    if "fista_iterations" in result or "pdas_iterations" in result:
+        return int(result.get("fista_iterations", 0)) + int(result.get("pdas_iterations", 0))
+    for key in ("iterations", "pdas_iters"):
+        if key in result:
+            return int(result[key])
+    return 0
 
 
 #: Keyword names of the iteration budget per solver, doubled on the retry.
@@ -219,8 +269,11 @@ def run_box_solve(
     label: str = "Phi",
     logger: logging.Logger | None = None,
     start: np.ndarray | None = None,
+    attempts: list[Any] | None = None,
 ) -> Any:
     """Box solve on ``[phi0, 1]`` with one retry; raise ``PhaseFieldSolveError`` if both fail.
+
+    ``attempts``, when given, receives the result of every attempt (one or two).
 
     An unconverged box solve is not a usable iterate (a collapsed Lipschitz estimate drives
     every free dof to the upper bound; see lesson L20261106-y014), so it is never passed on.
@@ -232,6 +285,8 @@ def run_box_solve(
     if start is None and hasattr(phi_field, "to_numpy"):
         start = phi_field.to_numpy().copy()
     result = damage_solver.solve(phi_field, phi0_field, verbose=0, **kwargs)
+    if attempts is not None:
+        attempts.append(result)
     if isinstance(result, dict) and result.get("lipschitz_clamped", False):
         log.debug("FISTA Lipschitz clamped to floor — zero-operator PF state")
     if box_solve_converged(result):
@@ -247,6 +302,8 @@ def run_box_solve(
         ", ".join(f"{k}={v:.3e}" if isinstance(v, float) else f"{k}={v}" for k, v in retry.items()),
     )
     result = damage_solver.solve(phi_field, phi0_field, verbose=0, **retry)
+    if attempts is not None:
+        attempts.append(result)
     if box_solve_converged(result):
         return result
     raise PhaseFieldSolveError(
@@ -269,6 +326,8 @@ def solve_phase_field(
     preconditioner: Any | None = None,
     solve_kwargs: dict[str, Any] | None = None,
     require_converged_history: bool = False,
+    change_norm: str = "max",
+    report: dict[str, Any] | None = None,
 ) -> float | tuple[float, float]:
     """Run the phase-field solve for one stagger iteration.
 
@@ -278,9 +337,15 @@ def solve_phase_field(
     ``solve_kwargs`` (``SolverSet.damage_solve_kwargs``: ``phi_solver.rtol`` / ``maxiter`` in
     the solver's keywords) go to the solve; the box solve runs through ``run_box_solve``
     (one retry, then ``PhaseFieldSolveError``). see lesson L20261106-z9aq
+    ``change_norm`` is ``"max"`` (``max|Phi_new - Phi_old|``) or ``"l2"`` (its L2 norm).
+    ``Phi_new`` is the field after the bounds ``[Phi0, 1]`` (the box solve keeps them, the
+    history path clamps to them), so the change is the one irreversibility leaves; stagger
+    tests compare it with ``stagger_tol``.
+    ``report``, when given, receives on the constrained path ``box_result`` (the box solver's
+    result dict) and ``box_iterations`` (the iterations of every attempt, retry included).
 
     Returns:
-        ``max|Phi_new - Phi_old|`` if ``return_phi_change`` else ``0.0``; with
+        the phase-field change in ``change_norm`` if ``return_phi_change`` else ``0.0``; with
         ``return_residual``, the tuple ``(phi_change, ||R||)`` where ``R`` is the
         residual assembled before the solve.
     """
@@ -295,94 +360,113 @@ def solve_phase_field(
     has_dphi = dphi_field is not None
     has_force = force_field is not None
 
-    # The start iterate doubles as the restart point of a failed box solve.
+    # Entry state: restored if the solve fails anywhere (seed and prescribed hold included),
+    # and the reference of the reported change.
     phi_old = None
-    if has_phi and (return_phi_change or hasattr(damage_solver, "set_rhs")):
+    if has_phi and (return_phi_change or damage_solver is not None):
         phi_old = phi_field.to_numpy().copy()
 
-    # Zero dPhi before assembly on every path: PF_R/PF_K assemble at Phi + dPhi.
-    if has_dphi:
-        dphi_field.fill(0.0)
-
-    pf_op.update_operator(state=None)
-    pf_op.assemble_residual(x=None, state=None, out_r=None)
-
     residual_norm_snapshot = 0.0
-    if return_residual and has_force:
-        residual_norm_snapshot = float(np.linalg.norm(force_field.to_numpy()))
+    phi_change = 0.0
+    try:
+        # Hold the prescribed dofs at their values before the first assembly, so the operator and
+        # residual are formed at the point the solve keeps there.
+        solves = damage_solver is not None and has_phi and has_phi0 and has_force
+        prescribed = prescribed_phase_of(pf_op) if solves else None
+        if prescribed is not None:
+            prescribed.refresh(phi0_field)
+            prescribed.hold(phi_field)
 
-    if damage_solver is not None and sim is not None and has_phi and has_phi0 and has_force:
-        if hasattr(damage_solver, "set_rhs"):
-            # Constrained path: minimize 0.5 d^T A d - b^T d s.t. d >= d_old.
-            # -R(Phi) equals b only at Phi == 0, so use the constrained-Newton load
-            # b = A*Phi - R(Phi) (exact for affine models). dPhi is scratch for it;
-            # Force_phi keeps R(Phi) for the residual snapshot.
-            if not has_dphi:
-                raise AttributeError(
-                    f"constrained damage_solver path requires a "
-                    f"'{fields.dphi}' scratch field on sim to assemble the "
-                    "constrained-Newton load b = A*Phi - R(Phi) (issue "
-                    "#322); none was found."
+        # Zero dPhi before assembly on every path: PF_R/PF_K assemble at Phi + dPhi.
+        if has_dphi:
+            dphi_field.fill(0.0)
+
+        pf_op.update_operator(state=None)
+        pf_op.assemble_residual(x=None, state=None, out_r=None)
+
+        if return_residual and has_force:
+            residual_norm_snapshot = float(np.linalg.norm(force_field.to_numpy()))
+
+        if damage_solver is not None and sim is not None and has_phi and has_phi0 and has_force:
+            if hasattr(damage_solver, "set_rhs"):
+                # Constrained path: minimize 0.5 d^T A d - b^T d s.t. d >= d_old.
+                # -R(Phi) equals b only at Phi == 0, so use the constrained-Newton load
+                # b = A*Phi - R(Phi) (exact for affine models). dPhi is scratch for it;
+                # Force_phi keeps R(Phi) for the residual snapshot.
+                if not has_dphi:
+                    raise AttributeError(
+                        f"constrained damage_solver path requires a "
+                        f"'{fields.dphi}' scratch field on sim to assemble the "
+                        "constrained-Newton load b = A*Phi - R(Phi) (issue "
+                        "#322); none was found."
+                    )
+
+                def apply(y: Any, x: Any) -> None:
+                    pf_op.apply_A(x, None, y)
+
+                if prescribed is not None:
+                    damage_solver.set_operator(prescribed.constrain_operator(apply))
+                else:
+                    damage_solver.set_operator(apply)
+                # dPhi = A*Phi, then dPhi -= R(Phi).
+                pf_op.apply_A(phi_field, None, dphi_field)
+                if hasattr(damage_solver, "axpy"):
+                    damage_solver.axpy(dphi_field, -1.0, force_field)
+                else:
+                    a_phi_np = dphi_field.to_numpy()
+                    dphi_field.from_numpy(a_phi_np - force_field.to_numpy())
+                if prescribed is not None:
+                    prescribed.constrain_rhs(apply, dphi_field)
+
+                damage_solver.set_rhs(dphi_field)
+                # Seed an all-zero Phi so FISTA's power iteration does not start from 0
+                # (speed only; the L_FLOOR clamp keeps the zero case safe).
+                # The retry of a failed attempt starts from this same seeded, held field.
+                start = phi_old
+                if seed and float(np.max(np.abs(phi_old))) < 1e-14:
+                    phi_field.fill(1e-10)
+                    start = phi_field.to_numpy().copy()
+                elif prescribed is not None:
+                    start = phi_field.to_numpy().copy()
+                attempts: list[Any] = []
+                box_result = run_box_solve(
+                    damage_solver,
+                    phi_field,
+                    phi0_field,
+                    solve_kwargs,
+                    label=fields.phi,
+                    logger=logger,
+                    start=start,
+                    attempts=attempts,
+                )
+                if report is not None:
+                    report["box_result"] = box_result
+                    report["box_iterations"] = sum(box_solve_iterations(r) for r in attempts)
+            elif has_dphi:
+                # Linear history path: K_phi dPhi = -R, Phi += dPhi, clamped to [Phi0, 1].
+                _linear_history_pf_solve(
+                    sim,
+                    damage_solver,
+                    lambda y, x: pf_op.apply_A(x, None, y),
+                    solve_kwargs=solve_kwargs or None,
+                    fields=fields,
+                    preconditioner=preconditioner,
+                    require_converged=require_converged_history,
+                    prescribed=prescribed,
                 )
 
-            def apply(y: Any, x: Any) -> None:
-                pf_op.apply_A(x, None, y)
-
-            prescribed = prescribed_phase_of(pf_op)
-            if prescribed is not None:
-                prescribed.refresh(phi0_field)
-                damage_solver.set_operator(prescribed.constrain_operator(apply))
-            else:
-                damage_solver.set_operator(apply)
-            # dPhi = A*Phi, then dPhi -= R(Phi).
-            pf_op.apply_A(phi_field, None, dphi_field)
-            if hasattr(damage_solver, "axpy"):
-                damage_solver.axpy(dphi_field, -1.0, force_field)
-            else:
-                a_phi_np = dphi_field.to_numpy()
-                dphi_field.from_numpy(a_phi_np - force_field.to_numpy())
-            if prescribed is not None:
-                prescribed.constrain_rhs(apply, dphi_field)
-
-            damage_solver.set_rhs(dphi_field)
-            # Seed an all-zero Phi so FISTA's power iteration does not start from 0
-            # (speed only; the L_FLOOR clamp keeps the zero case safe).
-            if seed:
-                phi_np = phi_field.to_numpy()
-                if float(np.max(np.abs(phi_np))) < 1e-14:
-                    phi_field.fill(1e-10)
-            run_box_solve(
-                damage_solver,
-                phi_field,
-                phi0_field,
-                solve_kwargs,
-                label=fields.phi,
-                logger=logger,
-                start=phi_old,
-            )
-        elif has_dphi:
-            # Linear history path: K_phi dPhi = -R, Phi += dPhi; the caller
-            # enforces Phi >= Phi0 afterwards.
-            _linear_history_pf_solve(
-                sim,
-                damage_solver,
-                lambda y, x: pf_op.apply_A(x, None, y),
-                solve_kwargs=solve_kwargs or None,
-                fields=fields,
-                preconditioner=preconditioner,
-                require_converged=require_converged_history,
-                prescribed=prescribed_phase_of(pf_op),
-            )
-
-    phi_change = 0.0
-    if return_phi_change and phi_old is not None and has_phi:
-        phi_new = phi_field.to_numpy()
-        delta = np.abs(phi_new - phi_old)
-        if require_converged_history:
-            delta[phi_new > 1.0] = np.inf
-        phi_change = float(np.max(delta))
-        if require_converged_history and not math.isfinite(phi_change):
-            raise PhaseFieldSolveError(f"{fields.phi} history CG produced an invalid phase field")
+        if return_phi_change and phi_old is not None and has_phi:
+            phi_new = phi_field.to_numpy()
+            delta = np.abs(phi_new - phi_old)
+            phi_change = float(np.linalg.norm(delta) if change_norm == "l2" else np.max(delta))
+            if require_converged_history and not math.isfinite(phi_change):
+                raise PhaseFieldSolveError(
+                    f"{fields.phi} history CG produced an invalid phase field"
+                )
+    except BaseException:
+        if phi_old is not None:
+            phi_field.from_numpy(phi_old)
+        raise
 
     if return_residual:
         return phi_change, residual_norm_snapshot

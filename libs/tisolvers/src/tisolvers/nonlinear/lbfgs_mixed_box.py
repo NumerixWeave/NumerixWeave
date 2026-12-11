@@ -12,7 +12,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from tisolvers.utils import EnergyBlockNorms, EnergyBlockVector
+from tisolvers.utils import EnergyBlockNorms, EnergyBlockVector, transfer_guard
+from tisolvers.utils.energy_block_ti import TaichiEnergyBlockVector
+
+from ._lbfgs_backend import resolve_lbfgs_backend
+from ._lbfgs_mixed_device import _DeviceMixedHistory
 
 
 class TrialEvaluationFailure(RuntimeError):
@@ -102,8 +106,11 @@ class MixedLBFGSSettings:
     rms_tolerance: float = 1.0e-8
     step_tolerance: float = 1.0e-14
     energy_resolution_factor: float = 0.0
+    history_backend: str = field(default="auto", kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.history_backend not in ("auto", "host", "device"):
+            raise ValueError(f"unknown history_backend {self.history_backend!r}")
         counts = (
             self.history_size,
             self.max_iterations,
@@ -187,6 +194,7 @@ class MixedLBFGSHistory:
     initial_scale: float = 1.0
     minimum_scale: float = 1.0e-12
     maximum_scale: float = 1.0e12
+    history_backend: str = field(default="auto", kw_only=True)
     _pairs: list[_SecantPair] = field(default_factory=list, init=False)
     _objective_id: str | None = field(default=None, init=False)
     _anchor_id: str | None = field(default=None, init=False)
@@ -211,22 +219,36 @@ class MixedLBFGSHistory:
         ):
             raise ValueError("mixed L-BFGS inverse scales must be finite, positive and ordered")
         self._scale = self.initial_scale
-        self._step_storage = [self.vector_factory() for _ in range(self.capacity)]
-        self._y_storage = [self.vector_factory() for _ in range(self.capacity)]
         self._q = self.vector_factory()
+        self.history_backend = resolve_lbfgs_backend(
+            self.history_backend,
+            getattr(self._q, "_reduce_dtype", None),
+            is_taichi_vector=isinstance(self._q, TaichiEnergyBlockVector),
+        )
         self._candidate_step = self.vector_factory()
         self._candidate_y = self.vector_factory()
+        self._device = None
+        if self.history_backend == "device":
+            self._step_storage = []
+            self._y_storage = []
+            self._alphas = []
+            self._device = _DeviceMixedHistory(self)
+            return
+        self._step_storage = [self.vector_factory() for _ in range(self.capacity)]
+        self._y_storage = [self.vector_factory() for _ in range(self.capacity)]
         self._alphas = [0.0] * self.capacity
 
     @property
     def size(self) -> int:
-        return len(self._pairs)
+        return self._device.size if self._device else len(self._pairs)
 
     @property
     def inverse_scale(self) -> float:
-        return self._scale
+        return float(self._device.scale[None]) if self._device else self._scale
 
     def reset(self, *, objective_id: str | None = None, anchor_id: str | None = None) -> None:
+        if self._device:
+            self._device.reset()
         self._pairs.clear()
         self._scale = self.initial_scale
         self._objective_id = objective_id
@@ -258,6 +280,14 @@ class MixedLBFGSHistory:
             return False
         candidate_step = self._candidate_step
         candidate_y = self._candidate_y
+        if self._device:
+            candidate_step.require_compatible(step)
+            candidate_y.require_compatible(gradient_change)
+            candidate_step._projector(candidate_step.mechanical, step.mechanical)
+            candidate_y._projector(candidate_y.mechanical, gradient_change.mechanical)
+            stored = bool(self._device.update(step, gradient_change, candidate_step, candidate_y))
+            self._device.size = min(self.capacity, self._device.size + int(stored))
+            return stored
         candidate_step.copy_from(step)
         candidate_y.copy_from(gradient_change)
         candidate_step.project_mechanics()
@@ -297,6 +327,9 @@ class MixedLBFGSHistory:
     ) -> bool:
         """Apply ``Q H Q`` and return whether retained history was used."""
         out.require_compatible(gradient)
+        if self._device:
+            self._q.require_compatible(gradient)
+            return self._device.apply(out, gradient, free_damage_selector)
         q = self._q
         q.copy_from(gradient)
         q.project_mechanics()
@@ -349,11 +382,13 @@ class MixedProjectedLBFGS:
         self.history = MixedLBFGSHistory(
             problem.vector_factory,
             capacity=self.settings.history_size,
+            history_backend=self.settings.history_backend,
             curvature_epsilon=self.settings.curvature_epsilon,
             initial_scale=self.settings.initial_inverse_scale,
             minimum_scale=self.settings.minimum_inverse_scale,
             maximum_scale=self.settings.maximum_inverse_scale,
         )
+        self._device = self.history._device
         self._gradient = problem.vector_factory()
         self._residual = problem.vector_factory()
         self._projected = problem.vector_factory()
@@ -374,9 +409,17 @@ class MixedProjectedLBFGS:
         projected.copy_from(state)
         projected.axpy(-1.0, gradient)
         self.problem.project(projected, projected)
+        if self._device:
+            return self._device_residual(out, state, projected)
         out.copy_from(state)
         out.axpy(-1.0, projected)
         return out.rms_norm(), out.block_max_norms()
+
+    def _device_residual(self, out, state, projected):
+        norms = self._device.residual_and_norms(out, state, projected, True)
+        return (float("nan") if norms.invalid else float(norms.rms)), EnergyBlockNorms(
+            float(norms.mechanical), float(norms.damage)
+        )
 
     def _line_search(
         self,
@@ -406,9 +449,13 @@ class MixedProjectedLBFGS:
             return "budget_exhausted", None, None, None, 0, 0, 0
         for _ in range(limit):
             trial = self._trial
-            trial.copy_from(state)
-            trial.axpy(alpha, direction)
-            if not trial.all_finite():
+            if self._device:
+                finite = self._device.trial_and_finite(trial, state, alpha, direction)
+            else:
+                trial.copy_from(state)
+                trial.axpy(alpha, direction)
+                finite = trial.all_finite()
+            if not finite:
                 return (
                     "nonfinite",
                     None,
@@ -419,7 +466,7 @@ class MixedProjectedLBFGS:
                     gradient_evaluations,
                 )
             self.problem.project(trial, trial)
-            if not trial.all_finite():
+            if not self._device and not trial.all_finite():
                 return (
                     "nonfinite",
                     None,
@@ -430,9 +477,13 @@ class MixedProjectedLBFGS:
                     gradient_evaluations,
                 )
             displacement = self._displacement
-            displacement.copy_from(trial)
-            displacement.axpy(-1.0, state)
-            slope = gradient.dot(displacement)
+            if self._device:
+                result = self._device.displacement_slope(displacement, trial, state, gradient)
+                slope = float("nan") if result.invalid else float(result.value)
+            else:
+                displacement.copy_from(trial)
+                displacement.axpy(-1.0, state)
+                slope = gradient.dot(displacement)
             if not math.isfinite(slope):
                 return (
                     "nonfinite",
@@ -657,12 +708,17 @@ class MixedProjectedLBFGS:
                 status = "budget_exhausted"
                 break
 
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
             selector = self.problem.free_damage_selector(state, gradient)
             inverse = self._inverse
             used_history = self.history.apply_inverse(inverse, gradient, selector)
             direction = self._direction
-            direction.copy_from(inverse)
-            direction.scale(-1.0)
+            if self._device:
+                self._device.copy_scaled(direction, inverse, -1.0)
+            else:
+                direction.copy_from(inverse)
+                direction.scale(-1.0)
             direction.project_mechanics()
             direction.apply_damage_mask(selector)
             outcome = self._line_search(
@@ -725,16 +781,25 @@ class MixedProjectedLBFGS:
                 status = line_status
                 break
             assert trial is not None and trial_evaluation is not None and step is not None
-            step_norms = step.block_max_norms()
+            if self._device:
+                norms = self._device.residual_and_norms(step, step, step, False)
+                step_norms = EnergyBlockNorms(float(norms.mechanical), float(norms.damage))
+            else:
+                step_norms = step.block_max_norms()
             new_gradient = self._new_gradient
             self.problem.copy_gradient(new_gradient, trial_evaluation)
-            if not new_gradient.all_finite():
+            gradient_change = self._gradient_change
+            if self._device:
+                finite = self._device.diff_and_finite(gradient_change, new_gradient, gradient)
+            else:
+                finite = new_gradient.all_finite()
+            if not finite:
                 status = "nonfinite"
                 invalid_trials += 1
                 break
-            gradient_change = self._gradient_change
-            gradient_change.copy_from(new_gradient)
-            gradient_change.axpy(-1.0, gradient)
+            if not self._device:
+                gradient_change.copy_from(new_gradient)
+                gradient_change.axpy(-1.0, gradient)
             pair_stored = self.history.update(
                 step,
                 gradient_change,
@@ -747,15 +812,18 @@ class MixedProjectedLBFGS:
                 pairs_accepted += 1
             else:
                 pairs_skipped += 1
-            state.copy_from(trial)
             evaluation = trial_evaluation
-            gradient.copy_from(new_gradient)
             accepted_steps += 1
-            projected_rms, projected_max = self._projected_residual(
-                residual,
-                state,
-                gradient,
-            )
+            if self._device:
+                self._device.commit_and_step(state, trial, gradient, new_gradient, self._projected)
+                self.problem.project(self._projected, self._projected)
+                projected_rms, projected_max = self._device_residual(
+                    residual, state, self._projected
+                )
+            else:
+                state.copy_from(trial)
+                gradient.copy_from(new_gradient)
+                projected_rms, projected_max = self._projected_residual(residual, state, gradient)
             if max(
                 step_norms.mechanical_max, step_norms.damage_max
             ) <= self.settings.step_tolerance and not (

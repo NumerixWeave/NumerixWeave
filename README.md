@@ -11,21 +11,16 @@ multi-phase phase field (`tipf`).
 
 ## Install
 
-> **Not on PyPI yet.** The packages are published to PyPI with the first public
-> beta. Until then the `pip install` commands below do not find them; use the
-> [developer setup](#developer-setup) instead.
+The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
+arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 
 ```bash
-pip install "numerixweave[tifem]"   # libraries + finite elements
-pip install "numerixweave[tifft]"   # libraries + FFT-Galerkin homogenization
-pip install "numerixweave[all]"     # libraries + tifem, tifft and tipf
+pip install numerixweave-engine
 ```
 
-You need CPython 3.11 to 3.13 on Linux x86_64, macOS arm64 or Windows x86_64.
-[`docs/installation.md`](docs/installation.md) covers single-package installs,
-optional extras and choosing a CUDA build of PyTorch;
-[`docs/backend_support.md`](docs/backend_support.md) lists which backend and
-precision each package supports. On macOS, run tifem and tifft on CPU.
+The base bundle includes the three computational libraries. Add the `tifem`, `tifft`,
+`tipf` or `all` bundle extra for applications. See the [installation guide](docs/installation.md).
 
 ## Quickstart
 
@@ -46,7 +41,7 @@ too. The demo runs from the demo folder or from the repository root, and `run.py
 uses the repository's mesh tools, so it needs the clone.
 
 ```bash
-pip install "numerixweave[tifem]" "nw-tifem[mesh]"
+pip install "numerixweave-engine[tifem]" "nw-tifem[mesh]"
 cd NumerixWeave/examples/fem/demos/00_elastic_smoke
 TI_BACKEND=cpu python run.py
 ```
@@ -63,7 +58,7 @@ It runs in seconds on CPU and matches the GooseFFT reference example: the
 homogenized shear stress is about `8.06e-3`.
 
 ```bash
-pip install "numerixweave[tifft]"
+pip install "numerixweave-engine[tifft]"
 cd NumerixWeave/examples/fft/demos/03_linear_elasticity_homogenization
 TI_BACKEND=cpu python run.py
 ```
@@ -81,18 +76,18 @@ and how to run it.
 
 ## Packages
 
-Each distribution is named `nw-` plus its import name: `pip install nw-tifem`
-gives you `import tifem`.
+Application and library distribution names start with `nw-`. For example, `nw-tifem` provides `import tifem`.
 
 | Distribution | Import | Version | Status | What it is |
 |---|---|---:|---|---|
-| `numerixweave` | — | 0.1.0 | beta | Install bundle: the three libraries, plus the applications through the extras `[tifem]`, `[tifft]`, `[tipf]`, `[all]` |
+| `numerixweave-engine` | — | 0.1.0 | beta | NW_Engine and the three computational libraries, with optional application extras |
 | [`nw-ticonstit`](libs/ticonstit/) | `ticonstit` | 0.18.0 | beta ([stability](docs/libs/ticonstit/stability.md)) | Constitutive laws and stress integrators: elasticity, (visco)plasticity, GTN, phase-field fracture, cohesive zones, EOS, thermal |
 | [`nw-tisolvers`](libs/tisolvers/) | `tisolvers` | 0.3.0 | beta ([stability](docs/libs/tisolvers/api/stability.md)) | Matrix-free iterative solvers on Taichi fields: Krylov, Newton-Krylov, L-BFGS, multigrid, preconditioners, bound-constrained damage solvers |
 | [`nw-tiprpo`](libs/tiprpo/) | `tiprpo` | 0.6.0 | alpha | Mesh and voxel pre-processing, damage seeding, VTI/VTU/NPZ output |
 | [`nw-tifem`](apps/tifem/) | `tifem` | 0.8.0 | beta ([stability](docs/apps/tifem/api/stability.md)) | Finite elements (HEX8, HEX20, Tet4, Tet10): small-strain and total-Lagrangian mechanics, dynamics, fracture, GTN, heat transfer |
 | [`nw-tifft`](apps/tifft/) | `tifft` | 0.3.1 | beta ([stability](docs/apps/tifft/api/stability.md)) | FFT-Galerkin micromechanics and homogenization, configured by one YAML file |
 | [`nw-tipf`](apps/tipf/) | `tipf` | 0.1.3 | alpha ([stability](docs/apps/tipf/api/stability.md)) | Multi-phase, multi-species finite-difference phase field with explicit, IMEX and implicit time stepping |
+| [`nw-tidist`](libs/tidist/) | `tidist` | 0.1.0 | experimental ([stability](docs/libs/tidist/stability.md)) | Multi-process (multi-GPU) building blocks: transports, partitions, halo exchange; required by `nw-tifem` and `nw-tipf` for their experimental distributed routes |
 | [`nw-capabilities`](libs/nw-capabilities/) | `nw_capabilities` | 0.2.1 | alpha | Capability contracts and version model shared by the applications' providers and their clients; optional local service (`server` extra) |
 
 Each stability page lists which surfaces of a package are public,

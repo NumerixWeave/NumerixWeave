@@ -1,10 +1,16 @@
+# Raises ImportError unless exactly one of taichi / nw-engine is installed;
+# it must run before any import of Taichi.
+from . import _taichi_backend
+
+# isort: split
+
 import warnings
 
 
 def check_dependencies(strict=False):
     """Return True if taichi and numpy import; raise (``strict``) or warn otherwise."""
     required = {
-        "taichi": ">=1.7.4,<1.8",
+        "taichi": "==1.7.4",
         "numpy": ">=2.2.6",
     }
 

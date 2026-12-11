@@ -6,9 +6,9 @@ initialised to the card's stress-free temperature and committed only on step acc
 
 - Implicit dynamics (one mechanical solve per step, before the thermal step): the mechanics of
   step ``n`` sees the temperature at the end of step ``n - 1``, so under a prescribed ramp on a
-  clamped bar the stress after step ``N`` is ``-3 K alpha (T(t_{N-1}) - T_sf)`` (the same lag as
-  the elastic routes), with ``T_sf`` below the initial temperature so the initial eigenstrain
-  enters too.
+  clamped bar the stress after every step ``n`` is ``-3 K alpha (T(t_{n-1}) - T_sf)`` and the
+  displacement stays zero (the same lag as the elastic routes), with ``T_sf`` below the initial
+  temperature so the initial eigenstrain enters too.
 - Quasi-static stagger with conduction over several steps: the rate form carries exactly the
   eigenstrain of the temperature its last pass used, as the total-form elastic route does, so
   the two agree at every Gauss point with no drift.
@@ -20,7 +20,10 @@ initialised to the card's stress-free temperature and committed only on step acc
   checkpoint: neither commits an increment twice.
 - Two-card grouped bars (distinct moduli, coefficients and stress-free temperatures) under
   implicit dynamics and with initial temperatures away from the stress-free ones, with an
-  owner-swap check.
+  owner-swap check. The initial-temperature case runs two steps of a ramp, so every group
+  also commits its start temperature and takes a second increment from it; one owner there is
+  a Johnson-Cook card with an EOS block (these routes never read the EOS, so it takes the full
+  eigenstrain).
 """
 
 from __future__ import annotations
@@ -90,10 +93,25 @@ def _dynamic_raw(tmp_path, cards, owners, formulation="small_strain", steps=STEP
 
 
 @pytest.mark.parametrize("formulation", ["small_strain", "total_lagrangian"])
-def test_implicit_dynamic_sees_the_previous_step_temperature(tmp_path, formulation):
-    """Clamped (F = I), so the corotational route has no rotation and the same closed form."""
+def test_implicit_dynamic_sees_the_previous_step_temperature(tmp_path, monkeypatch, formulation):
+    """Clamped (F = I), so the corotational route has no rotation and the same closed form.
+
+    Each step ``n`` carries the eigenstress of ``T(t_{n-1})`` and the body never moves: checked
+    after every step, not only the last.
+    """
+    record = eb.record_mechanical_steps(monkeypatch)
     raw = _dynamic_raw(tmp_path, [_plastic_card(t_sf=T_SF_DYN)], (0, 0), formulation)
     mgr = eb.run(raw)
+    assert sorted(record) == list(range(1, STEPS + 1))
+    scale = 3.0 * eb.BULK * ALPHA * (RAMP[1] - T_SF_DYN)
+    for n in range(1, STEPS + 1):
+        u, stress, _x = record[n]
+        assert not np.any(u)
+        t_seen = RAMP[0] + (RAMP[1] - RAMP[0]) * (n - 1) / STEPS
+        expected = np.array(_pressure(-3.0 * eb.BULK * ALPHA * (t_seen - T_SF_DYN)))
+        np.testing.assert_allclose(
+            stress, np.broadcast_to(expected, stress.shape), rtol=0.0, atol=RTOL * scale
+        )
     sim = eb.mech_sim(mgr)
     np.testing.assert_allclose(sim.Temperature.to_numpy(), RAMP[1], rtol=1e-12)
     _assert_close(
@@ -356,16 +374,54 @@ def test_grouped_implicit_dynamic_reads_each_owner(tmp_path):
     )
 
 
+# An elastic-regime Johnson-Cook card with a Gruneisen EOS block. These routes take the pressure
+# from the elastic bulk modulus and never read the EOS, so the card takes the full eigenstrain.
+JOHNSON_COOK = {
+    "A": 5.0e10,
+    "B": 2.75e8,
+    "n": 0.36,
+    "C": 0.022,
+    "m": 1.0,
+    "edot0": 1.0,
+    "T_ref": 293.0,
+    "T_melt": 1793.0,
+}
+GRUNEISEN = {"eos_type": "Gruneisen", "rho0": eb.RHO, "C0": 4570.0, "S1": 1.49, "gamma0": 1.93}
+
+
 def test_grouped_initial_eigenstrain_reads_each_owner(tmp_path):
-    raw = _start_raw(tmp_path, "clamped", cards=_grouped_cards(), owners=OWNERS)
+    """Owner 101 is a Johnson-Cook card with an EOS block, owner 7 a power-law card.
+
+    Two steps of a ramp from the initial temperature: the first takes each owner's initial
+    eigenstrain, the second an increment from the committed ``EigTemp0`` of every group.
+    """
+    t_end = T_INIT + 50.0
+    c = CARDS[101]
+    cards = [
+        _grouped_cards()[0],
+        _plastic_card(
+            101,
+            kind="JohnsonCook",
+            plastic=JOHNSON_COOK,
+            eos=dict(GRUNEISEN),
+            alpha=c["alpha"],
+            t_sf=c["t_sf"],
+            young=c["young"],
+            nu=c["nu"],
+        ),
+    ]
+    raw = _start_raw(
+        tmp_path, "clamped", cards=cards, owners=OWNERS, steps=2, temperature_ramp=(T_INIT, t_end)
+    )
     mgr = eb.run(raw)
     assert isinstance(mgr.components.fe_operators["mechanical"], GroupedMechanicalOperator)
     t0 = mgr.fields.to_original_numpy("EigTemp0")
-    np.testing.assert_allclose(t0, T_INIT, rtol=1e-14)
+    np.testing.assert_allclose(t0, t_end, rtol=1e-14)
     _check_owners(
         mgr.fields.to_original_numpy("Stress"),
-        lambda c: -3.0 * _bulk(c) * c["alpha"] * (T_INIT - c["t_sf"]),
+        lambda c: -3.0 * _bulk(c) * c["alpha"] * (t_end - c["t_sf"]),
     )
+    assert np.all(mgr.fields.to_original_numpy("PEEQ") == 0.0)
 
 
 def test_grouped_start_temperature_is_each_owner_stress_free_temperature(tmp_path):
@@ -378,8 +434,11 @@ def test_grouped_start_temperature_is_each_owner_stress_free_temperature(tmp_pat
     assert not np.array_equal(t0, np.broadcast_to(swapped, t0.shape))
 
 
-# Flag-off: with no eigenstrain listed the rate-form runs are bitwise what they were with the
-# switch on and every coefficient zero (same kernels, the new fields unused). A flowing case.
+# Flag-off: with no eigenstrain listed the rate-form run is bitwise what it was with the switch
+# on and every coefficient zero (same kernels, the new fields unused). A flowing small-strain
+# quasi-static stagger; the corotational, implicit-dynamic and grouped routes run the same
+# eigenstrain kernels and are checked against references elsewhere in this file and in
+# test_eigenstrain_adiabatic_drive.py.
 FLOWING = {
     "sigma0": 3.0e8,
     "eps0": 1.0e-3,
@@ -392,34 +451,20 @@ FLOWING = {
 }
 
 
-@pytest.mark.parametrize(
-    ("formulation", "analysis", "owners"),
-    [
-        ("small_strain", "quasi_static", (0, 0)),
-        ("total_lagrangian", "quasi_static", (0, 0)),
-        ("small_strain", "implicit_dynamic", (0, 0)),
-        ("small_strain", "quasi_static", (7, 101, 7)),
-    ],
-)
-def test_switch_off_is_bitwise_the_zero_coefficient_run(tmp_path, formulation, analysis, owners):
+@pytest.mark.bit_identity
+def test_switch_off_is_bitwise_the_zero_coefficient_run(tmp_path):
     results = {}
     for label, eigenstrains in (("off", ()), ("zero", ("thermal",))):
-        cards = []
-        for mid in dict.fromkeys(owners):
-            card = eb.card(mid, kind="PowerLawModel", plastic=dict(FLOWING), alpha=0.0, t_sf=None)
-            card["Elastic"]["E"] = 2.0e11 if mid != 101 else 1.1e11
-            cards.append(card)
-        mesh = eb.write_bar(tmp_path / label / "bar.inp", owners)
-        nx = len(owners)
+        card = eb.card(0, kind="PowerLawModel", plastic=dict(FLOWING), alpha=0.0, t_sf=None)
+        card["Elastic"]["E"] = 2.0e11
+        mesh = eb.write_bar(tmp_path / label / "bar.inp", (0, 0))
         raw = eb.bar_config(
             mesh,
             tmp_path / label / "out",
-            cards,
-            eb.dirichlet("pulled", nx, end=0.004 * nx),
+            [card],
+            eb.dirichlet("pulled", 2, end=0.008),
             eigenstrains=eigenstrains,
             t0=300.0,
-            formulation=formulation,
-            analysis=analysis,
             steps=2,
         )
         mgr = eb.run(raw)

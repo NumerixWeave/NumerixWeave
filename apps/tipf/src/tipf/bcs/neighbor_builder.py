@@ -3,6 +3,20 @@
 Each unique face-kind signature gets one map and one fill kernel. Exterior links: periodic
 wraps to the opposite face, homogeneous Neumann clamps to the boundary cell, Dirichlet
 reflects inward; exact Dirichlet values are written by :mod:`tipf.bcs.apply`.
+
+On a :class:`~tipf.grid.slab_grid.SlabGrid` the *global* policy is compiled into storage
+indices of the rank's slab. Along the cut axis x an owned cell's neighbor is resolved in
+global indices first and then shifted by the same offset in storage, so:
+
+- a link across an internal cut indexes the neighbouring rank's ghost plane;
+- a periodic link across the domain edge indexes the ghost plane too, which the halo
+  exchange fills with the wrapped plane (from the peer rank, or locally at R = 1);
+- a Neumann link clamps to the cell itself, keeping the centre/neighbor index equality the
+  antitrapping face flux uses to detect a zero-flux face;
+- a Dirichlet link reflects inward; on a one-plane slab the reflected point is a ghost.
+
+Ghost and padding planes map to themselves; no stage reads them. y and z are not cut and
+resolve as on the serial grid.
 """
 
 from collections.abc import Mapping
@@ -11,6 +25,7 @@ import taichi as ti
 
 from tipf.bcs.schema import BCConfig, FieldBCConfig
 from tipf.grid.neighbor_map import NeighborMap2D, NeighborMap3D
+from tipf.grid.slab_grid import is_slab_grid
 
 _BC_PERIODIC: int = 0
 _BC_NEUMANN: int = 1
@@ -32,6 +47,28 @@ def _resolve_face_neighbor(index, size, last, min_kind: ti.template(), max_kind:
     upper = 2 * last - index
     if ti.static(max_kind == _BC_PERIODIC):
         upper = index - size
+    elif ti.static(max_kind == _BC_NEUMANN):
+        upper = last
+
+    return ti.select(index < 0, lower, ti.select(index >= size, upper, index))
+
+
+@ti.func
+def _resolve_cut_neighbor(index, size, last, min_kind: ti.template(), max_kind: ti.template()):
+    """Resolve a global neighbor along the cut axis, leaving periodic links unwrapped.
+
+    The ghost plane past a periodic edge holds the wrapped plane, so the unwrapped index,
+    shifted into storage, already addresses the right value.
+    """
+    lower = -index
+    if ti.static(min_kind == _BC_PERIODIC):
+        lower = index
+    elif ti.static(min_kind == _BC_NEUMANN):
+        lower = 0
+
+    upper = 2 * last - index
+    if ti.static(max_kind == _BC_PERIODIC):
+        upper = index
     elif ti.static(max_kind == _BC_NEUMANN):
         upper = last
 
@@ -81,8 +118,17 @@ def _map_ndim(nmap: NeighborMap2D | NeighborMap3D) -> int:
     raise TypeError(f"Expected NeighborMap2D or NeighborMap3D, got {type(nmap).__name__}.")
 
 
-def _fill_compiled(nmap: NeighborMap2D | NeighborMap3D, codes: tuple[int, ...]) -> None:
+def _fill_compiled(nmap: NeighborMap2D | NeighborMap3D, codes: tuple[int, ...], grid=None) -> None:
     """Launch exactly one topology kernel for one compiled signature."""
+    if grid is not None and is_slab_grid(grid):
+        # Per-rank extents are runtime arguments: every rank compiles the same kernel.
+        extents = (grid.owned_start, grid.owned_count, grid.global_size[0], grid.halo)
+        if isinstance(nmap, NeighborMap2D):
+            _kernel_set_slab_2d(nmap, *codes, *extents)
+            return
+        if isinstance(nmap, NeighborMap3D):
+            _kernel_set_slab_3d(nmap, *codes, *extents)
+            return
     if isinstance(nmap, NeighborMap2D):
         _kernel_set_per_face_2d(nmap, *codes)
         return
@@ -103,7 +149,7 @@ def build_neighbor_map(
     ndim = _map_ndim(nmap)
     policy = _field_policy(bc_cfg, ndim)
     codes = _compile_face_codes(policy, ndim)
-    _fill_compiled(nmap, codes)
+    _fill_compiled(nmap, codes, grid)
     return nmap
 
 
@@ -125,7 +171,7 @@ def build_field_neighbor_maps(
     compiled = {name: _compile_face_codes(policy, ndim) for name, policy in policies.items()}
 
     primary_codes = compiled[primary_field]
-    _fill_compiled(primary_map, primary_codes)
+    _fill_compiled(primary_map, primary_codes, grid)
     maps_by_signature = {primary_codes: primary_map}
     result = {primary_field: primary_map}
 
@@ -135,7 +181,7 @@ def build_field_neighbor_maps(
         nmap = maps_by_signature.get(codes)
         if nmap is None:
             nmap = grid.allocate_neighbor_map()
-            _fill_compiled(nmap, codes)
+            _fill_compiled(nmap, codes, grid)
             maps_by_signature[codes] = nmap
         result[field_name] = nmap
     return result
@@ -195,6 +241,77 @@ def _kernel_set_per_face_3d(
                 z_neighbor, nmap.d_size[2], nmap.nz, z_min_kind, z_max_kind
             )
 
+            nmap.field[i, j, k].x[s] = x_neighbor
+            nmap.field[i, j, k].y[s] = y_neighbor
+            nmap.field[i, j, k].z[s] = z_neighbor
+
+
+@ti.func
+def _slab_x_neighbor(
+    i, offset, x_start, owned, n_global, halo, min_kind: ti.template(), max_kind: ti.template()
+):
+    """Storage x index of the neighbor at ``offset`` of storage plane ``i``."""
+    x_neighbor = i
+    if i >= halo and i < halo + owned:
+        gx = i - halo + x_start
+        resolved = _resolve_cut_neighbor(gx + offset, n_global, n_global - 1, min_kind, max_kind)
+        x_neighbor = i + (resolved - gx)
+    return x_neighbor
+
+
+@ti.kernel
+def _kernel_set_slab_2d(
+    nmap: ti.template(),
+    x_min_kind: ti.template(),
+    x_max_kind: ti.template(),
+    y_min_kind: ti.template(),
+    y_max_kind: ti.template(),
+    x_start: ti.i32,
+    owned: ti.i32,
+    n_global: ti.i32,
+    halo: ti.i32,
+):
+    """Populate a 2-D slab map: x from the global policy in storage indices, y as serial."""
+    for i, j in nmap.field:
+        m = int((nmap.stencil - 1) / 2)
+        for s in ti.static(range(nmap.stencil)):
+            x_neighbor = _slab_x_neighbor(
+                i, s - m, x_start, owned, n_global, halo, x_min_kind, x_max_kind
+            )
+            y_neighbor = _resolve_face_neighbor(
+                j - (m - s), nmap.d_size[1], nmap.ny, y_min_kind, y_max_kind
+            )
+            nmap.field[i, j].x[s] = x_neighbor
+            nmap.field[i, j].y[s] = y_neighbor
+
+
+@ti.kernel
+def _kernel_set_slab_3d(
+    nmap: ti.template(),
+    x_min_kind: ti.template(),
+    x_max_kind: ti.template(),
+    y_min_kind: ti.template(),
+    y_max_kind: ti.template(),
+    z_min_kind: ti.template(),
+    z_max_kind: ti.template(),
+    x_start: ti.i32,
+    owned: ti.i32,
+    n_global: ti.i32,
+    halo: ti.i32,
+):
+    """Populate a 3-D slab map: x from the global policy in storage indices, y and z as serial."""
+    for i, j, k in nmap.field:
+        m = int((nmap.stencil - 1) / 2)
+        for s in ti.static(range(nmap.stencil)):
+            x_neighbor = _slab_x_neighbor(
+                i, s - m, x_start, owned, n_global, halo, x_min_kind, x_max_kind
+            )
+            y_neighbor = _resolve_face_neighbor(
+                j - (m - s), nmap.d_size[1], nmap.ny, y_min_kind, y_max_kind
+            )
+            z_neighbor = _resolve_face_neighbor(
+                k - (m - s), nmap.d_size[2], nmap.nz, z_min_kind, z_max_kind
+            )
             nmap.field[i, j, k].x[s] = x_neighbor
             nmap.field[i, j, k].y[s] = y_neighbor
             nmap.field[i, j, k].z[s] = z_neighbor

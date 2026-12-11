@@ -9,6 +9,7 @@ import gc
 import numpy as np
 import pytest
 import taichi as ti
+from _helpers.energy_oracles import strain_energy
 
 from ticonstit.PFF.ModalAmorDamage import (
     mandel_from_tensor_host,
@@ -34,10 +35,8 @@ from ticonstit.utils.elastic_tensor import (
     isotropic_C4_from_KG,
     mandel_to_tensor4,
     modal_amor_basis_from_c4,
-    modal_amor_basis_from_voigt_pattern2,
     orthotropic_C4_from_engineering_constants,
     shear_modulus_from_tensor4,
-    strain_energy,
     tensor4_to_mandel,
     tensor4_to_voigt_pattern2,
     voigt_pattern2_to_tensor4,
@@ -516,14 +515,14 @@ def test_trace_equal_to_threshold_is_traceless():
 
 @pytest.mark.unit
 def test_pattern2_conversion_reproduces_the_stored_stress_action(modal_env):
-    """The Pattern-2 entry point lifts to a 4-tensor and reproduces the stored stress action."""
+    """A Pattern-2 stiffness lifted to a 4-tensor reproduces the stored stress action."""
     C4 = orthotropic_C4_from_engineering_constants(
         200.0e9, 18.0e9, 12.0e9, 0.22, 0.18, 0.29, 11.0e9, 8.5e9, 4.9e9
     )
     pattern2 = tensor4_to_voigt_pattern2(C4)
     np.testing.assert_allclose(voigt_pattern2_to_tensor4(pattern2), C4, rtol=1.0e-14, atol=0.0)
 
-    basis = modal_amor_basis_from_voigt_pattern2(pattern2)
+    basis = modal_amor_basis_from_c4(voigt_pattern2_to_tensor4(pattern2))
     np.testing.assert_allclose(
         np.asarray(basis.C_mandel),
         np.asarray(modal_amor_basis_from_c4(C4).C_mandel),
@@ -666,8 +665,13 @@ def _host_closed_flags(basis: ModalAmorBasis, eps_mandel: np.ndarray) -> np.ndar
     Deliberately re-derives the ``<=`` closed-branch rule rather than importing
     ``closed_flags`` itself, so this oracle does not share a bug
     with the device kernel it is checking.
+
+    The coefficients are summed from separately rounded products, not with ``@``:
+    a BLAS dot may fuse a multiply with the running sum (OpenBLAS on Linux arm64
+    does, Accelerate on macOS does not), and then ``a*b - b*a`` returns the rounding
+    error of ``a*b`` instead of zero, which moves an equality case off the branch.
     """
-    coefficients = np.asarray(basis.weighted_modes) @ eps_mandel
+    coefficients = (np.asarray(basis.weighted_modes) * eps_mandel).sum(axis=1)
     traces = np.asarray(basis.traces)
     flags = np.zeros(6)
     for a in basis.traceful_indices:
@@ -732,7 +736,9 @@ def test_closed_flag_equality_branch_at_zeroed_traceful_coefficient(modal_env):
     eps_mandel = np.zeros(6)
     eps_mandel[p] = row[q]
     eps_mandel[q] = -row[p]
-    coeff_driven = float(np.dot(row, eps_mandel))
+    # Unfused products (see _host_closed_flags): np.dot may use FMA and return the
+    # rounding error of row[p]*row[q] instead of zero.
+    coeff_driven = float((row * eps_mandel).sum())
     assert coeff_driven == 0.0  # bit-exact by construction, not merely tiny
 
     flags = _host_closed_flags(basis, eps_mandel)

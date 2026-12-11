@@ -2,10 +2,11 @@
 
 Quasi-static mechanics iterates Gauss-Seidel (mechanics, phase field, thermal)
 until every active field change is below its tolerance, each thermal pass a
-backward-Euler correction from the step-start temperature; transient mechanics
-and a thermal-only run (mechanics disabled) take one pass per step so the
-dynamic / thermal state is advanced once. ``n_phi_skip`` / ``n_T_skip``
-subcycle the phase-field and thermal solves.
+backward-Euler correction from the step-start temperature. A step that runs out of passes
+stops the run or is committed as it stands, per ``solver.thermal.on_stagger_failure``.
+Transient mechanics and a thermal-only run (mechanics disabled) take one pass per step so the
+dynamic / thermal state is advanced once. ``n_phi_skip`` / ``n_T_skip`` subcycle the
+phase-field and thermal solves.
 
 Explicit mechanics is stepped by the strategy the same run without the thermal PDE uses
 (``MechanicalSubSolver.advance_explicit``): with phase-field damage that is the explicit
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from tifem.Sim_managers.allocation.thermal_support import ThermalSupport
+from tifem.Sim_managers.config.predicates import mechanical_tangent_policy
 from tifem.Sim_managers.strategies._output_fields import (
     GTN_EXPLICIT_OUTPUT_NAMES,
     MECHANICS_OUTPUT_NAMES,
@@ -61,6 +63,7 @@ from tifem.Sim_managers.strategies.sub_solvers.mechanical import MechanicalSubSo
 from tifem.Sim_managers.strategies.sub_solvers.phase_field import PFFSubSolver
 from tifem.Sim_managers.strategies.sub_solvers.thermal import (
     ThermalSubSolver,
+    linear_solve_failed,
     raise_on_failed_linear_solve,
 )
 from tifem.utils.field_ops import elementwise_max_field, negate_field
@@ -76,6 +79,13 @@ _TEMPERATURE_FLOOR_K = 1.0
 # Floor of the displacement norm in the relative stagger change, per node, as a fraction of the
 # diagonal of the reference bounding box (a displacement of one microstrain over the body).
 _DISPLACEMENT_FLOOR_FRACTION = 1.0e-6
+
+# The config key of each field tolerance of the quasi-static stagger, named in its messages.
+_STAGGER_TOL_KEYS = {
+    "displacement": "solver.mechanical.stagger_tol",
+    "temperature": "solver.thermal.stagger_tol",
+    "phase_field": "solver.damage.stagger_tol",
+}
 
 # Checkpoint-control names of the explicit mechanics stepper carry this prefix.
 _EXPLICIT_CONTROL_PREFIX = "_explicit"
@@ -106,6 +116,14 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
         self._mech_tol: float = 1e-6
         self._thermal_tol: float = 1e-6
+        # solver.thermal.on_stagger_failure: 'raise' or 'accept_last'.
+        self._on_stagger_failure: str = "raise"
+        # Last convergence check of the quasi-static stagger: field -> (change, tolerance).
+        self._stagger_measures: dict[str, tuple[float, float]] = {}
+        # Whether the last quasi-static mechanical linear solve reported failure.
+        self._mech_linear_failed: bool = False
+        # update_operator policy of every pass: the tangent at the current state where it moves.
+        self._tangent_policy: dict[str, bool] | None = None
         # Per-node displacement floor of the relative stagger change [length unit of the mesh].
         self._displacement_floor: float = 0.0
 
@@ -232,7 +250,6 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                     self.config,
                     self._sim,
                     components=self.components,
-                    explicit_damage_step=True,
                 )
                 dt_cfl = self._mech_sub.initialize()
                 # Explicit mechanics: the stepper's stable step (its CFL limit, capped by a
@@ -271,10 +288,12 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         if mech_cfg is not None:
             self._mech_tol = getattr(mech_cfg, "stagger_tol", 1e-6)
         self._displacement_floor = _DISPLACEMENT_FLOOR_FRACTION * self._reference_diagonal()
+        self._tangent_policy = mechanical_tangent_policy(self.config)
 
         thermal_cfg = self.config.solver.thermal
         if thermal_cfg is not None:
             self._thermal_tol = getattr(thermal_cfg, "stagger_tol", 1e-6)
+            self._on_stagger_failure = getattr(thermal_cfg, "on_stagger_failure", "raise")
 
         solver_cfg = self.config.solver
         self._n_phi_skip = getattr(solver_cfg, "n_phi_skip", 1)
@@ -420,6 +439,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         stagger_iters = 0
         thermal_this_step = self._thermal_op is not None and step % self._n_T_skip == 0
         thermal_transient = thermal_this_step and self._begin_thermal_step()
+        # A failed local return fails the step: it is reported unconverged and not archived.
+        material_flags = self._reset_material_flags()
+        material_failure = None
 
         try:
             for stagger_iter in range(self._max_stagger):
@@ -427,6 +449,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
                 # Reads Phi and, in coupled mode, Phi_shear.
                 self._solve_mechanical()
+                material_failure = self._read_material_failure(material_flags)
+                if material_failure is not None:
+                    break
 
                 if self._pf_op is not None and step % self._n_phi_skip == 0:
                     dphi_s, dphi_sh = self._drive_phase_field(t=t)
@@ -447,18 +472,86 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             if thermal_transient:
                 self._thermal_op.use_steady()
 
-        # Archive only a converged state; failed plastic trials must not become
-        # the next-step baseline.
-        if converged:
-            self._archive_state()
+        if material_failure is not None:
+            return self._local_failure_result(material_failure, step=True)
+        if not converged:
+            return self._exhausted_stagger(step=step, t=t, passes=stagger_iters)
 
+        self._settle_mechanical_state()
+        self._archive_state()
         return StepResult(
             step=step,
             time=t,
             dt=self._dt,
-            converged=converged,
+            converged=True,
             iterations=stagger_iters,
             residual_norm=0.0,
+        )
+
+    def _exhausted_stagger(self, *, step: int, t: float, passes: int) -> StepResult:
+        """Apply ``solver.thermal.on_stagger_failure`` to a quasi-static step out of passes.
+
+        ``raise`` stops the run. ``accept_last`` keeps the last pass and, because the run loop
+        continues from it, commits it exactly as a converged step is committed; the step is
+        still reported as not converged. A last pass whose mechanical linear solve failed is
+        never committed: its trial plastic state stays in the current fields and the result is
+        marked ``solver_failed``. This route has no cut-back (``_supports_cutback``), so no
+        smaller step is tried first. see lesson L20261107-6h2v
+        """
+        changes = ", ".join(
+            f"{name} {change:.3e} (tol {tol:.1e}, {_STAGGER_TOL_KEYS[name]})"
+            for name, (change, tol) in self._stagger_measures.items()
+        )
+        where = f"step {step} (t={t:.6g}, dt={self._dt:.6g})"
+        linear_note = (
+            "; the last mechanical linear solve failed" if self._mech_linear_failed else ""
+        )
+        if self._on_stagger_failure == "raise":
+            raise RuntimeError(
+                f"Quasi-static thermo-mechanical stagger did not converge at {where} after "
+                f"{passes} passes (solver.damage.max_stagger={self._max_stagger}): "
+                f"{changes}{linear_note}. Set solver.thermal.on_stagger_failure: accept_last "
+                "to keep and commit the last pass, or raise solver.damage.max_stagger."
+            )
+        metadata = {
+            "stagger": {
+                "passes": passes,
+                "changes": {name: change for name, (change, _) in self._stagger_measures.items()},
+            }
+        }
+        if self._mech_linear_failed:
+            logger.warning(
+                "Thermo-mechanical stagger did not converge at %s after %d passes (%s) and the "
+                "last mechanical linear solve failed: the step is not committed.",
+                where,
+                passes,
+                changes,
+            )
+            return StepResult(
+                step=step,
+                time=t,
+                dt=self._dt,
+                converged=False,
+                iterations=passes,
+                metadata=metadata,
+                solver_failed=True,
+            )
+        logger.warning(
+            "Thermo-mechanical stagger did not converge at %s after %d passes (%s); the last "
+            "pass is kept and committed (solver.thermal.on_stagger_failure: accept_last).",
+            where,
+            passes,
+            changes,
+        )
+        self._settle_mechanical_state()
+        self._archive_state()
+        return StepResult(
+            step=step,
+            time=t,
+            dt=self._dt,
+            converged=False,
+            iterations=passes,
+            metadata=metadata,
         )
 
     def _step_transient_coupled(self, *, step: int, t: float | None) -> StepResult:
@@ -545,7 +638,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             thermal_result=thermal_result,
         )
 
-        if converged:
+        # Commit every kept step (not solver_failed): a 'stagnated' mechanical solve is not cut
+        # back, so the run goes on from it. see lesson L20261129-865q
+        if not mech_failed:
             self._emit_live_phase_progress(step, "begin archive_state")
             phase_t0 = time.perf_counter()
             self._archive_state()
@@ -722,8 +817,11 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             constraints.apply_state(sim.Displacement, sim)
 
         sim.dt = self._dt  # rate-aware constitutive calls read sim.dt
-        mech_op.update_operator(state=None)
+        # Residual first: the TL plastic tangents read the stress of the last residual.
+        # see lesson L20261129-7mrx
         mech_op.assemble_residual(x=None, state=None, out_r=None)
+        # Each pass is one Newton correction, so its tangent must be the current state's.
+        mech_op.update_operator(state=None, policy=self._tangent_policy)
 
         if constraints is not None:
             constraints.project_free(sim.Force, sim.Force)
@@ -742,7 +840,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         # K dU = -R: negate Force in place, solve, restore.
         negate_field(sim.Force)
         sim.dU.fill(0.0)
-        linear.solve(sim.Force, sim.dU)
+        self._mech_linear_failed = linear_solve_failed(linear.solve(sim.Force, sim.dU))
         negate_field(sim.Force)
 
         if constraints is not None:
@@ -763,6 +861,26 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             # solve. The PF pass that follows reads its drive from them, so evaluate them at the
             # solved displacement: drive, temperature and displacement then belong to one state.
             mech_op.assemble_residual(x=None, state=None, out_r=None)
+
+    def _settle_mechanical_state(self) -> None:
+        """Evaluate the residual at the displacement and temperature a quasi-static step commits.
+
+        Each stagger pass evaluates the residual before its linear solve, so after the last pass
+        ``Stress``, ``Strain``, ``PEEQ`` and ``EigTemp`` still belong to the displacement before
+        the last correction and to the temperature before the last thermal solve. Committing
+        them as they stand archives a stress that is off by the last correction (of the order
+        of the stagger tolerance) and makes the committed values depend on the Newton path,
+        e.g. on which stress the tangent reads. One residual at the final iterate makes the
+        committed state that of the committed displacement. The phase-field route is left as
+        it is: its pass already ends with a residual at the solved displacement, which the
+        phase-field drive reads.
+        """
+        if self._mech_op is None or self._sim is None:
+            return
+        if self._mech_sub is not None or self._pf_op is not None:
+            return
+        self._sim.dt = self._dt  # rate-aware constitutive calls read sim.dt
+        self._mech_op.assemble_residual(x=None, state=None, out_r=None)
 
     def _get_constraints(self) -> Any:
         """Return the active Dirichlet constraint policy, or None."""
@@ -853,10 +971,10 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         The operator archives ``T_n`` = the temperature at the start of the step, once: the loop
         solves the thermal step once per pass and every pass must use the same old state (each
         pass is a Newton correction towards one implicit step). This equals ``Temperature0``
-        when the previous step was archived; after an unconverged step ``Temperature0`` is stale
-        (archiving is skipped, see lesson L20261107-6h2v) and restarting from it would drop that
-        step's heat evolution. Returns whether the operator is now transient (the caller restores
-        ``use_steady``).
+        when the previous step was archived; after a kept step that was not committed (its last
+        mechanical linear solve failed) ``Temperature0`` is stale and restarting from it would
+        drop that step's heat evolution. Returns whether the operator is now transient (the
+        caller restores ``use_steady``).
         """
         op = self._thermal_op
         if op is None or not hasattr(op, "begin_backward_euler_step"):
@@ -984,6 +1102,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
           with the mesh size; the floor is the norm of a uniform 1 K field, which keeps a field
           near 0 K well-posed.
         """
+        self._stagger_measures = {}
         if not new_snapshots or not old_snapshots:
             return True
 
@@ -1029,6 +1148,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                 )
                 continue
 
+            self._stagger_measures[field_name] = (diff, tol)
             field_converged = diff < tol
             logger.debug(
                 "Stagger convergence [%s]: ||delta||=%.6e, tol=%.2e, %s",
@@ -1042,6 +1162,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                 all_converged = False
 
         if pf_seen:
+            self._stagger_measures["phase_field"] = (pf_combined_max, self._stagger_tol)
             pf_converged = pf_combined_max < self._stagger_tol
             logger.debug(
                 "Stagger convergence [PF combined-max]: %.6e, tol=%.2e, %s",

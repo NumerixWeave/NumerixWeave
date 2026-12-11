@@ -32,8 +32,10 @@ class PDASCGSolver(ConstrainedDamageBase):
         dtype=ti.f32,
         reduction_mode: str = "kahan",
         name: str = "PDAS-CG",
+        *,
+        reductions=None,
     ):
-        super().__init__(layout, dtype, reduction_mode, name)
+        super().__init__(layout, dtype, reduction_mode, name, reductions=reductions)
 
     def allocate_workspace(self):
         """Allocate PDAS+CG workspace fields."""
@@ -399,6 +401,13 @@ class PDASCGSolver(ConstrainedDamageBase):
                 residual ``min(||r||_inf, ||r||_2/sqrt(n_moving))`` with
                 ``r = d - P(d - grad)`` instead of ``tol_pdas`` (one extra ``A d``).
             inner_atol: absolute floor of the masked CG (see :meth:`solve_cg_masked`).
+
+        The outer test runs after every iteration, the last one included, so ``converged``
+        is False only when ``max_pdas_iter`` ran out (``stop_reason`` ``"maxiter"``).
+        ``outer_residual`` / ``outer_tolerance`` are the last test's residual and tolerance
+        (state-aware residual against ``atol_state``, else free-set CG residual against
+        ``tol_pdas``); ``outer_active_set_changes`` and ``outer_violations`` are its other two
+        conditions, both required to be zero.
         """
         self.reset_diagnostics()
         t_start = time.time()
@@ -421,6 +430,12 @@ class PDASCGSolver(ConstrainedDamageBase):
         converged = False
         total_cg_iters = 0
         state_resid = float("nan")
+        # The outer test of the last iteration: its residual, tolerance, active-set changes and
+        # box violations, so a solve that stops at ``max_pdas_iter`` says which part failed.
+        outer_residual = float("nan")
+        outer_tolerance = float(atol_state if atol_state is not None else tol_pdas)
+        active_changes = -1
+        n_violations = -1
 
         for pdas_iter in range(max_pdas_iter):
             self.apply_A(self.tmp, d)
@@ -484,6 +499,7 @@ class PDASCGSolver(ConstrainedDamageBase):
                     float(kkt["projected_residual_inf"]),
                 )
                 outer_ok = state_resid < atol_state
+            outer_residual = float(state_resid if atol_state is not None else free_res)
             if active_changes == 0 and outer_ok and n_violations == 0:
                 converged = True
                 if verbose >= 1:
@@ -509,8 +525,13 @@ class PDASCGSolver(ConstrainedDamageBase):
         self.diagnostics.update(
             {
                 "converged": converged,
+                "stop_reason": "converged" if converged else "maxiter",
                 "iterations": min(pdas_iter + 1, max_pdas_iter),
                 "residual_norm": final_res,
+                "outer_residual": outer_residual,
+                "outer_tolerance": outer_tolerance,
+                "outer_active_set_changes": active_changes,
+                "outer_violations": n_violations,
                 "constraint_violations": violations,
                 "wall_time": t_end - t_start,
                 "total_cg_iterations": total_cg_iters,

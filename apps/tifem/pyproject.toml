@@ -7,7 +7,7 @@ name = "nw-tifem"
 version = "0.8.0"
 description = "Taichi-based finite element method framework for GPU-accelerated computational mechanics"
 readme = "README.md"
-requires-python = ">=3.11, <3.14"
+requires-python = ">=3.12, <3.13"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -17,7 +17,7 @@ authors = [
     { name = "Lev Misiuk" },
 ]
 maintainers = [
-    { name = "Shmuel Osovski", email = "shmuliko@technion.ac.il" },
+    { name = "Shmuel Osovski" },
 ]
 keywords = [
     "finite-element-method",
@@ -28,9 +28,7 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Scientific/Engineering :: Physics",
 ]
@@ -38,7 +36,6 @@ classifiers = [
 # Core runtime: minimal to actually run an FEM simulation.
 # Heavy stacks (torch, panel, trame, pyvista, gmsh) are behind extras.
 dependencies = [
-    "taichi>=1.7.4,<1.8",
     "numpy",
     "scipy",
     "sympy",
@@ -52,6 +49,9 @@ dependencies = [
     "nw-ticonstit>=0.18.0,<0.19",
     "nw-tisolvers>=0.3.0,<0.4",
     "nw-tiprpo>=0.6.0,<0.7",
+    # tidist: the centroid-slab decomposition (parallel.decomposition, experimental). Its
+    # transports' heavy dependencies (mpi4py, torch) are tidist extras, not core.
+    "nw-tidist>=0.1.0,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -81,7 +81,6 @@ ml = [
 notebooks = [
     "ipykernel",
 ]
-# Everything — used by full-stack installs
 full = [
     "nw-tifem[mesh,viz,ml,notebooks]",
 ]

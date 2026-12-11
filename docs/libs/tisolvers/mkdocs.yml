@@ -64,6 +64,7 @@ nav:
       - Diagonal-Majorized Damage FISTA: diagonal_damage_fista.md
       - Arc-length path following: arc_length.md
       - Device Symmetric Eigenpairs: device-eigensolvers.md
+      - Distributed Reductions (experimental): reduction-provider.md
   - Architecture:
       - Overview: architecture/overview.md
       - SA Setup on Device (design): design/sa-setup-on-device.md

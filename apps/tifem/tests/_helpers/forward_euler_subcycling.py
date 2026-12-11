@@ -98,6 +98,7 @@ def coupled_plate_raw(
     }
     pf = raw["materials"][0]["PF_model"]["params"]
     pf["spall"].update(ft=0.1e9, Gf=50.0, b=5.0e-4)
+    raw["allow_pfczm_nonconvex_onset"] = True  # b = 5e-4 is above the onset-convexity limit
     pf["asb"].update(Gc=500.0, ell=5.0e-4)
     raw["output"].update(
         directory=str(tmp / "out"), mode="time_interval", time_interval=1.0, format="npz"
@@ -179,7 +180,7 @@ def crack_energy(sim: Any, phi: np.ndarray, model: Any) -> float:
     return gc_ / (c_alpha * ell) * energy
 
 
-def run_recorded(raw: dict[str, Any], mesh: Any = None) -> dict[str, Any]:
+def run_recorded(raw: dict[str, Any], mesh: Any = None, **init_kwargs) -> dict[str, Any]:
     """Run ``raw`` from a fresh CPU f64 program; return the per-step record and final state."""
     import taichi as ti
 
@@ -190,7 +191,7 @@ def run_recorded(raw: dict[str, Any], mesh: Any = None) -> dict[str, Any]:
     # Free the previous program's cyclic garbage before the reset (see lesson L507).
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN)
+    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN, **init_kwargs)
     config = SimConfig(**raw)
     if mesh is None:
         manager = UnifiedSimManager(config=config)

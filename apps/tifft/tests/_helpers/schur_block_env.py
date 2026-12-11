@@ -59,14 +59,16 @@ PHASES = (0, 1, 2, 3)
 E_NU = {0: (100.0, 0.25), 1: (200.0, 0.30), 2: (50.0, 0.20), 3: (150.0, 0.28)}
 #: One quadratic-AT1 tuple per phase, deliberately NOT identical across
 #: phases: a B assembly that read one phase's slope for another would be
-#: invisible under a uniform deck.
+#: invisible under a uniform deck. Only the bulk closure reads these
+#: coefficients, and it accepts nothing but the quadratic AT1 law; the
+#: material cards below state their own (xi, a1, a2).
 BULK_PF = {
-    0: {"Gc": 1.1e-2, "ell": 2.5, "kappa": 1.0e-4},
-    1: {"Gc": 1.7e-2, "ell": 2.5, "kappa": 2.0e-4},
-    2: {"Gc": 0.9e-2, "ell": 2.5, "kappa": 1.5e-4},
-    3: {"Gc": 1.4e-2, "ell": 2.5, "kappa": 1.0e-4},
+    0: {"Gc": 1.1e-2, "ell": 2.5, "xi": 1.0, "a1": 2.0, "a2": -0.5, "kappa": 1.0e-4},
+    1: {"Gc": 1.7e-2, "ell": 2.5, "xi": 1.0, "a1": 2.0, "a2": -0.5, "kappa": 2.0e-4},
+    2: {"Gc": 0.9e-2, "ell": 2.5, "xi": 1.0, "a1": 2.0, "a2": -0.5, "kappa": 1.5e-4},
+    3: {"Gc": 1.4e-2, "ell": 2.5, "xi": 1.0, "a1": 2.0, "a2": -0.5, "kappa": 1.0e-4},
 }
-CARRIER_PF = {"Gc": 1.2e-2, "ell": 2.5}
+CARRIER_PF = {"Gc": 1.2e-2, "ell": 2.5, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 INTERFACE = {
     "t0n": 5.0,
     "t0t": 5.0,
@@ -98,6 +100,9 @@ def _pf_elastic_config(material_id: int) -> MaterialConfig:
                     "model": "canonical",
                     "Gc": raw["Gc"],
                     "ell": raw["ell"],
+                    "xi": 1.0,
+                    "a1": 1.0,
+                    "a2": 0.0,
                     "kappa": raw["kappa"],
                 },
             },
@@ -136,6 +141,9 @@ def _modal_config(material_id: int) -> MaterialConfig:
                     "model": "canonical",
                     "Gc": raw["Gc"],
                     "ell": raw["ell"],
+                    "xi": 1.0,
+                    "a1": 1.0,
+                    "a2": 0.0,
                     "kappa": raw["kappa"],
                 },
             },

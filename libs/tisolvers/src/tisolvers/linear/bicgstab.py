@@ -2,7 +2,10 @@ import math
 
 import taichi as ti
 
+from ..utils import transfer_guard
+from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
+from ._device_recurrence import DeviceRecurrenceMixin
 from .base import (
     IdentityPreconditioner,
     LayoutSpec,
@@ -10,13 +13,22 @@ from .base import (
     PreconditionerBase,
 )
 
+_CONT, _CONV, _BREAK, _BREAK_NEXT = range(4)
+
 
 @ti.data_oriented
-class BiCGSTABSolver(LinearSolverBase):
+class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
     """BiCGSTAB with optional preconditioning via ``apply_precond`` (y = M^-1 p, z = M^-1 s).
 
     ``solve`` returns ``(info, iters, final_rnorm)``: info 0 converged, 1 maxiter,
     2 breakdown (rho, omega or a denominator degenerate), -1 operator not set.
+    With recurrence_backend="auto", BiCGSTAB uses the device recurrence when supported
+    and the host recurrence otherwise. After warm-up, device BiCGSTAB was faster on NVIDIA
+    GB10 at every f64 size measured (32 to 4,194,304 unknowns). The first solve in a process
+    also compiles the device kernels.
+    Device Kahan reductions include the final compensation term, so host and device
+    results can differ by rounding.
+    Above 64 partial sums, device reductions in Kahan mode use a two-level compensated fold.
     """
 
     def __init__(
@@ -26,12 +38,22 @@ class BiCGSTABSolver(LinearSolverBase):
         reduction_mode="kahan",
         residual_replace_period: int = 50,
         name="BiCGSTAB",
+        *,
+        reductions=None,
+        recurrence_backend: str = "auto",
     ):
+        self.recurrence_backend = recurrence_backend
         self.residual_replace_period = residual_replace_period
         # ``_fused`` (test seam only): co-issue the dots with the update passes; False
         # uses the split kernels for the fused-vs-unfused regression test.
         self._fused = True
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
     def allocate_workspace(self):
         self.r = self.build_field("r")
@@ -49,6 +71,7 @@ class BiCGSTABSolver(LinearSolverBase):
         self.builder.place(self.tt_acc)
 
         self.place_fields(self.r, self.r_hat, self.p, self.v, self.s, self.t, self.y, self.z)
+        self._place_recurrence("omega", "rho_new")
         self.fields = finalize_tree(self.builder)
 
     # Scalar params are runtime ``float``, not ``ti.template()``: a template scalar
@@ -292,6 +315,151 @@ class BiCGSTABSolver(LinearSolverBase):
             self._reduce_lane(num_out, self.dot_comp, 0)
             self._reduce_lane(den_out, self.dot_comp, 1)
 
+    @ti.func
+    def _prepare_beta(self):
+        rho_new, rho, omega = self._rho_new_dev[None], self._rho_dev[None], self._omega_dev[None]
+        self._step_status[None] = _BREAK
+        if (  # noqa: SIM102
+            finite_as(rho_new, self._reduce_dtype)
+            and finite_as(rho, self._reduce_dtype)
+            and finite_as(omega, self._reduce_dtype)
+        ):
+            if rho_new != 0 and rho != 0 and omega != 0:
+                self._beta_dev[None] = (rho_new / rho) * (self._alpha_dev[None] / omega)
+                if finite_as(self._beta_dev[None], self._reduce_dtype):
+                    self._step_status[None] = _CONT
+
+    @ti.kernel
+    def _bicgstab_step_p_device(self):
+        for I in ti.grouped(self.p):
+            beta = ti.cast(self._beta_dev[None], self._update_dtype)
+            omega = ti.cast(self._omega_dev[None], self._update_dtype)
+            self.p[I] = self.r[I] + beta * (self.p[I] - omega * self.v[I])
+
+    @ti.kernel
+    def _bicgstab_step_s_device(self, x: ti.template()) -> ti.i32:
+        self._device_dot(self.dot_acc, self.r_hat, self.v)
+        denom = self.dot_acc[None]
+        self._step_status[None] = _BREAK
+        if finite_as(denom, self._reduce_dtype):  # noqa: SIM102
+            if denom != 0:
+                self._alpha_dev[None] = self._rho_new_dev[None] / denom
+                if finite_as(self._alpha_dev[None], self._reduce_dtype):
+                    self._step_status[None] = _CONT
+        self._clear_sum(self.dot_acc, 0)
+        for I in ti.grouped(self.s):
+            if self._step_status[None] == _CONT:
+                self.s[I] = (
+                    self.r[I] - ti.cast(self._alpha_dev[None], self._update_dtype) * self.v[I]
+                )
+                self._accumulate_product(self.dot_acc, 0, I, self.s[I], self.s[I])
+        self._finish_sum(self.dot_acc, 0)
+        if (
+            self._step_status[None] == _CONT
+            and finite_as(self.dot_acc[None], self._reduce_dtype)
+            and ti.sqrt(self.dot_acc[None]) <= self._thresh_dev[None]
+        ):
+            self._r2_dev[None] = self.dot_acc[None]
+            self._step_status[None] = _CONV
+        for I in ti.grouped(x):
+            if self._step_status[None] == _CONV:
+                x[I] += ti.cast(self._alpha_dev[None], self._update_dtype) * self.y[I]
+                self.r[I] = self.s[I]
+        return self._step_status[None]
+
+    @ti.kernel
+    def _bicgstab_step_omega_r_device(self, x: ti.template()) -> ti.i32:
+        self._clear_sum(self.dot_acc, 0)
+        self._clear_sum(self.tt_acc, 1)
+        for I in ti.grouped(self.t):
+            self._accumulate_product(self.dot_acc, 0, I, self.t[I], self.s[I])
+            self._accumulate_product(self.tt_acc, 1, I, self.t[I], self.t[I])
+        self._finish_sum(self.dot_acc, 0)
+        self._finish_sum(self.tt_acc, 1)
+        ts, tt = self.dot_acc[None], self.tt_acc[None]
+        self._step_status[None] = _BREAK
+        if finite_as(ts, self._reduce_dtype) and finite_as(tt, self._reduce_dtype):  # noqa: SIM102
+            if tt > 0:
+                self._omega_dev[None] = ts / tt
+                if finite_as(self._omega_dev[None], self._reduce_dtype):  # noqa: SIM102
+                    if self._omega_dev[None] != 0:
+                        self._step_status[None] = _CONT
+        self._clear_sum(self.dot_acc, 0)
+        self._clear_sum(self.tt_acc, 1)
+        for I in ti.grouped(self.r):
+            if self._step_status[None] == _CONT:
+                a = ti.cast(self._alpha_dev[None], self._update_dtype)
+                w = ti.cast(self._omega_dev[None], self._update_dtype)
+                x[I] += a * self.y[I] + w * self.z[I]
+                self.r[I] = self.s[I] - w * self.t[I]
+                self._accumulate_product(self.dot_acc, 0, I, self.r[I], self.r_hat[I])
+                self._accumulate_product(self.tt_acc, 1, I, self.r[I], self.r[I])
+        self._finish_sum(self.dot_acc, 0)
+        self._finish_sum(self.tt_acc, 1)
+        if self._step_status[None] == _CONT:
+            self._r2_dev[None] = self.tt_acc[None]
+            self._rho_dev[None] = self._rho_new_dev[None]
+            self._rho_new_dev[None] = self.dot_acc[None]
+            if (
+                finite_as(self.tt_acc[None], self._reduce_dtype)
+                and ti.sqrt(self.tt_acc[None]) <= self._thresh_dev[None]
+            ):
+                self._step_status[None] = _CONV
+            else:
+                # Validate before the next operator call. Replacement can repair rho.
+                self._prepare_beta()
+                if self._step_status[None] == _BREAK:
+                    self._step_status[None] = _BREAK_NEXT
+        return self._step_status[None]
+
+    @ti.kernel
+    def _bicgstab_refresh_device(self) -> ti.i32:
+        self._device_dot(self._r2_dev, self.r, self.r)
+        self._device_dot(self._rho_new_dev, self.r_hat, self.r)
+        self._prepare_beta()
+        return self._step_status[None]
+
+    @ti.kernel
+    def _init_bicgstab_device(self, thresh: ti.f64, r2: ti.f64, rho_new: ti.f64):
+        self._thresh_dev[None] = thresh
+        self._r2_dev[None] = r2
+        self._rho_new_dev[None] = rho_new
+        self._beta_dev[None] = rho_new
+        self._omega_dev[None] = 1.0
+
+    def _solve_device(self, b, x, maxiter, rho_new):
+        status = _CONT if math.isfinite(rho_new) and rho_new != 0 else _BREAK_NEXT
+        it = 0
+        info = 1
+        while it < maxiter:
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
+            if status != _CONT:
+                info = 2
+                break
+            self._bicgstab_step_p_device()
+            self.apply_precond(self.y, self.p)
+            self.apply_A(self.v, self.y)
+            status = self._bicgstab_step_s_device(x)
+            if status == _BREAK:
+                info = 2
+                break
+            it += 1
+            if status == _CONT:
+                self.apply_precond(self.z, self.s)
+                self.apply_A(self.t, self.z)
+                status = self._bicgstab_step_omega_r_device(x)
+            if status == _CONV:
+                info = 0
+                break
+            if status == _BREAK:
+                info = 2
+                break
+            if self.residual_replace_period > 0 and it % self.residual_replace_period == 0:
+                self.recompute_residual(self.r, b, x)
+                status = self._bicgstab_refresh_device()
+        return info, it, float(self._r2_dev[None]) ** 0.5
+
     def solve(
         self,
         b,
@@ -330,8 +498,13 @@ class BiCGSTABSolver(LinearSolverBase):
 
         # Fused path: rho_new for iteration 0; later iterations get it from the fused r update.
         rho_new = self.dot(self.r_hat, self.r)
+        if self._fused and self.recurrence_backend == "device":
+            self._init_bicgstab_device(self._device_threshold(r0, bnorm, rtol, atol), r2, rho_new)
+            return self._solve_device(b, x, maxiter, rho_new)
 
         while it < maxiter:
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
             if not self._fused:
                 rho_new = self.dot(self.r_hat, self.r)
 

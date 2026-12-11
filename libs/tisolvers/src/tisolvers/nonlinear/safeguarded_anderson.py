@@ -17,10 +17,19 @@ from typing import Any, Protocol
 import numpy as np
 import taichi as ti
 
+from ..utils import transfer_guard
 from ..utils.backend import resolve_reduce_dtype
+from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
 from .anderson import (
+    _NONFINITE,
+    _SOLVED,
+    _WINDOW_REASONS,
     AndersonProposal,
+    _DeviceReport,
+    _small_solve_backend,
+    _solve_device_window,
+    _zero_window_relative_sq,
     check_anderson_window,
     default_anderson_rank_tol,
     solve_anderson_coefficients,
@@ -40,9 +49,9 @@ __all__ = [
 class TensorAndersonMixer:
     """Unbounded Type-II Anderson on one ``mat_dim x mat_dim`` field, Frobenius weight ``W = 1/n``.
 
-    Same host decision as :class:`~tisolvers.nonlinear.anderson.AndersonMixer`.
-    Storage is slot-stacked and kernels take integer slots, so each compiles once
-    (template-per-slot JIT dominated the solve, lesson L340).
+    Same window decision as :class:`~tisolvers.nonlinear.anderson.AndersonMixer`.
+    The newest slot and active depth index a device-resident ring (lesson L340).
+    With the device small solve, only proposal status is returned to the safeguard.
     """
 
     def __init__(
@@ -57,6 +66,7 @@ class TensorAndersonMixer:
         regularizer: float = 0.0,
         reduce_rank_window: bool = True,
         name: str = "TensorAA",
+        small_solve_backend: str = "auto",
     ):
         if int(depth) < 1:
             raise ValueError(f"depth must be >= 1, got {depth}")
@@ -69,6 +79,7 @@ class TensorAndersonMixer:
         self.mat_dim = int(mat_dim)
         self.dtype = dtype
         self.depth = int(depth)
+        self.small_solve_backend = _small_solve_backend(small_solve_backend, self.depth)
         self.beta = float(beta)
         self.regularizer = float(regularizer)
         self.reduce_rank_window = bool(reduce_rank_window)
@@ -98,38 +109,56 @@ class TensorAndersonMixer:
         )
         pack_n = (self.depth + 1) ** 2
         self._pack = ti.field(dtype=self._reduce_dtype, shape=(pack_n,), name=f"{name}_pack")
-        # chronological slot order (oldest .. newest)
-        self._order = ti.field(dtype=ti.i32, shape=(self._n_slots,), name=f"{name}_order")
+        self._newest = ti.field(ti.i32, shape=())
+        self._active_depth = ti.field(ti.i32, shape=())
+        if self.small_solve_backend == "device":
+            self._report = _DeviceReport.field(shape=())
+            self._zero_relative_sq = _zero_window_relative_sq(dtype)
         self._gamma = ti.field(dtype=ti.f64, shape=(self.depth,), name=f"{name}_gamma")
         self._bad = ti.field(dtype=ti.i32, shape=(), name=f"{name}_bad")
         self._count = 0
-        self._oldest = 0
 
     def observe(self, x_mat, fx_mat) -> None:
         """Record the pair ``(x_k, F(x_k))``; ``r_k = F(x_k) - x_k``."""
-        slot = self._slot(self._count) if self._count < self._n_slots else self._oldest
-        self._store(x_mat, fx_mat, slot)
-        if self._count < self._n_slots:
-            self._count += 1
-        else:
-            self._oldest = (self._oldest + 1) % self._n_slots
+        self._store(x_mat, fx_mat, self._count == 0)
+        self._count = min(self._count + 1, self._n_slots)
 
     def propose_into(self, out_mat) -> AndersonProposal:
         """Unbounded Type-II proposal; written into ``out_mat`` only if usable."""
         if self._count < 2:
             return _unusable_proposal("empty_window", self.regularizer)
         m_start = min(self.depth, self._count - 1)
-        self._upload_order()
-        self._bad[None] = 0
-        self._count_nonfinite(self._count)
-        if int(self._bad[None]) > 0:
-            return _unusable_proposal("nonfinite", self.regularizer, depth_used=m_start)
+        if self.small_solve_backend == "device":
+            report = self._device_proposal(out_mat)
+            if report.state != _SOLVED:
+                return _unusable_proposal(
+                    _WINDOW_REASONS[report.state],
+                    self.regularizer,
+                    depth_used=report.depth,
+                    rank=report.rank,
+                )
+            return AndersonProposal(
+                True,
+                "",
+                report.rank,
+                report.conditioning,
+                self.regularizer,
+                report.coefficient_norm,
+                float("nan"),
+                report.depth,
+                0.0,
+            )
+        return self._host_proposal(out_mat, m_start)
+
+    def _host_proposal(self, out_mat, m_start):
         depths = [m_start]
         if self.reduce_rank_window and m_start > 1:
             depths = list(range(m_start, 0, -1))
         m, check = m_start, None
         for m in depths:
-            self._assemble(self._count, m, self.weight)
+            self._assemble_host(self._count, m)
+            if int(self._bad[None]):
+                return _unusable_proposal("nonfinite", self.regularizer, depth_used=m)
             buf = np.array(self._pack.to_numpy(), dtype=np.float64, copy=True)
             check = check_anderson_window(buf, m, self.depth, self.dtype, self.rank_tol)
             if check["ok"] or check["reason"] != "rank_deficient":
@@ -144,10 +173,10 @@ class TensorAndersonMixer:
                 "nonfinite", self.regularizer, depth_used=m, rank=check["rank"]
             )
         g = np.zeros(self.depth, dtype=np.float64)
-        g[:m] = gamma
+        g[:m] = gamma[::-1]
         self._gamma.from_numpy(g)
         self._bad[None] = 0
-        self._write(out_mat, self._count, m, self.beta)
+        self._write_host(out_mat, self._count, m)
         if int(self._bad[None]) > 0:
             return _unusable_proposal(
                 "nonfinite", self.regularizer, depth_used=m, rank=check["rank"]
@@ -170,7 +199,6 @@ class TensorAndersonMixer:
 
     def reset(self) -> None:
         self._count = 0
-        self._oldest = 0
 
     @property
     def history_count(self) -> int:
@@ -180,14 +208,17 @@ class TensorAndersonMixer:
         item = 4 if self.dtype == ti.f32 else 8
         return int(2 * self._n_slots * self.mat_dim**2 * self.n_voxels * item)
 
-    def _slot(self, chron: int) -> int:
-        return (self._oldest + chron) % self._n_slots
+    def proposal_reason(self, out_mat) -> str:
+        """Write the candidate and return the fallback reason, empty when usable."""
+        if self._count < 2:
+            return "empty_window"
+        if self.small_solve_backend == "device":
+            return _WINDOW_REASONS[self._device_state(out_mat)]
+        return self._host_proposal(out_mat, self._count - 1).reason
 
-    def _upload_order(self) -> None:
-        order = np.zeros(self._n_slots, dtype=np.int32)
-        for c in range(self._count):
-            order[c] = self._slot(c)
-        self._order.from_numpy(order)
+    @ti.func
+    def _ordered_slot(self, count, chron):
+        return (self._newest[None] + self._n_slots + 1 - count + chron) % self._n_slots
 
     @ti.func
     def _at(self, f: ti.template(), s, I):
@@ -201,65 +232,98 @@ class TensorAndersonMixer:
         return acc
 
     @ti.kernel
-    def _store(self, x: ti.template(), fx: ti.template(), slot: ti.i32):
+    def _store(self, x: ti.template(), fx: ti.template(), restart: ti.template()):
+        if ti.static(restart):
+            self._newest[None] = 0
+            self._active_depth[None] = 0
+        else:
+            self._newest[None] = (self._newest[None] + 1) % self._n_slots
+            self._active_depth[None] = ti.min(self._active_depth[None] + 1, self.depth)
         for I in ti.grouped(x):
-            idx = ti.Vector([slot] + [I[d] for d in ti.static(range(self.nd))])
+            idx = ti.Vector([self._newest[None]] + [I[d] for d in ti.static(range(self.nd))])
             self._x[idx] = x[I]
             self._r[idx] = fx[I] - x[I]
 
     @ti.kernel
-    def _count_nonfinite(self, count: ti.i32):
-        for S in ti.grouped(self._x):
-            c = S[0]
-            live = 0
-            for k in range(count):
-                if self._order[k] == c:
-                    live = 1
-            if live == 1:
-                for i, j in ti.static(ti.ndrange(self.mat_dim, self.mat_dim)):
-                    a = self._x[S][i, j]
-                    b = self._r[S][i, j]
-                    if ti.math.isnan(a) or ti.math.isinf(a) or ti.math.isnan(b) or ti.math.isinf(b):
-                        ti.atomic_add(self._bad[None], 1)
+    def _assemble_host(self, count: int, m: int):
+        self._assemble(count, m)
 
-    @ti.kernel
-    def _assemble(self, count: ti.i32, m: ti.i32, w: ti.f64):
+    @ti.func
+    def _assemble(self, count, m):
         """Gram, RHS and energies in :class:`AndersonMixer`'s packed layout."""
+        self._bad[None] = 0
+        w = ti.static(self.weight)
         lda = ti.static(self.depth)
         for k in self._pack:
             self._pack[k] = 0.0
         for I in ti.grouped(ti.ndrange(*self.dims)):
-            newest = self._order[count - 1]
+            newest = self._ordered_slot(count, count - 1)
+            for j in range(count):
+                slot = self._ordered_slot(count, j)
+                x = self._at(self._x, slot, I)
+                r = self._at(self._r, slot, I)
+                for a, b in ti.static(ti.ndrange(self.mat_dim, self.mat_dim)):
+                    if not finite_as(x[a, b], self.dtype) or not finite_as(r[a, b], self.dtype):
+                        ti.atomic_or(self._bad[None], 1)
             r_k = self._at(self._r, newest, I)
             for p in range(m):
-                old_p = self._order[count - m + p - 1]
-                new_p = self._order[count - m + p]
+                old_p = self._ordered_slot(count, count - m + p - 1)
+                new_p = self._ordered_slot(count, count - m + p)
                 dr_p = self._at(self._r, new_p, I) - self._at(self._r, old_p, I)
                 ti.atomic_add(self._pack[lda * lda + p], w * self._frob(dr_p, r_k))
                 r_old = self._at(self._r, old_p, I)
                 ti.atomic_add(self._pack[lda * lda + lda + p], w * self._frob(r_old, r_old))
                 for q in range(m):
-                    old_q = self._order[count - m + q - 1]
-                    new_q = self._order[count - m + q]
+                    old_q = self._ordered_slot(count, count - m + q - 1)
+                    new_q = self._ordered_slot(count, count - m + q)
                     dr_q = self._at(self._r, new_q, I) - self._at(self._r, old_q, I)
                     ti.atomic_add(self._pack[p * lda + q], w * self._frob(dr_p, dr_q))
             ti.atomic_add(self._pack[lda * lda + lda + m], w * self._frob(r_k, r_k))
 
     @ti.kernel
-    def _write(self, out: ti.template(), count: ti.i32, m: ti.i32, beta: ti.f64):
+    def _write_host(self, out: ti.template(), count: int, m: int):
+        self._write(out, count, m)
+
+    @ti.func
+    def _write(self, out: ti.template(), count, m):
+        beta = ti.static(self.beta)
         for I in ti.grouped(out):
-            newest = self._order[count - 1]
-            cand = self._at(self._x, newest, I) + beta * self._at(self._r, newest, I)
-            for p in range(m):
-                old_p = self._order[count - m + p - 1]
-                new_p = self._order[count - m + p]
-                dx = self._at(self._x, new_p, I) - self._at(self._x, old_p, I)
-                dr = self._at(self._r, new_p, I) - self._at(self._r, old_p, I)
-                cand -= self._gamma[p] * (dx + beta * dr)
-            for i, j in ti.static(ti.ndrange(self.mat_dim, self.mat_dim)):
-                if ti.math.isnan(cand[i, j]) or ti.math.isinf(cand[i, j]):
-                    ti.atomic_add(self._bad[None], 1)
-            out[I] = cand
+            usable = True
+            if ti.static(self.small_solve_backend == "device"):
+                usable = self._report[None].state == _SOLVED
+            if usable:
+                newest = self._ordered_slot(count, count - 1)
+                cand = self._at(self._x, newest, I) + beta * self._at(self._r, newest, I)
+                for p in range(m):
+                    old_p = self._ordered_slot(count, count - m + p - 1)
+                    new_p = self._ordered_slot(count, count - m + p)
+                    dx = self._at(self._x, new_p, I) - self._at(self._x, old_p, I)
+                    dr = self._at(self._r, new_p, I) - self._at(self._r, old_p, I)
+                    age = m - 1 - p
+                    cand -= self._gamma[age] * (dx + beta * dr)
+                for i, j in ti.static(ti.ndrange(self.mat_dim, self.mat_dim)):
+                    if not finite_as(cand[i, j], self.dtype):
+                        ti.atomic_add(self._bad[None], 1)
+                out[I] = cand
+
+    @ti.func
+    def _compute_device(self, out: ti.template()):
+        m = self._active_depth[None]
+        self._assemble(m + 1, m)
+        _solve_device_window(self, m)
+        self._write(out, m + 1, self._report[None].depth)
+        if self._bad[None]:
+            self._report[None].state = _NONFINITE
+
+    @ti.kernel
+    def _device_proposal(self, out: ti.template()) -> _DeviceReport:
+        self._compute_device(out)
+        return self._report[None]
+
+    @ti.kernel
+    def _device_state(self, out: ti.template()) -> ti.i32:
+        self._compute_device(out)
+        return self._report[None].state
 
 
 def _unusable_proposal(reason, regularizer, *, depth_used=0, rank=0) -> AndersonProposal:
@@ -308,6 +372,7 @@ class SafeguardedAndersonConfig:
     rank_tol: float | None = None
     regularizer: float = 0.0
     reduce_rank_window: bool = True
+    small_solve_backend: str = "auto"
 
     def __post_init__(self):
         if int(self.depth) < 1:
@@ -331,6 +396,7 @@ class SafeguardedAndersonConfig:
     def as_dict(self) -> dict:
         return {
             "depth": int(self.depth),
+            "small_solve_backend": self.small_solve_backend,
             "omega": float(self.omega),
             "beta": float(self.beta),
             "max_iterations": int(self.max_iterations),
@@ -420,6 +486,7 @@ class SafeguardedAndersonFixedPoint:
             rank_tol=self.config.rank_tol,
             regularizer=self.config.regularizer,
             reduce_rank_window=self.config.reduce_rank_window,
+            small_solve_backend=self.config.small_solve_backend,
             name=f"{name}_mix",
         )
         builder = ti.FieldsBuilder()
@@ -472,6 +539,8 @@ class SafeguardedAndersonFixedPoint:
         accepted_norms = [float(ev.residual_norm)]
 
         for _k in range(int(cfg.max_iterations)):
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
             if self._map_changed:
                 self.mixer.reset()
                 out.map_changes += 1
@@ -482,14 +551,12 @@ class SafeguardedAndersonFixedPoint:
             reference = cfg.safeguard_ratio * max(accepted_norms[-int(cfg.safeguard_window) :])
 
             trials: list[tuple[str, float]] = []
-            proposal = self.mixer.propose_into(x)
-            if proposal.usable:
+            reason = self.mixer.proposal_reason(x)
+            if not reason:
                 out.anderson_proposals += 1
                 trials.append(("anderson", float("nan")))
             else:
-                out.anderson_unusable[proposal.reason] = (
-                    out.anderson_unusable.get(proposal.reason, 0) + 1
-                )
+                out.anderson_unusable[reason] = out.anderson_unusable.get(reason, 0) + 1
             theta = 1.0
             for r in range(int(cfg.max_damping_reductions) + 1):
                 trials.append(("base" if r == 0 else "damped", theta))

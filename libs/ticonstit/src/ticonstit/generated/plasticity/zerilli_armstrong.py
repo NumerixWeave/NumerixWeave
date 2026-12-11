@@ -5,6 +5,13 @@ BCC: ``σy = C0 + C1·E + C5·p^n``; FCC: ``σy = C0 + C2·√p·E`` with ``E = 
 ``E`` couples ``T`` and ``edot`` additively, so it does not factor into ``R·H·Q``: the
 full stress is ``R``, ``H = Q = 1``, and ``get_R``/``get_dR`` take ``(peeq, edot, T)``.
 ``eval_components`` keeps the common signature. Imports only Taichi (``INV-DG-1``).
+
+``p^n`` (``n < 1``) and ``√p`` have an infinite slope at ``p = 0``. Their base is shifted to
+``max(p, 0) + 1e-12`` and ``get_dR`` is the exact derivative of ``get_R``, the form MechDSL's
+generator emits for a fractional power of the plastic strain. A floor ``max(p, 1e-12)``
+applied to ``R`` and ``dR`` separately would leave ``R`` flat below the floor with a large
+``dR``, and the radial return from a virgin point stalls on that pair. ``R(0)`` equals the
+floored value.
 """
 
 import taichi as ti
@@ -47,23 +54,20 @@ class ZerilliArmstrong:
         E = self._thermal_activation(edot, T)
         result = 0.0
         if ti.static(self._is_bcc):
-            peeq_safe = ti.max(peeq, 1e-12)
-            result = self.C0 + self.C1 * E + self.C5 * ti.pow(peeq_safe, self.n)
+            result = self.C0 + self.C1 * E + self.C5 * ti.pow((ti.max(peeq, 0.0) + 1e-12), self.n)
         else:  # FCC
-            sqrt_p = ti.sqrt(ti.max(peeq, 1e-12))
-            result = self.C0 + self.C2 * sqrt_p * E
+            result = self.C0 + self.C2 * ti.sqrt(ti.max(peeq, 0.0) + 1e-12) * E
         return yield_scale * result
 
     @ti.func
     def get_dR(self, peeq, edot, T, yield_scale: ti.f64 = 1.0):
         result = 0.0
+        base = ti.max(peeq, 0.0) + 1e-12
         if ti.static(self._is_bcc):
-            peeq_safe = ti.max(peeq, 1e-12)
-            result = self.C5 * self.n * ti.pow(peeq_safe, self.n) / peeq_safe
+            result = self.C5 * self.n * ti.pow(base, self.n) / base
         else:  # FCC
             E = self._thermal_activation(edot, T)
-            sqrt_p = ti.sqrt(ti.max(peeq, 1e-12))
-            result = self.C2 * E * 0.5 / sqrt_p
+            result = self.C2 * E * 0.5 / ti.sqrt(base)
         return yield_scale * result
 
     @ti.func

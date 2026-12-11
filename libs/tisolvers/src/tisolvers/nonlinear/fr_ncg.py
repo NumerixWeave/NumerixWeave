@@ -35,9 +35,17 @@ class FRNCGOptimizer(NonlinearBase):
         max_ls_iters: int = 20,
         tol_grad: float = 1e-6,
         name: str = "FR_NCG",
+        *,
+        reductions=None,
     ):
         """``restart_period`` defaults to ``total_dof // 10`` clamped to ``[10, 50]``; only ``"armijo"`` line search."""
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
         assert line_search == "armijo", "Only Armijo line search currently supported"
 

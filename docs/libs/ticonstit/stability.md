@@ -29,7 +29,9 @@ to implementation details:
 - `PFF.UniPF_Frac`
 - `PFF.SEdecomposition`
 - `PFF.decomposition_adapter`
-- `Stress_models.*`
+- `Stress_models.*` (`Stress_models.PlasticityModels.JohnsonCook`, registry name
+  `JohnsonCook`, is a deprecated alias of the generated `JohnsonCookGenerated` for one minor
+  release; it warns with `DeprecationWarning` and gives the same results)
 - `EOS.EOS_functions`
 
 ## Internal or Experimental Surfaces

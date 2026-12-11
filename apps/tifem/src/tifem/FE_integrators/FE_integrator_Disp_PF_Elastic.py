@@ -20,6 +20,7 @@ import taichi as ti
 
 from ticonstit.utils.tensor_spectral import r4_to_voigt6_minor_sym
 
+from ._abs_force import AbsForceMixin
 from ._block_jacobi_assembly import BlockJacobiAssemblerMixin, DiagonalJacobiPreconditionerMixin
 from ._pf_base import PFIntegratorBase
 from ._tl_assembly import TLAssemblerMixin
@@ -27,12 +28,15 @@ from ._tl_assembly import TLAssemblerMixin
 
 @ti.data_oriented
 class MechanicalPFIntegrator(
+    AbsForceMixin,
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
     PFIntegratorBase,
     TLAssemblerMixin,
 ):
     """Degraded-elastic mechanical + phase-field integrator (small strain or TL)."""
+
+    ABS_FORCE_SCATTER = True
 
     CONSISTENT_TL_TANGENT_REFUSAL = (
         "the degraded-elastic phase-field integrator has no corotational closest-point step"
@@ -156,6 +160,9 @@ class MechanicalPFIntegrator(
                 ti.atomic_add(self.Sim.Force[node].x, Forc_mat[i * 3])
                 ti.atomic_add(self.Sim.Force[node].y, Forc_mat[i * 3 + 1])
                 ti.atomic_add(self.Sim.Force[node].z, Forc_mat[i * 3 + 2])
+                if ti.static(self._track_abs_force):
+                    for c in ti.static(range(3)):
+                        ti.atomic_add(self._abs_force[node][c], ti.abs(Forc_mat[i * 3 + c]))
 
     def Mat_Vec_Ku(self, x, Ax):
         """Accumulate the owned mechanical matvec from the stored element tangents."""

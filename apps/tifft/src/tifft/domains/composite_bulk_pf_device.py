@@ -370,6 +370,13 @@ class DeviceBulkPFLinearOperator:
             y[I] = self.mass[I] * x[I] + gradient[I][0, 0]
 
     @ti.kernel
+    def _combine_mass_and_field_gradient(
+        self, y: ti.template(), x: ti.template(), gradient: ti.template()
+    ):
+        for I in ti.grouped(x):
+            y[I] = self.mass[I] * x[I] + gradient[I]
+
+    @ti.kernel
     def _copy_gradient(self, y: ti.template(), gradient: _RES_NDARRAY):
         for I in ti.grouped(y):
             y[I] = gradient[I][0, 0]
@@ -406,6 +413,9 @@ class DeviceBulkPFLinearOperator:
         self._check_field(y, "y")
         self._check_field(x, "x")
         self._require_installed_bulk_coefficient(read_scalar=False)
+        if getattr(self.sim_data, "_phase_field_fft_enabled", False):
+            self._combine_mass_and_field_gradient(y, x, self.sim_data.phase_gradient_form_field(x))
+            return
         self.sim_data.PF_Grad_Form_Het(x)
         self._combine_mass_and_gradient(y, x, self.sim_data.res1)
 
@@ -420,6 +430,9 @@ class DeviceBulkPFLinearOperator:
         self._check_field(y, "y")
         self._check_field(x, "x")
         self._require_installed_bulk_coefficient(read_scalar=False)
+        if getattr(self.sim_data, "_phase_field_fft_enabled", False):
+            self.sim_data._copy_phase_fft_field(y, self.sim_data.phase_gradient_form_field(x))
+            return
         self.sim_data.PF_Grad_Form_Het(x)
         self._copy_gradient(y, self.sim_data.res1)
 
