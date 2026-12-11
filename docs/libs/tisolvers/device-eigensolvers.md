@@ -649,7 +649,7 @@ is independent of this setting. That is the separate L392 fix, and it covers
 classification only, not sum accuracy. The linear solvers use the same tests,
 in the value's own precision (`finite_as(x, dtype)` and `isnan_as`, with an
 `f32` form `finite_f32` for the Metal/Vulkan reduction dtype): `FGMRESSolver`
-(every finiteness decision), the `GMRESSolverFusedV2` device back-solve and the
+(every finiteness decision), the shared `GMRESSolver` device back-solve and the
 device stopping decision of `LinearSolverBase`. The idioms they replace fail
 silently: under fast math LLVM folds `x == x` to true, and Taichi lowers
 `x != x` and `x - x != 0` to ordered compares, false for NaN in every mode.

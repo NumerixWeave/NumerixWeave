@@ -169,7 +169,14 @@ class TestYarnCohesiveProjection:
         assert (out["Elastic"]["E"], out["Elastic"]["nu"]) == (1.0e5, 0.3)
 
     def test_decks_without_the_block_are_untouched(self) -> None:
-        cfg = _elastic(1, _ISO, PF_model={"pf_type": "spall", "params": {"Gc": 0.2, "ell": 0.065}})
+        cfg = _elastic(
+            1,
+            _ISO,
+            PF_model={
+                "pf_type": "spall",
+                "params": {"Gc": 0.2, "ell": 0.065, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+            },
+        )
         params = _to_builder_dict(cfg)["PF_model"]["params"]
         assert params["model"] == "canonical" and "yarn_cohesive" not in params
         assert not {"sigma_n", "sigma_s", "G_IIc", "bk_eta", "beta"} & set(params)

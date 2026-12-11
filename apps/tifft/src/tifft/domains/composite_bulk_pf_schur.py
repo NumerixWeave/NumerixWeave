@@ -379,8 +379,7 @@ class BulkSchurCoupling:
         builder.dense(ti.axes(0, 1, 2), self.dims).place(self._dsigma)
         builder.dense(ti.ijkl, (*self.dims, self.n_constituents)).place(self._dH)
         self._snode = finalize_tree(builder)
-        self._res1_save = sd.res1.detach().clone()
-        self._res2_save = sd.res2.detach().clone()
+        self._res1_save = self._res2_save = None
         self.b_applications = 0
         self.c_applications = 0
         self.b_fiber_applications = 0
@@ -567,7 +566,11 @@ class BulkSchurCoupling:
             ],
             "pair_records": len(self._pairs),
             "constituents": self.n_constituents,
-            "projector": "SimData.project_stress_perturbation (shared with Mech_RHS/Mech_LHS)",
+            "projector": (
+                "SimData.project_mechanical_fields (field-native)"
+                if getattr(self.sim_data, "_field_fft_enabled", False)
+                else "SimData.project_stress_perturbation (shared with Mech_RHS/Mech_LHS)"
+            ),
         }
 
     def refresh(self) -> dict:
@@ -635,6 +638,12 @@ class BulkSchurCoupling:
     def _project_dsigma(self, out_x) -> None:
         """Project ``self._dsigma`` through SimData's one equilibrium projector."""
         sd = self.sim_data
+        if getattr(sd, "_field_fft_enabled", False):
+            sd.project_mechanical_fields(out_x, self._dsigma)
+            return
+        if self._res1_save is None:
+            self._res1_save = sd.res1.detach().clone()
+            self._res2_save = sd.res2.detach().clone()
         self._res1_save.copy_(sd.res1)
         self._res2_save.copy_(sd.res2)
         try:

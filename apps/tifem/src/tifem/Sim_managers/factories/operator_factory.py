@@ -23,6 +23,7 @@ from tifem.fe_operators.adapters import (
     create_thermal_operator,
 )
 from tifem.fe_operators.base import FEOperatorBase
+from tifem.fe_operators.residual_scale import ResidualAbsScale, supports_abs_force
 from tifem.Sim_managers.config.material_traits import is_plain_spall_at2
 from tifem.Sim_managers.config.predicates import (
     ROOM_TEMPERATURE_K,
@@ -302,6 +303,9 @@ def _configure_hourglass_control(config: SimConfig, sim: Any, integrator: Any) -
     integrator.enable_hourglass_control(
         data.basis, data.stabilisation, data.mean_gradients, data.volume
     )
+    # opt-in; the integrator refuses the routes whose K_h it cannot apply from the factors
+    if getattr(config.mesh, "hourglass_tangent", "assembled") == "factored":
+        integrator.enable_hourglass_factored_tangent()
     if config.physics.mechanics.analysis_type == "explicit_dynamic":
         eos = getattr(getattr(constit, "StressModel", None), "EOS", None)
         integrator.hourglass_omega_max_sq = _hourglass_max_frequency_sq(
@@ -1665,6 +1669,8 @@ class FEOperatorFactory:
                 "classical GTN integrator)."
             )
         operators = _ROUTE_BUILDERS[route.kind](config, sim, route)
+        _enable_residual_floor(config, operators.get("mechanical"))
+        _enable_native_gtn_paths(config, sim, operators.get("mechanical"))
         if route.kind is MechanicalRoute.MESH_SELECTED:
             return operators
 
@@ -1683,6 +1689,87 @@ class FEOperatorFactory:
     def available_integrators() -> list[str]:
         """Return names of supported integrator types."""
         return ["disp", "disp_gtn", "disp_pf", "vpf", "thermal"]
+
+
+def _enable_residual_floor(config: SimConfig, operator: Any) -> None:
+    """Assemble the residual round-off scale when ``solver.mechanical.residual_floor_factor`` is set.
+
+    Runs before any force kernel compiles. A route that cannot assemble it logs a warning and
+    keeps the plain tolerance test.
+    """
+    mechanical = getattr(getattr(config, "solver", None), "mechanical", None)
+    if getattr(mechanical, "residual_floor_factor", None) is None or operator is None:
+        return
+    enable = getattr(operator, "enable_residual_scale", None)
+    if callable(enable) and enable() is True:
+        return
+    logger.warning(
+        "solver.mechanical.residual_floor_factor is set, but the %s mechanical operator does "
+        "not assemble the residual round-off scale (supported: elastic, J2/EVP plastic and "
+        "phase-field mechanical integrators without cohesive elements or erosion); Newton uses "
+        "its tolerance only.",
+        type(operator).__name__,
+    )
+
+
+def _enable_native_gtn_paths(config: SimConfig, sim: Any, operator: Any) -> list[str]:
+    """Arm the experimental GTN engine opt-ins on the built mechanical integrators.
+
+    Runs before any GTN kernel compiles, since both switches are read when a kernel is
+    compiled. ``optimization.native_gtn_tangent_store`` arms the engine Mandel tangent store
+    of the classical GTN integrators only; ``optimization.native_generalized_gtn_lu`` arms the
+    engine 9x9 LU of the generalized GTN returns only. Other integrators and laws are left as
+    they are. The ``_nw_engine`` path override still takes precedence, and an engine without
+    the operation leaves the reference in place. Returns the options armed; an option set on
+    a run without the matching GTN integrator logs a warning and has no effect.
+    """
+    optimization = getattr(config, "optimization", None)
+    store = bool(getattr(optimization, "native_gtn_tangent_store", False))
+    lu = bool(getattr(optimization, "native_generalized_gtn_lu", False))
+    if not (store or lu):
+        return []
+    from ticonstit.GTN.generalized_stress_return import GeneralizedGTNReturn
+    from tifem.FE_integrators.FE_integrator_Disp_Generalized_GTN import (
+        GroupedExplicitGeneralizedGTNIntegrator,
+    )
+    from tifem.FE_integrators.FE_integrator_Disp_Generalized_GTN import (
+        MechanicalIntegrator as GeneralizedGTNIntegrator,
+    )
+    from tifem.FE_integrators.FE_integrator_Disp_GTN import MechanicalIntegrator as GTNIntegrator
+
+    armed = set()
+    owners = getattr(operator, "group_operators", (operator,)) if operator is not None else ()
+    for owner in owners:
+        integrator = getattr(owner, "integrator", None)
+        if not isinstance(integrator, GTNIntegrator):
+            continue
+        generalized = isinstance(
+            integrator, (GeneralizedGTNIntegrator, GroupedExplicitGeneralizedGTNIntegrator)
+        )
+        if store and not generalized:
+            integrator._native_tangent_store_opt_in = True
+            armed.add("native_gtn_tangent_store")
+        if lu and generalized:
+            behaviour = (
+                getattr(integrator, "_porous", None)
+                or getattr(integrator, "_constit", None)
+                or getattr(sim, "Constit", None)
+            )
+            core = getattr(behaviour, "core", None)
+            if isinstance(core, GeneralizedGTNReturn):
+                core.native_lu9 = True
+                armed.add("native_generalized_gtn_lu")
+    for name, requested in (
+        ("native_gtn_tangent_store", store),
+        ("native_generalized_gtn_lu", lu),
+    ):
+        if requested and name not in armed:
+            logger.warning(
+                "optimization.%s is set, but this run has no %s integrator; it has no effect.",
+                name,
+                "classical GTN" if name == "native_gtn_tangent_store" else "generalized GTN",
+            )
+    return sorted(armed)
 
 
 def _require_grouped_registered_state_trial(config: SimConfig, sim: Any, groups: Any) -> None:
@@ -1966,11 +2053,37 @@ class GroupedMechanicalOperator(FEOperatorBase):
             op.update_operator(state, policy)
         self._stats["n_operator_updates"] += 1
 
+    def enable_residual_scale(self) -> bool:
+        """Scatter ``|f^e|`` into one shared field when every group's integrator supports it.
+
+        Not with erosion (its forces bypass the integrators) or a sub-operator other than the
+        accumulating per-group one.
+        """
+        if getattr(self, "_abs_scale", None) is not None:
+            return True
+        if self.sim is None or self.erosion is not None:
+            return False
+        if not all(isinstance(op, _GroupMechanicalSubOperator) for op in self.group_operators):
+            return False
+        integrators = tuple(op.integrator for op in self.group_operators)
+        if not supports_abs_force(integrators):
+            return False
+        self._abs_scale = ResidualAbsScale(self.sim.Force, integrators)
+        return True
+
+    def residual_scale(self, constraints: Any = None) -> float | None:
+        """``||sum_e |f^e| + |f_ext|||_2`` of the last residual over the free DOFs, or ``None``."""
+        scale = getattr(self, "_abs_scale", None)
+        return None if scale is None else scale.norm(constraints)
+
     def assemble_residual(self, x: Any, state: Any, out_r: Any) -> None:
         """Accumulate bulk forces and subtract the external force once."""
         self._validate_assembly()
+        abs_scale = getattr(self, "_abs_scale", None)
         if self.sim is not None:
             self.sim.Force.fill(0.0)
+            if abs_scale is not None:
+                abs_scale.begin()
         for op in self.group_operators:
             op.assemble_residual(x, state, out_r)
         if self.sim is not None:
@@ -1981,6 +2094,8 @@ class GroupedMechanicalOperator(FEOperatorBase):
                 work_fext = self._external_work
                 self.assemble_external_loads(self.sim if state is None else state, work_fext)
                 subtract_fields(residual, work_fext, residual)
+                if abs_scale is not None:
+                    abs_scale.add_abs(work_fext)
         self._stats["n_residual_evals"] += 1
 
     def apply_A(self, v: Any, state: Any, out_y: Any) -> None:

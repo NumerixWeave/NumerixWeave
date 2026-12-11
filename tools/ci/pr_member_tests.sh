@@ -24,6 +24,11 @@ elif [[ "$MEMBER" == "apps/tipf" ]]; then
     apps/tipf/tests/integration \
     apps/tipf/tests/regression -q \
     -m "not slow and not gpu and not gui and not requires_display and not requires_gmsh and not requires_pyvista and not requires_meshio"
+elif [[ "$MEMBER" == "libs/tidist" ]]; then
+  # tidist's multi-rank behaviour is only exercised by its integration tier (spawned ranks
+  # over the loopback transport), so the PR gate runs the whole suite. It is small; the
+  # mpi-marked tests skip without mpiexec. Must precede the generic tests/unit branch.
+  uv run --group docs pytest libs/tidist/tests -q -m "not slow and not gpu and not mpi"
 elif find "$MEMBER/tests/unit" -type f -name 'test_*.py' \
     ! -path '*/gui/*' -print -quit 2>/dev/null | grep -q .; then
   uv run --group docs pytest "$MEMBER/tests/unit" -q \

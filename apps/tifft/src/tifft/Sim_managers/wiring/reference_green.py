@@ -51,6 +51,7 @@ class ReferenceGreenPreconditioner(PreconditionerBase):
         self.N_imag = ti.Matrix.field(3, 3, sd.default_fp, shape=shape)
         self.lame: tuple[float, float] | None = None
         self.apply_calls = 0
+        self.field_apply_calls = 0
         self.ready = False
         # Six-probe assembly (6x6 field on the grid) allocated once: Taichi fields are never freed.
         self._assembly = None
@@ -130,6 +131,47 @@ class ReferenceGreenPreconditioner(PreconditionerBase):
         if self._assemble_hook is not None:
             self._assemble_hook(0 if self._reference is not None else 6)
 
+    @ti.func
+    def _gamma_mode(self, I, b_real, b_imag):
+        """Apply Γ0 at one mode, shared by full-complex and packed spectra."""
+        xr = self.sd.Xis[I]
+        xi_imag = ti.Vector([0.0, 0.0, 0.0])
+        if ti.static(not self.sd.xi_flag):
+            xim = self.sd.Xis_imag[I]
+            xi_imag = ti.Vector([xim[0], xim[1], xim[2]])
+
+        r_real = ti.Vector([0.0, 0.0, 0.0])
+        r_imag = ti.Vector([0.0, 0.0, 0.0])
+        for m in ti.static(range(3)):
+            acc_r = 0.0
+            acc_i = 0.0
+            for l in ti.static(range(3)):
+                # conj(xi_l) * B_ml
+                acc_r += xr[l] * b_real[m, l] + xi_imag[l] * b_imag[m, l]
+                acc_i += xr[l] * b_imag[m, l] - xi_imag[l] * b_real[m, l]
+            r_real[m] = acc_r
+            r_imag[m] = acc_i
+
+        s_real = ti.Vector([0.0, 0.0, 0.0])
+        s_imag = ti.Vector([0.0, 0.0, 0.0])
+        for i in ti.static(range(3)):
+            acc_r = 0.0
+            acc_i = 0.0
+            for m in ti.static(range(3)):
+                nr, ni = self.N_real[I][i, m], self.N_imag[I][i, m]
+                acc_r += nr * r_real[m] - ni * r_imag[m]
+                acc_i += nr * r_imag[m] + ni * r_real[m]
+            s_real[i] = acc_r
+            s_imag[i] = acc_i
+
+        out_r = ti.Matrix.zero(ti.f64, 3, 3)
+        out_i = ti.Matrix.zero(ti.f64, 3, 3)
+        for i, j in ti.static(ti.ndrange(3, 3)):
+            # xi_j (NOT conjugated) on the output leg.
+            out_r[i, j] = xr[j] * s_real[i] - xi_imag[j] * s_imag[i]
+            out_i[i, j] = xr[j] * s_imag[i] + xi_imag[j] * s_real[i]
+        return out_r, out_i
+
     @ti.kernel
     def _apply_gamma0(
         self,
@@ -140,55 +182,22 @@ class ReferenceGreenPreconditioner(PreconditionerBase):
         ``N``).
         """
         for I in ti.grouped(res1):
-            xr = self.sd.Xis[I]
-            xi_imag = ti.Vector([0.0, 0.0, 0.0])
-            if ti.static(not self.sd.xi_flag):
-                xim = self.sd.Xis_imag[I]
-                xi_imag = ti.Vector([xim[0], xim[1], xim[2]])
-            b_real, b_imag = res1[I], res2[I]
-
-            r_real = ti.Vector([0.0, 0.0, 0.0])
-            r_imag = ti.Vector([0.0, 0.0, 0.0])
-            for m in ti.static(range(3)):
-                acc_r = 0.0
-                acc_i = 0.0
-                for l in ti.static(range(3)):
-                    # conj(xi_l) * B_ml
-                    acc_r += xr[l] * b_real[m, l] + xi_imag[l] * b_imag[m, l]
-                    acc_i += xr[l] * b_imag[m, l] - xi_imag[l] * b_real[m, l]
-                r_real[m] = acc_r
-                r_imag[m] = acc_i
-
-            s_real = ti.Vector([0.0, 0.0, 0.0])
-            s_imag = ti.Vector([0.0, 0.0, 0.0])
-            for i in ti.static(range(3)):
-                acc_r = 0.0
-                acc_i = 0.0
-                for m in ti.static(range(3)):
-                    nr, ni = self.N_real[I][i, m], self.N_imag[I][i, m]
-                    acc_r += nr * r_real[m] - ni * r_imag[m]
-                    acc_i += nr * r_imag[m] + ni * r_real[m]
-                s_real[i] = acc_r
-                s_imag[i] = acc_i
-
-            out_r = ti.Matrix.zero(ti.f64, 3, 3)
-            out_i = ti.Matrix.zero(ti.f64, 3, 3)
-            for i, j in ti.static(ti.ndrange(3, 3)):
-                # xi_j (NOT conjugated) on the output leg.
-                out_r[i, j] = xr[j] * s_real[i] - xi_imag[j] * s_imag[i]
-                out_i[i, j] = xr[j] * s_imag[i] + xi_imag[j] * s_real[i]
-            res1[I] = out_r
-            res2[I] = out_i
+            res1[I], res2[I] = self._gamma_mode(I, res1[I], res2[I])
 
     def apply(self, z, r) -> None:
         if not self.ready:
             raise RuntimeError("assemble the reference Green preconditioner before applying it")
+        sd = self.sd
+        if getattr(sd, "_field_fft_enabled", False):
+            sd._mechanical_field_projector().apply_reference(z, r, self)
+            self.field_apply_calls += 1
+            self.apply_calls += 1
+            return
         from tifft.Sim_managers.wiring.sim_data_bridge import (
             _copy_field_to_torch_kernel,
             _copy_torch_to_field_kernel,
         )
 
-        sd = self.sd
         _copy_field_to_torch_kernel(sd.res1, r)
         sd.res2.zero_()
         sd.fft.fft_tensor(sd.res1, sd.res2)

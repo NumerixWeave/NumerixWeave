@@ -372,8 +372,10 @@ def test_one_sided_boundary_system_tangent_against_independent_residual(boundary
     if boundary == "fc":
         mat = dict(mat, fc=z[8])
     else:
+        # The default floor is zero; a positive floor gives the one-sided boundary.
+        mat = dict(mat, floor=1.0e-7)
         hist = dict(hist, alphadot=0.0)  # both old strengths now reconstruct at H(0)
-        factor = (mat["floor"] / mat["edot0"]) ** mat["m"]
+        factor = (1.0 + mat["floor"] / mat["edot0"]) ** mat["m"]
         frozen = dict(mat, m=0.0, S0=mat["S0"] * factor, h=mat["h"] * factor)
         _, floor_ref = orc.integrate_step(frozen, hist, deps, 1.0)
         z = floor_ref["z"].copy()
@@ -385,6 +387,7 @@ def test_one_sided_boundary_system_tangent_against_independent_residual(boundary
     assert np.max(orc.scaled_residual(r_ref, z, piece)) < 1e-11
     ret = OBJ["ret"]
     OBJ["crit"].configure(mat["crit"])
+    OBJ["car"].set_floor(mat["floor"])
     OBJ["car"].configure(mat)
     z_in = np.asarray(z, dtype=np.float64)
     p_in = np.r_[
@@ -454,18 +457,23 @@ def test_one_sided_boundary_system_tangent_against_independent_residual(boundary
             co[i, j] = sens[i, j]
         so[0] = ev.S_r
 
-    evaluate(z_in, p_in, row, out_r, out_j, out_c, out_s)
+    try:
+        evaluate(z_in, p_in, row, out_r, out_j, out_c, out_s)
+    finally:
+        OBJ["car"].set_floor(0.0)
     reference_cep = np.linalg.solve(j_ref, np.vstack((orc.C_RAW, np.zeros((3, 6)))))[:6]
     ERRORS[boundary + " implicit boundary"] = rel(out_c, reference_cep)
     assert ERRORS[boundary + " implicit boundary"] < 1e-10
     np.testing.assert_allclose(out_j, j_ref, rtol=1e-10, atol=1e-10)
     if boundary == "rate_floor":
         assert out_s[0] > 0.0
-        # Dropping the right derivative is observable in the resulting Cep.
+        # Dropping the right derivative is observable in the resulting Cep. The slope of
+        # (1 + x)^m at the floor is about m / edot0, so the effect is 3.3e-6 relative here,
+        # far above the 1e-10 agreement checked above.
         left_mat = dict(mat, floor=mat["floor"] * (1 + 1e-9))
         j_left = orc.gtn_eval(z, left_mat, piece)[1]
         c_left = np.linalg.solve(j_left, np.vstack((orc.C_RAW, np.zeros((3, 6)))))[:6]
-        assert rel(c_left, reference_cep) > 1e-4
+        assert rel(c_left, reference_cep) > 1e-6
     else:
         # fc branch is strict >: a slightly lowered fc uses the right branch.
         right_mat = dict(mat, fc=mat["fc"] - 1e-10)

@@ -805,6 +805,9 @@ class FiberDamageChannel:
         }
         if not math.isfinite(max_abs):
             raise RuntimeError(f"fiber channel {self.name}: non-finite damage after the solve")
+        if diag.get("phase_solve_failure") is not None:
+            # Present only for a failed solve; the strategy applies on_stagger_failure to it.
+            out["phase_solve_failure"] = diag["phase_solve_failure"]
         # Present only when ``kkt_tol`` / ``line_search`` are configured.
         for key in _SUBSOLVER_PASSTHROUGH_KEYS:
             if key in diag:

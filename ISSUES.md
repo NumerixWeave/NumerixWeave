@@ -16,6 +16,8 @@ Status: open. Package: ticonstit, tisolvers. Cited in the code: yes.
 
 Collect-only inventory of `@ti.func` and `@ti.kernel` helpers that are duplicated across workspace members. Libraries are pure leaves, so code needed by both `ticonstit` and `tisolvers` is ported byte for byte with a keep-in-sync note. The inventory is meant to justify a future shared leaf library (working name `timath`).
 
+NW_Engine adapters: `_nw_engine.py` (detection of `taichi.nw` and native/reference path choice) is copied byte for byte into `libs/ticonstit/src/ticonstit/` and `libs/tisolvers/src/tisolvers/`; `tests/cross_package/test_nw_engine_copies.py` checks that the copies are equal. The tensor-transform adapter lives only in `ticonstit.utils.native_tensor`, the inline tensor-helper adapters in `ticonstit.utils.math_utils` (`R4_contract_R2`) and `ticonstit.CompositeBoxelMandel` (`acoustic_mandel_ti`, `mandel_to_pattern2_ti`), and the field `axpy`/`dot_into` adapter only in `tisolvers.utils.native_field`.
+
 #### #587 — Configurable elastic phase-field degradation
 
 Status: open. Package: ticonstit. Cited in the code: yes.
@@ -360,7 +362,7 @@ The special region names are not node sets, so a load on one of them resolved to
 
 Status: open. Package: tifem. Cited in the code: no.
 
-`SinglePhysicsStrategy` cannot be reached from any configuration (the orchestrator never returns it and it is not exported); only tests construct it. Decide: delete it with its tests, or select it from the orchestrator.
+`SinglePhysicsStrategy` could not be reached from any configuration (the orchestrator never returned it and it was not exported). Only tests constructed it. The deprecated strategy and its dedicated tests have since been removed.
 
 #### #1009 — Time-varying traction and body-force loads
 
@@ -397,12 +399,6 @@ Status: open. Package: tifem. Cited in the code: no.
 Status: open. Package: tifem. Cited in the code: no.
 
 Variants of grouped per-material execution that stay refused: explicit rate form on HEX20 and TET (and with the compact plastic layout), three or more cards on grouped GTN and spall routes, the remaining generalized-GTN clauses, grouped phase-field history on HEX20, TET and f32, and grouped constant-elastic with reduced integration. Each needs an independent reference test before it is admitted.
-
-#### #1016 — Implicit GTN: rate-dependent power-law matrix stalls just past yield
-
-Status: open. Package: tifem. Cited in the code: no.
-
-With a rate-dependent power-law matrix (`m = 0.02`) the rate factor `max(edot/edot0, 1e-12)^m` is 0.575 at zero rate, and the lagged rate iteration of the local return (`GTN_Uni._Implicit_impl`) does not converge for Gauss points just past yield; the global residual stalls (step recovers only by cutback) with the default and the consistent tangent. The problem is in the residual, not the tangent.
 
 #### #1018 — Generalized GTN: implicit FEM route and consistent TL tangent
 
@@ -451,6 +447,12 @@ A material-level `Criterion` (`hill48`, `yld2004_18p`, `yld2011_27p`, `nixon_j2j
 Status: open. Package: tifem. Cited in the code: no.
 
 On the composite-boxel route a pair element, cut by the interface plane and holding two phases, is bookkept under the lower-numbered phase's material card. Outputs and operations that group by material (volume fractions, per-material averages, per-material solver blocks) therefore count the whole element under one phase. Proposal: give each phase pair its own material id, which needs a decision on how pair ids are numbered and reported.
+
+#### #1238 — HEX20 phase-field residual is not the gradient of an energy
+
+Status: open. Package: tifem. Cited in the code: yes.
+
+On HEX20 the lumped reaction term of the phase-field residual `PF_R` was evaluated at the Gauss-point damage and distributed with the weights `N_i^2 / sum N^2`, so `dR_i/dphi_j` was not symmetric and `PF_R` was not the gradient of any energy; an energy line search could not be made consistent with it. The residual now evaluates the reaction at the nodes with the same weights, which is the gradient of a lumped energy with a diagonal reaction Hessian, and `PF_K` takes the law's second derivatives for every element type (`apps/tifem/tests/unit/pff/test_pf_reaction_lumping_hex20.py`). Still open: the energy-based phase-field solve on HEX20, which needs the matching nodal energy kernel.
 
 ### tifft (4)
 
@@ -736,7 +738,7 @@ Status: closed 2026-09-29. Package: tiprpo. Cited in the code: yes.
 
 The library-side pore-pattern equilibrium tests did not pass the `surface_eps` and `fd_grad` keywords that the apps forward. Test coverage added.
 
-### tifem (30)
+### tifem (31)
 
 #### #270 — Duplicated has_plasticity logic
 
@@ -893,6 +895,12 @@ A mid-test `ti.reset()` with live objects segfaulted in a later demo's precondit
 Status: closed 2026-11-23. Package: tifem. Cited in the code: no.
 
 A test of the Newmark Jacobian-vector-product constant was reported as failing on `main`. Re-checking on `main` (CPU, f64) showed that the matching tests pass, including the check of the Newmark effective tangent against a finite-difference directional derivative and the check that the adaptive-step error estimate vanishes for constant acceleration, so the issue was closed without a code change. CUDA was not checked.
+
+#### #1016 — Implicit GTN: rate-dependent power-law matrix stalls just past yield
+
+Status: closed 2026-12-01. Package: tifem, ticonstit. Cited in the code: yes.
+
+With a rate-dependent power-law matrix (`m = 0.02`) the rate factor `max(edot/edot0, 1e-12)^m` is 0.575 at zero rate, and the lagged rate iteration of the local return (`GTN_Uni._Implicit_impl`) does not converge for Gauss points just past yield; the global residual stalls (step recovers only by cutback) with the default and the consistent tangent. The problem is in the residual, not the tangent. The rate factors are now 1 at zero rate (`(1 + x)^m`, `1 + C ln(1 + x)`), and the local return still fails at explicit time steps: with a Johnson-Cook matrix (`C` from 1e-3 to 0.05) it does not converge at `dt <= 1e-6` s just past yield, while the rate-tangent return does. Fixed in ticonstit: the return solves the closure `(1 - f0) d eps_M sigma_bar(d eps_M / dt) = p dEp + q dEq` at every iterate and its Newton matrix is the exact Jacobian, the one the consistent tangent uses; the lagged rate was a fixed-point iteration whose contraction factor grows as `1/dt`.
 
 #### #1037 — Subcycle the forward-Euler phase-field update inside the mechanical step
 
@@ -1135,3 +1143,9 @@ Numbers cited in the tree whose tracker entry does not match the citation.
 | #960 | Ci941 fixes | 2026-11-03 |
 | #964 | feat(tifem): HEX8 defaults to full integration (#533); bounded history phase-field route | 2026-11-03 |
 | #1195 | test(tifem): restore the suite Taichi runtime after module fixtures that reset it | 2026-11-27 |
+| #1249 | ticonstit: continuous J2 radial return; Johnson-Cook hardening as an exact value/slope pair from zero plastic strain | 2026-11-30 |
+| #1260 | tifem staggered thermo-mechanics: explicit stagger-failure policy; plastic and phase-field tangents rebuilt on every pass | 2026-11-30 |
+| #1262 | ticonstit generated hardening carriers: value and slope form an exact pair down to zero plastic strain | 2026-11-30 |
+| #1267 | tifft: a linear mechanical step that meets its residual gate is accepted at the Krylov cap | 2026-11-30 |
+| #1300 | ticonstit: rate factors are smooth below the reference rate (1 + C ln(1 + x), (1 + x)^m) | 2026-11-30 |
+| #1311 | tisolvers eigen: scale maxima taken from f64 bits, one subnormal-scale rule per site | 2026-12-01 |

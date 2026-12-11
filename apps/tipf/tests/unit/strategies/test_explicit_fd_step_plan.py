@@ -196,3 +196,208 @@ def test_implicit_strategy_drives_species_free_binary_ac(
     assert not np.allclose(phi_after, phi_before)
     assert len(viz.dumps) == 1
     assert set(viz.dumps[0]) == {"phis"}
+
+
+class _LoggedModel:
+    """Python stages that log their order; the plan declares one halo read per stage."""
+
+    n_species = 0
+
+    def __init__(self, log: list[str], halos: bool = True) -> None:
+        self.dt = ti.field(ti.f64, shape=())
+        self.dt[None] = 0.5
+        self.phis = ti.Vector.field(1, ti.f64, shape=(4, 4))
+        self._log = log
+        self._halos = halos
+
+    def explicit_fd_step_plan(self) -> ExplicitFDStepPlan:
+        stage = lambda name: lambda: self._log.append(name)  # noqa: E731
+        if not self._halos:
+            return ExplicitFDStepPlan(pre_advance=(stage("rate"),), advance=stage("advance"))
+        return ExplicitFDStepPlan(
+            pre_advance=(stage("rate"),),
+            advance=stage("advance"),
+            post_advance=(stage("post"),),
+            pre_advance_halos=(("phis",),),
+            post_advance_halos=(("phis", "c"),),
+        )
+
+
+class _LoggedHalo:
+    def __init__(self, log: list[str]) -> None:
+        self._log = log
+
+    def refresh(self, name: str) -> None:
+        self._log.append(f"refresh {name}")
+
+
+class _LoggedBoundary:
+    def __init__(self, log: list[str]) -> None:
+        self._log = log
+
+    def check(self, step_index: int) -> None:
+        self._log.append(f"status {step_index}")
+
+
+def test_halo_reads_are_refreshed_before_their_stage_and_status_ends_the_step(
+    taichi_initialized: Any,
+) -> None:
+    log: list[str] = []
+    viz = _CaptureViz()
+    strategy = ExplicitFDStrategy(
+        _LoggedModel(log),
+        output_managers=(viz,),
+        halo_exchange=_LoggedHalo(log),
+        step_boundary=_LoggedBoundary(log),
+    )
+    strategy.step(3)
+    assert log == [
+        "refresh phis",
+        "rate",
+        "advance",
+        "refresh phis",
+        "refresh c",
+        "post",
+        "status 3",
+    ]
+    assert len(viz.dumps) == 1
+
+
+def test_serial_strategy_ignores_declared_halos(taichi_initialized: Any) -> None:
+    log: list[str] = []
+    ExplicitFDStrategy(_LoggedModel(log)).step(0)
+    assert log == ["rate", "advance", "post"]
+
+
+def test_distributed_strategy_needs_declared_halos(taichi_initialized: Any) -> None:
+    with pytest.raises(ValueError, match="declare"):
+        ExplicitFDStrategy(_LoggedModel([], halos=False), halo_exchange=_LoggedHalo([]))
+
+
+def test_halo_declarations_match_the_stages() -> None:
+    with pytest.raises(ValueError, match="pre_advance_halos has 2 entries for 1"):
+        ExplicitFDStepPlan(
+            pre_advance=(print,), advance=print, pre_advance_halos=(("phis",), ("phis",))
+        )
+
+
+def test_binary_model_declares_its_phis_read(
+    tmp_path: Path, taichi_initialized: Any, uniform_boundary_plan: Any
+) -> None:
+    plan = _build(tmp_path, "halo_declaration", uniform_boundary_plan).explicit_fd_step_plan()
+    assert plan.pre_advance_halos == (("phis",),)
+    assert plan.declares_halos
+
+
+class _SendingModel(_LoggedModel):
+    """Stage 1 produces a field that the post-advance stage reads at a neighbour."""
+
+    def explicit_fd_step_plan(self) -> ExplicitFDStepPlan:
+        stage = lambda name: lambda: self._log.append(name)  # noqa: E731
+        return ExplicitFDStepPlan(
+            pre_advance=(stage("primary"), stage("rate")),
+            advance=stage("advance"),
+            post_advance=(stage("post"),),
+            pre_advance_halos=((), ("phis",)),
+            pre_advance_sends=(("coef",), ()),
+            post_advance_halos=(("coef",),),
+        )
+
+
+class _LoggedStartHalo(_LoggedHalo):
+    def start(self, name: str) -> None:
+        self._log.append(f"start {name}")
+
+
+def test_sends_are_posted_after_their_stage_and_completed_before_the_reader(
+    taichi_initialized: Any,
+) -> None:
+    log: list[str] = []
+    strategy = ExplicitFDStrategy(
+        _SendingModel(log), halo_exchange=_LoggedStartHalo(log), step_boundary=_LoggedBoundary(log)
+    )
+    strategy.step(0)
+    assert log == [
+        "primary",
+        "start coef",
+        "refresh phis",
+        "rate",
+        "advance",
+        "refresh coef",
+        "post",
+        "status 0",
+    ]
+
+
+def test_a_sent_field_needs_a_later_reader() -> None:
+    with pytest.raises(ValueError, match="no later stage reads"):
+        ExplicitFDStepPlan(
+            pre_advance=(print, print),
+            advance=print,
+            pre_advance_halos=((), ("phis",)),
+            pre_advance_sends=((), ("coef",)),
+        )
+
+
+def test_halo_fields_must_describe_every_exchanged_field() -> None:
+    with pytest.raises(ValueError, match=r"halo_fields does not describe .*'c'"):
+        ExplicitFDStepPlan(
+            pre_advance=(print,),
+            advance=print,
+            pre_advance_halos=(("phis", "c"),),
+            halo_fields={"phis": (None, "phis")},
+        )
+
+
+def test_kks_model_declares_its_stage_schedule(tmp_path: Path, taichi_initialized: Any) -> None:
+    from kks_fixture import build_kks, kks_dict
+
+    model = build_kks(kks_dict(), tmp_path / "kks_plan")
+    plan = model.explicit_fd_step_plan()
+    intermediates = ("D_phi_i", "c_i", "antitrapping_current")
+    assert plan.declares_halos
+    assert plan.pre_advance_halos == ((), ("phis",))
+    assert plan.pre_advance_sends == (("D_phi_i", "c_i"), ("antitrapping_current",))
+    assert plan.post_advance_halos == (intermediates,)
+    assert {name: topo for name, (_, topo) in plan.halo_fields.items()} == {
+        "phis": "phis",
+        **dict.fromkeys(intermediates, "c"),
+    }
+    assert plan.halo_fields["D_phi_i"][0] is model.D_phi_i
+
+
+class _RecordingStatus:
+    def __init__(self) -> None:
+        self.failures: list[tuple[str, str | None]] = []
+
+    def fail(self, error: Any, kind: str | None = None) -> None:
+        self.failures.append((str(error), kind))
+
+
+class _RecordingBoundary:
+    def __init__(self) -> None:
+        self.status = _RecordingStatus()
+        self.checked: list[int] = []
+
+    def check(self, step_index: int) -> None:
+        self.checked.append(step_index)
+
+
+def test_distributed_dt_violation_is_recorded_for_the_step_boundary(
+    tmp_path: Path, taichi_initialized: Any
+) -> None:
+    from kks_fixture import build_kks, kks_dict
+
+    model = build_kks(kks_dict(), tmp_path / "kks_dt")
+    model.dt[None] = 2.0 * model.dt_c
+    with pytest.raises(ValueError, match="dt must be <= dt_c"):
+        ExplicitFDStrategy(model).step(0)
+
+    model = build_kks(kks_dict(), tmp_path / "kks_dt_slab")
+    model.dt[None] = 2.0 * model.dt_c
+    boundary = _RecordingBoundary()
+    ExplicitFDStrategy(model, step_boundary=boundary).step(0)
+    assert boundary.checked == [0]
+    assert len(boundary.status.failures) == 1
+    message, kind = boundary.status.failures[0]
+    assert kind == "value" and "dt must be <= dt_c" in message

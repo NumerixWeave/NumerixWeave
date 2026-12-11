@@ -7,6 +7,7 @@ returns the reverted state with ``converged=False``; strong softening fails this
 way by design (the only ``Δλ ≥ 0`` root has a negative flow stress).
 """
 
+import functools
 from dataclasses import dataclass
 
 import taichi as ti
@@ -124,31 +125,18 @@ def apply_substepped(
     return sigma_out, peeq_out, n_used, converged
 
 
-@ti.func
-def _j2_substep_once(
-    sigma_start,
-    peeq_start,
-    sub_delta_eps,
-    C,
-    mu,
-    Dt,
-    T,
-    yield_scale,
-    law,
-    max_iter,
-    tol,
-    armijo_max_iter,
-    armijo_alpha,
-):
-    """One J2 sub-step (predictor + radial return) in the ``step_fn`` contract."""
-    sigma_tr, sigma_eq_tr, s_tr = elastic_predictor(sigma_start, C, sub_delta_eps)
-    _dl, sigma_out, peeq_out, converged = j2_newton_return(
-        sigma_tr,
-        sigma_eq_tr,
-        s_tr,
+@functools.cache
+def j2_substep_fn(rel_floor: float):
+    """One J2 sub-step (predictor + radial return) in the ``step_fn`` contract, for one
+    compile-time ``rel_floor`` of :func:`j2_newton_return`."""
+
+    @ti.func
+    def step(
+        sigma_start,
+        peeq_start,
+        sub_delta_eps,
         C,
         mu,
-        peeq_start,
         Dt,
         T,
         yield_scale,
@@ -157,8 +145,28 @@ def _j2_substep_once(
         tol,
         armijo_max_iter,
         armijo_alpha,
-    )
-    return sigma_out, peeq_out, converged
+    ):
+        sigma_tr, sigma_eq_tr, s_tr = elastic_predictor(sigma_start, C, sub_delta_eps)
+        _dl, sigma_out, peeq_out, converged = j2_newton_return(
+            sigma_tr,
+            sigma_eq_tr,
+            s_tr,
+            C,
+            mu,
+            peeq_start,
+            Dt,
+            T,
+            yield_scale,
+            law,
+            max_iter,
+            tol,
+            armijo_max_iter,
+            armijo_alpha,
+            rel_floor,
+        )
+        return sigma_out, peeq_out, converged
+
+    return step
 
 
 @ti.func
@@ -179,9 +187,13 @@ def j2_substepped(
     max_substeps,
     cut_factor,
 ):
-    """Small-strain J2 return with local substepping; returns ``(sigma_out, peeq_out, n_used, converged)``."""
+    """Small-strain J2 return with local substepping; returns ``(sigma_out, peeq_out, n_used, converged)``.
+
+    The return stops at the absolute ``tol`` alone; ``J2RadialReturnBehaviour`` adds the
+    precision floor of its working dtype through :func:`j2_substep_fn`.
+    """
     return apply_substepped(
-        _j2_substep_once,
+        ti.static(j2_substep_fn(0.0)),
         sigma_n,
         peeq_n,
         delta_eps,

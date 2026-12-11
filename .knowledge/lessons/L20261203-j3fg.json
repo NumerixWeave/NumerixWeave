@@ -1,0 +1,31 @@
+{
+  "id": "L20261203-j3fg",
+  "date_found": "2026-12-02",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-03",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies._pf_helper",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_pf_helper.py",
+    "symbol": "_linear_history_pf_solve / solve_phase_field",
+    "line_hint": "the bounds clamp after Phi += dPhi (_clamp_history_phi); consumers QuasiStaticStrategy._step (dphi_s, dphi_sh vs stagger_tol) and ExplicitDynamicPFFStrategy._step"
+  },
+  "found_by": {
+    "type": "reference probe",
+    "trigger": "A quasi-static HEX20 necked-column probe with PF-CZM (wu_pfczm) on solver_approach history: 0 of 40 steps met stagger_tol in 200 passes, and nodal Phi reached 1.0072."
+  },
+  "symptom": "On the history route no quasi-static step converged: the tested max|dPhi| stayed between 0.164 and 19.8 while the enforced phase field moved less than 7e-9 per pass. Damage exceeded 1 (1.0072) because nothing bounded Phi from above.",
+  "root_cause": "The stagger compared the change returned by solve_phase_field, measured right after the unconstrained history CG increment (Phi += dPhi), with stagger_tol, and only then enforced Phi >= Phi0. The tested number was the part of the increment that irreversibility discards, so the stagger had settled but never passed. The history path also had no Phi <= 1 bound, so a CG overshoot near full damage was kept.",
+  "fix": "_linear_history_pf_solve clamps Phi to [Phi0, 1] right after the increment (strict grouped-history solves still reject a field above 1 or non-finite with PhaseFieldSolveError first), so the change solve_phase_field returns, and every stagger test that uses it, is the change of the enforced field. The box (FISTA/PDAS) path is unchanged.",
+  "prevention": "A stagger or convergence measure must be taken on the field after every projection or bound the step applies, never on a raw solver increment. Regression tests: apps/tifem/tests/unit/pff/test_pf_damage_sub_solve.py (test_history_increment_undone_by_the_bounds_is_zero_stagger_change and neighbours) and apps/tifem/tests/integration/pff/test_pf_family_references.py::test_hex20_necked_column_pf_czm_history_route (on_stagger_failure raise, every step converged, Phi in [0, 1] and monotone).",
+  "references": {
+    "commit": "573a027dd",
+    "issue": "1319",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Same measure-before-enforcement pattern, fixed by the same helper change: ExplicitDynamicPFFStrategy (dphi_s/dphi_sh against stagger_tol) and PFFSubSolver._history_linear_step (field_change, diagnostics only). StaggeredMultiPhysicsStrategy already measured field snapshots after enforcement and only gains the upper clamp."
+}

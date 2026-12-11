@@ -29,8 +29,8 @@ _CHI = 0.9
 _A = 792.0e6
 # High Gc keeps both damage fields at zero over the window, so g(d) = 1 and the drive is
 # the undamaged formula.
-_PF_SHEAR = {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4}
-_PF_SPALL = {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4}
+_PF_SHEAR = {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0}
+_PF_SPALL = {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 
 
 def _material(plastic: bool, eos: bool, pf: dict[str, Any]) -> dict[str, Any]:
@@ -65,6 +65,8 @@ def _config(driver: str, plastic: bool, eos: bool, spall_drive=None) -> dict[str
         params["drive"] = spall_drive
     raw = {
         "name": f"pf_drive_smoke_{driver}",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "unused.inp", "element_type": "hex8", "dim": 3},
         "physics": {
             "mechanics": {

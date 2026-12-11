@@ -6,6 +6,7 @@ Non-convergence raises with the tisolvers diagnostics, never a fallback (INV-IMP
 No future-annotations here: the kernels take ``ti.template()`` arguments.
 """
 
+from dataclasses import replace
 from typing import Any
 
 import taichi as ti
@@ -43,8 +44,7 @@ class ImplicitFDStrategy(Strategy):
     vanishes inside a large step (issue #977 item 6). Both default on; both off reproduce the
     legacy residual bit for bit. Only φ is
     implicit: a model's explicit concentration update (``ExplicitConcentrationModel``) keeps its
-    limit, so ``dt > model.dt_c`` raises and the state is checked for inf/NaN after every
-    step; see issue #977.
+    limit, so ``dt > model.dt_c`` raises and the state is checked after every step (inf/NaN, or c outside [0, 1]); see issue #977.
     """
 
     def __init__(
@@ -223,9 +223,7 @@ class ImplicitFDStrategy(Strategy):
                 "so the frozen-gate / lagged-prefactor residual stage cannot replace it. Pass "
                 "frozen_gate=False, lagged_prefactor=False or fix the plan."
             )
-        return ExplicitFDStepPlan(
-            pre_advance=pre, advance=plan.advance, post_advance=plan.post_advance
-        )
+        return replace(plan, pre_advance=pre)
 
     def _replace_compute_c(
         self, model: Any, plan: ExplicitFDStepPlan, stage: Any
@@ -244,9 +242,7 @@ class ImplicitFDStrategy(Strategy):
                 "explicit_fd_step_plan().post_advance does not contain model.compute_c, so the "
                 "concentration stage cannot replace it."
             )
-        return ExplicitFDStepPlan(
-            pre_advance=plan.pre_advance, advance=plan.advance, post_advance=post
-        )
+        return replace(plan, post_advance=post)
 
     def step(self, step_index: int) -> StepResult:
         """Advance one backward-Euler step.

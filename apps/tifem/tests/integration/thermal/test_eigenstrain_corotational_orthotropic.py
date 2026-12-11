@@ -11,8 +11,11 @@ regime), so the stress and ``Q_n`` are checked step by step against the derived 
   increments along the midpoint material axes): the eigenstrain cancels ``D dt`` exactly, so
   the stress stays zero to round-off scaled by the modulus while ``Q_n`` rotates; the same
   motion with the frame held at the element orientation would leave a large stress;
-- a body whose shape is held while it rotates rigidly (``D = 0``), single card and a two-card
-  grouped bar (distinct coefficients, orientations and moduli, with an owner-swap check);
+- a body whose shape is held while it rotates rigidly (``D = 0``) on a two-card grouped bar
+  (distinct coefficients, orientations and moduli, with an owner-swap check). The single-card
+  held motion is the 4-step run of ``test_eigenstrain_corotational_convergence.py``, which
+  checks its stress and ``EigRot0`` against the same update; the restart and cut-back tests
+  below run it too;
 - no rotation: the clamped closed form ``-C : (R diag(alpha_i dT) R^T)`` of the small-strain
   route;
 - a mid-run restart (``EigRot0`` restored bit for bit) and a forced failed step rolled back and
@@ -190,18 +193,6 @@ def _rigid_motion(n_steps=N, beta=BETA):
     return [_rotation(beta * k) for k in range(n_steps + 1)]
 
 
-def test_shape_held_rigid_rotation_against_the_reference(tmp_path):
-    Q0 = _euler(EULER)
-    Fs = _rigid_motion()
-    mgr = eb.run(_raw(tmp_path, [_card()], (0,), Fs))
-    temps = [T0 + DT_STEP * (k + 1) for k in range(N)]
-    ref, Q_ref = _reference(Fs, [1.0] * N, temps, Q0)
-    assert np.abs(ref).max() > 0.3 * SCALE
-    _assert_stress(mgr.fields.to_original_numpy("Stress"), ref)
-    Q = mgr.fields.to_original_numpy("EigRot0")
-    np.testing.assert_allclose(Q, np.broadcast_to(Q_ref, Q.shape), rtol=0, atol=1e-12)
-
-
 GROUPED = {
     7: {"alphas": ALPHAS, "euler": EULER, "young": 2.0e11, "nu": 0.30},
     101: {
@@ -247,23 +238,23 @@ def test_grouped_rigid_rotation_reads_each_owner(tmp_path):
 
 
 def test_no_rotation_equals_the_small_strain_closed_form(tmp_path):
-    mesh = eb.write_bar(tmp_path / "bar.inp", (0, 0))
-    raw = eb.bar_config(
-        mesh,
-        tmp_path / "out",
-        [_card()],
-        eb.dirichlet("clamped", 2),
-        t0=T0,
-        formulation="total_lagrangian",
-        steps=2,
-        temperature_ramp=(T0, T0 + 2 * DT_STEP),
-    )
-    mgr = eb.run(raw)
-    R = _euler(EULER)
-    eps_star = R @ np.diag(np.asarray(ALPHAS) * 2 * DT_STEP) @ R.T
-    _assert_stress(mgr.fields.to_original_numpy("Stress"), -eb.isotropic_c6() @ eb.voigt(eps_star))
+    """Zero spin on the prescribed-motion bar of the other tests: ``F = I`` at every step.
+
+    Every node is held, so the body is clamped; ``R_half = I`` exactly, ``EigRot0`` stays at the
+    orientation and the stress is the small-strain closed form ``-C : (R diag(alpha_i dT) R^T)``.
+    """
+    Q0 = _euler(EULER)
+    Fs = _rigid_motion(beta=0.0)
+    mgr = eb.run(_raw(tmp_path, [_card()], (0,), Fs))
+    eps_star = Q0 @ np.diag(np.asarray(ALPHAS) * N * DT_STEP) @ Q0.T
+    closed = -eb.isotropic_c6() @ eb.voigt(eps_star)
+    temps = [T0 + DT_STEP * (k + 1) for k in range(N)]
+    ref, Q_ref = _reference(Fs, [1.0] * N, temps, Q0)
+    np.testing.assert_allclose(ref, closed, rtol=1e-12, atol=1e-12 * SCALE)
+    np.testing.assert_allclose(Q_ref, Q0, rtol=0, atol=1e-14)
+    _assert_stress(mgr.fields.to_original_numpy("Stress"), closed)
     Q = mgr.fields.to_original_numpy("EigRot0")
-    np.testing.assert_allclose(Q, np.broadcast_to(R, Q.shape), rtol=0, atol=1e-14)
+    np.testing.assert_allclose(Q, np.broadcast_to(Q0, Q.shape), rtol=0, atol=1e-14)
 
 
 def test_restart_restores_the_material_rotation(tmp_path):

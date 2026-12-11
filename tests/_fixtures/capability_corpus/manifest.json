@@ -221,7 +221,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/01_taylor_impact",
       "has_run_py": true,
-      "sha256": "1b922091b14c34e7c99e627ece467f8972f446cfbc6667228fb3bf609fa49c49",
+      "sha256": "d26e06e8c94a4a2fb66a56fd777231d2f99abc65fc4a20f87cb0851746dcb49a",
       "notes": []
     },
     {
@@ -415,7 +415,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/03_notched_bar_pff",
       "has_run_py": true,
-      "sha256": "e2463c13c00cf2095b8952cb85fbe2ebfe364edafd379d4432d67deed5119159",
+      "sha256": "dd0eb92fd99e1abe466a4a39180a3775b4d217be14f987eebbb09ca7f484204d",
       "notes": []
     },
     {
@@ -615,8 +615,8 @@
       "notes": []
     },
     {
-      "id": "tifem__fem__demos__05_quench_block__config",
-      "path": "examples/fem/demos/05_quench_block/config.yaml",
+      "id": "tifem__fem__demos__05_quench_block__coarse_config",
+      "path": "examples/fem/demos/05_quench_block/coarse_config.yaml",
       "app": "tifem",
       "format": "yaml",
       "declared_schema_version": "1.0 (default; key omitted)",
@@ -655,7 +655,7 @@
         },
         {
           "pointer": "output.directory",
-          "value": "results/quench",
+          "value": "results/quench_coarse",
           "key": "directory",
           "value_is_absolute": false,
           "machine_specific_absolute": false,
@@ -664,9 +664,9 @@
           "generated_by_mesh_registry": false,
           "relative_to_config_dir": true,
           "tried": [
-            "examples/fem/demos/05_quench_block/results/quench",
-            "results/quench",
-            "examples/fem/demos/results/quench"
+            "examples/fem/demos/05_quench_block/results/quench_coarse",
+            "results/quench_coarse",
+            "examples/fem/demos/results/quench_coarse"
           ]
         }
       ],
@@ -710,12 +710,12 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/05_quench_block",
       "has_run_py": true,
-      "sha256": "d838490c90abd802b3d3a466c9b20a8da8374a54d87cfddf44c97e2ff710f74a",
+      "sha256": "5aa24687d91716b6cdc0b85544922c31941098c87b504f4da27e462114ad31a5",
       "notes": []
     },
     {
-      "id": "tifem__fem__demos__05_quench_block__refined_config",
-      "path": "examples/fem/demos/05_quench_block/refined_config.yaml",
+      "id": "tifem__fem__demos__05_quench_block__config",
+      "path": "examples/fem/demos/05_quench_block/config.yaml",
       "app": "tifem",
       "format": "yaml",
       "declared_schema_version": "1.0 (default; key omitted)",
@@ -725,7 +725,7 @@
         "runnable_smoke": false,
         "intended_valid": true
       },
-      "classification_reason": "schema-valid but too large/slow/GPU for routine GUI smoke: path/name hint: refined/sweep/long-run variant; analysis_type=implicit_dynamic",
+      "classification_reason": "schema-valid but too large/slow/GPU for routine GUI smoke: analysis_type=implicit_dynamic",
       "validation": {
         "app_authority": "tifem",
         "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
@@ -802,7 +802,6 @@
         "likely_large": false,
         "likely_slow": true,
         "notes": [
-          "path/name hint: refined/sweep/long-run variant",
           "analysis_type=implicit_dynamic"
         ]
       },
@@ -810,7 +809,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/05_quench_block",
       "has_run_py": true,
-      "sha256": "2030c3be5303837e72b615d468015d749df98337ba6617d0abe9605d0ca6fbbd",
+      "sha256": "cb41b59510ea1d9405ea7d4d4d8d00fa05a6573f76ac57889ab671c7594412d9",
       "notes": []
     },
     {
@@ -1925,7 +1924,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff",
       "has_run_py": true,
-      "sha256": "db7c2f6c833fcfaf1fe80b610314a2cb731bd7e693ffc66665f23d6590a33397",
+      "sha256": "227cd3cd1155c03de6bdda37b3b5d97e48b4160c88ae7150077dc1816b28ed7a",
       "notes": []
     },
     {
@@ -2156,7 +2155,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff",
       "has_run_py": true,
-      "sha256": "e97a8670a57f15e1c6558f6081b112522d40a2c7659fe883cc208778dc0f1909",
+      "sha256": "725db0a4633465749813c1502f1ac805e0980940c2def86aee84fecd91a6947c",
       "notes": []
     },
     {
@@ -2272,7 +2271,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff",
       "has_run_py": true,
-      "sha256": "c4aa5a171a96c41097ed714110a79055e2cfd7a60809a0df24601d0e264aa517",
+      "sha256": "d6c7833286ae29141d2615ae2d8a1c8c5559e8a6ce139d84f33f69191cb9df11",
       "notes": []
     },
     {
@@ -2849,7 +2848,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact",
       "has_run_py": false,
-      "sha256": "2c46bd76cab968b8c3d1b321ac4f52d4b67ac95adb736f5b15cedfbabcf5d9d2",
+      "sha256": "8e00495ba69e47ff2d1619820af921980ae647b0454658220902c04b7977e2db",
       "notes": []
     },
     {
@@ -2946,7 +2945,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/13_qs_tl_powerlaw_volumetric_pff",
       "has_run_py": true,
-      "sha256": "1a99ae873027fff47507005b0246eefd294deba6c7fa6016333a50e37fdf88d2",
+      "sha256": "a28458c695f512f4234ee1b3ad4f2d801a04338e7d80b95fc0907c44e79498de",
       "notes": []
     },
     {
@@ -3045,7 +3044,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/13_qs_tl_powerlaw_volumetric_pff",
       "has_run_py": true,
-      "sha256": "af6ebdae2c8fcdf42d78f9fb14b58a8a631478b1173f4f239b1f76a666c0b53d",
+      "sha256": "87dab10828266745bbd37daf46a7d7ae68ade19cd923c198c9c0424bdb43fcdc",
       "notes": []
     },
     {
@@ -3160,7 +3159,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny",
       "has_run_py": true,
-      "sha256": "ebc15c0d073038348f9911d00de5cbbe3488440085a1bf1856355638a8a80d9d",
+      "sha256": "7e2106339894f8d5ca2ef87acea8153ae638b8edab20f2de33052d568d9f1e19",
       "notes": []
     },
     {
@@ -3275,7 +3274,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/14_expdyn_jc_pff_seeded_penny",
       "has_run_py": true,
-      "sha256": "615a7d732284b1294af37e1bb89c29c390e8bb04a23204c48ac1f2956abce1b4",
+      "sha256": "a726419aa05aa49d3f0cb38a1c4f972962b753dfc96f75aa3f9c7be21d5c38ae",
       "notes": []
     },
     {
@@ -3488,7 +3487,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension",
       "has_run_py": true,
-      "sha256": "25f526936981cd1746d427706eb27b2cd66b5c20ea5538a10fe77a0342cfa00d",
+      "sha256": "64ca2c6af9da0667e281549dc5fa7da7c6101d08412daecc366fdfaa821a3ccb",
       "notes": []
     },
     {
@@ -3587,7 +3586,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/15_qs_two_ring_cracks_shear_tension",
       "has_run_py": true,
-      "sha256": "3c38bfea2056f262d3cb08ac6b25b76d230fa45091ded0a723425befdbbb66e8",
+      "sha256": "8f87d62701a377e60459ebeb117346bd4cab3d0bf649bbaa3cddea31952d82dc",
       "notes": []
     },
     {
@@ -3684,7 +3683,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/16_qs_tl_powerlaw_volumetric_pff",
       "has_run_py": true,
-      "sha256": "82d49409c084e8cb3f2e96fa43b09dd64d6e2b78c472dd5a3b2a0148298e000e",
+      "sha256": "f71d9227c6ec6832a85bf8f71ef55623d40e139f30ce3946540cc63f11197f37",
       "notes": []
     },
     {
@@ -3783,7 +3782,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/16_qs_tl_powerlaw_volumetric_pff",
       "has_run_py": true,
-      "sha256": "397012c7ec520008d6308e388331efc6f09a135cf86b0a71319c3af17f24dcc6",
+      "sha256": "08fbcf8c0c8a5f3a499cc9ceb78eb2b89dbf59406abd4c68fd37bd96504eddd2",
       "notes": []
     },
     {
@@ -3898,7 +3897,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/17_expdyn_jc_pff_seeded_penny",
       "has_run_py": true,
-      "sha256": "676522a759aa3831be29478e4fba9eb1666dc5ea1a6f6e0b8e214ac38532d535",
+      "sha256": "093368fe366536f733e8efcbdc33d04e167f736fc555ccfebc61df46bd7067b8",
       "notes": []
     },
     {
@@ -4111,7 +4110,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/18_qs_two_ring_cracks_shear_tension",
       "has_run_py": true,
-      "sha256": "08dcaba5c77a0e2fac95c7a78729562d7fd5cbe7ce21921938fa2fe8b67e2833",
+      "sha256": "e70603bae1e85b347c346017ace7e3e42256ff95f0d83da1f3bc3672938b7198",
       "notes": []
     },
     {
@@ -4210,7 +4209,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/18_qs_two_ring_cracks_shear_tension",
       "has_run_py": true,
-      "sha256": "8f0c701365a31fe841999652a514cf6b974de8406352ecb49dec5e018dfbb27f",
+      "sha256": "becdd1a91dee02fc42dce1bf4b19b323fb997bc206d0131b42ce611a36e88449",
       "notes": []
     },
     {
@@ -4325,7 +4324,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "dcd463997359048a29009f4a965b04d2eef2190136e36b30d98ef70ce49870d0",
+      "sha256": "43b6a53bf3bf5c32a0cbe5ffcfa85c6048a2ca942fe05c063d349ddb5fdacddf",
       "notes": []
     },
     {
@@ -4440,7 +4439,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "af0915aed7452c9306ee20bd6392db6fb20ecbceca2231f4979827b264f5fcec",
+      "sha256": "f81be8587b4ebbb0147f67f28da854fdbd723169b47a6b6147f1b4b1edb7dfb4",
       "notes": []
     },
     {
@@ -4555,7 +4554,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "bc2b49f68d98926c6198659ddc33a3496022c81df559eac4371d9a35cc8adfde",
+      "sha256": "6a68e4988dd891825c4d55db50c8dcfcf2428b5cc57f4a9c49faf0baa5661eae",
       "notes": []
     },
     {
@@ -4670,7 +4669,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "f30f5c5ff8ba27ae4d6980618623542114467c11a596cea1eb2e80b87812c5c6",
+      "sha256": "4215cdde7a9ba1e648d1dbb9fdaab87ae2ec887dc219d21e6349f9b6bb179804",
       "notes": []
     },
     {
@@ -4785,7 +4784,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "e0f1dcac3425a1696fd932d2390ed00d554ef3f9d6755b941052e7e88a078801",
+      "sha256": "ff289bdc101c0d3bc006d1ee2115e4d50c11ffdb9b5429ce8515119db18a932c",
       "notes": []
     },
     {
@@ -4900,7 +4899,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "a5167b8854d7671bd134c53c99901f39af3ddf80fbc90c7bccfc8e65a87ed912",
+      "sha256": "2661071eb5b19699500133dd9dbdf9a22ed2b65333b65608532c99776527dca6",
       "notes": []
     },
     {
@@ -5015,7 +5014,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "a966d07c946bf15695b337a6e7263a86ba98fba7e40f2f5fcceaab759b5d2581",
+      "sha256": "50f39227c539f991d06c51ad635916c1d1a408b9aa45d26e62fb76257252b1ac",
       "notes": []
     },
     {
@@ -5130,7 +5129,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "debc558e03b2a52ddbab19920ca19b965ac30cb30438f3280b8fe7ae564518b6",
+      "sha256": "a11ccd37927c1442a5ae7654ab580070cd191616a230eac49e534ef4aa6dd7f5",
       "notes": []
     },
     {
@@ -5245,7 +5244,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/19_tube_with_crack",
       "has_run_py": true,
-      "sha256": "9adf2556df6cff75634b059ee42e0d44297d43b6197cb1e2b788ca09d1cff4b8",
+      "sha256": "392eb020f7f76d870e5cf0c0c491421519acde80109625d6ac516ca38d9f4e08",
       "notes": []
     },
     {
@@ -5360,7 +5359,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/20_spall_plate_impact_explicit",
       "has_run_py": true,
-      "sha256": "efa98f1f78641556b56fca04b6d50123b56630eb37b8f892e915b99ccd800bb8",
+      "sha256": "7287d1081bcf40df7548da3f33dc735004a05168630120f8c76a05d95950a84a",
       "notes": []
     },
     {
@@ -5591,7 +5590,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/21_expanding_shell_coupled",
       "has_run_py": true,
-      "sha256": "7c16809532df0ba22bf9902dcadc8fcb2b72e112820f80a0cd61fd03ab1e9bfc",
+      "sha256": "866b123a72b35475434ccd019170526b35fe64cc7f57b719c4ddf1d3e8cdf8b7",
       "notes": []
     },
     {
@@ -7771,7 +7770,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/01_elastic_pff_random_spheres",
       "has_run_py": true,
-      "sha256": "cbdfe194323cd9e1badb38c3d63a94061f8ab4ba8abf7833ff33fd23b588f7cf",
+      "sha256": "597228c84bd138db78dc98ea4e906942c954a13005dfe905c56e0b0fc1b025cd",
       "notes": []
     },
     {
@@ -7941,7 +7940,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/02_constrained_damage",
       "has_run_py": true,
-      "sha256": "cfb49ebbed14c2da08eb0e9dcf253c043a48e34f93dc3abc9e68816f55346a79",
+      "sha256": "879bb9b324ba390af790d1af088e65e53a677f3fc3cfda7d710a1cacd5754f97",
       "notes": []
     },
     {
@@ -8632,7 +8631,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/07_seeded_damage_npz",
       "has_run_py": true,
-      "sha256": "71c97a38bd75db726f4c38545a9d45f837c71abe65594afba82aa12ae9beabbd",
+      "sha256": "a765b33787fe53e51a438b4954690693d0db90421e421199e311a861bb99c56f",
       "notes": []
     },
     {
@@ -8798,7 +8797,7 @@
       "deprecated": null,
       "demo_dir": "examples/pf/demos/01a_three_phase_liquid_layer_gb_2d",
       "has_run_py": true,
-      "sha256": "6e214a23c675175925ddf401132983c62f6c35428c77751bc3c949d880874042",
+      "sha256": "ee01ba20d338012ae7e1339d498fecbfb142118197599592934a9b0bcdd7519c",
       "notes": []
     },
     {
@@ -8881,7 +8880,7 @@
       "deprecated": null,
       "demo_dir": "examples/pf/demos/01a_three_phase_liquid_layer_gb_2d",
       "has_run_py": true,
-      "sha256": "33b654f335cbcbc014ee0b3d5ba3d159cb3760d24022cd1d5bdd5dd2d5710e90",
+      "sha256": "18262944863508d9856989abaedb70c3ce97184f63f36b5d3c8a79ef3020d6b1",
       "notes": []
     },
     {
@@ -9314,7 +9313,7 @@
       "deprecated": null,
       "demo_dir": "examples/pf/demos/05_binary_allen_cahn_mixed_bc_3d",
       "has_run_py": true,
-      "sha256": "89384f6d02e7b1e452dd0ef3fa4a7cbf30968e7b18b4365778d15112ca6c1a90",
+      "sha256": "7faf093845a5fc87b00794fed048e1ca1d71ad7e2e6cbb84ad6ae24b7b8d05a6",
       "notes": []
     }
   ]

@@ -737,6 +737,7 @@ def test_gap_tolerance_is_explicit_local_and_validated(criterion_type, params):
         "exponent",
         "normalization",
         "dtype",
+        "criterion",
     ),
     (
         (
@@ -747,6 +748,7 @@ def test_gap_tolerance_is_explicit_local_and_validated(criterion_type, params):
             _YLD2004_EXPONENT,
             4.0,
             np.float64,
+            _YLD2004_THRESHOLD_F64,
         ),
         (
             _threshold_yld2004_f32,
@@ -756,6 +758,7 @@ def test_gap_tolerance_is_explicit_local_and_validated(criterion_type, params):
             _YLD2004_EXPONENT,
             4.0,
             np.float32,
+            _YLD2004_THRESHOLD_F32,
         ),
         (
             _threshold_yld2011_f64,
@@ -765,6 +768,7 @@ def test_gap_tolerance_is_explicit_local_and_validated(criterion_type, params):
             _YLD2011_EXPONENT,
             _YLD2011_NORMALIZATION,
             np.float64,
+            _YLD2011_THRESHOLD_F64,
         ),
         (
             _threshold_yld2011_f32,
@@ -774,6 +778,7 @@ def test_gap_tolerance_is_explicit_local_and_validated(criterion_type, params):
             _YLD2011_EXPONENT,
             _YLD2011_NORMALIZATION,
             np.float32,
+            _YLD2011_THRESHOLD_F32,
         ),
     ),
 )
@@ -785,6 +790,7 @@ def test_configured_gap_threshold_straddles_source_and_analytical_gradients(
     exponent,
     normalization,
     dtype,
+    criterion,
 ):
     below = 10.0 * _state_at_normalized_gap(repeated, maps, dtype, 0.8 * _THRESHOLD_TOLERANCE)
     above = 10.0 * _state_at_normalized_gap(repeated, maps, dtype, 1.2 * _THRESHOLD_TOLERANCE)
@@ -806,10 +812,40 @@ def test_configured_gap_threshold_straddles_source_and_analytical_gradients(
     reference_gradients = np.empty((2, 2, 6), dtype=dtype)
     reference_evaluator(states, reference_flags, reference_gradients)
     np.testing.assert_array_equal(reference_flags, np.zeros(2, dtype=dtype))
-    np.testing.assert_array_equal(gradients[0], reference_gradients[0, 0])
-    np.testing.assert_array_equal(gradients[1], reference_gradients[1, 1])
-    assert not np.array_equal(reference_gradients[0, 0], reference_gradients[0, 1])
-    assert not np.array_equal(reference_gradients[1, 0], reference_gradients[1, 1])
+    # The fallback flags above are what pin the branch on each side: Yld's power sum
+    # has an even integer exponent, so q is smooth through repeated spectra and the
+    # source and analytical gradients agree to within the source difference's own
+    # roundoff (one ulp of q over 2 h is 8e-12 in f64 and 2e-5 in f32, the same size
+    # as the jump between the two formulas here).
+    #
+    # The reference kernels evaluate the same formulas in separately compiled bodies.
+    # Under fast math, with TI_CFG_OPTIMIZATION=0 or on CUDA (L504), LLVM may round
+    # them differently. Source gradient: an endpoint value of q moves by an ulp and the
+    # central difference carries that ulp to the gradient as ulp(q) / (2 h); three ulps
+    # per endpoint (L503). Analytical gradient: rounding the transformed 3x3 tensor
+    # moves the eigenvectors by eps over the normalized eigenvalue gap; three eps of
+    # |n| over that gap.
+    stress_scale = max(float(np.max(np.abs(states[0]))), abs(float(scalars[0, 0])), 1.0)
+    steps = np.array(
+        [
+            criterion.stress_relative_step * max(stress_scale, abs(float(states[0, c])))
+            + criterion.stress_absolute_step
+            for c in range(6)
+        ]
+    )
+    metric = np.array([1.0, 1.0, 1.0, 0.5, 0.5, 0.5])
+    source_atol = 6.0 * np.spacing(dtype(scalars[0, 0])) / (2.0 * steps) * metric
+    source_miss = np.abs(gradients[0].astype(np.float64) - reference_gradients[0, 0])
+    assert np.all(source_miss <= source_atol), (source_miss, source_atol)
+    analytical_atol = (
+        3.0
+        * np.finfo(dtype).eps
+        * float(np.max(np.abs(reference_gradients[1, 1])))
+        / minimum_gaps[1]
+    )
+    np.testing.assert_allclose(
+        gradients[1], reference_gradients[1, 1], rtol=0.0, atol=analytical_atol
+    )
 
     analytical_below = _analytical_tensor_gradient(below, maps, exponent, normalization, dtype)
     analytical_above = _analytical_tensor_gradient(above, maps, exponent, normalization, dtype)

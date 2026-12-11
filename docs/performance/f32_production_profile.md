@@ -89,7 +89,7 @@ The CPP local-Newton stopping criteria are dtype-conditional:
 
 | Tolerance | f64 value | f32 value | Rationale |
 |-----------|-----------|-----------|-----------|
-| `tol_res` | `1e-6` | `1e-5` | Relative to the flow stress. The f32 residual is formed from f32-rounded inputs, so `1e-6` sits near their round-off |
+| `tol_res` | `1e-6` | `1e-5` | Relative to the flow stress. The f32 residual cannot fall below about `5e-7` of it (a few f32 epsilons), so `1e-5` stays reachable. After the stop the return takes one more Newton update, so the returned stress is continuous to round-off in both precisions |
 | `tol_inc` | `1e-10` | `1e-7` | Kept for the struct layout; the return map does not read it |
 
 These are set in `EVP_Uni.constitutive_model.__init__` and validated against the

@@ -26,6 +26,7 @@ from tiprpo.post import (
     # Output management and asynchronous binary dumps
     Output,
     FastDumpManager,
+    VoxelFieldDumper,
     # Manifests
     ManifestEntry,
     ManifestFormat,
@@ -52,6 +53,7 @@ from tiprpo.post import (
 |---|---|
 | `Output` | Output manager (class `Output`, module `tiprpo.post.output_manager`; unrelated to tifem's cadence wrapper `tifem.Sim_managers.strategies.base.OutputManager`). |
 | `FastDumpManager` | Asynchronous staged binary-dump manager for hot loops. |
+| `VoxelFieldDumper` | Streams dense voxel fields, one raw `.bin` per field per step (native dtype) plus a `meta.json` that marks the step complete; optional `blosc-zstd` compression on the worker thread. |
 
 ## Manifests
 

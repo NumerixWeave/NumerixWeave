@@ -113,7 +113,9 @@ def _make_plastic_plus_pff_bridge(tmp_path) -> SimDataBridge:
             id=1,
             type="Elastic",
             Elastic=BulkShearElasticParams(K=_K, G=_G),
-            PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=1.0, ell=0.5)),
+            PF_model=PFModelParams(
+                pf_type="spall", params=PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0)
+            ),
         ),
     ]
     dx = 0.25

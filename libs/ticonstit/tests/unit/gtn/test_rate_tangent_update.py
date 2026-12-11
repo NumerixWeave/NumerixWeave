@@ -195,6 +195,19 @@ def test_picard_nonconvergence_sets_numerical_flag_and_raises(env):
     model.raise_on_rate_tangent_nonconvergence()
 
 
+def test_corrector_nonconvergence_reports_converged_zero(env):
+    """A corrector stopped above tol_res returns ``converged = 0`` so a caller can reject the
+    step; the coalescence flag stays clear (converged correctors report 1: see the Picard and
+    newton_sbar tests above)."""
+    model = env["models"]["picard"]
+    q_tr = 1.05 * _sigbar(0.05)
+    model.reset_failed_flag()
+    r = env["picard"](p_tr=3.0 * q_tr, q_tr=q_tr, eps_M0=0.05, f0=0.02, theta=0.5, max_iter=1)
+    assert r["nonconv"] == 1
+    assert r["converged"] == 0
+    assert model.simulation_failed_flag[None] == 0
+
+
 def test_rate_tangent_theta_validation_rejects_one_and_out_of_range(env):
     model = env["models"]["picard"]
     with pytest.raises(ValueError) as excinfo:

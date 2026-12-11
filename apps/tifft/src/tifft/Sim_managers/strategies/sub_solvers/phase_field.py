@@ -668,6 +668,9 @@ class PFFSubSolver:
             }
             solver_converged = True
         converged = solver_converged and stagger_converged
+        phase_solve_failure = _phase_solve_failure(
+            cfg, solver_history, newton_capped=bool(ctx.get("newton_budget_exhausted"))
+        )
         if probe_on and not stagger_converged:
             # Stalled below newton_inner_tol, out of builds, or one uncertified QP.
             uncertified = (
@@ -695,6 +698,8 @@ class PFFSubSolver:
             "solver_diagnostics": solver_history,
             "fista_diagnostics": raw_history,
             "solve_kwargs": (solve_kwargs_history[-1] if solve_kwargs_history else solve_kwargs),
+            "phase_solve_converged": phase_solve_failure is None,
+            "phase_solve_failure": phase_solve_failure,
         }
         if probe_on or ls_on:
             # Present only with the knobs, so the legacy payload stays key-identical.
@@ -924,6 +929,14 @@ class PFFSubSolver:
             "energy_evals": int(out["energy_evals"]),
             "skipped_pairs": int(out["skipped_pairs"]),
         }
+        normalized["tested_residual"] = float(out["kkt_over_a0"])
+        normalized["tolerance"] = float(cfg.kkt_tol)
+        normalized["test"] = "KKT residual / a0 against kkt_tol"
+        # A dtol stop is a configured relief exit, as on the bounded QP solvers.
+        relief = status == "stalled" and ps.dtol is not None
+        failure = None if (converged or relief) else _failure_record(cfg, normalized, 1)
+        result["phase_solve_converged"] = failure is None
+        result["phase_solve_failure"] = failure
         # Same residual-chain tags as the QP path; the minimiser's certificate is decision 1.
         self._solve_serial += 1
         previous_exit = self._chain_exit
@@ -1548,6 +1561,9 @@ class PFFSubSolver:
                     if stationary:
                         ctx["ended_by"] = "channel_certificate"
                 break
+        else:
+            # Neither certified nor settled below newton_inner_tol: the loop's cap ended it.
+            ctx["newton_budget_exhausted"] = True
         return (None if use_device_delta else current), stationary, stalled
 
     def _solve_once(
@@ -1595,7 +1611,7 @@ class PFFSubSolver:
                 flush=True,
             )
         raw = result if isinstance(result, dict) else {}
-        return raw, _normalize_bounded_diagnostics(self._cfg.phi_solver.type, raw)
+        return raw, _normalize_bounded_diagnostics(self._cfg.phi_solver.type, raw, solve_kwargs)
 
     def _solve_linear(
         self,
@@ -1624,6 +1640,8 @@ class PFFSubSolver:
             "residual_norm": float(residual),
             "linear_residual": float(residual),
             "stop_reason": _linear_stop_reason(int(info)),
+            "rtol": float(solve_kwargs["rtol"]),
+            "atol": float(solve_kwargs["atol"]),
         }
         return raw, _normalize_linear_diagnostics(raw)
 
@@ -1769,7 +1787,113 @@ class PFFSubSolver:
         return kwargs
 
 
-def _normalize_bounded_diagnostics(solver_kind: str, raw: dict[str, Any]) -> dict[str, Any]:
+# Exits a deck opts into to stop a bounded solve early (FISTA's ``active_frac_cap``, and the
+# ``dtol`` / ``atol_state`` limits under a KKT certificate). They end the solve unconverged by
+# design, so they do not count as a failed phase solve.
+_RELIEF_STOP_REASONS = frozenset({"active_frac_cap", "atol_state_uncertified", "dtol_uncertified"})
+
+
+def _failure_record(cfg: Any, item: dict[str, Any], solve_index: int) -> dict[str, Any]:
+    """What a failed stagger pass reports about the phase solve that failed it."""
+    return {
+        "solver": str(cfg.phi_solver.type),
+        "stop_reason": str(item.get("stop_reason")),
+        "iterations": int(item.get("iterations", 0)),
+        "maxiter": int(cfg.phi_solver.maxiter),
+        "residual": float(item.get("tested_residual", item.get("residual_norm", float("nan")))),
+        "tolerance": float(item.get("tolerance", float("nan"))),
+        "test": str(item.get("test", "residual")),
+        "bounded_solve": int(solve_index),
+    }
+
+
+def _phase_solve_failure(
+    cfg: Any, solver_history: list[dict[str, Any]], *, newton_capped: bool
+) -> dict[str, Any] | None:
+    """``None`` when the phase solve converged by its own measure, else what stopped it.
+
+    A solve fails when one of its inner solves stopped without meeting its own tolerance (at
+    its iteration cap, or on a breakdown, an infeasible or a non-finite state), except on the
+    relief exits above; with ``pff_lhs_mode='newton'`` it also fails when the re-linearisation
+    loop used all ``newton_inner_maxiter`` builds without settling. With
+    ``newton_inner_maxiter = 1`` the loop is one build, as on the Picard route, and its move is
+    not a convergence test. A solver that meets its tolerance on its last allowed iteration
+    reports converged and does not fail.
+    """
+    for index, item in enumerate(solver_history, start=1):
+        if not item["converged"] and item.get("stop_reason") not in _RELIEF_STOP_REASONS:
+            return _failure_record(cfg, item, index)
+    if newton_capped and int(cfg.newton_inner_maxiter) > 1:
+        last = solver_history[-1] if solver_history else {}
+        record = _failure_record(cfg, last, len(solver_history))
+        record["stop_reason"] = "newton_inner_maxiter"
+        record["test"] = (
+            f"re-linearisation loop: {int(cfg.newton_inner_maxiter)} builds without an iterate "
+            f"change below newton_inner_tol={float(cfg.newton_inner_tol):.1e}"
+        )
+        return record
+    return None
+
+
+def _bounded_test(
+    solver_kind: str, raw: dict[str, Any], call_kwargs: dict[str, Any]
+) -> tuple[float, float, str]:
+    """The residual a bounded solver tested last, the tolerance it tested against, and a label.
+
+    These are the numbers behind the solver's own ``converged`` flag, so a solve that stopped
+    unconverged can be reported against what it was asked to meet.
+    """
+
+    def num(value: Any) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float("nan")
+
+    if solver_kind == "fista":
+        if raw.get("certificate_tol") is not None:
+            return (
+                num(raw.get("projected_residual_inf")),
+                num(raw["certificate_tol"]),
+                "projected residual (inf) against certificate_tol",
+            )
+        if raw.get("atol_state") is not None:
+            return (
+                num(raw.get("state_residual")),
+                num(raw["atol_state"]),
+                "state-aware residual against atol_state",
+            )
+        return (
+            num(raw.get("residual_norm")),
+            num(raw.get("stop_thresh")),
+            "projected-gradient residual against max(atol, rtol*r0, tol)",
+        )
+    if solver_kind == "pdas_cg":
+        return (
+            num(raw.get("outer_residual")),
+            num(raw.get("outer_tolerance")),
+            "outer PDAS residual against its tolerance (and a stable, feasible active set)",
+        )
+    if solver_kind == "pdas_vi":
+        return (
+            num(raw.get("pg_metric")),
+            num(raw.get("pg_thresh")),
+            "projected-gradient metric against its threshold (and a stable active set)",
+        )
+    if solver_kind == "hybrid":
+        atol_state = call_kwargs.get("atol_state")
+        tolerance = atol_state if atol_state is not None else call_kwargs.get("pdas_tol")
+        return (
+            num(raw.get("residual_norm")),
+            num(tolerance),
+            "final free-set gradient norm; tolerance pdas_tol (atol_state when set)",
+        )
+    return num(raw.get("residual_norm")), float("nan"), "residual"
+
+
+def _normalize_bounded_diagnostics(
+    solver_kind: str, raw: dict[str, Any], call_kwargs: dict[str, Any] | None = None
+) -> dict[str, Any]:
     status = raw.get("status")
     converged = bool(raw.get("converged", status == "converged"))
     iterations = raw.get("iterations")
@@ -1782,6 +1906,7 @@ def _normalize_bounded_diagnostics(solver_kind: str, raw: dict[str, Any]) -> dic
     stop_reason = raw.get("stop_reason") or status
     if stop_reason is None:
         stop_reason = "converged" if converged else "maxiter"
+    tested, tolerance, test = _bounded_test(solver_kind, raw, call_kwargs or {})
     return {
         "solver_kind": solver_kind,
         "converged": converged,
@@ -1790,6 +1915,9 @@ def _normalize_bounded_diagnostics(solver_kind: str, raw: dict[str, Any]) -> dic
         "kkt_residual": float(residual),
         "linear_residual": None,
         "stop_reason": str(stop_reason),
+        "tested_residual": tested,
+        "tolerance": tolerance,
+        "test": test,
     }
 
 
@@ -1803,6 +1931,9 @@ def _normalize_linear_diagnostics(raw: dict[str, Any]) -> dict[str, Any]:
         "kkt_residual": None,
         "linear_residual": residual,
         "stop_reason": str(raw["stop_reason"]),
+        "tested_residual": residual,
+        "tolerance": float("nan"),
+        "test": f"CG residual against max(atol={raw.get('atol')}, rtol={raw.get('rtol')} * ||b||)",
     }
 
 

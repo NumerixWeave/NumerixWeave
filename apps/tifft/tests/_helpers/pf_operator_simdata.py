@@ -74,9 +74,12 @@ def make_pff_material(
     G: float = 4.0,
 ) -> MaterialConfig:
     if pf_type == "coupled":
-        params = CoupledPFParams(asb=PFParams(Gc=Gc, ell=ell), spall=PFParams(Gc=Gc, ell=ell))
+        params = CoupledPFParams(
+            asb=PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0),
+            spall=PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0),
+        )
     else:
-        params = PFParams(Gc=Gc, ell=ell)
+        params = PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0)
     return MaterialConfig(
         id=mat_id,
         type="Elastic",

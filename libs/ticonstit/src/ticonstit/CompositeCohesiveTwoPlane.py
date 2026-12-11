@@ -28,7 +28,7 @@ from .CompositeCohesive import (
     identity_like_normal_ti,
     interface_secant_stiffness,
 )
-from .utils.elastic_tensor import tensor4_to_voigt_pattern2
+from .utils.elastic_tensor import sym_outer, tensor4_to_voigt_pattern2
 
 __all__ = [
     "PlaneLaw",
@@ -297,10 +297,6 @@ def two_plane_jump(
     return z_T / np.sqrt(eta_T), z_F / np.sqrt(eta_F)
 
 
-def _sym_outer(delta: np.ndarray, n: np.ndarray) -> np.ndarray:
-    return 0.5 * (np.outer(delta, n) + np.outer(n, delta))
-
-
 def two_plane_response(
     ops: TwoPlaneOperators,
     *,
@@ -323,7 +319,7 @@ def two_plane_response(
         t_T=sig @ ops.normal_T,
         t_F=sig @ ops.normal_F,
     )
-    ds = float(eta_T) * _sym_outer(d_T, ops.normal_T) + float(eta_F) * _sym_outer(d_F, ops.normal_F)
+    ds = float(eta_T) * sym_outer(d_T, ops.normal_T) + float(eta_F) * sym_outer(d_F, ops.normal_F)
     sigma = sig - np.einsum("ijkl,kl->ij", ops.C_tensor, ds)
     return sigma, d_T, d_F, law_T.secant(ops.normal_T) @ d_T, law_F.secant(ops.normal_F) @ d_F
 
@@ -346,8 +342,8 @@ def two_plane_energy(
     d_F = np.asarray(delta_F, dtype=np.float64)
     eps_r = (
         eps
-        - float(eta_T) * _sym_outer(d_T, ops.normal_T)
-        - float(eta_F) * _sym_outer(d_F, ops.normal_F)
+        - float(eta_T) * sym_outer(d_T, ops.normal_T)
+        - float(eta_F) * sym_outer(d_F, ops.normal_F)
     )
     bulk = 0.5 * float(np.einsum("ij,ijkl,kl->", eps_r, ops.C_tensor, eps_r))
     psi_T = plane_energy_unilateral(d_T, ops.normal_T, law_T.K_n, law_T.K_s, law_T.w)
@@ -395,7 +391,7 @@ def decide_two_plane_contact(
 
 def _state_energy_from_tractions(ops, eta_T, eta_F, lT, lF, d_T, d_F, t_T, t_F) -> float:
     """``W(delta) - 1/2 eps:C:eps`` for jumps ``delta`` at bulk tractions ``t_p = H_p:eps``."""
-    u = float(eta_T) * _sym_outer(d_T, ops.normal_T) + float(eta_F) * _sym_outer(d_F, ops.normal_F)
+    u = float(eta_T) * sym_outer(d_T, ops.normal_T) + float(eta_F) * sym_outer(d_F, ops.normal_F)
     val = 0.5 * float(np.einsum("ij,ijkl,kl->", u, ops.C_tensor, u))
     val -= float(eta_T) * float(np.asarray(t_T) @ d_T) + float(eta_F) * float(np.asarray(t_F) @ d_F)
     val += float(eta_T) * plane_energy_unilateral(d_T, ops.normal_T, lT.K_n, lT.K_s, lT.w)

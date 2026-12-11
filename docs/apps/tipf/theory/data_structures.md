@@ -93,7 +93,6 @@
 - `grid`: Computational grid
 
 ### Boundary Conditions
-- `grid_points`: Field for grid point coordinates
 - `gradient`: Gradient calculation method (depends on boundary condition type)
 
 

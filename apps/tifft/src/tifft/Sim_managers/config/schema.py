@@ -421,12 +421,20 @@ class YarnCohesiveParams(BaseModel):
 _PF_DERIVED_COEFFICIENTS = frozenset({"m", "a1", "a2", "a3", "c_alpha"})
 
 
+def _canonical_missing_coefficients(params: BaseModel) -> list[str]:
+    """``xi``, ``a1``, ``a2`` a canonical card leaves unset (``xi`` has a field default, so it
+    counts as set only when given)."""
+    missing = [] if "xi" in params.model_fields_set else ["xi"]
+    return missing + [name for name in ("a1", "a2") if getattr(params, name) is None]
+
+
 class PFParams(BaseModel):
     """Phase-field fracture parameters for a single damage mechanism.
 
     ``model``: ``canonical`` (raw coefficients), ``at2_miehe`` (xi = 0), ``wu_pfczm`` (Wu coefficients
-    from Gc, ell, E, ft and the softening law). Only ``xi`` in {0, 1, 2} validates; ``a1``-``a3`` and
-    ``c_alpha`` default to the ``UniPF_Frac.fill_params`` values when None.
+    from Gc, ell, E, ft and the softening law). Only ``xi`` in {0, 1, 2} validates. ``canonical``
+    selects no law, so it requires ``xi``, ``a1`` and ``a2``; ``m``, ``a3`` and ``c_alpha`` default
+    to the ``UniPF_Frac.fill_params`` values (2, 0, and 0 = computed from ``xi``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -466,8 +474,8 @@ class PFParams(BaseModel):
         default=1.0,
         description=(
             "Geometric crack-function selector: xi=0 for AT2/Miehe, xi=1 "
-            "for the canonical AT1 baseline (default), and xi=2 for "
-            "PF-CZM/Wu. Intermediate values are not supported."
+            "for AT1, and xi=2 for PF-CZM/Wu. Intermediate values are not "
+            "supported. Required with model='canonical'; the presets set it."
         ),
     )
     ft: float | None = Field(
@@ -477,10 +485,21 @@ class PFParams(BaseModel):
     )
     softening: Literal["linear", "exponential", "cornelissen"] = "linear"
     m: float = Field(ge=0, default=2.0, description="PF degradation exponent")
-    a1: float | None = Field(default=None, description="Degradation coefficient a1")
-    a2: float | None = Field(default=None, description="Degradation coefficient a2")
-    a3: float | None = Field(default=None, description="Degradation coefficient a3")
-    eta_d: float = Field(ge=0, default=1e-6, description="Viscous regularization")
+    a1: float | None = Field(
+        default=None, description="Degradation coefficient a1 (required with model='canonical')"
+    )
+    a2: float | None = Field(
+        default=None, description="Degradation coefficient a2 (required with model='canonical')"
+    )
+    a3: float | None = Field(default=None, description="Degradation coefficient a3 (absent = 0)")
+    eta_d: float = Field(
+        ge=0,
+        default=1e-6,
+        description=(
+            "Stored with the phase-field coefficients; no tifft solver reads it, so it has no "
+            "effect on a run. It is not a viscous regularization: use solver.damage.viscosity."
+        ),
+    )
     c_alpha: float = Field(
         ge=0,
         default=0.0,
@@ -599,6 +618,12 @@ class PFParams(BaseModel):
         if self.model == "canonical":
             if self.ft is not None:
                 raise ValueError("PFParams.ft requires model='wu_pfczm'")
+            missing = _canonical_missing_coefficients(self)
+            if missing:
+                from ticonstit.PFF.normalize_pf_params import canonical_coefficients_message
+
+                presets = ("at2_miehe", "wu_pfczm", "smeared_cohesive")
+                raise ValueError(canonical_coefficients_message(missing, presets=presets))
             return self
 
         if self.model == "at2_miehe":
@@ -1392,6 +1417,24 @@ class DamageSolverConfig(BaseModel):
     stagger_norm: Literal["max_abs", "relative_l2", "both"] = "both"
     require_inner_convergence: bool = True
     max_stagger: int = Field(default=10, gt=0)
+    on_stagger_failure: Literal["raise", "accept_last"] = Field(
+        default="raise",
+        description=(
+            "What a load step does when a stagger pass fails, i.e. when a phase-field solve "
+            "(primary field or fiber channel) stops without meeting its own tolerance: at its "
+            "iteration cap, on a breakdown, an infeasible or non-finite state, or (with "
+            "pff_lhs_mode='newton') after newton_inner_maxiter re-linearisations. A solve that "
+            "meets its tolerance on its last allowed iteration has converged. The relief exits "
+            "a deck opts into (active_frac_cap; dtol / atol_state under kkt_tol) do not fail a "
+            "pass. 'raise': stop the run with the step, the macro strain, the solver, its "
+            "iterations and its residual against its tolerance; the step is rolled back and "
+            "nothing of it is committed or written. 'accept_last': keep the unconverged iterate, "
+            "continue the stagger, warn once per failed pass and list the failures in the "
+            "step's pff diagnostics (phase_solve_failures). Reaching max_stagger without "
+            "meeting the stagger tolerances is not a failed pass: that step is kept and "
+            "reported with max_stagger_exhausted, as before."
+        ),
+    )
     relinearise_coefficients: bool = Field(
         default=False,
         description=(
@@ -1776,6 +1819,18 @@ class OptimizationConfig(BaseModel):
             "(Dstrain, Ddamage, Stag_strain) to one-element stubs, saving three full-grid "
             "allocations."
         ),
+    )
+    cache_cohesive_jump_inverses: bool = Field(
+        default=False,
+        description=(
+            "Store the jump-solve inverses of smeared-cohesive voxels (composite pair and "
+            "yarn planes) once per residual evaluation and reuse them in every Krylov "
+            "application, instead of inverting per application. 48 bytes per cohesive voxel "
+            "in f64, 96 with a fiber plane. Measured slower than recomputation on a GB10 in "
+            "f64 (1.0 to 2.2 times the time at ten or fewer applications per build); kept "
+            "for cases with a costlier inverse."
+        ),
+        json_schema_extra=experimental_field(),
     )
     torch_device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         default="auto",
@@ -3058,7 +3113,8 @@ class LoadingConfig(BaseModel):
 class FFTSolverConfig(BaseModel):
     """FFT-Galerkin solver configuration.
 
-    ``backend``: ``pytorch`` (default, production) or ``taichi_f64`` (reference). ``mechanical_scheme``:
+    ``backend`` defaults to automatic selection. Explicit backends are ``pytorch``,
+    ``cufft``, and the ``taichi_f64`` reference. ``mechanical_scheme``:
     ``standard``, ``rotated``, ``fd``, ``central``; ``phase_field_scheme`` is ``standard`` only.
     ``nyquist`` (even grids): ``component`` (default), ``plane`` (GooseFFT goldens) or ``native``
     (``rotated``/``fd`` only: keeps the Nyquist bin a one-voxel compliant layer needs).
@@ -3066,7 +3122,18 @@ class FFTSolverConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    backend: Literal["pytorch", "taichi_f64"] = "pytorch"
+    backend: Literal["auto", "pytorch", "taichi_f64", "cufft"] = Field(
+        default="auto",
+        description="Use cuFFT on eligible FP64 CUDA field routes or PyTorch otherwise. FP32 cuFFT requires experimental opt-in.",
+    )
+    mechanical_backend: Literal["auto", "legacy", "cufft_fields"] = Field(
+        default="auto",
+        description="Select field storage automatically with the FP64 CUDA backend. FP32 field storage requires experimental opt-in.",
+    )
+    phase_backend: Literal["auto", "legacy", "cufft_fields"] = Field(
+        default="auto",
+        description="Select field storage automatically with the FP64 CUDA backend. FP32 field storage requires experimental opt-in.",
+    )
     mechanical_scheme: Literal["standard", "rotated", "fd", "central"] = Field(
         default="standard",
         validation_alias=AliasChoices("mechanical_scheme", "scheme"),
@@ -3134,6 +3201,25 @@ class FFTSolverConfig(BaseModel):
     def laplacian_scheme(self) -> Literal["standard"]:
         """Deprecated read-only alias for :attr:`phase_field_scheme`."""
         return self.phase_field_scheme
+
+
+class _FP32FFTSolverConfig(FFTSolverConfig):
+    """Direct cuFFT and field transforms still require opt-in at single precision."""
+
+    backend: Literal["auto", "pytorch", "taichi_f64", "cufft"] = Field(
+        default="auto",
+        json_schema_extra=experimental_values("cufft"),
+    )
+    mechanical_backend: Literal["auto", "legacy", "cufft_fields"] = Field(
+        default="auto",
+        json_schema_extra=experimental_values("cufft_fields"),
+        description="Opt-in cuFFT projection with Taichi-owned mechanics buffers.",
+    )
+    phase_backend: Literal["auto", "legacy", "cufft_fields"] = Field(
+        default="auto",
+        json_schema_extra=experimental_values("cufft_fields"),
+        description="Opt-in phase operator and preconditioner transforms on Taichi-owned fields.",
+    )
 
 
 class AndersonFixedPointConfig(BaseModel):
@@ -3710,8 +3796,10 @@ def validate_displacement_jfft_compatibility(
         raise ValueError("displacement_jfft currently supports only macroscopic strain control.")
     if not grid_periodic:
         raise ValueError("displacement_jfft requires grid.periodic=true.")
-    if fft_backend != "pytorch":
-        raise ValueError("displacement_jfft requires solver.fft.backend='pytorch'.")
+    if fft_backend not in ("auto", "pytorch", "cufft"):
+        raise ValueError(
+            "displacement_jfft requires solver.fft.backend='pytorch', 'cufft', or 'auto'."
+        )
     if (
         grid_dims is not None
         and preconditioner == "green_jacobi"
@@ -3794,6 +3882,99 @@ def _pf_family_name(params: PFParams) -> str:
     return f"model='canonical', xi={params.xi:g}"
 
 
+PFCZM_OVERRIDE_FIELD = "allow_pfczm_nonconvex_onset"
+
+
+def _material_calibration_E(material: MaterialConfig) -> float | None:
+    """The modulus a material's build calibrates PF-CZM with: ``E``, ``9KG/(3K+G)``, or the
+    calibration ``E`` of an anisotropic block (absent: no calibration, so no check)."""
+    elastic = material.Elastic
+    if isinstance(elastic, ElasticParams):
+        return float(elastic.E)
+    if isinstance(elastic, BulkShearElasticParams):
+        return 9.0 * elastic.K * elastic.G / (3.0 * elastic.K + elastic.G)
+    if isinstance(elastic, ElasticAnisotropicParams) and elastic.E is not None:
+        return float(elastic.E)
+    return None
+
+
+def _pf_block_groups(config: SimConfig) -> list[list[tuple[str, PFParams, float | None]]]:
+    """Phase-field blocks as ``(subject, params, E)``, one group per material (both drivers of a
+    coupled card) and one for ``composite_boxel.pf``; each group gets at most one warning."""
+    groups = []
+    for material in config.materials:
+        params = getattr(material.PF_model, "params", None)
+        if params is None:
+            continue
+        prefix = f"material id={material.id} PF_model.params"
+        blocks = (
+            [(f"{prefix}.asb", params.asb), (f"{prefix}.spall", params.spall)]
+            if isinstance(params, CoupledPFParams)
+            else [(prefix, params)]
+        )
+        elastic_E = _material_calibration_E(material)
+        groups.append([(s, p, elastic_E) for s, p in blocks])
+    boxel = config.composite_boxel
+    if boxel is not None and boxel.pf is not None:
+        groups.append([("composite_boxel.pf", boxel.pf, boxel.pf.E)])
+    return groups
+
+
+def check_pf_onset_convexity(config: SimConfig) -> None:
+    """Apply the onset-convexity floor and the PF-CZM rules to every phase-field block.
+
+    A block whose ``a1`` is below the floor of its crack function (``m + a2`` for ``xi = 1``,
+    ``m + a2 + 1/2`` for ``xi = 2``; none for ``xi = 0``) raises unless
+    ``allow_pfczm_nonconvex_onset``, which turns the error into a warning. ``canonical`` blocks
+    are checked on their explicit or default coefficients. A ``wu_pfczm`` block above
+    ``ell = l_ch/4`` or with a voxel spacing above ``ell/5`` warns, and so does an ``xi = 0``
+    law whose homogeneous path jumps. At most one :class:`PFCZMLengthScaleWarning` per material.
+    """
+    from ticonstit.PFF.normalize_pf_params import (
+        PFCZMLengthScaleWarning,
+        pf_onset_convexity,
+        pfczm_resolution_message,
+    )
+
+    spacing = config.grid.spacing
+    h = max(spacing) if isinstance(spacing, tuple) else float(spacing)
+    allow = config.allow_pfczm_nonconvex_onset
+    errors = []
+    for group in _pf_block_groups(config):
+        messages = []
+        for subject, params, elastic_E in group:
+            raw = params.model_dump(exclude_none=True)
+            check = pf_onset_convexity(raw, elastic_E=elastic_E)
+            if check is not None and not check.floor_satisfied:
+                text = check.floor_message(subject)
+                if allow:
+                    messages.append(f"{text} Allowed by {PFCZM_OVERRIDE_FIELD}: true.")
+                else:
+                    errors.append(text)
+            elif check is not None:
+                advisory = check.advisory_message(subject)
+                if advisory:
+                    messages.append(advisory)
+            if params.model == "wu_pfczm":
+                resolution = pfczm_resolution_message(
+                    subject,
+                    b_key="ell",
+                    b=float(params.ell),
+                    h=h,
+                    h_text="the largest voxel spacing",
+                )
+                if resolution:
+                    messages.append(resolution)
+        if messages:
+            warnings.warn(" ".join(messages), PFCZMLengthScaleWarning, stacklevel=2)
+    if errors:
+        raise ValueError(
+            " ".join(errors)
+            + f" Set {PFCZM_OVERRIDE_FIELD}: true at the top level of the config to run it "
+            "anyway, with a warning."
+        )
+
+
 class SimConfig(BaseModel):
     """Root configuration model for the tifft unified simulation manager.
 
@@ -3829,6 +4010,17 @@ class SimConfig(BaseModel):
         description=(
             "Run-level opt-in for options the schema marks experimental; required when any "
             "of them is set to a non-default value."
+        ),
+    )
+    allow_pfczm_nonconvex_onset: bool = Field(
+        default=False,
+        description=(
+            "Run phase-field blocks whose local energy is non-convex at damage onset: a1 below "
+            "the floor of the crack function (m + a2 for xi = 1, m + a2 + 1/2 for xi = 2; none "
+            "for xi = 0). Covers every law of the unified family, canonical cards and "
+            "composite_boxel.pf included, not only wu_pfczm (whose floor is a largest ell). "
+            "Their damage jumps from 0 at onset; the run warns instead of failing validation "
+            "and records the override in manifest.json."
         ),
     )
 
@@ -4360,5 +4552,15 @@ class SimConfig(BaseModel):
     @model_validator(mode="after")
     def _require_experimental_opt_in(self) -> SimConfig:
         """Refuse experimental options set without ``allow_experimental: true``, naming each path."""
+        fft_type = _FP32FFTSolverConfig if self.optimization.ti_type == "f32" else FFTSolverConfig
+        if type(self.solver.fft) is not fft_type:
+            fft = fft_type.model_validate(self.solver.fft.model_dump(exclude_unset=True))
+            self.solver = self.solver.model_copy(update={"fft": fft})
         require_experimental_opt_in(self, allowed=self.allow_experimental)
+        return self
+
+    @model_validator(mode="after")
+    def _check_pf_onset_convexity(self) -> SimConfig:
+        """Onset-convexity floor (error unless overridden), advisory and resolution warnings."""
+        check_pf_onset_convexity(self)
         return self

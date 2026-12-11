@@ -579,6 +579,65 @@ def test_pdas_cg_legacy_test_never_converges_and_gradient_test_does():
     assert np.max(np.abs(x - x_ref)) < 1e-6
 
 
+def test_pdas_cg_reports_why_it_stopped_and_the_last_outer_test():
+    v = _big()
+    capped, d1, lb1 = v.build(PDASCGSolver, name="pdas_capped")
+    diag1 = capped.solve(
+        d1, lb1, max_pdas_iter=3, max_cg_iter=300, tol_pdas=1e-6, tol_cg=1e-6, verbose=0
+    )
+    assert not diag1["converged"] and diag1["stop_reason"] == "maxiter"
+    assert diag1["iterations"] == 3
+    assert diag1["outer_tolerance"] == 1e-6
+    # the cap was reached with some part of the outer test still failing
+    assert (
+        diag1["outer_residual"] >= diag1["outer_tolerance"]
+        or diag1["outer_active_set_changes"] != 0
+        or diag1["outer_violations"] != 0
+    )
+
+    solved, d2, lb2 = v.build(PDASCGSolver, name="pdas_solved")
+    diag2 = solved.solve(
+        d2,
+        lb2,
+        max_pdas_iter=50,
+        max_cg_iter=5000,
+        tol_pdas=1e-6,
+        tol_cg=1e-8,
+        atol_state=1e-6,
+        inner_atol=1e-7,
+        verbose=0,
+    )
+    assert diag2["converged"] and diag2["stop_reason"] == "converged"
+    assert diag2["outer_tolerance"] == 1e-6
+    assert diag2["outer_residual"] == diag2["state_residual"] < 1e-6
+    assert diag2["outer_active_set_changes"] == 0 and diag2["outer_violations"] == 0
+
+
+def test_pdas_vi_tests_the_iterate_left_by_its_last_solve():
+    """A solve that meets the tolerance on its last allowed iteration is converged."""
+    probe, d0, lb0 = _build_pdas("pdas_probe")
+    full = probe.solve(d0, lb0, max_pdas_iter=25, inner_maxiter=500, tol_pdas=1e-7, verbose=0)
+    assert full["status"] == "converged"
+    solves = full["pdas_iters"] - 1  # the converging test follows the last solve
+    assert solves >= 1
+
+    exact, d1, lb1 = _build_pdas("pdas_exact")
+    res = exact.solve(d1, lb1, max_pdas_iter=solves, inner_maxiter=500, tol_pdas=1e-7, verbose=0)
+    assert res["status"] == "converged"
+    assert res["pdas_iters"] == solves
+    assert res["pg_metric"] <= res["pg_thresh"] == 1e-7
+    np.testing.assert_allclose(d1.to_numpy(), d0.to_numpy(), rtol=0, atol=1e-14)
+
+    if solves >= 2:
+        short, d2, lb2 = _build_pdas("pdas_short")
+        res2 = short.solve(
+            d2, lb2, max_pdas_iter=solves - 1, inner_maxiter=500, tol_pdas=1e-7, verbose=0
+        )
+        assert res2["status"] == "max_iters"
+        assert res2["pdas_iters"] == solves - 1
+        assert res2["pg_thresh"] == 1e-7
+
+
 def test_hybrid_skip_decision_uses_the_same_units_as_the_pdas_stage():
     v = _big()
     x_ref = v.reference()
@@ -624,6 +683,23 @@ def test_hybrid_skip_decision_uses_the_same_units_as_the_pdas_stage():
     assert diag2["converged"] and diag2["pdas_iterations"] >= 1
     assert v.pg_inf(x) < 1e-5
     assert np.max(np.abs(x - x_ref)) < 1e-6
+
+
+def test_hybrid_counts_belong_to_the_current_solve():
+    """A solve that skips the PDAS stage reports no PDAS iterations from an earlier solve."""
+    v = _big()
+    solver, d, lb = v.build(HybridDamageSolver, name="hyb_counts")
+    first = solver.solve(
+        d, lb, fista_iters=5, fista_lipschitz=v.lipschitz, pdas_max_iter=3, verbose=0
+    )
+    assert first["pdas_iterations"] >= 1
+    d.from_numpy(v.lb)
+    second = solver.solve(
+        d, lb, fista_iters=5, fista_lipschitz=v.lipschitz, skip_pdas=True, verbose=0
+    )
+    assert second["fista_iterations"] == 5
+    assert second["pdas_iterations"] == 0
+    assert second["total_cg_iterations"] == 0
 
 
 MODES = ("pairwise", "kahan")

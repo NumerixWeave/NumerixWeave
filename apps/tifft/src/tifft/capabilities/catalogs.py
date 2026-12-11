@@ -290,7 +290,7 @@ def build_catalogs() -> tuple[Catalog, ...]:
                     "Staggered phase-field damage path.",
                     _evidence(
                         EvidenceKind.DEMO,
-                        "examples/fft/demos/01_elastic_pff_random_spheres/config.yaml",
+                        "examples/fft/demos/07_seeded_damage_npz/config.yaml",
                     ),
                     maturity=SupportMaturity.BETA,
                 ),
@@ -401,9 +401,19 @@ def build_catalogs() -> tuple[Catalog, ...]:
             "TiFFT backends",
             (
                 _entry(
+                    "auto",
+                    "Automatic FFT selection",
+                    "Use qualified field transforms on FP64 CUDA and PyTorch elsewhere.",
+                    _evidence(
+                        EvidenceKind.TEST,
+                        "apps/tifft/tests/unit/factories/test_fft_backend_factory.py",
+                    ),
+                    maturity=SupportMaturity.STABLE,
+                ),
+                _entry(
                     "pytorch",
                     "PyTorch FFT",
-                    "Default production backend.",
+                    "Portable tensor FFT backend.",
                     _evidence(
                         EvidenceKind.TEST,
                         "apps/tifft/tests/unit/factories/test_fft_backend_factory.py",
@@ -419,8 +429,15 @@ def build_catalogs() -> tuple[Catalog, ...]:
                         "apps/tifft/tests/unit/factories/test_fft_backend_factory.py",
                     ),
                 ),
+                _entry(
+                    "cufft",
+                    "Direct cuFFT",
+                    "CUDA FFT on existing tensor layouts. Stable in FP64 and experimental in FP32.",
+                    _evidence(EvidenceKind.TEST, "apps/tifft/tests/unit/math/test_fft_cufft.py"),
+                    maturity=SupportMaturity.STABLE,
+                ),
             ),
-            description="Backend choices are directly dispatched by FFTBackendFactory.",
+            description="The manager resolves automatic selection before constructing the tensor FFT.",
         ),
         _catalog(
             "tifft.fft.schemes",
@@ -714,8 +731,10 @@ def build_catalogs() -> tuple[Catalog, ...]:
             (
                 _entry(
                     "canonical",
-                    "Canonical (AT1 / low-level coefficients)",
-                    "The default: xi, m, a1..a3, c_alpha as given (xi=1 AT1 by default).",
+                    "Canonical (low-level coefficients)",
+                    "The default model: xi, m, a1..a3, c_alpha as given; selects no law, so xi, "
+                    "a1 and a2 are required (m=2, a3=0 when absent). AT1 is xi=1 with "
+                    "(m, a1, a2, a3) = (2, 2, -0.5, 0).",
                     _evidence(EvidenceKind.DOCUMENT, f"{schema}#PFParams"),
                     maturity=SupportMaturity.STABLE,
                 ),
@@ -776,9 +795,10 @@ def build_catalogs() -> tuple[Catalog, ...]:
             (
                 _entry(
                     "canonical",
-                    "Canonical AT1 interface surface",
-                    "xi=1, c_alpha=8/3; purely energetic interface (Gc, ell) on every "
-                    "composite boxel. The default when composite_boxel.pf is given.",
+                    "Canonical interface surface",
+                    "Purely energetic interface (Gc, ell) on every composite boxel with the "
+                    "stated xi, a1, a2 (required; AT1: xi=1, c_alpha=8/3). The default when "
+                    "composite_boxel.pf is given.",
                     _evidence(EvidenceKind.DOCUMENT, f"{schema}#CompositeBoxelPFParams"),
                     maturity=SupportMaturity.STABLE,
                 ),

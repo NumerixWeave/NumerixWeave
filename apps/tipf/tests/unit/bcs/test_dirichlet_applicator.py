@@ -1,5 +1,6 @@
 """DirichletApplicator: component-aware writeback, free-space projection and recovery,
-and no allocation or writes for policies without Dirichlet faces."""
+no allocation or writes for policies without Dirichlet faces, and full-size lifting state
+only once a lifted solve asks for it."""
 
 import numpy as np
 import pytest
@@ -84,7 +85,12 @@ class TestDirichletApplicator:
             if dims == 3:
                 assert np.all(vector_values[:, :, 0, :] == prescribed)
             assert np.array_equal(vector_values[(1,) * dims], [9.0, 8.0, 7.0])
-            assert np.array_equal(vector_app.g.to_numpy()[(1,) * dims], [0.0, 0.0, 0.0])
+            # The writeback reads the face values only; g and the mask come on request.
+            assert vector_app.g is None and vector_app.free_mask is None
+            vector_app.ensure_lift_state()
+            g_values = vector_app.g.to_numpy()
+            assert np.array_equal(g_values[(1,) * dims], [0.0, 0.0, 0.0])
+            assert np.array_equal(g_values[(0,) * dims], prescribed)
             assert vector_app.free_mask.to_numpy()[(1,) * dims] == 1
             assert vector_app.free_mask.to_numpy()[(0,) * dims] == 0
             with pytest.raises(ValueError, match="expected 3"):
@@ -95,8 +101,9 @@ class TestDirichletApplicator:
     def test_all_periodic_policy_allocates_nothing_and_apply_is_noop(
         self, skip_if_no_taichi, taichi_initialized
     ):
-        """No Dirichlet face: no new SNode tree and a bitwise no-op apply; one Dirichlet
-        face co-places g and the free mask in one new tree."""
+        """No Dirichlet face: no new SNode tree and a bitwise no-op apply. One Dirichlet face:
+        construction and writeback add no tree either; ``ensure_lift_state`` co-places g
+        and the free mask in one new tree, once."""
         import taichi as ti
         from taichi.lang.impl import get_runtime
 
@@ -122,12 +129,22 @@ class TestDirichletApplicator:
         app.apply()
         assert np.array_equal(target.to_numpy(), snapshot)
 
-        before = prog.get_snode_tree_size()
         dirichlet = DirichletApplicator(_policy(2, [0.5], ("x_min",)), grid, {"phi": target})
+        dirichlet.apply()
+        assert prog.get_snode_tree_size() == baseline
+        assert not dirichlet.lift_state_allocated and dirichlet.g is None
+        assert np.all(target.to_numpy()[0, :] == 0.5)
+
+        before = prog.get_snode_tree_size()
+        dirichlet.ensure_lift_state()
+        assert dirichlet.lift_state_allocated
         # Freed tree ids are recycled after a suite-budget teardown, so the slot
         # count may stay flat (0) instead of growing by one.
         # see lesson L079
         assert prog.get_snode_tree_size() - before in (0, 1)
+        g_field = dirichlet.g
+        dirichlet.ensure_lift_state()
+        assert dirichlet.g is g_field
         g_tree = dirichlet.g.snode._snode_tree_id
         assert g_tree == dirichlet.free_mask.snode._snode_tree_id
         assert g_tree != target.snode._snode_tree_id

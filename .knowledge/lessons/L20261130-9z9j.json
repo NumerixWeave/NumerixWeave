@@ -1,0 +1,32 @@
+{
+  "id": "L20261130-9z9j",
+  "date_found": "2026-11-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.EVP_Uni; ticonstit.Stress_models.PlasticityModels (JohnsonCook); ticonstit.bricks.j2_small_strain / j2_behaviour / substepping",
+    "file": "libs/ticonstit/src/ticonstit/EVP_Uni.py and libs/ticonstit/src/ticonstit/Stress_models/PlasticityModels.py and libs/ticonstit/src/ticonstit/bricks/j2_small_strain.py and libs/ticonstit/src/ticonstit/bricks/j2_behaviour.py and libs/ticonstit/src/ticonstit/bricks/substepping.py",
+    "symbol": "constitutive_model._radial_return_multiplier, _Cut_Plane_Visco_impl, _radial_return_trial_jacobian; JohnsonCook.get_R/get_dR/eval_components_params; j2_newton_return, J2RadialReturnBehaviour",
+    "line_hint": "converged = f_tr <= tol_res * flow0 (elastic band) and the return of dlambda at |g| <= tol_res * flow without a further update"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "2026-11-29, examples/fem/demos/05_quench_block at 32^3 stopped at 7.29 s: the global Newton line search failed at step 1448 whatever the time step. A line scan along the exact Newton direction showed ||F|| falling linearly and then jumping from 4.4e-6 N to 2.8e-5 N; a single-point sweep of the Johnson-Cook return showed 247 Pa drops of the returned von Mises stress where its local iteration count changed."
+  },
+  "symptom": "Implicit global Newton stalls with a failed line search at a residual floor (about 1e-5 N per node on the 32^3 demo-05 mesh, against a 4e-7 N tolerance) that does not depend on the time step.",
+  "root_cause": "The J2 radial return stopped its local Newton solve at |g| <= tol_res * flow (1e-6 in f64, 1e-5 in f32) and returned the multiplier of that iterate, and it treated trial states with 0 < VM_tr - flow(0) <= tol_res * flow(0) as elastic. Where a Gauss point's iteration count changes (onset is the change from zero to one) the returned stress therefore stepped by up to tol_res * flow (247 Pa for the demo-05 card), a discontinuity of the global residual larger than the global Newton tolerance. Two companions: (1) JohnsonCook floored p at 1e-12 in R = A + B p^n, so R was flat below the floor while dR/dp stayed B n 1e-12^(n-1) (~5e15 Pa); Newton steps from a virgin point barely moved R and the line search stalled for every overstress in [1e-6, 1.4e-5] of the flow stress (f64), setting simulation_failed_flag. (2) The small-strain J2 brick (j2_newton_return, used by tifft) had the same elastic band and stop with an absolute tol of 1e-4 Pa, which f32 cannot reach (residual floor ~30 Pa), so no plastic f32 point converged.",
+  "fix": "Elastic exactly when VM_tr <= flow(0); after the relative stop the return takes one more full Newton update, so the remaining error is second order in tol_res. The cut-plane update (which already updated past its test) uses the same sign test, and the trial-stress Jacobian branches on the same test. Defaults stay 1e-6 (f64) and 1e-5 (f32). Measured drops: 247 Pa -> 0 in f64, 2448 Pa -> 16-32 Pa (1-2 ulp) in f32. Companions: JohnsonCook hardening term is B (p + 1e-12)^n with its exact derivative (R(0) unchanged, R moves by <= B 1e-12^n); the J2 brick uses the sign test, one final Newton update with the exact slope, and a stop max(tol, 1e-5 sigma_eq_tr) in f32. GTN_Uni has the same pattern but was not changed: its 2x2 local solve lags the rate-dependent matrix flow stress and its increment-norm stop commits p, q, f from the previous iterate, so one more Newton update is not by itself second order there.",
+  "prevention": "Sweep a return map's returned stress across plastic onset and across the first few percent of plastic flow at a resolution well below tol_res * flow, in each working precision, and require no downward step larger than a few machine epsilons of the flow stress. A local stop tolerance must never set the size of a discontinuity the global solve sees. Keep every hardening carrier's R and dR/dp an exact pair down to p = 0 (no floor on R that the slope does not see), and sweep virgin points over overstress 1e-8..1e-2 of the flow stress for zero unconverged flags; give every absolute stop a precision floor relative to the stress scale.",
+  "references": {
+    "commit": "faaaca720 (EVP_Uni radial return), a9b55ca83 (Johnson-Cook hardening pair), 4f25e036b (bricks J2 return)",
+    "issue": "",
+    "pr": "1249",
+    "plan": "owner decision: fix on a branch with re-pinned references, then one cluster run of demo 05; branch fix/evp-return-map-stop; branch fix/return-map-stop-gtn-bricks-jc"
+  },
+  "related": [
+    "L20261108-mxnw"
+  ]
+}

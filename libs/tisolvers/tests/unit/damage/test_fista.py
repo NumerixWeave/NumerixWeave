@@ -3,10 +3,8 @@ the metric (diagonal-majorizer) variant and its physical certificate, per-DOF up
 and the zero-Lipschitz guard, against bounded NumPy and scipy references.
 """
 
-import gc
 import itertools
 import math
-import os
 
 import numpy as np
 import pytest
@@ -14,10 +12,6 @@ import taichi as ti
 from scipy.optimize import minimize
 
 from tisolvers.damage import DamageLayout, FISTASolver
-
-# Taichi's offline cache stays off unless the environment sets TI_OFFLINE_CACHE:
-# concurrent local runs corrupt a shared cache (lessons L404, L230); cluster jobs turn it on.
-_TI_CACHE = {} if os.environ.get("TI_OFFLINE_CACHE") else {"offline_cache": False}
 
 N = 65
 
@@ -304,17 +298,6 @@ def test_restart_dot_lane_is_reset_between_calls():
     assert second == first
 
 
-@pytest.fixture(autouse=True)
-def _cpu_f64_runtime():
-    """Run every KKT assertion on an explicit isolated CPU/f64 Taichi runtime."""
-    gc.collect()
-    ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64)
-    yield
-    gc.collect()
-    ti.reset()
-
-
 @ti.data_oriented
 class _CountedDenseOperator:
     """Small dense SPD operator with a host-visible application counter."""
@@ -568,9 +551,8 @@ def test_kkt_check_uses_one_extra_operator_application_per_check_only():
 
 @pytest.mark.unit
 @pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
-def test_metric_fista_matches_projected_reference(dtype):
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=dtype, **_TI_CACHE)
+def test_metric_fista_matches_projected_reference(dtype, taichi_suite_init):
+    taichi_suite_init(default_fp=dtype)
     n = 16
     m = np.geomspace(1, 1e7, n)
     A = np.diag(m + 2) - np.eye(n, k=1) - np.eye(n, k=-1)
@@ -631,8 +613,6 @@ def test_metric_fista_matches_projected_reference(dtype):
 
 @pytest.mark.unit
 def test_small_scaled_step_does_not_certify_large_physical_residual():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE)
     solver = FISTASolver(DamageLayout(ndim=1, dims=(4,), kind="scalar"), dtype=ti.f64)
     solver.finalize()
     x, lb, rhs, metric = [ti.field(ti.f64, shape=4) for _ in range(4)]
@@ -663,8 +643,6 @@ def test_small_scaled_step_does_not_certify_large_physical_residual():
 
 @pytest.mark.unit
 def test_authoritative_certificate_cannot_be_bypassed_by_loose_legacy_stops():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE)
     n = 1000
     solver = FISTASolver(DamageLayout(ndim=1, dims=(n,), kind="scalar"), dtype=ti.f64)
     solver.finalize()
@@ -704,8 +682,6 @@ def test_authoritative_certificate_cannot_be_bypassed_by_loose_legacy_stops():
 
 @pytest.mark.unit
 def test_certificate_rejects_nonfinite_physical_gradient():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE)
     solver = FISTASolver(DamageLayout(ndim=1, dims=(4,), kind="scalar"), dtype=ti.f64)
     solver.finalize()
     x, lb, rhs, metric = [ti.field(ti.f64, shape=4) for _ in range(4)]

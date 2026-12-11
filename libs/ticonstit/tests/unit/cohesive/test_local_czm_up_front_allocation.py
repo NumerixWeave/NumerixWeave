@@ -34,10 +34,10 @@ A_GAMMA = np.array([40.0, 25.0])
 
 
 @pytest.fixture
-def _ti_f64():
+def _ti_f64(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64)
+    ti.init(arch=ti.cpu, default_fp=ti.f64, **bit_identity_init_kwargs)
     yield
     gc.collect()
     ti.reset()
@@ -69,11 +69,11 @@ def _solve_path(*, up_front: bool):
     return results
 
 
-def test_up_front_allocation_is_bitwise_identical_to_lazy(_ti_f64):
+def test_up_front_allocation_is_bitwise_identical_to_lazy(_ti_f64, bit_identity_init_kwargs):
     lazy = _solve_path(up_front=False)
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64)
+    ti.init(arch=ti.cpu, default_fp=ti.f64, **bit_identity_init_kwargs)
     up_front = _solve_path(up_front=True)
     assert lazy[-2][1].max() > 0.5  # the path softens
     for a, b in zip(lazy, up_front, strict=True):

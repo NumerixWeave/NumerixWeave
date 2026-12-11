@@ -198,6 +198,8 @@ def _create_nonlinear_solver(
         # "diagonal_pending" by a DiagonalPreconditioner over sim.GlobalDiag on both slots.
         nk_precond = preconditioner if preconditioner != "diagonal_pending" else None
         inner_method = _nk_inner_method(config)
+        floor_factor = getattr(config, "residual_floor_factor", None)
+        floor_kwargs = {} if floor_factor is None else {"residual_floor_factor": floor_factor}
 
         return NewtonKrylov(
             layout=layout_nonlin,
@@ -221,6 +223,7 @@ def _create_nonlinear_solver(
             preconditioner=nk_precond,
             tangent_update_freq=config.tangent_update_freq,
             preconditioner_update_freq=config.preconditioner_update_freq,
+            **floor_kwargs,
         )
 
     raise ValueError(

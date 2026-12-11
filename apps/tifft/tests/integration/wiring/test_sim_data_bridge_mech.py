@@ -385,7 +385,9 @@ class TestSimDataBridgeMechanics:
                 id=1,
                 type="Elastic",
                 Elastic=BulkShearElasticParams(K=11.0, G=5.0),
-                PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=1.0, ell=0.5)),
+                PF_model=PFModelParams(
+                    pf_type="spall", params=PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0)
+                ),
             ),
         ]
         materials = MaterialFactory.create(mat_cfgs, ti_type=ti.f64)
@@ -777,7 +779,10 @@ class TestLinearMechanicsFastPath:
         history_before = sd.History.to_numpy().copy()
 
         def fail_solve(_rhs, correction, **_kwargs):
-            correction.fill(7.0e-4)
+            # stops at its cap with a non-uniform correction, so the true residual fails the
+            # gate (a uniform correction stays in equilibrium and would be accepted)
+            noise = np.random.default_rng(0).standard_normal((*correction.shape, 3, 3))
+            correction.from_numpy(7.0e-4 * noise)
             return 1, 0, 1.0
 
         monkeypatch.setattr(bridge.sim_manager.solver, "solve", fail_solve)
@@ -910,7 +915,7 @@ class TestLinearMechanicsFastPath:
 # Frozen-history nonlinear re-equilibration on the composite route
 # ---------------------------------------------------------------------------
 _FH_FIXTURE = "multiphase_junction"
-_FH_CARRIER_PF = {"Gc": 1.0e-2, "ell": 2.5}
+_FH_CARRIER_PF = {"Gc": 1.0e-2, "ell": 2.5, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 # A SOFT interface on purpose: the current interface state has to move while
 # its accepted anchor does not, which needs an interface that opens under load.
 _FH_INTERFACE = {

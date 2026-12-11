@@ -137,7 +137,7 @@ def _pf_material(material_id="voce_pf"):
     m = _evp_material(material_id)
     m["PF_model"] = {
         "pf_type": "asb",
-        "params": {"Gc": 1.0e4, "ell": 1.0e-3, "xi": 1.0},
+        "params": {"Gc": 1.0e4, "ell": 1.0e-3, "a1": 1.0, "a2": 0.0, "xi": 1.0},
     }
     return m
 

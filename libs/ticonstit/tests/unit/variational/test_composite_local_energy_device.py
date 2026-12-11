@@ -328,7 +328,8 @@ def test_v0_perfect_bond_local_batch_needs_no_interface_law():
     assert np.isnan(context["strain"][0][0])
 
 
-def test_pure_v0_rejects_invalid_damage_and_stale_hvp_without_field_download():
+@pytest.fixture
+def pure_energy_device():
     _init_backend()
     deg = DegradationParameters(kappa=1e-4, m=2, a1=2, a2=-0.5, a3=0)
     yarn = VariationalConstituentEnergy(isotropic_C4_from_KG(14, 6), deg, split="full_scalar")
@@ -343,6 +344,23 @@ def test_pure_v0_rejects_invalid_damage_and_stale_hvp_without_field_download():
         normals=np.zeros((*dims, 3)),
         accepted_interface_damage=np.zeros(dims),
     )
+    return dev, matrix
+
+
+def test_nonfinite_accepted_state(pure_energy_device):
+    dev, _ = pure_energy_device
+    seed = ti.Vector.field(6, ti.f64, shape=dev.dims)
+    z = ti.field(ti.f64, shape=dev.dims)
+    for q_value, z_value in [(np.nan, 0.0), (np.inf, 0.0), (0.0, np.nan), (0.0, np.inf)]:
+        seed.fill(q_value)
+        z.fill(z_value)
+        with pytest.raises(ValueError, match="accepted q/z"):
+            dev.bind_accepted_state(seed, z)
+
+
+def test_pure_v0_rejects_invalid_damage_and_stale_hvp_without_field_download(pure_energy_device):
+    dev, matrix = pure_energy_device
+    dims = dev.dims
     strain = ti.Matrix.field(3, 3, ti.f64, shape=dims)
     damage = ti.field(ti.f64, shape=dims)
     strain[0, 0, 0] = np.diag([0.003, 0.001, -0.002])
@@ -358,7 +376,7 @@ def test_pure_v0_rejects_invalid_damage_and_stale_hvp_without_field_download():
         assert dev.status[0, 0, 0] == LOCAL_VALID
         dev.hessian_action(direction, damage_direction, stress_action, drive_action)
     last_generation = dev.generation
-    for invalid in (-0.1, 1.1, np.nan):
+    for invalid in (-0.1, 1.1, np.nan, np.inf):
         with pytest.raises(ValueError, match="finite and lie in"):
             matrix.evaluate(np.zeros((3, 3)), invalid)
         damage.fill(invalid)
@@ -493,3 +511,32 @@ def test_local_batch_can_be_reallocated_after_runtime_reset():
             )
         del local, strain, damage
         gc.collect()
+
+
+def test_nonfinite_curvature_probes(pure_energy_device):
+    device, _ = pure_energy_device
+
+    @ti.kernel
+    def probe(pivot: ti.f64) -> ti.i32:
+        H = ti.Matrix.identity(ti.f64, 6)
+        H[5, 5] = pivot
+        _factor, valid, _minimum = device._cholesky(H)
+        return valid
+
+    assert probe(1.0) == 1
+    assert probe(np.nan) == 0
+    assert probe(np.inf) == 0
+
+
+def test_nan_mode_norm_preserves_direction(pure_energy_device):
+    device, _ = pure_energy_device
+
+    @ti.kernel
+    def probe(pivot: ti.f64) -> ti.types.vector(6, ti.f64):
+        H = ti.Matrix.identity(ti.f64, 6)
+        H[5, 5] = pivot
+        direction, _ = device._negative_mode(H)
+        return direction
+
+    initial = np.arange(1.0, 7.0)
+    np.testing.assert_allclose(probe(np.nan).to_numpy(), initial / np.linalg.norm(initial))

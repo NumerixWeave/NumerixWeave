@@ -6,7 +6,7 @@ build-backend = "uv_build"
 name = "nw-mock-provider"
 version = "0.1.0"
 description = "Reference provider for the nw-capabilities conformance contract"
-requires-python = ">=3.11, <3.14"
+requires-python = ">=3.12, <3.13"
 dependencies = ["nw-capabilities>=0.1.0"]
 
 [project.entry-points."numerixweave.capability_providers"]

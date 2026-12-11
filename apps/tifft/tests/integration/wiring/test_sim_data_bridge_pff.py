@@ -190,8 +190,8 @@ class TestPFFConvergedResidual:
 
         # Distinct Gc / ell / m keep the ASB and SPALL branches genuinely
         # different; xi stays at 1.0 (AT1).
-        asb_params = PFParams(Gc=1.0, ell=0.5, xi=1.0, m=2.0)
-        spall_params = PFParams(Gc=1.7, ell=0.35, xi=1.0, m=1.25)
+        asb_params = PFParams(Gc=1.0, ell=0.5, a1=1.0, a2=0.0, xi=1.0, m=2.0)
+        spall_params = PFParams(Gc=1.7, ell=0.35, a1=1.0, a2=0.0, xi=1.0, m=1.25)
 
         coupled_bridge = make_single_pff_bridge(
             pf_type="coupled",
@@ -698,6 +698,8 @@ def _make_damage_enabled_config(out_dir: str) -> SimConfig:
         {
             "version": "1.0",
             "name": "damage_arm_test",
+            # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+            "allow_pfczm_nonconvex_onset": True,
             "grid": {"dims": (4, 4, 4), "spacing": 0.25, "periodic": True},
             "physics": {
                 "mechanics": {"enabled": True, "analysis_type": "quasi_static"},
@@ -714,7 +716,7 @@ def _make_damage_enabled_config(out_dir: str) -> SimConfig:
                     "Elastic": {"K": 10.0, "G": 4.0},
                     "PF_model": {
                         "pf_type": "spall",
-                        "params": {"Gc": 1.0, "ell": 0.5},
+                        "params": {"Gc": 1.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0},
                     },
                 },
                 {

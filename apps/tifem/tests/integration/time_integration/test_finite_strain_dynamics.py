@@ -321,6 +321,8 @@ def _build_config(
 
     raw = {
         "name": "fs_dyn_two_hex",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": str(mesh_path),
             "element_type": "hex8",

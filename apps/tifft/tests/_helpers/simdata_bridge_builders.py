@@ -204,11 +204,11 @@ def build_single_pff_bridge(
     """One elastic + phase-field material (AT1, SPALL drive by default)."""
     if pf_type == "coupled":
         params = CoupledPFParams(
-            asb=asb_params or pf_params or PFParams(Gc=Gc, ell=ell),
-            spall=spall_params or pf_params or PFParams(Gc=Gc, ell=ell),
+            asb=asb_params or pf_params or PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0),
+            spall=spall_params or pf_params or PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0),
         )
     elif pf_type in ("asb", "spall"):
-        params = pf_params or PFParams(Gc=Gc, ell=ell)
+        params = pf_params or PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0)
     else:
         raise ValueError(f"unknown pf_type={pf_type!r}; expected 'spall', 'asb' or 'coupled'")
     configs = [
@@ -264,7 +264,9 @@ def build_two_pff_material_bridge(
             id=mat_id,
             type="Elastic",
             Elastic=BulkShearElasticParams(K=K, G=G),
-            PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=Gc, ell=ell)),
+            PF_model=PFModelParams(
+                pf_type="spall", params=PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0)
+            ),
         )
 
     configs = [_pf_material(0, K_a, G_a, Gc_a, ell_a), _pf_material(1, K_b, G_b, Gc_b, ell_b)]

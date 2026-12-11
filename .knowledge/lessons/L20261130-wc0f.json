@@ -1,0 +1,32 @@
+{
+  "id": "L20261130-wc0f",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen",
+    "file": "libs/tisolvers/src/tisolvers/eigen/scales.py",
+    "symbol": "magnitude_bits, usable_scale",
+    "line_hint": "scales: BlockOrthogonalizer and BatchedLOBPCGSolver column scale and _certificate, _matrix_scale in batched_projected.py and projected.py, _residual_vectors and _certificate_scale in lobpcg.py"
+  },
+  "found_by": {
+    "type": "cross-platform test run",
+    "trigger": "Running the eigen unit tests in a Linux arm64 container beside macOS arm64: the orthogonalization tests with subnormal columns failed on Linux only. A later CUDA run of the eigen unit folder failed 8 of 297 tests, in the agreement test of the batched and single-vector certificates."
+  },
+  "symptom": "When the largest magnitude of a block, matrix or residual was a non-zero subnormal f64, the statuses, residuals and converged flags differed by platform: macOS arm64, Linux arm64, x86_64 and CUDA gave different answers for the same input.",
+  "root_cause": "The scales were float maxima, later used as a divisor or compared with zero. ti.init sets flush-to-zero on the calling thread only. Worker threads inherit that mode on Linux and start clean on macOS. On arm64 the mode also zeroes subnormal inputs; on x86_64 Taichi flushes results only, so subnormal inputs survive; CUDA flushes no f64 subnormal. One subnormal scale was therefore zero on some threads and a usable divisor on others. A wrong conception made it worse: CPU-only measurements classified the single-vector certificate as consistent, because its serial decide step runs on the flushing ti.init thread. Only CUDA showed it was not.",
+  "fix": "Every scale is an integer maximum over the magnitude bits (bits & 0x7FFF_FFFF_FFFF_FFFF, helpers magnitude_bits and usable_scale in eigen/scales.py), which no floating-point mode changes. One rule per site for a non-zero subnormal scale: the orthogonalizer and the batched column scale refuse it, both projected solvers return status 3, both certificates treat it as zero. No Taichi field was added. Known limit: a subnormal entry beside a normal scale still differs between platforms.",
+  "prevention": "Inside a Taichi kernel never decide a branch on, or divide by, a float value that may be subnormal; compare value bits instead. A platform-consistency claim needs a CUDA measurement as well as the CPU ones. On CPU, a test with flush-to-zero cleared on the host thread (test_certificates_agree_without_flush_to_zero_on_the_host_thread) reproduces the CUDA behaviour. Build subnormal test values from bit patterns, not from arithmetic, because arithmetic on the test platform may flush them.",
+  "references": {
+    "commit": "b19d0f11a",
+    "issue": "",
+    "pr": "1311",
+    "plan": ""
+  },
+  "related": [
+    "L20261130-5j6g"
+  ]
+}

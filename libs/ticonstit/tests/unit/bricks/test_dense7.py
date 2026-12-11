@@ -337,3 +337,16 @@ def test_badly_scaled_full_rank_system_solves_after_equilibration(dtype):
     solution_rtol = 2.0e-12 if dtype is np.float64 else 3.0e-4
     np.testing.assert_allclose(solution, reference, rtol=solution_rtol)
     np.testing.assert_allclose(solution_multi, reference_multi, rtol=solution_rtol)
+
+
+@pytest.mark.parametrize("kernel,shape", [(_single_f64, (7,)), (_multi_f64, (7, 6))])
+@pytest.mark.parametrize("invalid", [np.nan, np.inf])
+def test_nonfinite_pivot_reports_singular(kernel, shape, invalid):
+    matrix = np.eye(7)
+    matrix[6, 5] = 1.0
+    matrix[6, 6] = invalid
+    status = np.zeros(2, dtype=np.int32)
+    solution = np.zeros(shape)
+    kernel(matrix, np.ones(shape), solution, status, np.zeros(1))
+    assert status[0] == 0
+    assert np.isfinite(solution).all()

@@ -7,10 +7,11 @@ from collections.abc import Callable
 import taichi as ti
 
 from ..utils.backend import resolve_reduce_dtype
+from ..utils.collective import ReductionProvider, resolve_reductions
 from ..utils.layout import Layout
 from ..utils.partials import TwoPhasePartialsMixin
 from ..utils.reductions import finite_as
-from ..utils.snode_trees import finalize_tree
+from ..utils.snode_trees import finalize_tree, place_each
 
 LayoutSpec = Layout
 
@@ -682,12 +683,19 @@ class SmoothedAggregationAMGPreconditioner(PreconditionerBase):
 class LinearSolverBase(TwoPhasePartialsMixin):
     """Layout-aware Krylov base for scalar, vector or matrix unknowns on an ndim grid."""
 
+    #: True only on a class whose every global reduction goes through :meth:`dot` /
+    #: :meth:`norm2` (and so through ``self.reductions``). Read from the class itself, not
+    #: inherited: a subclass that adds a reduction site must opt in again after routing it.
+    ROUTES_DISTRIBUTED_REDUCTIONS = False
+
     def __init__(
         self,
         layout: LayoutSpec,
         dtype=ti.f64,
         reduction_mode: str = "kahan",
         name: str = "LinearSolverBase",
+        *,
+        reductions: ReductionProvider | None = None,
     ):
         """
         Args:
@@ -695,7 +703,24 @@ class LinearSolverBase(TwoPhasePartialsMixin):
                 parallel and folds them with Kahan compensation on device;
                 ``"pairwise"`` is a single-scalar ``ti.atomic_add`` (not pairwise
                 summation), slower and less accurate on CPU, kept for A/B runs.
+            reductions: how rank-local inner products become global ones
+                (:mod:`tisolvers.utils.collective`); ``None`` is the serial identity.
+                A provider with ``world_size() > 1`` is accepted only by solvers that
+                route every reduction (``MINRESSolver``); the others raise
+                ``DistributedReductionsUnsupported`` here, before allocating anything.
+
+        Raises:
+            DistributedReductionsUnsupported: ``reductions`` spans more than one rank and
+                this solver class does not route its reductions.
         """
+        self.reductions = resolve_reductions(
+            reductions,
+            solver=type(self).__name__,
+            routed=bool(type(self).__dict__.get("ROUTES_DISTRIBUTED_REDUCTIONS", False)),
+        )
+        # Cached once: on one rank the provider is the identity and is never called, so
+        # the serial path keeps its exact host traffic and results.
+        self._distributed = self.reductions.world_size() > 1
         assert reduction_mode in ("pairwise", "kahan")
         self.layout = layout
         self._kind = layout.kind
@@ -754,8 +779,13 @@ class LinearSolverBase(TwoPhasePartialsMixin):
         return ti.Matrix.field(m, m, dtype=self.dtype, name=name)
 
     def place_fields(self, *fields):
+        """Place grid fields on the solver's builder, one dense node each (see ``place_each``).
+
+        Reopens a builder if the current one is finalized, so fields placed after
+        :meth:`finalize` land in a new tree.
+        """
         self._ensure_open_builder()
-        self.builder.dense(self.layout.axes(), self.layout.dims).place(*fields)
+        place_each(self.builder, self.layout.axes(), self.layout.dims, fields)
 
     def build_and_place(self, *names):
         """Convenience: create fields with solver layout and place them. Returns list."""
@@ -942,11 +972,19 @@ class LinearSolverBase(TwoPhasePartialsMixin):
             ti.atomic_add(out[None], s)
 
     def dot(self, x, y, _label: str = "") -> float:
+        """Global ``x:y`` (Frobenius for matrix unknowns), the same float on every rank.
+
+        The local sum over this rank's entries is read back from ``dot_acc``; with more
+        than one rank it then goes through ``self.reductions.sum_floats``.
+        """
         if _DOT_TRACE:
             _t0 = time.perf_counter()
         self._dot_to_acc(x, y)
         if _DOT_TRACE:
             _record_dot(self.name, _label or "dot", time.perf_counter() - _t0)  # type: ignore[possibly-undefined]
+        if self._distributed:
+            # Local partial sum in the reduce dtype, summed over the ranks in float64.
+            return self.reductions.sum_floats((float(self.dot_acc[None]),))[0]
         return float(self.dot_acc[None])
 
     def _dot_to_acc(self, x, y) -> None:
@@ -957,6 +995,7 @@ class LinearSolverBase(TwoPhasePartialsMixin):
             self._dot_two_phase(self.dot_acc, x, y)
 
     def norm2(self, x, _label: str = "") -> float:
+        """Global ``||x||``: the square root of the reduced :meth:`dot`."""
         return self.dot(x, x, _label=_label or "norm2") ** 0.5
 
     # The finite test is the IEEE exponent-bit ``finite_as``: under fast math
@@ -1010,6 +1049,9 @@ class LinearSolverBase(TwoPhasePartialsMixin):
         self._dot_to_acc(x, x)
         if _DOT_TRACE:
             _record_dot(self.name, _label, time.perf_counter() - _t0)  # type: ignore[possibly-undefined]
+        if self._distributed:
+            # The device decision below must read the global value on every rank.
+            self.dot_acc[None] = self.reductions.sum_floats((float(self.dot_acc[None]),))[0]
 
         if self._reduce_dtype == ti.f32:
             accepted = bool(self._stopping_from_dot_f32(threshold, inputs_valid))

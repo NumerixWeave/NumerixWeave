@@ -1,6 +1,9 @@
-"""BoundaryPlan compile/bind: frozen compiled state, bind validation, lifting state,
-field-scoped lifted operators, precision registry and public per-field accessors."""
+"""BoundaryPlan compile/bind: frozen compiled state, bind validation, lifting state
+allocated on first lifted use, field-scoped lifted operators, precision registry and
+public per-field accessors."""
 
+import gc
+import math
 from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 
@@ -242,6 +245,10 @@ class TestBoundaryPlanRuntime:
                 "c": ti.field(dtype=ti.f64, shape=grid.d_size),
             }
         )
+        # Nothing is listed (or allocated) before a lifted solve asks for the state.
+        assert bound.floating_fields() == {}
+        assert not bound.lift_state_allocated("phis")
+        bound.lift_scratch("phis")
         floating = bound.floating_fields()
 
         assert set(floating) == {
@@ -260,6 +267,69 @@ class TestBoundaryPlanRuntime:
             assert_precision_invariant(
                 SimpleNamespace(optimization=SimpleNamespace(ti_type="f32")), floating
             )
+
+    @pytest.mark.unit
+    @pytest.mark.taichi
+    def test_lifting_state_is_allocated_on_first_lifted_use_only(
+        self, skip_if_no_taichi, taichi_initialized
+    ):
+        """bind and writeback allocate nothing at the grid size; the first accessor call
+        allocates g, the free mask and the lift scratch of that field in one SNode tree."""
+        import taichi as ti
+        from taichi.lang.impl import get_runtime
+
+        from tipf.bcs.runtime import BoundaryPlan
+        from tipf.grid import grid_2D
+
+        grid = grid_2D(_grid_config())
+        plan = BoundaryPlan.compile(_two_dirichlet_fields_bc(), _specs(), grid, ti.f64)
+        phis = ti.Vector.field(2, dtype=ti.f64, shape=grid.d_size)
+        c = ti.field(dtype=ti.f64, shape=grid.d_size)
+        phis.fill(9.0)  # materializes the model fields
+        prog = get_runtime().prog
+
+        def tree_bytes() -> int:
+            # Cell bytes, not tree ids or counts: a freed tree's id is reused (see lesson L079).
+            return sum(
+                int(prog.get_snode_root(t).cell_size_bytes)
+                for t in range(prog.get_snode_tree_size())
+            )
+
+        # Trees of earlier tests are released by the collector; settle it before each read so
+        # the process-wide total cannot move for any reason but this plan.
+        gc.collect()
+        baseline = tree_bytes()
+
+        bound = plan.bind({"phis": phis, "c": c})
+        bound.initial_writeback()
+        bound.final_writeback()
+        gc.collect()
+        assert tree_bytes() == baseline
+        assert np.array_equal(phis.to_numpy()[0, 1], [0.25, 0.75])
+        assert np.array_equal(phis.to_numpy()[1, 1], [9.0, 9.0])
+        for name in ("phis", "c"):
+            assert bound.has_dirichlet(name)
+            assert not bound.lift_state_allocated(name)
+
+        mask = bound.free_mask("c")
+        assert bound.lift_state_allocated("c") and not bound.lift_state_allocated("phis")
+        # g (f64), the int32 free mask and the scratch (f64) of one scalar field: 20 B a cell,
+        # plus the tree's own alignment padding.
+        # Read from the lifting state's own tree: a difference of the process-wide total also
+        # moves when unrelated trees are freed.
+        trees = {
+            f.snode._snode_tree_id
+            for f in (bound.prescribed_field("c"), mask, bound.lift_scratch("c"))
+        }
+        assert len(trees) == 1
+        (tree_id,) = trees
+        added = int(prog.get_snode_root(tree_id).cell_size_bytes)
+        assert 20 * math.prod(grid.d_size) <= added <= 20 * math.prod(grid.d_size) + 16
+        assert bound.free_mask("c") is mask
+        last_y = grid.d_size[1] - 1
+        assert mask.to_numpy()[1, last_y] == 0 and mask.to_numpy()[1, 1] == 1
+        assert bound.prescribed_field("c").to_numpy()[1, last_y] == 0.6
+        assert not bound.lift_state_allocated("phis")
 
     @pytest.mark.unit
     @pytest.mark.taichi

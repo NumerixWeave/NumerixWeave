@@ -4,17 +4,24 @@ Entry points: :func:`sym_eig3`, :func:`spd_log`, :func:`spd_exp`, :func:`dlog_sp
 GooseFFT-convention identities :func:`I4`, :func:`I4rt`, :func:`I4s`, :func:`II`, and
 :func:`r4_to_voigt6`. Eigenvalues ascend; eigenvectors are matrix columns. ``R4`` is the
 flat 81-vector ``i*27 + j*9 + k*3 + l``. see lesson L018 (ti.sym_eig)
+
+Opt-in NW_Engine adapters :func:`spd_log_nw`, :func:`spd_exp_nw`, :func:`dlog_spd_nw` and
+:func:`spd_log_dlog_nw` have the signatures and return layouts of the reference functions
+and are built on ``ti.nw.spectral``. A caller picks them with :func:`spectral_selected_path`
+when its kernel is compiled; the qualified set is empty, so the reference stays the default.
+The adapters of the Miehe spectral split, :func:`positive_part_split_nw` and
+:func:`principal_values_nw`, have their own switch, :func:`spectral_damage_selected_path`,
+also with an empty qualified set.
 """
 
 import taichi as ti
 
+from .. import _nw_engine
+from .elastic_tensor import VOIGT_INDICES
 from .math_utils import R4
 
 # Silent eigenvalue floor before ln(λ): a non-SPD input is masked, not reported.
 _EIG_FLOOR = 1e-300
-
-# Voigt order xx, yy, zz, xy, xz, yz (Pattern-2, ``is_eng=2``).
-_VOIGT_INDICES = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 
 _TWO_THIRDS_PI = 2.0943951023931953
 
@@ -383,9 +390,9 @@ def r4_to_voigt6(C: ti.template()) -> ti.types.matrix(6, 6, ti.f64):
     """
     M = ti.types.matrix(6, 6, ti.f64)(0.0)
     for a in ti.static(range(6)):
-        i, j = ti.static(_VOIGT_INDICES[a])
+        i, j = ti.static(VOIGT_INDICES[a])
         for b in ti.static(range(6)):
-            k, l = ti.static(_VOIGT_INDICES[b])
+            k, l = ti.static(VOIGT_INDICES[b])
             weight = ti.static(1.0 if k == l else 2.0)
             M[a, b] = C[_idx(i, j, k, l)] * weight
     return M
@@ -404,9 +411,9 @@ def r4_to_voigt6_minor_sym(C: ti.template()) -> ti.types.matrix(6, 6, ti.f64):
     """
     M = ti.types.matrix(6, 6, ti.f64)(0.0)
     for a in ti.static(range(6)):
-        i, j = ti.static(_VOIGT_INDICES[a])
+        i, j = ti.static(VOIGT_INDICES[a])
         for b in ti.static(range(6)):
-            k, l = ti.static(_VOIGT_INDICES[b])
+            k, l = ti.static(VOIGT_INDICES[b])
             weight = ti.static(0.25 if k == l else 0.5)
             M[a, b] = weight * (
                 C[_idx(i, j, k, l)]
@@ -422,9 +429,9 @@ def voigt6_to_r4(M: ti.template()) -> R4:
     """Inverse of :func:`r4_to_voigt6` on minor-symmetric tensors."""
     C = R4(0.0)
     for a in ti.static(range(6)):
-        i, j = ti.static(_VOIGT_INDICES[a])
+        i, j = ti.static(VOIGT_INDICES[a])
         for b in ti.static(range(6)):
-            k, l = ti.static(_VOIGT_INDICES[b])
+            k, l = ti.static(VOIGT_INDICES[b])
             weight = ti.static(1.0 if k == l else 2.0)
             val = M[a, b] / weight
             # Broadcast over both minor symmetries (ij<->ji, kl<->lk).
@@ -433,3 +440,272 @@ def voigt6_to_r4(M: ti.template()) -> R4:
             C[_idx(i, j, l, k)] = val
             C[_idx(j, i, l, k)] = val
     return C
+
+
+@ti.func
+def pk2_pullback(P, dPdF, F):
+    """``(S, ∂S/∂E as 6×6 Voigt)`` from ``(P, ∂P/∂F as R4)``, both in the global frame.
+
+    ``ℂ_MjlQ = Σ_ik F⁻¹_Mi F⁻¹_Qk (𝔸_ijkl − δ_ik S_lj)`` with ``𝔸 = ∂P/∂F`` and ``S = F⁻¹ P``.
+    """
+    Finv = F.inverse()
+    S = Finv @ P  # symmetric
+
+    # G_ijkl = 𝔸_ijkl − δ_ik S_lj
+    G = R4(0.0)
+    for i, j, k, l in ti.ndrange(3, 3, 3, 3):
+        G[_idx(i, j, k, l)] = dPdF[_idx(i, j, k, l)] - float(i == k) * S[l, j]
+
+    # Two-stage contraction with dynamic free indices: unrolling all six blows
+    # up Taichi's WholeKernelCSE at compile time.
+    T = R4(0.0)
+    for M, j, k, l in ti.ndrange(3, 3, 3, 3):
+        s = 0.0
+        for i in ti.static(range(3)):
+            s += Finv[M, i] * G[_idx(i, j, k, l)]
+        T[_idx(M, j, k, l)] = s
+    Cmat = R4(0.0)
+    for M, j, l, Q in ti.ndrange(3, 3, 3, 3):
+        s = 0.0
+        for k in ti.static(range(3)):
+            s += Finv[Q, k] * T[_idx(M, j, k, l)]
+        Cmat[_idx(M, j, l, Q)] = s
+
+    # ℂ is not minor-symmetric in (l, Q) for Hill (the spatial Hill metric is not
+    # objective; ~3e-3 at plastic steps), so the 6×6 is its symmetric projection,
+    # not a one-triangle read; for J2 the projection is a no-op up to rounding.
+    # see lesson L500
+    Cv = r4_to_voigt6_minor_sym(Cmat)
+    return S, Cv
+
+
+# NW_Engine adapters of spd_log, spd_exp and dlog_spd on ``ti.nw.spectral``.
+#
+# One ``sym_eig3`` (the engine's default ``closed_form_tight`` method) serves every function
+# taken from it, so :func:`spd_log_dlog_nw` decomposes once where the reference decomposes
+# twice. Differences from the reference, all at rounding level or inside its own guard:
+# - Isotropy guard: the engine resolves a deviator down to 8 eps of the largest entry; the
+#   reference treats a scaled deviator norm up to ``_ISO_RTOL`` (1e-12) as isotropic, so in
+#   that band the engine is the more accurate one.
+# - Near-equal roots in the log derivative: the same relative band (1e-6 in f64) and the same
+#   midpoint form ``1 / mid``, but the engine tests ``<=`` where the reference tests ``<`` and
+#   forms ``mid`` as ``x_i - gap / 2`` (equal to ``(x_i + x_j) / 2`` up to one rounding).
+# - Non-finite input: the engine reports it in ``status`` and returns zeros; the adapters turn
+#   that into NaN, so a caller that screens its outputs for finiteness (as the reference's
+#   NaN propagation lets it) still sees the failure.
+# The adapters compute in f64 whatever the dtype of the argument, like the reference.
+
+SPECTRAL_OPERATIONS = (
+    "spectral.sym_eig3",
+    "spectral.spd_log",
+    "spectral.sym_exp",
+    "spectral.dlog_full",
+)
+
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+SPECTRAL_QUALIFIED = frozenset()
+
+# The decomposition-based spectral helpers exist from this engine capabilities version on.
+SPECTRAL_MIN_CAPABILITIES_VERSION = 18
+
+_NAN = float("nan")
+
+
+def _spectral_engine_ready(min_version: int = SPECTRAL_MIN_CAPABILITIES_VERSION) -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and min_version <= nw.CAPABILITIES_VERSION
+
+
+def _select_spectral_path(
+    operations,
+    qualified_set,
+    dtype,
+    helpers: str,
+    min_version: int = SPECTRAL_MIN_CAPABILITIES_VERSION,
+) -> str:
+    """``"native"`` when every operation of ``operations`` takes the native path, else
+    ``"reference"``; ``RuntimeError`` when the native path is forced on an engine older than
+    ``min_version`` (``SPECTRAL_MIN_CAPABILITIES_VERSION`` unless the caller needs a newer
+    engine)."""
+    ready = _spectral_engine_ready(min_version)
+    qualified = qualified_set if ready else frozenset()
+    query = {
+        "dtype": str(dtype),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    paths = [_nw_engine.select_path(op, qualified, **query) for op in operations]
+    native = all(path == _nw_engine.NATIVE for path in paths)
+    if native and not ready:
+        raise RuntimeError(
+            f"native {helpers} were requested but need NW_Engine capabilities version "
+            f">= {min_version}"
+        )
+    return _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+
+
+def spectral_selected_path(dtype=ti.f64) -> str:
+    """``"native"`` when every operation of ``SPECTRAL_OPERATIONS`` takes the native path,
+    else ``"reference"``.
+
+    Call it while the kernel is compiled: the choice is fixed per compilation. The adapters
+    always compute in f64, so ``dtype`` is f64 unless a caller computes otherwise. An engine
+    older than ``SPECTRAL_MIN_CAPABILITIES_VERSION`` takes the reference, and raises
+    ``RuntimeError`` when the native path is forced.
+    """
+    return _select_spectral_path(SPECTRAL_OPERATIONS, SPECTRAL_QUALIFIED, dtype, "spectral helpers")
+
+
+def use_native_spectral() -> bool:
+    """Compile-time switch for callers of the adapters (see :func:`spectral_selected_path`)."""
+    return spectral_selected_path(ti.f64) == _nw_engine.NATIVE
+
+
+@ti.func
+def _nan_unless_ok3(status, M):
+    """``M``, or all NaN when the decomposition status is not 0."""
+    out = M
+    if status != 0:
+        for i, j in ti.static(ti.ndrange(3, 3)):
+            out[i, j] = _NAN
+    return out
+
+
+@ti.func
+def _r4_from_t4(M, status) -> R4:
+    """Flat ``R4`` from the engine's 9x9 ``T4``, NaN when the decomposition status is not 0.
+
+    The engine stores ``D_ijkl`` at ``M[3i + j, 3k + l]``; ``R4`` stores it at
+    ``i*27 + j*9 + k*3 + l = 9 (3i + j) + (3k + l)``, so the conversion is the row-major
+    flattening of ``M``: the same tensor, no transposition, no symmetrisation. Both are the
+    full operator ``sum_mn g_mn (v_m (x) v_n) (x) (v_m (x) v_n)``, major- but not
+    minor-symmetric, as :func:`dlog_spd` returns it.
+    """
+    out = R4(0.0)
+    for p in ti.static(range(9)):
+        for q in ti.static(range(9)):
+            out[9 * p + q] = M[p, q]
+    if status != 0:
+        for n in ti.static(range(81)):
+            out[n] = _NAN
+    return out
+
+
+@ti.func
+def spd_log_nw(A: ti.template()) -> ti.math.mat3:
+    """:func:`spd_log` on ``ti.nw.spectral``; same floor (``1e-300``) and layout."""
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    return _nan_unless_ok3(r.status, ti.nw.spectral.spd_log(r, _EIG_FLOOR))
+
+
+@ti.func
+def spd_exp_nw(A: ti.template()) -> ti.math.mat3:
+    """:func:`spd_exp` on ``ti.nw.spectral``; same layout."""
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    return _nan_unless_ok3(r.status, ti.nw.spectral.sym_exp(r))
+
+
+@ti.func
+def dlog_spd_nw(A: ti.template()) -> R4:
+    """:func:`dlog_spd` on ``ti.nw.spectral`` as ``R4``; same floor (``1e-300``)."""
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    return _r4_from_t4(ti.nw.spectral.dlog_full(r, _EIG_FLOOR), r.status)
+
+
+@ti.func
+def spd_log_dlog_nw(A: ti.template()):
+    """``(spd_log(A), dlog_spd(A))`` from one decomposition, in the reference layouts."""
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    log_a = _nan_unless_ok3(r.status, ti.nw.spectral.spd_log(r, _EIG_FLOOR))
+    dlog_a = _r4_from_t4(ti.nw.spectral.dlog_full(r, _EIG_FLOOR), r.status)
+    return log_a, dlog_a
+
+
+# NW_Engine adapters of the Miehe spectral split (``PFF.ElasticSpectralDamage`` and
+# ``PFF.SEdecomposition``) on ``ti.nw.spectral``.
+#
+# The reference forms the positive part, its tangent and the energies from ``sym_eig3``
+# above; :func:`positive_part_split_nw` takes all three from one engine decomposition.
+# Tangent coefficients: the engine's ``positive_part_tangent_full`` applies the reference's
+# rule (``ElasticSpectralDamage._positive_divided_difference``) case by case: a pair is
+# treated as equal when ``|gap| <= 1e-8 * max(|a|, |b|)`` (relative, ``<=``, no absolute
+# floor; an exactly equal pair, the zero pair included, always), and then takes 1 when its
+# midpoint is positive and 0 when it is negative or exactly zero; other pairs take the
+# secant ``(max(a, 0) - max(b, 0)) / (a - b)``, the diagonal ``1`` for ``a > 0`` else 0. The
+# engine forms the midpoint as ``a - gap / 2``, the reference as ``(a + b) / 2``; inside the
+# band both roots have one sign, so the two midpoints have the same sign. Differences from
+# the reference therefore come only from the roots:
+# - The engine's isotropy guard is 8 eps of the largest entry, the reference's ``_ISO_RTOL``
+#   (1e-12); in that band the engine resolves the deviator, the reference returns the mean.
+# - A root that is zero up to rounding is computed as ``+-d`` with ``d`` of order eps times
+#   the largest entry, with a sign that depends on the solver. Its own coefficient (and
+#   those of a cluster of such roots) is then 0 or 1, or a secant in [0, 1], and can differ
+#   between the paths; coefficients across a resolved gap agree to rounding. Stress,
+#   energies and the positive part are continuous there and agree to rounding.
+# - The energies use the trace of the roots, the reference the trace of the matrix and the
+#   norm of the positive part: equal up to rounding.
+# - Non-finite input: every output is NaN, as in the model adapters above.
+
+SPECTRAL_DAMAGE_OPERATIONS = (
+    "spectral.sym_eig3",
+    "spectral.sym_eigvals3",
+    "spectral.positive_part",
+    "spectral.positive_part_tangent_full",
+    "spectral.spectral_energies",
+)
+
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+SPECTRAL_DAMAGE_QUALIFIED = frozenset()
+
+
+def spectral_damage_selected_path(dtype=ti.f64) -> str:
+    """``"native"`` when every operation of ``SPECTRAL_DAMAGE_OPERATIONS`` takes the native
+    path, else ``"reference"``; the rules of :func:`spectral_selected_path` (the same
+    minimum capabilities version), with the qualified set ``SPECTRAL_DAMAGE_QUALIFIED``."""
+    return _select_spectral_path(
+        SPECTRAL_DAMAGE_OPERATIONS, SPECTRAL_DAMAGE_QUALIFIED, dtype, "spectral damage helpers"
+    )
+
+
+def use_native_spectral_damage() -> bool:
+    """Compile-time switch for callers of the spectral damage adapters."""
+    return spectral_damage_selected_path(ti.f64) == _nw_engine.NATIVE
+
+
+def _f64_scalar(x):
+    """A Python number unchanged (the engine makes it an exact f64 constant), else an f64 cast."""
+    if isinstance(x, (int, float)):
+        return float(x)
+    return ti.cast(x, ti.f64)
+
+
+@ti.func
+def positive_part_split_nw(A: ti.template(), lam: ti.template(), mu: ti.template()):
+    """``(A+, D A+ / D A, psi_plus, psi_minus)`` of symmetric ``A`` from one decomposition.
+
+    ``A+ = sum_k max(a_k, 0) v_k v_k^T`` as a 3x3 f64 matrix; ``D A+ / D A`` the full operator
+    ``sum_ab g_ab (v_a (x) v_b) (x) (v_a (x) v_b)`` as ``R4`` (major- but not minor-symmetric,
+    as ``ElasticSpectralDamage`` assembles it); ``psi_plus``, ``psi_minus`` the Miehe energies
+    ``lam/2 <tr>+-^2 + mu sum_k <a_k>+-^2`` with ``tr`` the sum of the roots. ``lam`` and
+    ``mu`` are Python numbers or Taichi scalars. All outputs are NaN for non-finite input.
+    """
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    plus = _nan_unless_ok3(r.status, ti.nw.spectral.positive_part(r))
+    derivative = _r4_from_t4(ti.nw.spectral.positive_part_tangent_full(r), r.status)
+    psi_plus, psi_minus = ti.nw.spectral.spectral_energies(r, _f64_scalar(lam), _f64_scalar(mu))
+    if r.status != 0:
+        psi_plus = _NAN
+        psi_minus = _NAN
+    return plus, derivative, psi_plus, psi_minus
+
+
+@ti.func
+def principal_values_nw(A: ti.template()):
+    """Ascending eigenvalues of symmetric ``A`` as an f64 3-vector, the first value of
+    :func:`sym_eig3`; NaN for non-finite input."""
+    values, status = ti.nw.spectral.sym_eigvals3(ti.cast(A, ti.f64))
+    out = values
+    if status != 0:
+        for k in ti.static(range(3)):
+            out[k] = _NAN
+    return out

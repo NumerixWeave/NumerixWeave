@@ -1,5 +1,6 @@
 import taichi as ti
 
+from ..utils.collective import ReductionProvider, refuse_distributed_solver
 from ..utils.snode_trees import finalize_tree
 from .base import (
     IdentityPreconditioner,
@@ -15,7 +16,32 @@ class MINRESSolver(LinearSolverBase):
 
     Preconditioned form runs Lanczos on ``M^-1 A`` in the ``M`` inner product,
     so ``M`` must be SPD and provide ``apply`` and ``apply_metric``.
+
+    Distributed use: with a ``reductions`` provider spanning R > 1 ranks, each rank passes
+    the fields it owns (no ghost entries) and an operator that computes its owned rows of
+    ``A x``, exchanging whatever neighbour data it needs itself. Every global reduction is a
+    :meth:`dot` / :meth:`norm2` call, so every rank sees the same scalars, takes the same
+    branches and returns the same ``(info, iterations, residual)``. Only the identity
+    preconditioner is accepted then.
+
+    After each :meth:`solve`, :attr:`last_rhs_norm` holds the ``||b||`` that solve reduced
+    for its stopping rule (global across ranks, the same bits on every rank), so a caller
+    that reports a relative residual needs no reduction of its own. It is ``None`` before
+    the first solve and after a solve that returned before reducing ``b`` (no operator set,
+    or a refused preconditioner).
+
+    Work vectors. With the identity preconditioner (exactly :class:`IdentityPreconditioner`,
+    not a subclass) the solve reads ``r``, ``Av`` and ``t`` where it would read their copies
+    ``z`` and ``Mz``, and never writes those two. The Lanczos pair ``v``/``v_old`` and the
+    direction chain ``w``/``w_old``/``w_oold`` rotate among their buffers instead of being
+    copied, so after a solve those attribute names do not say which buffer holds which
+    vector. Template kernels compile once per distinct field argument: the operator and the
+    ``v`` kernels compile for both ``v`` buffers, the fused direction update for at most six
+    argument orders per ``x`` field. The extra compiles happen during the first six
+    iterations of the first solve, as the rotations cycle through those orders.
     """
+
+    ROUTES_DISTRIBUTED_REDUCTIONS = True
 
     def __init__(
         self,
@@ -23,10 +49,20 @@ class MINRESSolver(LinearSolverBase):
         dtype=ti.f64,
         reduction_mode="kahan",
         name="MINRES",
+        *,
+        reductions: ReductionProvider | None = None,
     ):
-        # ``_fused = False`` runs the unfused four-launch w-update (regression-test reference).
+        # ``_fused = False`` runs the unfused w-update and a separate x update (test reference).
         self._fused = True
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
+        #: ``||b||`` of the most recent :meth:`solve` (read-only; ``None`` until reduced).
+        self.last_rhs_norm: float | None = None
 
     def allocate_workspace(self):
         self.r = self.build_field("r")  # residual b - A x
@@ -150,27 +186,31 @@ class MINRESSolver(LinearSolverBase):
             self._reduce_lane(out, self.dot_comp, 0)
 
     @ti.kernel
-    def _update_w_chain(
+    def _update_w_and_x(
         self,
-        w: ti.template(),
-        w_old: ti.template(),
-        w_oold: ti.template(),
+        w_new: ti.template(),
+        w_prev: ti.template(),
+        w_prev2: ti.template(),
         v: ti.template(),
+        x: ti.template(),
         oldeps: float,
         delta: float,
         inv_gamma: float,
+        phi: float,
     ):
-        # One-pass ``w_oold = w_old; w_old = w; w = (v - oldeps w_oold - delta w_old) / gamma``;
-        # each cell reads its old values into locals before writing.
-        for I in ti.grouped(w):
-            old_w_old = w_old[I]
-            old_w = w[I]
-            new_w_oold = old_w_old
-            new_w_old = old_w
-            new_w_unscaled = v[I] - oldeps * new_w_oold - delta * new_w_old
-            w_oold[I] = new_w_oold
-            w_old[I] = new_w_old
-            w[I] = inv_gamma * new_w_unscaled
+        # ``w_new = (v - oldeps w_prev2 - delta w_prev) / gamma`` and ``x += phi w_new`` in one
+        # pass. ``w_new`` is the buffer of the retiring two-back direction; the caller then
+        # rotates its references. The value is rounded to the field dtype before the store and
+        # before the ``x`` update, so ``x`` sees what a stored ``w`` would hold (it matters when
+        # the fields are narrower than ``default_fp``). The rounding is that of a w update
+        # followed by ``axpy(x, phi, w)`` (pinned bit for bit on CPU, fast math on and off).
+        # see lesson L20261128-3wqk
+        for I in ti.grouped(w_new):
+            w_value = ti.cast(
+                inv_gamma * (v[I] - oldeps * w_prev2[I] - delta * w_prev[I]), w_new.dtype
+            )
+            w_new[I] = w_value
+            x[I] += phi * w_value
 
     @staticmethod
     def givens(a: float, b: float):
@@ -203,8 +243,31 @@ class MINRESSolver(LinearSolverBase):
         maxiter=500,
         precond: PreconditionerBase | None = None,
     ):
+        """Solve ``A x = b`` from ``x = 0``; returns ``(info, iterations, true_residual)``.
+
+        ``info``: 0 converged, 1 ``maxiter`` reached, -1 no operator set, -2 non-positive
+        or NaN initial ``r^T M^-1 r``, 3 breakdown (``gamma`` NaN or below 1e-14), 4
+        negative, NaN or zero ``beta``. The residual is the absolute ``||b - A x||``; the
+        ``||b||`` of the stopping rule is left in :attr:`last_rhs_norm`.
+
+        Raises:
+            DistributedReductionsUnsupported: ``precond`` is not the identity and the
+                solver spans more than one rank (the preconditioner's own couplings and
+                fused reductions are not routed).
+        """
+        self.last_rhs_norm = None
         if self._A_apply is None:
             return -1, 0, float("nan")
+        if (
+            self._distributed
+            and precond is not None
+            and type(precond) is not IdentityPreconditioner
+        ):
+            refuse_distributed_solver(
+                f"{type(self).__name__} with {type(precond).__name__}",
+                self.reductions.world_size(),
+                "only the identity preconditioner is supported on more than one rank",
+            )
         self.finalize()
         self.zero_fields(x)
 
@@ -219,18 +282,30 @@ class MINRESSolver(LinearSolverBase):
         self.recompute_residual(self.r, b, x)
         r0_true = self.norm2(self.r)
         bnorm = self.norm2(b)
+        self.last_rhs_norm = bnorm
 
         if LinearSolverBase.stopping(r0_true, r0_true, bnorm, rtol, atol):
             return 0, 0, r0_true
 
-        precond.apply(self.z, self.r)
-        beta1_sq = self.dot(self.r, self.z)
+        # The identity's apply and metric are copies: read their inputs instead.
+        identity = type(precond) is IdentityPreconditioner
+        if identity:
+            z = self.r
+        else:
+            precond.apply(self.z, self.r)
+            z = self.z
+        beta1_sq = self.dot(self.r, z)
         if beta1_sq <= eps or beta1_sq != beta1_sq:
             return -2, 0, float("nan")
         beta = beta1_sq**0.5
 
-        self._axpby(self.v, 1.0 / beta, self.z, 0.0, self.z)
-        self.zero_fields(self.v_old)
+        # The Lanczos pair and the direction chain rotate by reference: each step retires
+        # the oldest buffer and writes the new vector into it, instead of copying.
+        v, v_old = self.v, self.v_old
+        w, w_old, w_oold = self.w, self.w_old, self.w_oold
+
+        self._axpby(v, 1.0 / beta, z, 0.0, z)
+        self.zero_fields(v_old)
 
         # Scalar names follow Stanford minres.m.
         dbar = 0.0
@@ -239,23 +314,32 @@ class MINRESSolver(LinearSolverBase):
         cs = -1.0
         sn = 0.0
 
-        self.zero_fields(self.w, self.w_old, self.w_oold)
+        self.zero_fields(w, w_old, w_oold)
 
         it = 0
         while it < maxiter:
             it += 1
-            self.apply_A(self.Av, self.v)
+            self.apply_A(self.Av, v)
 
-            precond.apply(self.z, self.Av)
+            if identity:
+                z = self.Av
+            else:
+                precond.apply(self.z, self.Av)
+                z = self.z
 
             # alpha = <v, z>_M = v^T Av
-            alpha = self.dot(self.v, self.Av)
-            self._axpby(self.t, 1.0, self.z, -alpha, self.v)
+            alpha = self.dot(v, self.Av)
+            # Kept as two kernels: fused into one, fast-math contraction changes the rounding.
+            self._axpby(self.t, 1.0, z, -alpha, v)
             if it > 1:
-                self.axpy(self.t, -beta, self.v_old)
+                self.axpy(self.t, -beta, v_old)
 
-            precond.apply_metric(self.Mz, self.t)
-            beta_new_sq = self.dot(self.t, self.Mz)
+            if identity:
+                mz = self.t
+            else:
+                precond.apply_metric(self.Mz, self.t)
+                mz = self.Mz
+            beta_new_sq = self.dot(self.t, mz)
 
             # beta_new == 0 is the lucky breakdown (invariant Krylov subspace): this
             # iteration's x update is still due, so only a negative or NaN value stops here.
@@ -290,24 +374,16 @@ class MINRESSolver(LinearSolverBase):
             phibar = sn * phibar
 
             if self._fused:
-                self._update_w_chain(
-                    self.w,
-                    self.w_old,
-                    self.w_oold,
-                    self.v,
-                    oldeps,
-                    delta,
-                    1.0 / gamma,
-                )
+                self._update_w_and_x(w_oold, w, w_old, v, x, oldeps, delta, 1.0 / gamma, phi)
+                w, w_old, w_oold = w_oold, w, w_old
             else:
-                self._axpby(self.w_oold, 1.0, self.w_old, 0.0, self.w_old)
-                self._axpby(self.w_old, 1.0, self.w, 0.0, self.w)
+                self._axpby(w_oold, 1.0, w_old, 0.0, w_old)
+                self._axpby(w_old, 1.0, w, 0.0, w)
 
-                self._axpby(self.w, 1.0, self.v, -oldeps, self.w_oold)
-                self.axpy(self.w, -delta, self.w_old)
-                self._axpby(self.w, 1.0 / gamma, self.w, 0.0, self.w)
-
-            self.axpy(x, phi, self.w)
+                self._axpby(w, 1.0, v, -oldeps, w_oold)
+                self.axpy(w, -delta, w_old)
+                self._axpby(w, 1.0 / gamma, w, 0.0, w)
+                self.axpy(x, phi, w)
 
             # Confirm with the true residual, and every 25 iterations regardless.
             rnorm_est = abs(phibar)
@@ -324,8 +400,8 @@ class MINRESSolver(LinearSolverBase):
                     return 0, it, true_r
                 return 4, it, true_r  # 4 = beta_new_sq <= 0
 
-            self._axpby(self.v_old, 1.0, self.v, 0.0, self.v)
-            self._axpby(self.v, 1.0 / beta_new, self.t, 0.0, self.t)
+            v, v_old = v_old, v
+            self._axpby(v, 1.0 / beta_new, self.t, 0.0, self.t)
             beta = beta_new
 
         self.recompute_residual(self.r, b, x)

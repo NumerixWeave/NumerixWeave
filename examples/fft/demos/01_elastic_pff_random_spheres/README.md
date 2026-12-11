@@ -2,7 +2,13 @@
 
 End-to-end FFT-Galerkin homogenization on a 32×32×16 voxel grid with a
 two-phase random-spheres microstructure, strain control on a single
-axis, and staggered phase-field damage coupling.  This is the canonical
+axis, and a frozen seeded crack: a penny-shaped damage field is seeded
+once (`physics.damage.initial_damage`) and held fixed
+(`physics.damage.frozen: true`, experimental, hence the top-level
+`allow_experimental: true`). No phase field is solved and there is no
+`solver.damage` block; every load step is one mechanical solve on the
+cracked stiffness `g(d) C`, with the quadratic AT1 degradation
+`g = kappa + (1 - kappa)(1 - d)^2` stated on both cards. This is the canonical
 end-user UX example for `tifft` and the first thing a new grad student
 should run after `uv sync --all-packages`.
 
@@ -53,8 +59,8 @@ derives ``a1/a2/a3`` before the existing FFT damage kernels are constructed.
    fields.
 3. Use the playback bar to scrub through load steps.  At step 0 the
    stress field should be near-zero; by the last step you should see a
-   non-zero stress concentration around the spheres and (for the PFF
-   case) damage values rising above ~0.1 near the most stressed regions.
+   non-zero stress concentration around the spheres and the crack; the
+   `damage` field is the seed in every frame (it is frozen).
 
 If you'd rather script it, `output.format: npz` writes the same fields
 as numpy arrays under `results/sim01_*/sim01_*.npz` per step.
@@ -69,11 +75,11 @@ Every key maps to a Pydantic validator site in
 |---|---|
 | `grid.dims`, `grid.spacing` | `GridConfig` |
 | `materials[].Elastic` | `BulkShearElasticParams` |
-| `materials[].PFParams` | `PFParams` (`xi` is restricted to `1` or `2`; use `model: wu_pfczm` with `ft` for cohesive calibration) |
+| `materials[].PFParams` | `PFParams` (a canonical card states `xi`, `a1` and `a2`; `xi` is restricted to `1` or `2`; use `model: wu_pfczm` with `ft` for cohesive calibration) |
 | `microstructure.type` (`random_spheres` \| `voxel_file`) | `MicrostructureConfig` |
 | `loading.components` (6-Voigt) | `LoadingConfig` |
 | `solver.fft.mechanical_scheme`, `.phase_field_scheme`, `.rtol`, `.maxiter` | `FFTSolverConfig` |
-| `solver.damage.phi_solver.type` (`fista` \| `pdas_cg`) | `PhiSolverConfig` |
+| `physics.damage.frozen` (experimental; remove it and add a `solver.damage` block to let the crack grow, as [demo 02](../02_constrained_damage/README.md) does with PDAS-CG) | `DamagePhysicsConfig` |
 | `output.format`, `.fields`, `.frequency` | `OutputConfig` |
 | `physics.damage.initial_damage` | `InitialDamagePatternConfig` |
 

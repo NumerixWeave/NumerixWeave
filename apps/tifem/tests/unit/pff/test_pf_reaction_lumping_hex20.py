@@ -1,12 +1,14 @@
-"""HEX20 phase-field reaction term: HRZ-lumped residual and tangent in ``PFIntegratorBase``.
+"""HEX20 phase-field reaction term: nodal reaction with HRZ weights in ``PFIntegratorBase``.
 
 Serendipity HEX20 has int N_i dV < 0 at its corners, so the consistent reaction load
 int a0 N_i dV (a0 > 0 for AT1 and PF-CZM) pulled corner nodes into damage at zero drive under
-the d >= 0 box. HEX20 lumps the reaction term instead, with per-point HRZ weights
-N_i^2 / sum_j N_j^2 at each Gauss point; the gradient term stays consistent.
-"""
+the d >= 0 box. HEX20 evaluates the reaction at the nodes instead, weighted by
+m_i = sum_g w_g dV_g N_i^2 / sum_j N_j^2 > 0; its tangent is diagonal and the gradient term
+stays consistent.
 
-from __future__ import annotations
+The second half of the file checks every element type: ``PF_R`` is the gradient of one
+discrete phase-field energy and ``PF_K`` its Hessian.
+"""
 
 import gc
 from types import SimpleNamespace
@@ -20,11 +22,15 @@ from ticonstit.PFF.SEdecomposition import StrainEnergyDecomposition
 from ticonstit.PFF.UniPF_Frac import UniPF_Frac
 from tifem.Elements.Element_class_TL import Element
 from tifem.FE_integrators.FE_integrator_Vpf import ViscoplasticPFIntegrator
+from tifem.Ref_elements.HEX8 import Hexahedron8R
 from tifem.Ref_elements.HEX20 import Hex20
+from tifem.Ref_elements.Tet4 import Tet4
+from tifem.Ref_elements.Tet10 import Tet10
 
 # Brick edges (a, b, c): det J = a b c / 8 at every Gauss point.
 _EDGES = np.array([2.0, 1.0, 0.5])
 _VOLUME = float(np.prod(_EDGES))
+_EPS = 2.0**-52
 _HEX20_EDGES = (
     (0, 1),
     (1, 2),
@@ -44,8 +50,8 @@ _CORNERS = np.array(
     dtype=np.float64,
 )
 _MODELS = {
-    "at1": {"Gc": 2.7, "ell": 0.5, "kappa": 1e-6, "xi": 1.0, "m": 2.0, "a1": 1.0},
-    "wu_pfczm": {"Gc": 2.7, "ell": 0.5, "kappa": 1e-6, "xi": 2.0, "m": 2.0, "a1": 4.0},
+    "at1": {"Gc": 2.7, "ell": 0.5, "a2": 0.0, "kappa": 1e-6, "xi": 1.0, "m": 2.0, "a1": 1.0},
+    "wu_pfczm": {"Gc": 2.7, "ell": 0.5, "a2": 0.0, "kappa": 1e-6, "xi": 2.0, "m": 2.0, "a1": 4.0},
 }
 
 
@@ -204,11 +210,10 @@ def test_hex20_at1_box_solve_at_zero_drive_gives_phi_zero_at_all_nodes():
 
 
 @pytest.mark.parametrize("model", sorted(_MODELS))
-def test_hex20_lumped_reaction_tangent_is_the_row_sum_of_the_residual_jacobian(model):
-    """The diagonal reaction tangent equals the row sums of dR/dphi, and the gradient part is kept.
+def test_hex20_lumped_tangent_is_the_jacobian_of_the_residual(model):
+    """At zero drive the residual is affine in phi (AT1, PF-CZM), so central differences are exact.
 
-    A uniform shift phi + eps leaves the gradient term unchanged, so (R(phi + eps) - R(phi)) / eps
-    = K 1. a0 is affine in phi for AT1 and PF-CZM at zero drive, so the difference is exact.
+    The whole tangent, reaction diagonal and gradient term, equals dR/dphi column by column.
     """
     rng = np.random.default_rng(3)
     phi = 0.2 + 0.05 * rng.random(20)
@@ -216,11 +221,17 @@ def test_hex20_lumped_reaction_tangent_is_the_row_sum_of_the_residual_jacobian(m
     sim, integrator = _integrator(model, lump=True)
     K = _tangent(sim, integrator, phi)
     r = _residual(sim, integrator, phi)
-    fd = (_residual(sim, integrator, phi + eps) - r) / eps
-    # atol: the round-off of the difference quotient (AT1 has no reaction tangent at all).
-    np.testing.assert_allclose(K @ np.ones(20), fd, rtol=1e-7, atol=1e-10 * np.abs(r).max() / eps)
-
-    np.testing.assert_allclose(K, K.T, rtol=0.0, atol=1e-12 * np.abs(K).max())
+    fd = np.column_stack(
+        [
+            (_residual(sim, integrator, phi + eps * e) - _residual(sim, integrator, phi - eps * e))
+            / (2.0 * eps)
+            for e in np.eye(20)
+        ]
+    )
+    # atol: the round-off of the difference quotient.
+    np.testing.assert_allclose(K, fd, rtol=1e-9, atol=1e-12 * np.abs(r).max() / eps)
+    # Symmetric up to the round-off of the element quadrature.
+    np.testing.assert_allclose(K, K.T, rtol=0.0, atol=16 * _EPS * np.abs(K).max())
 
 
 def test_hex20_lumping_leaves_the_gradient_stiffness_consistent():
@@ -245,14 +256,14 @@ def test_hex20_lumping_leaves_the_gradient_stiffness_consistent():
 
 @pytest.mark.parametrize("model", sorted(_MODELS))
 def test_hex20_lumped_reaction_keeps_the_total_of_a_non_uniform_drive(model):
-    """A drive H that varies from Gauss point to Gauss point: the lump still sums to the consistent total.
+    """A drive H that varies from Gauss point to Gauss point, at a uniform phase field.
 
-    Per point, the reaction R1_g w_g dV_g is shared out by N_i^2 / sum_j N_j^2, so the nodal sum
-    is the element quadrature of R1 for any GP field, which is the consistent
-    sum_i int R1 N_i dV by the partition of unity. The gradient term is the same in both and
-    cancels in the difference of two phase fields.
+    The nodal weights W_gi = N_i^2 / sum_j N_j^2 sum to 1 at every point and the reaction is
+    evaluated at the common nodal value, so the nodal sum is the element quadrature of the
+    reaction, the consistent sum_i int R1 N_i dV (partition of unity). The gradient term
+    vanishes at a uniform field.
     """
-    phi = 0.05 + 0.02 * np.random.default_rng(1).random(20)
+    phi = np.full(20, 0.05)
     try:
         totals = {}
         for lump in (True, False):
@@ -269,3 +280,289 @@ def test_hex20_lumped_reaction_keeps_the_total_of_a_non_uniform_drive(model):
     finally:
         for lump in (True, False):
             _set_drive(_integrator(model, lump=lump)[0], 0.0)
+
+
+# ---- PF_R is the gradient of one energy, PF_K its Hessian (all element types) ----
+#
+# ``PF_R`` is the gradient of one discrete phase-field energy and ``PF_K`` its Hessian.
+#
+# At frozen drive ``H_g`` (Gauss-point values, read at the mechanical damage ``Phi``) the
+# energy of one element at the nodal damage ``phi = Phi + dPhi`` is
+#
+#     E = sum_g w_g Vol0_g [reac_g + k0/2 |grad phi(X_g)|^2],
+#
+# with the local density ``f(d; H) = Gc/(c_alpha ell) alpha(d) + (1 - kappa) omega(d) H``
+# (``UniPF_Frac.local_energy_density``) and
+#
+# * consistent elements (HEX8, Tet4, Tet10): ``reac_g = f(d_g; H_g)``, ``d_g = sum_i N_i phi_i``;
+# * HEX20: ``reac_g = sum_i (N_i^2 / sum_j N_j^2) f(phi_i; H_g)``, the reaction evaluated at the
+#   nodes with positive HRZ weights (serendipity ``int N_i dV`` is negative at the corners).
+#
+# The tests compare ``PF_R`` with Richardson-extrapolated central differences of a test-side
+# evaluation of ``E``, and ``PF_K`` with those of ``PF_R``, on one distorted (curved for the
+# quadratic elements) element per type, for AT1, AT2 and Wu's PF-CZM. The tolerances are
+# ``rtol = 1e-10`` of the summed magnitudes plus the round-off of the difference quotient.
+
+_RTOL = 1e-10
+
+# (m, a1, a2) = (2, 2, -0.5) gives omega = (1 - d)^2 exactly; the PF-CZM row is Wu's linear
+# softening with a1 = 4.
+_LAWS = {
+    "at1": {"Gc": 2.7, "ell": 0.5, "kappa": 1e-6, "xi": 1.0, "m": 2.0, "a1": 2.0, "a2": -0.5},
+    "at2": {"Gc": 2.7, "ell": 0.5, "kappa": 1e-6, "xi": 0.0, "m": 2.0, "a1": 2.0, "a2": -0.5},
+    "wu": {"Gc": 2.7, "ell": 0.5, "kappa": 1e-6, "xi": 2.0, "m": 2.0, "a1": 4.0, "a2": -0.5},
+}
+
+_ELEMENTS = {
+    "hex8": lambda: Hexahedron8R(reducedI=False, ti_type=ti.f64),
+    "hex20": lambda: Hex20(ti_type=ti.f64),
+    "tet4": lambda: Tet4(ti_type=ti.f64),
+    "tet10": lambda: Tet10(ti_type=ti.f64),
+}
+
+
+def _distorted_nodes(ref) -> np.ndarray:
+    """Reference nodes mapped by a smooth non-affine map: skewed, tapered and curved."""
+    xi = ref.verts.to_numpy().astype(np.float64)
+    if xi.min() < -0.5:  # hexahedra live on [-1, 1]^3
+        xi = 0.5 * (xi + 1.0)
+    x, y, z = xi.T
+    A = np.array([[2.0, 0.3, 0.1], [0.2, 1.0, 0.25], [-0.1, 0.15, 0.5]])
+    out = xi @ A.T
+    out[:, 0] += 0.12 * y * z + 0.08 * x * x
+    out[:, 1] += 0.10 * x * z - 0.06 * z * z
+    out[:, 2] += 0.07 * x * y + 0.05 * y * y
+    return out
+
+
+@ti.data_oriented
+class _OneElementPFSim:
+    """One distorted element with a Gauss-point deviatoric stress (the ASB drive), no history."""
+
+    def __init__(self, ref, law):
+        self.dim = 3
+        self.NELM = 1
+        self.nverts = int(ref.nverts)
+        self.Nnodes = self.nverts
+        self.default_fp = ti.f64
+        self.element = Element(ref)
+        nGP = int(self.element.nGP)
+        n = self.nverts
+
+        self.Nodes_xyz_global = ti.Vector.field(3, ti.f64, shape=(n,))
+        self.Nodes_xyz_global.from_numpy(_distorted_nodes(ref))
+        self.ICON = ti.field(ti.i32, shape=(1, n))
+        self.ICON.from_numpy(np.arange(n, dtype=np.int32)[None, :])
+
+        self.Phi = ti.field(ti.f64, shape=(n,))
+        self.dPhi = ti.field(ti.f64, shape=(n,))
+        self.Force_phi = ti.field(ti.f64, shape=(n,))
+        self.Stress = ti.Vector.field(6, ti.f64, shape=(1, nGP))
+        self.Strain = ti.Vector.field(6, ti.f64, shape=(1, nGP))
+        self.Vol0 = ti.field(ti.f64, shape=(1, nGP))
+
+        self.K_by_mat = ti.field(ti.f64, shape=(1,))
+        self.mu_by_mat = ti.field(ti.f64, shape=(1,))
+        self.K_by_mat[0] = 80.0
+        self.mu_by_mat[0] = 30.0
+        self.mat_id_ti = ti.field(ti.i32, shape=(1,))
+
+        self.KPF = ti.field(ti.f64, shape=(1, n, n))
+        self.PF_PreC = ti.field(ti.f64, shape=(1, n))
+        self.PF_GlobalDiag = ti.field(ti.f64, shape=(n,))
+
+        pf = UniPF_Frac(_LAWS[law], ASB(StrainEnergyDecomposition()), drive_mode="dev")
+        self.Constit = SimpleNamespace(
+            PFtype="AT1", has_asb=True, has_spall=False, PF_ASB=pf, PF_Spall=None
+        )
+        self._fill_vol0()
+        stress = np.zeros((1, nGP, 6))
+        stress[0, :, 3] = 1.5 * (1.0 + 0.4 * np.arange(nGP))  # H varies over the points
+        stress[0, :, 0] = 0.7
+        self.Stress.from_numpy(stress)
+
+    @ti.kernel
+    def _fill_vol0(self):
+        X = self.get_el_pos(0)
+        for g in ti.static(range(self.element.nGP)):
+            J, _dN = self.element.Jacobian_mat(g, X)
+            self.Vol0[0, g] = J.determinant()
+
+    @ti.func
+    def get_el_pos(self, element):
+        res = ti.Matrix.zero(ti.f64, self.nverts, 3)
+        for i in ti.static(range(self.nverts)):
+            for k in ti.static(range(3)):
+                res[i, k] = self.Nodes_xyz_global[self.ICON[element, i]][k]
+        return res
+
+    @ti.func
+    def map_scalar_node_to_elem(self, element, field):
+        res = ti.Vector.zero(ti.f64, self.nverts)
+        for i in ti.static(range(self.nverts)):
+            res[i] = field[self.ICON[element, i]]
+        return res
+
+
+@ti.kernel
+def _energy(integ: ti.template()) -> ti.f64:
+    """The element energy above at ``Phi + dPhi``, drive frozen at ``Phi``."""
+    sim = integ.Sim
+    pf = integ._constitutive.PF_ASB
+    total = 0.0
+    X = sim.get_el_pos(0)
+    phi_mech = sim.map_scalar_node_to_elem(0, sim.Phi)
+    phi = phi_mech + sim.map_scalar_node_to_elem(0, sim.dPhi)
+    for _ in range(1):  # one serial pass; runtime loops keep the kernel small to compile
+        for g in range(sim.element.nGP):
+            H = integ._gp_drive(0, 0, g, X, phi_mech, 0.0)
+            w = sim.element.GPs[g][3]
+            wV = sim.Vol0[0, g] * w
+            if ti.static(integ._lump_reaction):
+                SF = sim.element.SF_at_GP(g)
+                s2 = 0.0
+                for i in range(integ.nverts):
+                    s2 += SF[i] * SF[i]
+                for i in range(integ.nverts):
+                    total += wV * SF[i] * SF[i] / s2 * pf.local_energy_density(phi[i], H)
+            else:
+                total += wV * pf.local_energy_density(sim.element.val_at_GP(g, phi), H)
+            _a0, k0, _s0 = pf.phase_coeffs(0.0, H)
+            grad = sim.element.valGrad_at_GP(g, X, phi)
+            total += 0.5 * k0 * grad.dot(grad) * wV
+    return total
+
+
+_CACHE: dict = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _rig_cache():
+    """One (sim, integrator) per (element, law): each JIT takes seconds (HEX20 about 10 s).
+
+    Dropped and collected at module end while their Taichi program is alive (lesson L507).
+    """
+    _CACHE.clear()
+    yield
+    _CACHE.clear()
+    gc.collect()
+
+
+def _rig(element, law):
+    key = (element, law)
+    if key not in _CACHE:
+        sim = _OneElementPFSim(_ELEMENTS[element](), law)
+        _CACHE[key] = (sim, ViscoplasticPFIntegrator(sim))
+    return _CACHE[key]
+
+
+def _energy_set(sim, phi_mech, dphi):
+    sim.Phi.from_numpy(np.asarray(phi_mech, dtype=np.float64))
+    sim.dPhi.from_numpy(np.asarray(dphi, dtype=np.float64))
+
+
+def _energy_residual(sim, integ, phi_mech, dphi):
+    _energy_set(sim, phi_mech, dphi)
+    sim.Force_phi.fill(0.0)
+    integ.PF_R()
+    return sim.Force_phi.to_numpy()
+
+
+def _energy_tangent(sim, integ, phi_mech, dphi):
+    _energy_set(sim, phi_mech, dphi)
+    integ.PF_K()
+    return sim.KPF.to_numpy()[0]
+
+
+def _energy_at(sim, integ, phi_mech, dphi):
+    _energy_set(sim, phi_mech, dphi)
+    return float(_energy(integ))
+
+
+def _richardson(f, h):
+    """Fourth-order central difference of ``f(t)`` at 0 from steps ``h`` and ``h / 2``."""
+    d1 = (f(h) - f(-h)) / (2.0 * h)
+    d2 = (f(0.5 * h) - f(-0.5 * h)) / h
+    return (4.0 * d2 - d1) / 3.0
+
+
+def _energy_state(n, seed):
+    rng = np.random.default_rng(seed)
+    phi_mech = 0.15 + 0.3 * rng.random(n)
+    dphi = 0.05 * (rng.random(n) - 0.5)
+    return phi_mech, dphi, rng
+
+
+@pytest.mark.parametrize("law", sorted(_LAWS))
+@pytest.mark.parametrize("element", sorted(_ELEMENTS))
+def test_residual_is_the_gradient_of_the_energy(element, law):
+    sim, integ = _rig(element, law)
+    assert integ._lump_reaction is (element == "hex20")
+    n = sim.Nnodes
+    phi_mech, dphi, rng = _energy_state(n, 11)
+    R = _energy_residual(sim, integ, phi_mech, dphi)
+    E0 = _energy_at(sim, integ, phi_mech, dphi)
+    h = 1e-3
+    worst = 0.0
+    for v in [*np.eye(n)[:4], *(rng.standard_normal((4, n)))]:
+        dE = _richardson(lambda t, v=v: _energy_at(sim, integ, phi_mech, dphi + t * v), h)
+        tol = _RTOL * np.abs(R * v).sum() + 64.0 * _EPS * abs(E0) / h
+        assert abs(R @ v - dE) <= tol, (R @ v, dE, tol)
+        worst = max(worst, abs(R @ v - dE) / tol)
+    print(f"{element} {law}: max |R.v - dE/dt| / tol = {worst:.2e}")
+
+
+@pytest.mark.parametrize("law", sorted(_LAWS))
+@pytest.mark.parametrize("element", sorted(_ELEMENTS))
+def test_tangent_is_the_hessian_of_the_energy(element, law):
+    sim, integ = _rig(element, law)
+    n = sim.Nnodes
+    phi_mech, dphi, rng = _energy_state(n, 5)
+    K = _energy_tangent(sim, integ, phi_mech, dphi)
+    R0 = _energy_residual(sim, integ, phi_mech, dphi)
+    # Symmetric up to the round-off of the element quadrature.
+    np.testing.assert_allclose(K, K.T, rtol=0.0, atol=16 * _EPS * np.abs(K).max())
+    h = 1e-3
+    worst = 0.0
+    for v in [*np.eye(n)[:4], *(rng.standard_normal((4, n)))]:
+        dR = _richardson(lambda t, v=v: _energy_residual(sim, integ, phi_mech, dphi + t * v), h)
+        tol = _RTOL * (np.abs(K) @ np.abs(v)) + 64.0 * _EPS * np.abs(R0).max() / h
+        err = np.abs(K @ v - dR)
+        assert np.all(err <= tol), (err / tol).max()
+        worst = max(worst, float((err / tol).max()))
+    print(f"{element} {law}: max |K v - dR/dt| / tol = {worst:.2e}")
+
+
+@pytest.mark.parametrize("law", sorted(_LAWS))
+def test_hex20_reaction_tangent_is_diagonal_and_the_gradient_term_consistent(law):
+    """Off the diagonal the HEX20 tangent is the consistent ``k0 B^T B`` term alone."""
+    sim, integ = _rig("hex20", law)
+    n = sim.Nnodes
+    phi_mech, dphi, _rng = _energy_state(n, 2)
+    K = _energy_tangent(sim, integ, phi_mech, dphi)
+    _energy_set(sim, phi_mech, dphi)
+    k0 = sim.Constit.PF_ASB.Params.Gc * 2.0 * sim.Constit.PF_ASB.Params.ell
+    k0 /= sim.Constit.PF_ASB.Params.c_alpha
+    lap = _gradient_matrix(sim)
+    off = ~np.eye(n, dtype=bool)
+    np.testing.assert_allclose(K[off], k0 * lap[off], rtol=0.0, atol=1e-13 * np.abs(K).max())
+
+
+def _gradient_matrix(sim):
+    """``sum_g dN/dx dN/dx^T Vol0 w`` of the rig's element."""
+    out = ti.field(ti.f64, shape=(sim.nverts, sim.nverts))
+
+    @ti.kernel
+    def fill():
+        X = sim.get_el_pos(0)
+        for g in ti.static(range(sim.element.nGP)):
+            _J, dN = sim.element.Jacobian_mat(g, X)
+            wV = sim.Vol0[0, g] * sim.element.GPs[g][3]
+            for i, j in ti.ndrange(sim.nverts, sim.nverts):
+                acc = 0.0
+                for k in ti.static(range(3)):
+                    acc += dN[i, k] * dN[j, k]
+                out[i, j] += acc * wV
+
+    fill()
+    return out.to_numpy()

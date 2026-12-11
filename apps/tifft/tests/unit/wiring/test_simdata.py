@@ -45,7 +45,9 @@ def _spall(
         id=mat_id,
         type="Elastic",
         Elastic=BulkShearElasticParams(K=K, G=G),
-        PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=Gc, ell=ell)),
+        PF_model=PFModelParams(
+            pf_type="spall", params=PFParams(Gc=Gc, ell=ell, xi=1.0, a1=1.0, a2=0.0)
+        ),
     )
 
 
@@ -462,7 +464,10 @@ class TestApplyCDepsPerDomain:
 # ---------------------------------------------------------------------------
 def _two_pff_materials():
     """Alternating PFF A (Gc=1, ell=0.5) / PFF B (Gc=3, ell=0.25) lattice."""
-    cfgs = [_spall(0, Gc=1.0, ell=0.5), _spall(1, Gc=3.0, ell=0.25)]
+    cfgs = [
+        _spall(0, Gc=1.0, ell=0.5),
+        _spall(1, Gc=3.0, ell=0.25),
+    ]
     return _make_simdata(cfgs=cfgs, phases=_alternating_phases())
 
 

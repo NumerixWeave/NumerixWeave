@@ -53,13 +53,32 @@ def pytest_collection_modifyitems(items):
 # Taichi reset fixture for clean state between tests
 # ----------------------------
 @pytest.fixture(autouse=True, scope="function")
-def _taichi_clean():
+def _taichi_clean(request, bit_identity_init_kwargs):
     # Reset and init before each test
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64)
+    kwargs = bit_identity_init_kwargs if request.node.get_closest_marker("bit_identity") else {}
+    ti.init(arch=ti.cpu, default_fp=ti.f64, **kwargs)
     yield
     # Cleanup after test
     gc.collect()
     ti.reset()
     ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN)
+
+
+@pytest.fixture
+def require_cufft():
+    import torch
+
+    from tifft.Math.cufft_fields import check_cufft_libraries
+
+    if os.getenv("NW_TIFFT_TEST_CUFFT_FIELDS") == "0":
+        pytest.skip("cuFFT reference tests disabled")
+    if os.getenv("TI_ARCH") not in (None, "cuda"):
+        pytest.skip("requires the CUDA test lane")
+    if not torch.cuda.is_available() or not ti.lang.misc.is_arch_supported(ti.cuda):
+        pytest.skip("CUDA is unavailable")
+    try:
+        check_cufft_libraries()
+    except (OSError, RuntimeError) as exc:
+        pytest.skip(str(exc))

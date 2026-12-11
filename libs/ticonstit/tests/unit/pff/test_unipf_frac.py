@@ -289,18 +289,6 @@ def test_phase_tangent_mass_is_clamped_positive(taichi_env, at1_pf):
             assert K_mass(d, H) >= 1e-10
 
 
-@pytest.mark.skip(
-    reason="phase_coeffs_viscous uses non-static if/return pattern unsupported by Taichi"
-)
-def test_viscous_coefficients_vanish_without_viscosity(taichi_env, at1_pf):
-    @ti.kernel
-    def coeffs(d: ti.f64, d_old: ti.f64, H: ti.f64, dt: ti.f64) -> ti.types.vector(5, ti.f64):
-        a0, k0, s0, m0, d_old_out = at1_pf.phase_coeffs_viscous(d, d_old, H, dt)
-        return ti.Vector([a0, k0, s0, m0, d_old_out])
-
-    assert abs(coeffs(0.3, 0.2, 1e4, 1e-6)[3]) < 1e-12
-
-
 def test_gamma_density_is_the_non_negative_crack_surface_density(taichi_env, at1_pf, at1_params):
     @ti.kernel
     def gamma(d: ti.f64, grad_x: ti.f64) -> ti.f64:

@@ -67,11 +67,8 @@ _FP_MAP = {
 }
 
 
-# ``TISOLVERS_TEST_FAST_MATH=0`` runs the whole suite under strict math
-# (``ti.init(fast_math=False)``); unset or ``1`` keeps Taichi's default
-# (fast math on). The shared-reductions migration gates every change in both
-# modes: strict results must stay bitwise unchanged, fast-math results must
-# keep their compensation (lesson L396).
+# Bit identity needs fixed operation order. Fast math permits reassociation.
+# TISOLVERS_TEST_FAST_MATH sets the default for tests without exact comparisons.
 _FAST_MATH_ENV = "TISOLVERS_TEST_FAST_MATH"
 
 
@@ -94,14 +91,39 @@ def _resolve_arch_fp():
     return arch, fp
 
 
+def _suite_init_kwargs(request, **overrides):
+    arch, fp = _resolve_arch_fp()
+    kwargs = {"arch": arch, "default_fp": fp, "fast_math": suite_fast_math()}
+    kwargs.update(overrides)
+    if request.node.get_closest_marker("bit_identity"):
+        kwargs["fast_math"] = False
+    return kwargs
+
+
+@pytest.fixture
+def taichi_suite_init(request):
+    """Return ``init(**overrides)``: a new program on the suite settings.
+
+    For tests that reset Taichi themselves or need one setting changed (for example
+    ``init(default_fp=ti.f32)``); everything not overridden, fast math included,
+    follows the suite (``TI_ARCH``, ``TI_DEFAULT_FP``, ``TISOLVERS_TEST_FAST_MATH``).
+    """
+
+    def init(**overrides):
+        gc.collect()
+        ti.reset()
+        ti.init(**_suite_init_kwargs(request, **overrides))
+
+    return init
+
+
 @pytest.fixture(autouse=True, scope="function")
-def _taichi_clean():
+def _taichi_clean(request):
     # Reset and init before each test
     gc.collect()
     ti.reset()
-    arch, fp = _resolve_arch_fp()
     gc.collect()
-    ti.init(arch=arch, default_fp=fp, fast_math=suite_fast_math())
+    ti.init(**_suite_init_kwargs(request))
     yield
     # Cleanup after test
     gc.collect()

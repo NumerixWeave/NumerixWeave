@@ -79,7 +79,9 @@ class GeneralizedGTNTangentReturn(GeneralizedGTNReturn):
                 Jhat = pc.J
                 for i in ti.static(range(9)):
                     Jhat[i, 7] = R_w[i]
-                lu, perm, rs, cs, valid_hat, _pivot = lu9_factor(Jhat, self._c(16.0 * self.eps))
+                lu, perm, rs, cs, valid_hat, _pivot = lu9_factor(
+                    Jhat, self._c(16.0 * self.eps), self.native_lu9
+                )
                 valid = valid and valid_hat
             if valid == 1:
                 # One runtime loop over the six strain columns keeps a single inlined
@@ -103,7 +105,7 @@ class GeneralizedGTNTangentReturn(GeneralizedGTNReturn):
                     if landing == 1:
                         for i in ti.static(range(9)):
                             rhs[i] += pc.J[i, 7] * h[6]
-                    dz = lu9_solve(lu, perm, rs, cs, rhs)
+                    dz = lu9_solve(lu, perm, rs, cs, rhs, self.native_lu9)
                     da = dz[7]
                     dw = zero
                     if landing == 1:

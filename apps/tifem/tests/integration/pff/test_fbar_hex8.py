@@ -80,6 +80,8 @@ def _config(mode: str, material: dict[str, Any], **solver: Any) -> dict[str, Any
     time.update(solver)
     return {
         "name": "fbar_hex8",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": mesh,
         "physics": {
             "mechanics": {

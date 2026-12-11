@@ -140,7 +140,10 @@ class TestDriveClosedForms:
         K, G, kappa, phi = 10.0, 4.0, 1e-2, 0.5
         eps = np.array([[1.0e-3, 2.0e-4, 0.0], [2.0e-4, -5.0e-4, 1.0e-4], [0.0, 1.0e-4, 3.0e-4]])
         bridge = make_single_pff_bridge(
-            K=K, G=G, pf_type="spall", pf_params=PFParams(Gc=1.0, ell=0.5, kappa=kappa)
+            K=K,
+            G=G,
+            pf_type="spall",
+            pf_params=PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0, kappa=kappa),
         )
         sd = bridge.sim_data
         uniform_strain(sd, eps)
@@ -164,7 +167,7 @@ class TestDriveClosedForms:
 
     def test_asb_drive_is_not_suppressed_by_the_degraded_stress(self, make_single_pff_bridge):
         """The ASB drive reads the effective stress, so it does not pick up ``g(d)**2``."""
-        params = PFParams(Gc=1.0, ell=0.5, kappa=1e-2)
+        params = PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0, kappa=1e-2)
         bridge = make_single_pff_bridge(K=13.0, G=4.0, pf_type="asb", pf_params=params)
         virgin = uniform_history(bridge, SHEAR_STRAIN, 0.0)
         assert virgin > 0.0
@@ -173,7 +176,7 @@ class TestDriveClosedForms:
         )
 
     def test_coupled_keeps_the_current_max_of_spall_and_effective_asb(self, make_single_pff_bridge):
-        params = PFParams(Gc=1.0, ell=0.5, kappa=1e-2)
+        params = PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0, kappa=1e-2)
         coupled = make_single_pff_bridge(
             pf_type="coupled", asb_params=params, spall_params=params, K=13.0, G=4.0
         )
@@ -192,7 +195,7 @@ class TestDriveClosedForms:
             G=4.0,
             pf_type="asb",
             mechanical_degradation="spectral",
-            pf_params=PFParams(Gc=1.0, ell=0.5, kappa=1e-2),
+            pf_params=PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0, kappa=1e-2),
             damage_enabled=True,
             sim_name="asb_drive_spectral",
         )
@@ -377,7 +380,12 @@ class TestIrreversibilityModes:
     ):
         """Load then unload with FISTA: ``H`` falls, ``phi`` stays monotone (the box)."""
         bridge = make_single_pff_bridge(
-            K=10.0, G=4.0, Gc=1.0e-3, ell=0.5, pf_type="spall", irreversibility_via_bounds=True
+            K=10.0,
+            G=4.0,
+            Gc=1.0e-3,
+            ell=0.5,
+            pf_type="spall",
+            irreversibility_via_bounds=True,
         )
         pff = build_pff_subsolver(bridge, fista_rtol=1e-8, fista_maxiter=500)
         sd = bridge.sim_data
@@ -416,9 +424,11 @@ MIXED = np.array([[0.01, 0.004, 0.0], [0.004, 0.002, 0.003], [0.0, 0.003, -0.001
 
 
 def _modal_material(beta):
-    params = PFParams(Gc=1.0, ell=0.5, kappa=MODAL_KAPPA)
+    params = PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0, kappa=MODAL_KAPPA)
     if beta is not None:
-        params = PFParams(Gc=1.0, ell=0.5, kappa=MODAL_KAPPA, dev_degradation_beta=beta)
+        params = PFParams(
+            Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0, kappa=MODAL_KAPPA, dev_degradation_beta=beta
+        )
     return MaterialConfig(
         id=0,
         type="Elastic",
@@ -531,7 +541,7 @@ def build_parity_bridge():
     """
     params = combo_builders.params_for_fixture(FIXTURE)
     bundle = assemble_composite_boxel_bundle(params)
-    pf = PFModelParams(pf_type="spall", params=PFParams(Gc=1.0, ell=1.0))
+    pf = PFModelParams(pf_type="spall", params=PFParams(Gc=1.0, ell=1.0, xi=1.0, a1=1.0, a2=0.0))
     physical = [
         MaterialConfig(
             id=i,
@@ -569,7 +579,7 @@ def build_parity_bridge():
         loading_fn=lambda _step: np.zeros((3, 3), dtype=np.float64),
         composite_bundle=bundle,
         output_field_names=["stress", "strain", "damage_full"],
-        composite_pf={"Gc": 1.0, "ell": 1.0},
+        composite_pf={"Gc": 1.0, "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},
         irreversibility_via_bounds=True,
     )
     return bridge, dims

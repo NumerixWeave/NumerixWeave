@@ -5,6 +5,10 @@ Same six equations, unknowns ``q_l = [anti_free(3), s_basis(3)]`` and unsymmetri
 pins it per voxel. f64 only; 6x6 solves are unrolled partial-pivot elimination, so
 results match to round-off, not bitwise. Failures go to per-voxel ``status``. Records
 are dense SoA with the voxel index outermost; input strain is symmetrised on entry.
+
+``FACTOR_REUSE`` (default ``False``) selects, for scalar constituent laws, a path that
+factors ``g_q`` once at the state Newton returns and reuses that LU after Newton, in solves
+that request a tangent or a drive derivative.
 """
 
 # No ``from __future__ import annotations``: ``ti.template()`` args below.
@@ -14,10 +18,12 @@ from dataclasses import dataclass
 import numpy as np
 import taichi as ti
 
-from ticonstit.CohesiveChen2021 import Chen2021HostParams
+from ticonstit import _nw_engine
+from ticonstit.CohesiveChen2021 import Chen2021HostParams, chen2021_trial
 from ticonstit.CompositeLocalCZM import _LS_C, _LS_MAX, _NEWTON_MAX_ITER, CONSTITUENT_SPLITS
 from ticonstit.PFF.ModalAmorDamage import ModalAmorModes
 from ticonstit.utils.elastic_tensor import modal_amor_basis_from_c4
+from ticonstit.utils.finiteness import finite_as
 
 _F = ti.f64
 vec3 = ti.types.vector(3, _F)
@@ -28,7 +34,7 @@ mat6x1 = ti.types.matrix(6, 1, _F)
 
 #: Voigt slot -> (i, j); shear slots set BOTH off-diagonals (Pattern-2 columns).
 _VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
-#: ``ti.abs(x) < _FINITE_BIG`` is the finite check that survives ``fast_math``.
+#: Magnitude cutoff for residuals and Schur derivatives.
 _FINITE_BIG = 1.0e300
 
 STATUS_CONVERGED = 0
@@ -48,6 +54,16 @@ STATS_ABNORMAL_VOXELS = 6
 STATS_LAST_NONCONVERGED = 7
 STATS_LAST_ABNORMAL = 8
 STATS_SIZE = 9
+
+#: Opt-in factor reuse, read when a :class:`LocalCZMDeviceSolver` is constructed. With scalar
+#: laws, a :meth:`LocalCZMDeviceSolver.solve` that requests the tangent or the drive derivative
+#: has its Newton kernel store the LU of ``g_q`` at the state it returns, and the drive
+#: derivative and the tangent of that same solve back-substitute with it. A solve that requests
+#: neither runs the Newton kernel of the flag-off path and stores no factor. The Schur
+#: sensitivity factors ``g_q`` once for its two solves. Pivot rule, zero-pivot test and status
+#: codes are those of the reference; results agree to round-off. Solvers with a split law
+#: ignore the flag.
+FACTOR_REUSE = False
 
 
 @ti.dataclass
@@ -102,12 +118,88 @@ class _LocalState:
     closed_m: ti.i32
 
 
+_LU_FACTOR_OPERATION = "solvers.lu_factor"
+_LU_SOLVE_OPERATION = "solvers.lu_solve"
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+_LU_QUALIFIED = frozenset()
+# Unscaled LU and matrix right-hand sides exist from this engine capabilities version on.
+_LU_MIN_CAPABILITIES_VERSION = 7
+
+
+def _lu_engine_ready() -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and nw.CAPABILITIES_VERSION >= _LU_MIN_CAPABILITIES_VERSION
+
+
+def _gauss_solve6_path() -> str:
+    """``"native"`` when the LU factor and solve both take the native path, else ``"reference"``.
+
+    Call it while the kernel is compiled: the choice is fixed per compilation. An engine
+    older than ``_LU_MIN_CAPABILITIES_VERSION`` takes the reference, and raises
+    ``RuntimeError`` when the native path is forced.
+    """
+    ready = _lu_engine_ready()
+    qualified = _LU_QUALIFIED if ready else frozenset()
+    query = {
+        "dtype": str(_F),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    factor = _nw_engine.select_path(_LU_FACTOR_OPERATION, qualified, **query)
+    solve = _nw_engine.select_path(_LU_SOLVE_OPERATION, qualified, **query)
+    native = factor == _nw_engine.NATIVE and solve == _nw_engine.NATIVE
+    if native and not ready:
+        raise RuntimeError(
+            f"native unscaled LU was requested but needs NW_Engine capabilities version "
+            f">= {_LU_MIN_CAPABILITIES_VERSION}"
+        )
+    return _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+
+
+@ti.func
+def _gauss_solve6_native(A, B):
+    """Native unscaled LU with a zero pivot tolerance: the reference's pivot rule.
+
+    A zero pivot gives ``sing = 1`` and a zero solution. A non-finite matrix (or overflow
+    in elimination) gives NaN with ``sing = 0``, as the reference propagates non-finite
+    values without reporting a singular pivot.
+    """
+    factor = ti.nw.solvers.lu_factor(A, equilibrate=False, pivot_tol=0.0)
+    if ti.static(B.m == 1):
+        x = ti.nw.solvers.lu_solve(factor, ti.Vector([B[r, 0] for r in range(6)]))
+        for r in ti.static(range(6)):
+            B[r, 0] = x[r]
+    else:
+        X = ti.nw.solvers.lu_solve(factor, B)
+        for r, c in ti.static(ti.ndrange(6, B.m)):
+            B[r, c] = X[r, c]
+    sing = 0
+    if factor.status == ti.nw.solvers.STATUS_ZERO_PIVOT:
+        sing = 1
+    elif factor.status != ti.nw.solvers.STATUS_OK:
+        poison = ti.cast(ti.math.nan, _F)
+        for r, c in ti.static(ti.ndrange(6, B.m)):
+            B[r, c] = poison
+    return B, sing
+
+
 @ti.func
 def _gauss_solve6(A, B):
     """``X = A^-1 B`` for 6x6 ``A``, 6xN ``B`` (N static), partial pivot as LAPACK ``dgetf2``.
 
-    ``sing = 1`` when a pivot is exactly zero (where the host solve would raise).
+    ``sing = 1`` when a pivot is exactly zero (where the host solve would raise). On the
+    native path (``_gauss_solve6_path``) a singular matrix returns a zero solution where the
+    reference returns a partly computed one.
     """
+    if ti.static(_gauss_solve6_path() == _nw_engine.NATIVE):
+        return _gauss_solve6_native(A, B)
+    else:
+        return _gauss_solve6_reference(A, B)
+
+
+@ti.func
+def _gauss_solve6_reference(A, B):
+    """Unrolled partial-pivot elimination of :func:`_gauss_solve6`."""
     sing = 0
     for k in ti.static(range(6)):
         p = k
@@ -141,6 +233,88 @@ def _gauss_solve6(A, B):
                 B[i, c] -= A[i, j] * B[j, c]
             B[i, c] = B[i, c] / A[i, i]
     return B, sing
+
+
+@ti.func
+def _lu_factor6(A):
+    """LU of 6x6 ``A`` with the pivot rule and elimination order of :func:`_gauss_solve6_reference`.
+
+    Returns ``(LU, piv, sing)``: unit-lower multipliers below the diagonal of ``LU`` and
+    ``U`` on and above it, rows fully swapped; ``piv[k]`` is the row swapped with row ``k``;
+    ``sing = 1`` when a pivot is exactly zero, in which case the factor must not be used.
+    A non-finite ``A`` gives a non-finite factor with ``sing = 0``.
+    """
+    piv = ti.Vector.zero(ti.i32, 5)
+    sing = 0
+    for k in ti.static(range(6)):
+        p = k
+        amax = ti.abs(A[k, k])
+        for r in ti.static(range(k + 1, 6)):
+            if ti.abs(A[r, k]) > amax:
+                amax = ti.abs(A[r, k])
+                p = r
+        for r in ti.static(range(k + 1, 6)):
+            if p == r:
+                for c in ti.static(range(6)):
+                    tmp = A[k, c]
+                    A[k, c] = A[r, c]
+                    A[r, c] = tmp
+        if ti.static(k < 5):
+            piv[k] = p
+        if A[k, k] == 0.0:
+            sing = 1
+        else:
+            for r in ti.static(range(k + 1, 6)):
+                A[r, k] = A[r, k] / A[k, k]
+                for c in ti.static(range(k + 1, 6)):
+                    A[r, c] -= A[r, k] * A[k, c]
+    return A, piv, sing
+
+
+@ti.func
+def _lu_solve6(LU, piv, B):
+    """``X = A^-1 B`` for 6xN ``B`` (N static) from a :func:`_lu_factor6` factor with ``sing = 0``.
+
+    Every row swap is applied before the forward substitution, because the stored
+    multipliers are in their final row order.
+    """
+    for k in ti.static(range(5)):
+        for r in ti.static(range(k + 1, 6)):
+            if piv[k] == r:
+                for c in ti.static(range(B.m)):
+                    tmp = B[k, c]
+                    B[k, c] = B[r, c]
+                    B[r, c] = tmp
+    for k in ti.static(range(5)):
+        for r in ti.static(range(k + 1, 6)):
+            for c in ti.static(range(B.m)):
+                B[r, c] -= LU[r, k] * B[k, c]
+    for c in ti.static(range(B.m)):
+        for i in ti.static(range(5, -1, -1)):
+            for j in ti.static(range(i + 1, 6)):
+                B[i, c] -= LU[i, j] * B[j, c]
+            B[i, c] = B[i, c] / LU[i, i]
+    return B
+
+
+@ti.func
+def _store_factor(blocks: ti.template(), k, LU, piv, sing):
+    _store_mat6(blocks.factor_lu, k, LU)
+    for i in ti.static(range(5)):
+        blocks.factor_piv[k, i] = piv[i]
+    blocks.factor_singular[k] = sing
+
+
+@ti.func
+def _stored_factor_solve(blocks: ti.template(), k, B):
+    """``(g_q^-1 B, sing)`` from the factor the Newton kernel stored for voxel ``k``.
+
+    With ``sing = 1`` the solution is meaningless, as it is for :func:`_gauss_solve6`.
+    """
+    piv = ti.Vector.zero(ti.i32, 5)
+    for i in ti.static(range(5)):
+        piv[i] = blocks.factor_piv[k, i]
+    return _lu_solve6(_load_mat6(blocks.factor_lu, k), piv, B), blocks.factor_singular[k]
 
 
 @ti.func
@@ -340,42 +514,6 @@ def _geometry_at(inp: ti.template(), k) -> _Geometry:
 
 
 @ti.func
-def _chen2021_ti(s_n, s_t1, s_t2, z_n, K_n, K_t, s0n, s0t, eta):
-    """Frictionless trial at frozen ``z_n`` (no history write)."""
-    sn_pos = ti.max(s_n, 0.0)
-    sn_neg = ti.min(s_n, 0.0)
-    st2n = s_t1 * s_t1 + s_t2 * s_t2
-    q = ti.sqrt((sn_pos / s0n) * (sn_pos / s0n) + st2n / (s0t * s0t))
-    zhat = 0.0
-    if q > 1.0:
-        zhat = ti.min(1.0, (q - 1.0) / (eta * q))
-    z = ti.max(z_n, zhat)
-    t = vec3(
-        [
-            K_n * sn_neg + (1.0 - z) * K_n * sn_pos,
-            (1.0 - z) * K_t * s_t1,
-            (1.0 - z) * K_t * s_t2,
-        ]
-    )
-    c = mat3(0.0)
-    c[0, 0] = K_n
-    if s_n > 0.0:
-        c[0, 0] = (1.0 - z) * K_n
-    c[1, 1] = (1.0 - z) * K_t
-    c[2, 2] = (1.0 - z) * K_t
-    if q > 1.0 and zhat < 1.0 and zhat >= z_n:
-        inv = 1.0 / (eta * q * q)
-        dq = vec3(0.0)
-        if s_n > 0.0:
-            dq[0] = sn_pos / (q * s0n * s0n)
-        dq[1] = s_t1 / (q * s0t * s0t)
-        dq[2] = s_t2 / (q * s0t * s0t)
-        v = vec3([K_n * sn_pos, K_t * s_t1, K_t * s_t2])
-        c -= v.outer_product(inv * dq)
-    return t, c, z, zhat, q
-
-
-@ti.func
 def _residual_ti(
     q, eps_bar, law_y: ti.template(), law_m: ti.template(), geo, K_n, K_t, s0n, s0t, eta
 ) -> _LocalState:
@@ -406,7 +544,7 @@ def _residual_ti(
     sig_m, psi_mp, psi_mm, closed_m = law_m.response(eps_m, geo.g_m)
     t_y = sig_y @ n
     t_m = sig_m @ n
-    t_basis, dt_ds, z, zhat, opening_q = _chen2021_ti(
+    t_basis, dt_ds, z, zhat, opening_q = chen2021_trial(
         s_basis[0], s_basis[1], s_basis[2], geo.z_n, K_n, K_t, s0n, s0t, eta
     )
     t_law = t_basis[0] * n + t_basis[1] * geo.t1 + t_basis[2] * geo.t2
@@ -636,6 +774,7 @@ def _newton_kernel(
     law_y: ti.template(),
     law_m: ti.template(),
     blocks: ti.template(),
+    store_factor: ti.template(),
     out: ti.template(),
     K_n: _F,
     K_t: _F,
@@ -653,6 +792,12 @@ def _newton_kernel(
     runtime argument so the trials are not unrolled; the last pass takes the scaled step
     anyway. Warm start is decided per record by ``inp.q_cache_flag``. ``G0`` comes from
     the scratch under scalar laws and is rebuilt per iteration under a split.
+
+    With the compile-time ``store_factor`` (only on factor-reuse scratch, scalar laws) the LU
+    of ``g_q`` at the returned ``q_l`` is stored for every voxel, whatever its status. It is
+    factored after the loop because the last line-search step moves ``q_l`` past the last
+    solved Jacobian. Without it the kernel is that of the flag-off path and the stored factor
+    is left untouched, so it no longer matches ``q_l``.
     """
     rebuild = ti.static(law_y.state_dependent or law_m.state_dependent)
     for k in range(n_vox):
@@ -675,10 +820,10 @@ def _newton_kernel(
         status = STATUS_NOT_CONVERGED
         for _ in range(max_iter):
             it += 1
-            if rnorm <= residual_tol:
+            if finite_as(rnorm, _F) and rnorm <= residual_tol:
                 status = STATUS_CONVERGED
                 break
-            elif ti.abs(rnorm) < _FINITE_BIG:
+            elif finite_as(rnorm, _F) and ti.abs(rnorm) < _FINITE_BIG:
                 if ti.static(rebuild):
                     # Semi-smooth Newton: branch flags at the accepted iterate are frozen in this Jacobian.
                     lin_y = law_y.linearize(st.eps_y, geo.g_y)
@@ -705,8 +850,11 @@ def _newton_kernel(
             else:
                 status = STATUS_NONFINITE
                 break
-        if rnorm <= residual_tol:
+        if finite_as(rnorm, _F) and rnorm <= residual_tol:
             status = STATUS_CONVERGED
+        if ti.static(store_factor):
+            LU, piv, sing_f = _lu_factor6(_jacobian_from_blocks(G0, geo, st.dt_ds))
+            _store_factor(blocks, k, LU, piv, sing_f)
         for i in ti.static(range(6)):
             out.q_l[k, i] = q[i]
         for a in ti.static(range(3)):
@@ -799,7 +947,7 @@ def _tangent_kernel(
     """
     for k in range(n_vox):
         geo = _geometry_at(inp, k)
-        _t, dt_ds, _z, _zhat, _q = _chen2021_ti(
+        _t, dt_ds, _z, _zhat, _q = chen2021_trial(
             out.q_l[k, 3], out.q_l[k, 4], out.q_l[k, 5], geo.z_n, K_n, K_t, s0n, s0t, eta
         )
         g_q = _jacobian_from_blocks(_load_mat6(blocks.G0, k), geo, dt_ds)
@@ -812,12 +960,61 @@ def _tangent_kernel(
 
 
 @ti.kernel
+def _tangent_stored_factor_kernel(n_vox: ti.i32, blocks: ti.template(), out: ti.template()):
+    """:func:`_tangent_kernel` with the factor of ``g_q`` the Newton kernel stored.
+
+    Launch it only from :meth:`LocalCZMDeviceSolver.solve`, after a Newton launch of the same
+    solve that stored the factor; any other factor is stale.
+    """
+    for k in range(n_vox):
+        x, sing = _stored_factor_solve(blocks, k, _load_mat6(blocks.g_eps, k))
+        if sing != 0:
+            out.status[k] = STATUS_SINGULAR_TANGENT
+        else:
+            cond = _load_mat6(blocks.sig_eps, k) - _load_mat6(blocks.sig_q, k) @ x
+            _store_mat6(out.C_alg_p2, k, cond)
+
+
+@ti.func
+def _drive_solve(
+    blocks: ti.template(), k, law_y: ti.template(), law_m: ti.template(), st, geo, rhs
+):
+    """``(g_q^-1 rhs, sing)`` at the residual state ``st`` of voxel ``k``.
+
+    Assembles and eliminates ``g_q``, or with ``blocks.factor_reuse`` back-substitutes with
+    the factor the Newton kernel stored.
+    """
+    if ti.static(blocks.factor_reuse):
+        return _stored_factor_solve(blocks, k, rhs)
+    else:
+        lin_y = law_y.linearize(st.eps_y, geo.g_y)
+        lin_m = law_m.linearize(st.eps_m, geo.g_m)
+        G0, _sig_q = _q_blocks_ti(law_y, law_m, lin_y, lin_m, geo)
+        g_q = _jacobian_from_blocks(G0, geo, st.dt_ds)
+        return _gauss_solve6(g_q, rhs)
+
+
+@ti.func
+def _schur_solves(factor_once: ti.template(), g_q, rhs_d, g_eps):
+    """``(g_q^-1 rhs_d, sing_d, g_q^-1 g_eps, sing_e)``: two eliminations, or with
+    ``factor_once`` one factorisation and two back-substitutions."""
+    if ti.static(factor_once):
+        LU, piv, sing = _lu_factor6(g_q)
+        return _lu_solve6(LU, piv, rhs_d), sing, _lu_solve6(LU, piv, g_eps), sing
+    else:
+        sol_d, sing_d = _gauss_solve6(g_q, rhs_d)
+        sol_e, sing_e = _gauss_solve6(g_q, g_eps)
+        return sol_d, sing_d, sol_e, sing_e
+
+
+@ti.kernel
 def _drive_derivative_kernel(
     n_vox: ti.i32,
     eps_bar: ti.template(),
     inp: ti.template(),
     law_y: ti.template(),
     law_m: ti.template(),
+    blocks: ti.template(),
     out: ti.template(),
     K_n: _F,
     K_t: _F,
@@ -830,7 +1027,9 @@ def _drive_derivative_kernel(
     ``dg/dd = [dgy dt_y - dgm dt_m ; dgy dt_y]``, ``dt_a = (dsig_a/dg_a) n``, with
     ``dsig_a/dg_a = sigma(g=1) - sigma(g=0) = sigma^+`` exactly (laws affine in ``g``).
     Non-converged or singular voxels keep zero outputs (frozen-mass fallback); ``status``
-    is not touched.
+    is not touched. With ``blocks.factor_reuse`` the solve uses the factor the Newton kernel
+    stored, so it must be launched only from :meth:`LocalCZMDeviceSolver.solve`, right after
+    a Newton launch of the same solve that stored the factor.
     """
     for k in range(n_vox):
         out.dtrace_yarn[k] = 0.0
@@ -847,10 +1046,6 @@ def _drive_derivative_kernel(
             for i in ti.static(range(6)):
                 q[i] = out.q_l[k, i]
             st = _residual_ti(q, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
-            lin_y = law_y.linearize(st.eps_y, geo.g_y)
-            lin_m = law_m.linearize(st.eps_m, geo.g_m)
-            G0, _sig_q = _q_blocks_ti(law_y, law_m, lin_y, lin_m, geo)
-            g_q = _jacobian_from_blocks(G0, geo, st.dt_ds)
 
             # dsigma/dg, exact because the laws are affine in g.
             sig_y1, _a, _b, _c = law_y.response(st.eps_y, 1.0)
@@ -872,7 +1067,7 @@ def _drive_derivative_kernel(
                     [dgy * dty[2]],
                 ]
             )
-            sol, sing = _gauss_solve6(g_q, rhs)
+            sol, sing = _drive_solve(blocks, k, law_y, law_m, st, geo, rhs)
             if sing == 0:
                 dq = vec6(0.0)
                 for i in ti.static(range(6)):
@@ -888,14 +1083,10 @@ def _drive_derivative_kernel(
                 tr_y = deps_y.trace()
                 tr_m = deps_m.trace()
                 if (
-                    tr_y == tr_y
-                    and tr_m == tr_m
-                    and dpsi_y == dpsi_y
-                    and dpsi_m == dpsi_m
-                    and ti.abs(tr_y) < ti.math.inf
-                    and ti.abs(tr_m) < ti.math.inf
-                    and ti.abs(dpsi_y) < ti.math.inf
-                    and ti.abs(dpsi_m) < ti.math.inf
+                    finite_as(tr_y, _F)
+                    and finite_as(tr_m, _F)
+                    and finite_as(dpsi_y, _F)
+                    and finite_as(dpsi_m, _F)
                 ):
                     out.dtrace_yarn[k] = tr_y
                     out.dtrace_matrix[k] = tr_m
@@ -910,6 +1101,7 @@ def _schur_local_sensitivity_kernel(
     inp: ti.template(),
     law_y: ti.template(),
     law_m: ti.template(),
+    factor_once: ti.template(),
     out: ti.template(),
     sens: ti.template(),
     K_n: _F,
@@ -926,6 +1118,11 @@ def _schur_local_sensitivity_kernel(
     contract with ``_voigt6`` of the strain direction, not engineering shear.
     Fail-closed: unconverged, singular or non-finite voxels write zero and increment
     ``sens.failures[None]``; a non-zero count means the block is unavailable.
+
+    ``g_q`` is always assembled here from the current inputs and stored ``q_l``, never taken
+    from the Newton kernel's stored factor: callers run this after the degradations or a
+    restored state have moved. The compile-time flag ``factor_once`` only makes the two
+    solves share one factorisation.
     """
     sens.failures[None] = 0
     for k in range(n_vox):
@@ -979,13 +1176,12 @@ def _schur_local_sensitivity_kernel(
                     [dgy * dty[2]],
                 ]
             )
-            sol_d, sing_d = _gauss_solve6(g_q, rhs_d)
             g_eps = mat6(0.0)
             for alpha in ti.static(range(6)):
                 g_col, _sig_col = _eps_column_ti(alpha, law_y, law_m, lin_y, lin_m, geo)
                 for a in ti.static(range(6)):
                     g_eps[a, alpha] = g_col[a]
-            sol_e, sing_e = _gauss_solve6(g_q, g_eps)
+            sol_d, sing_d, sol_e, sing_e = _schur_solves(factor_once, g_q, rhs_d, g_eps)
 
             if sing_d != 0 or sing_e != 0:
                 sens.failures[None] += 1
@@ -1025,13 +1221,10 @@ def _schur_local_sensitivity_kernel(
                     psi_free[alpha] = pf
                     psi_oth[alpha] = po
 
-                # Positive-form finite check (``x == x`` survives fast_math; isnan does not).
                 finite = 1
                 for a, b in ti.static(ti.ndrange(3, 3)):
                     v = dsig_t[a, b]
-                    if v == v and ti.abs(v) < _FINITE_BIG:
-                        pass
-                    else:
+                    if not finite_as(v, _F) or ti.abs(v) >= _FINITE_BIG:
                         finite = 0
                 for alpha in ti.static(range(6)):
                     for v in ti.static(("tr_free", "tr_oth", "psi_free", "psi_oth")):
@@ -1042,9 +1235,7 @@ def _schur_local_sensitivity_kernel(
                             w = psi_free[alpha]
                         if ti.static(v == "psi_oth"):
                             w = psi_oth[alpha]
-                        if w == w and ti.abs(w) < _FINITE_BIG:
-                            pass
-                        else:
+                        if not finite_as(w, _F) or ti.abs(w) >= _FINITE_BIG:
                             finite = 0
                 if finite == 0:
                     sens.failures[None] += 1
@@ -1138,12 +1329,27 @@ class LocalCZMDeviceStats:
 
 @dataclass(frozen=True)
 class LocalCZMDeviceBlocks:
-    """Per-solve scratch of the scalar laws' four ``(n, 6, 6)`` condensation blocks."""
+    """Per-solve scratch of the scalar laws' four ``(n, 6, 6)`` condensation blocks.
+
+    With factor reuse it also holds the LU of ``g_q`` at the state returned by the last solve
+    that requested a tangent or a drive derivative: ``factor_lu`` ``(n, 6, 6)``, the row swaps
+    ``factor_piv`` ``(n, 5)`` and the zero-pivot flag ``factor_singular`` ``(n,)``. A solve
+    that requests neither does not write it. The factor is valid only until an input or the
+    stored ``q_l`` changes, so only the kernels of the solve that stored it may read it.
+    """
 
     G0: ti.Field
     sig_q: ti.Field
     g_eps: ti.Field
     sig_eps: ti.Field
+    factor_lu: ti.Field | None = None
+    factor_piv: ti.Field | None = None
+    factor_singular: ti.Field | None = None
+
+    @property
+    def factor_reuse(self) -> bool:
+        """Whether the kernels compile the factor-reuse path for this scratch."""
+        return self.factor_lu is not None
 
 
 @dataclass(frozen=True)
@@ -1300,15 +1506,28 @@ def read_device_stats(stats: LocalCZMDeviceStats) -> dict:
     }
 
 
-def allocate_device_blocks(n_voxels: int) -> LocalCZMDeviceBlocks:
-    """Four ``(n, 6, 6)`` scratch blocks (see :class:`LocalCZMDeviceBlocks`)."""
+def allocate_device_blocks(n_voxels: int, *, factor_reuse: bool = False) -> LocalCZMDeviceBlocks:
+    """Four ``(n, 6, 6)`` scratch blocks, plus the stored factor with ``factor_reuse``
+    (see :class:`LocalCZMDeviceBlocks`)."""
     n = int(n_voxels)
     fields = [ti.field(_F) for _ in range(4)]
     builder = ti.FieldsBuilder()
     for f in fields:
         builder.dense(ti.ijk, (n, 6, 6)).place(f)
+    factor = {}
+    if factor_reuse:
+        factor = {
+            "factor_lu": ti.field(_F),
+            "factor_piv": ti.field(ti.i32),
+            "factor_singular": ti.field(ti.i32),
+        }
+        builder.dense(ti.ijk, (n, 6, 6)).place(factor["factor_lu"])
+        builder.dense(ti.ij, (n, 5)).place(factor["factor_piv"])
+        builder.dense(ti.i, n).place(factor["factor_singular"])
     builder.finalize()
-    return LocalCZMDeviceBlocks(G0=fields[0], sig_q=fields[1], g_eps=fields[2], sig_eps=fields[3])
+    return LocalCZMDeviceBlocks(
+        G0=fields[0], sig_q=fields[1], g_eps=fields[2], sig_eps=fields[3], **factor
+    )
 
 
 def allocate_device_state(n_voxels: int, *, diagnostics: bool = True) -> LocalCZMDeviceState:
@@ -1621,6 +1840,14 @@ class LocalCZMDeviceSolver:
     ``tol = 1e-10 * max(min(t0n, t0t), 1)``. ``split_yarn``/``split_matrix`` select
     ``"scalar"`` or ``"modal_amor"``. Scalar-law blocks are rebuilt in every solve, so no
     derived state survives between solves.
+
+    ``factor_reuse`` is the module flag ``FACTOR_REUSE`` at construction, and ``False``
+    under a split law. When set, a :meth:`solve` that requests the tangent or the drive
+    derivative has its Newton launch factor ``g_q`` at the state it returns, and the tangent
+    and drive derivative of that same solve use the stored factor. A solve that requests
+    neither compiles and runs the flag-off Newton kernel and leaves the stored factor stale.
+    Callers must not launch the module's tangent or drive-derivative kernels themselves on
+    this solver's scratch, nor read ``factor_*`` after a solve that did not store it.
     """
 
     def __init__(
@@ -1644,11 +1871,16 @@ class LocalCZMDeviceSolver:
             raise ValueError("C_yarn / C_matrix must be (3, 3, 3, 3) tensors")
         self._blocks: LocalCZMDeviceBlocks | None = None
         self._blocks_capacity = 0
+        laws = {"scalar": ScalarConstituentLaw, "modal_amor": ModalAmorConstituentLaw}
+        # An unknown split name is reported below, by the scratch branch or by constituent_law.
+        state_dependent = any(
+            getattr(laws.get(split), "state_dependent", False)
+            for split in (split_yarn, split_matrix)
+        )
+        self.factor_reuse = bool(FACTOR_REUSE) and not state_dependent
         if scratch_voxels is not None:
-            laws = {"scalar": ScalarConstituentLaw, "modal_amor": ModalAmorConstituentLaw}
             if split_yarn not in laws or split_matrix not in laws:
                 raise ValueError(f"unknown constituent split; expected one of {CONSTITUENT_SPLITS}")
-            state_dependent = laws[split_yarn].state_dependent or laws[split_matrix].state_dependent
             self._allocate_blocks(1 if state_dependent else int(scratch_voxels))
         self.law_y = constituent_law(c_y, split_yarn)
         self.law_m = constituent_law(c_m, split_matrix)
@@ -1678,7 +1910,7 @@ class LocalCZMDeviceSolver:
 
     def _allocate_blocks(self, cap: int) -> None:
         if self._blocks is None or cap > self._blocks_capacity:
-            self._blocks = allocate_device_blocks(cap)
+            self._blocks = allocate_device_blocks(cap, factor_reuse=self.factor_reuse)
             self._blocks_capacity = cap
 
     def _scratch(self, inputs) -> LocalCZMDeviceBlocks:
@@ -1707,10 +1939,15 @@ class LocalCZMDeviceSolver:
         ``use_q_cache``: ``True``/``False`` force the warm start (host sync); ``None`` evaluates
         ``any(|q_cache| > 0)`` on device. ``drive_derivative`` also exports ``d/dd`` of the
         recovered drive (inert with zero slopes).
+
+        With factor reuse, the factor of ``g_q`` is stored only when this solve will read it
+        (``return_tangent`` or ``drive_derivative``); the kernels that read it run below, in
+        this same call, so they never see a factor from another solve.
         """
         p = self.params
         it = self.max_iter if max_iter is None else int(max_iter)
         blocks = self._scratch(inputs)
+        store_factor = bool(blocks.factor_reuse and (return_tangent or drive_derivative))
         if not self.rebuilds_blocks_per_iteration:
             _scalar_q_blocks_kernel(int(n_voxels), inputs, self.law_y, self.law_m, blocks)
             _scalar_eps_blocks_kernel(int(n_voxels), inputs, self.law_y, self.law_m, blocks)
@@ -1725,6 +1962,7 @@ class LocalCZMDeviceSolver:
             self.law_y,
             self.law_m,
             blocks,
+            store_factor,
             out,
             float(p.K_n),
             float(p.K_t),
@@ -1739,13 +1977,16 @@ class LocalCZMDeviceSolver:
         law = (float(p.K_n), float(p.K_t), float(p.s0n), float(p.s0t), float(p.eta))
         if drive_derivative:
             # Before any early return: callers skipping the tangent may still want this.
+            # On factor-reuse scratch it reads the factor stored above (store_factor is set).
             _drive_derivative_kernel(
-                int(n_voxels), eps_bar, inputs, self.law_y, self.law_m, out, *law
+                int(n_voxels), eps_bar, inputs, self.law_y, self.law_m, blocks, out, *law
             )
         if not return_tangent:
             return
         if self.rebuilds_blocks_per_iteration:
             _tangent_split_kernel(int(n_voxels), eps_bar, inputs, self.law_y, self.law_m, out, *law)
+        elif store_factor:
+            _tangent_stored_factor_kernel(int(n_voxels), blocks, out)
         else:
             _tangent_kernel(int(n_voxels), inputs, blocks, out, *law)
 
@@ -1770,6 +2011,7 @@ class LocalCZMDeviceSolver:
             inputs,
             self.law_y,
             self.law_m,
+            self.factor_reuse,
             out,
             sens,
             float(p.K_n),
@@ -1796,6 +2038,7 @@ class LocalCZMDeviceSolver:
 
 
 __all__ = [
+    "FACTOR_REUSE",
     "STATS_ABNORMAL_VOXELS",
     "STATS_LAST_ABNORMAL",
     "STATS_LAST_NONCONVERGED",

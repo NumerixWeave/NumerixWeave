@@ -79,12 +79,24 @@ def _run(tmp_path, monkeypatch, tl_tangent):
 
 
 def test_consistent_tangent_converges_quadratically_where_exact_is_linear(tmp_path, monkeypatch):
-    """Measured 2026-11-14 (midpoint rate passed unrotated), residual norms per step.
+    """The convergence order is read from the residual histories, not from iteration counts.
 
-    consistent: [2.3e3, 8.0, 1.2e-4, 2.5e-10], [2.4e2, 6.6e-2, 1.4e-8], [4.2e1, 3.9e-3, 2.3e-9]
-    exact: [2.3e3, 8.6, 6.4e-3, 9.4e-6, 1.6e-8], [1.7e2, 5.0e-2, 3.5e-5, 5.1e-8],
-    [2.5e1, 9.1e-3, 1.1e-5, 2.0e-8]; after the first iteration each one reduces the residual
-    by a factor of 400 to 1500.
+    Residual norms per step on the CPU (CUDA agrees to two digits above 1e-9):
+
+    consistent: [2.3e3, 8.0, 1.2e-4, 3.7e-10], [2.4e2, 6.5e-2, 1.4e-8], [4.2e1, 3.9e-3, 5.7e-10]
+    exact: [2.3e3, 8.4, 5.6e-3, 7.8e-6], [2.3e2, 7.4e-2, 5.1e-5, 7.9e-8], [4.0e1, 1.4e-2, 6.9e-6]
+
+    The Newton tolerance is rtol times the plain-start norm, about 8e-6 here. The exact
+    variant's last residual lands within a few percent of it, so whether it needs one more
+    iteration than the consistent tangent turns on small shifts of its history (a change in the
+    load predictor's start is enough) and says nothing about the tangent.
+
+    Quadratic: over the iterations that start from ||F_k|| >= 1e-2 (clear of the round-off
+    floor), the consistent tangent's ||F_{k+1}|| / ||F_k||^2 stays within 1.1e-6 to 3.3e-6, a
+    spread of 2.9 (bound 10); the exact variant's spreads over 1.4e-6 to 3.5e-2 (bound 100 from
+    below). Linear: after the first iteration each exact reduction ||F_{k+1}|| / ||F_k|| lies in
+    4.9e-4 to 1.6e-3 (bounds 1e-4 and 1e-2), while the consistent tangent's last reduction in each
+    step is at most 3.1e-6 (bound 1e-4).
     """
     consistent, peeq_consistent = _run(tmp_path, monkeypatch, "consistent")
     exact, peeq_exact = _run(tmp_path, monkeypatch, "exact")
@@ -98,15 +110,25 @@ def test_consistent_tangent_converges_quadratically_where_exact_is_linear(tmp_pa
     np.testing.assert_allclose(peeq_consistent, peeq_exact, rtol=1e-6, atol=1e-9)
 
     iterations_consistent = [len(norms) for _status, norms in consistent]
-    iterations_exact = [len(norms) for _status, norms in exact]
-    assert all(c < e for c, e in zip(iterations_consistent, iterations_exact, strict=True))
     assert sum(iterations_consistent) <= 12
 
-    # Quadratic: ||F_{k+1}|| / ||F_k||^2 stays the same over the first step's first two iterations.
-    norms = consistent[0][1]
-    constants = [norms[k + 1] / norms[k] ** 2 for k in range(2)]
-    assert max(constants) < 3.0 * min(constants), norms
-    # Linear: the exact variant's last reduction is no better than its first by a factor of 10.
+    def quadratic_constants(solves):
+        return [
+            norms[k + 1] / norms[k] ** 2
+            for _status, norms in solves
+            for k in range(len(norms) - 1)
+            if norms[k] >= 1.0e-2
+        ]
+
+    constants = quadratic_constants(consistent)
+    assert len(constants) >= 5, consistent
+    assert max(constants) < 10.0 * min(constants), consistent
+    constants = quadratic_constants(exact)
+    assert max(constants) > 100.0 * min(constants), exact
+
+    for _status, norms in consistent:
+        assert norms[-1] / norms[-2] < 1.0e-4, norms
     for _status, norms in exact:
         reductions = [norms[k + 1] / norms[k] for k in range(len(norms) - 1)]
+        assert all(1.0e-4 < r < 1.0e-2 for r in reductions[1:]), norms
         assert reductions[-1] > 0.1 * reductions[0], norms

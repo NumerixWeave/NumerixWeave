@@ -1,0 +1,32 @@
+{
+  "id": "L20261201-k2x5",
+  "date_found": "2026-12-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem tests: consistent TL tangent Newton test; demo-10 block-Jacobi regression test",
+    "file": "apps/tifem/tests/integration/manager/test_consistent_tl_tangent_newton.py and apps/tifem/tests/regression/test_block_jacobi_demo10.py",
+    "symbol": "test_consistent_tangent_converges_quadratically_where_exact_is_linear; TestDemo10BlockJacobi.test_demo10_block_jacobi_needs_at_most_one_more_newton_iteration (named test_demo10_block_jacobi_newton_iterations_are_no_worse when it failed)",
+    "line_hint": "assert all(c < e for c, e in zip(iterations_consistent, iterations_exact)); assert block.total_newton_iters <= point.total_newton_iters"
+  },
+  "found_by": {
+    "type": "CUDA release gate",
+    "trigger": "Shake-out gate on 7e0ce2686 (jobs 333562, 333573): both assertions failed with every run converged and the fields in agreement; both reproduce on the Mac CPU from 23342655c on."
+  },
+  "symptom": "Iteration-count inequalities between two Newton variants flip after an unrelated change: the consistent TL tangent no longer needs fewer iterations than the exact variant (4, 3, 3 vs 4, 4, 3), and block-Jacobi needs one more Newton iteration than point-Jacobi (3 vs 2).",
+  "root_cause": "23342655c (load predictor evaluates the residual before assembling the tangent) moved the predicted start slightly. The Newton stop is ||F|| < rtol * ||R_plain||, a fixed threshold, and the losing variant's last residual sat within a few percent of it (exact tangent 7.83e-6 vs tol 7.99e-6; block-Jacobi 1.32e-5 vs tol 9.32e-6). An iteration count is a step function of where the last residual lands relative to the threshold, so a few-percent shift of the history changes it by one without any change in tangent or preconditioner quality.",
+  "fix": "The tangent test reads the convergence order from the residual history instead: quadratic constants ||F_{k+1}||/||F_k||^2 above the round-off floor stay within a factor 10 for the consistent tangent and spread by more than 100 for the exact one; the exact variant's reductions after the first lie in (1e-4, 1e-2). The demo-10 test allows block-Jacobi one more Newton iteration than point-Jacobi and requires both runs to converge: the preconditioner reaches the Newton count only through the inexact linear solve, and on that uniform cube block-Jacobi is also worse in Krylov terms (16 vs 2 inner iterations).",
+  "prevention": "Do not test a tangent or preconditioner by comparing Newton iteration counts of two variants that stop at the same threshold. Test the property directly from the per-iteration residuals (order of convergence, per-iteration reduction bands with stated margins) or from Krylov counts at a fixed forcing term, and check how close the last residual is to the tolerance when choosing a count-based bound.",
+  "references": {
+    "commit": "23342655c (trigger); 0ffff3905 (tangent test); 3155c7b75 (demo-10 test)",
+    "issue": "",
+    "pr": "1320; 1322",
+    "plan": "branches fix/shakeout-gate-tifem-failures and fix/demo10-block-jacobi-test"
+  },
+  "related": [
+    "L20261129-7mrx"
+  ]
+}

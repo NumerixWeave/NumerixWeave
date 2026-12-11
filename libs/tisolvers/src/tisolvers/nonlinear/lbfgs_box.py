@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import taichi as ti
 
+from ..utils.reductions import finite_as, isnan_as
 from .base import NonlinLayout
 from .lbfgs_adapt import LBFGSAdapter
 
@@ -41,6 +42,9 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         eps_active: float = 1e-3,
         curvature_eps: float = 1e-8,
         name: str = "LBFGSB",
+        *,
+        reductions=None,
+        history_backend: str = "auto",
     ):
         if layout.kind != "scalar":
             raise ValueError("LBFGSBoxAdapter supports scalar layouts only (per-dof box).")
@@ -55,6 +59,8 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             armijo_c1=armijo_c1,
             max_ls_evals=max_ls_evals,
             name=name,
+            reductions=reductions,
+            history_backend=history_backend,
         )
         self._n_f = 0
         self._n_g = 0
@@ -69,6 +75,9 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         self.builder.dense(self.layout.axes(), self.layout.dims).place(self.mask)
         self._ub = ti.field(dtype=self.dtype, name=f"{self.name}_ub")
         self._box_out = ti.field(dtype=self._reduce_dtype, name=f"{self.name}_box_out")
+        if self.history_backend == "device":
+            self._invalid_map = ti.field(ti.i32)
+            self.builder.place(self._invalid_map)
         self.builder.place(self._ub)
         self.builder.dense(ti.i, 8).place(self._box_out)
 
@@ -138,15 +147,25 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         inv_a0: float,
         out: ti.template(),
     ):
-        """``out[0] = max |x - P(x - g / a0)|``; ``out[1]`` sums raw ``x + g`` so a NaN survives the projection."""
+        """``out[0] = max |x - P(x - g / a0)|``; ``out[1]`` flags nonfinite input before projection."""
         out[0] = 0.0
         out[1] = 0.0
+        if ti.static(self.history_backend == "device"):
+            self._invalid_map[None] = 0
         ub = self._ub[None]
         for I in ti.grouped(x):
-            ti.atomic_add(out[1], x[I] + g[I])
+            valid = finite_as(x[I], self.dtype) and finite_as(g[I], self.dtype)
+            if ti.static(self.history_backend == "device"):
+                if not valid:
+                    self._invalid_map[None] = 1
+                out[1] += ti.select(valid, x[I] + g[I], 0.0)
+            else:
+                out[1] += ti.select(valid, x[I] + g[I], float("nan"))
             target = ti.max(lb[I], ti.min(ub, x[I] - inv_a0 * g[I]))
             n = x[I] - target
             ti.atomic_max(out[0], ti.abs(n))
+        if ti.static(self.history_backend == "device"):
+            out[1] = self._invalid_map[None] or not finite_as(out[1], self._reduce_dtype)
 
     @ti.kernel
     def _max_abs_diff(self, a: ti.template(), b: ti.template(), out: ti.template()):
@@ -174,10 +193,9 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         self._natural_map(x, g, lb, 1.0 / float(residual_scale), self._box_out)
         return self._decode_bank(self._box_out.to_numpy())[:3]
 
-    @staticmethod
-    def _decode_bank(bank) -> tuple[float, int, float, float, float, float]:
+    def _decode_bank(self, bank) -> tuple[float, int, float, float, float, float]:
         m, poison, n_active, step_inf, sTy, yTy, sTs = (float(v) for v in bank[:7])
-        if not math.isfinite(poison):
+        if not math.isfinite(poison) or (self.history_backend == "device" and poison != 0):
             m = float("nan")
         return m, round(n_active), step_inf, sTy, yTy, sTs
 
@@ -185,23 +203,84 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         """``|x - P(x - g / a0)|_inf`` (NaN if any component is non-finite)."""
         return self._read_bank(x, g, lb, residual_scale)[0]
 
-    def _box_step(self, lb, f0: float, eps: float, inv_a0: float) -> dict[str, Any]:
-        """One two-metric projected L-BFGS iteration at the current ``(x, g)``; one bank readback."""
+    @ti.kernel
+    def _box_direction_finish(self, g: ti.template()):
+        for I in ti.grouped(self.p):
+            if self.mask[I] == _ACTIVE:
+                self.p[I] = -g[I]
+            elif self.mask[I] == _FIXED:
+                self.p[I] = 0
+        self._device_dot(g, self.p, 0, False, self.reduction_mode == "pairwise")
+        self._box_out[7] = isnan_as(self.dot_acc[None], self._reduce_dtype) or not (
+            self.dot_acc[None] < 0
+        )
+        for I in ti.grouped(self.p):
+            if self._box_out[7] != 0:
+                self.p[I] = ti.select(self.mask[I] == _FIXED, 0.0, -g[I])
+
+    @ti.kernel
+    def _displacement_and_slope(self, x: ti.template(), g: ti.template()) -> ti.f64:
+        for I in ti.grouped(x):
+            self.q[I] = self.x_trial[I] - x[I]
+        self._device_dot(g, self.q, 0, False, self.reduction_mode == "pairwise")
+        return self.dot_acc[None]
+
+    @ti.kernel
+    def _accept_box_trial(self, x: ti.template(), g: ti.template()):
+        self._box_out[3] = 0
+        for I in ti.grouped(x):
+            ti.atomic_max(self._box_out[3], ti.abs(self.x_trial[I] - x[I]))
+            self.g_trial[I] = g[I]
+            x[I] = self.x_trial[I]
+
+    @ti.kernel
+    def _finish_box_step_device(self, g: ti.template()):
+        for I in ti.grouped(g):
+            self.p[I] = g[I] - self.g_trial[I]
+            if self.mask[I] != 0:
+                self.p[I] = 0
+                self.q[I] = 0
+        self._store_pair_device(self.q, self.p, True)
+        self._box_out[4] = self._write_slot[None] >= 0
+
+    def _finish_box_step(self, lb, inv_a0):
+        self._finish_box_step_device(self.g)
+        self._natural_map(self.x, self.g, lb, inv_a0, self._box_out)
+
+    def _box_step(
+        self,
+        lb,
+        f0: float,
+        eps: float,
+        inv_a0: float,
+        stop_on_nonfinite: bool = False,
+        depth_bound=None,
+    ) -> dict[str, Any]:
+        """One two-metric projected L-BFGS iteration at the current ``(x, g)``; one bank readback.
+
+        ``stop_on_nonfinite``: a non-finite trial energy ends the line search with
+        ``nonfinite`` set instead of halving the step.
+        """
         self._mark_active(self.x, self.g, lb, eps, self._box_out)
-        self.copy(self.g_cache, self.g)
-        self._zero_masked(self.g)
-        self._compute_direction()  # p = -H g_free (p = -g_free without history)
-        self.copy(self.g, self.g_cache)
-        self._direction_on_active(self.p, self.g)
-        gTp = self.dot(self.g, self.p)
-        used_sd = False
-        if not (gTp < 0.0):
-            # Projected steepest descent; Armijo below measures the actual displacement.
-            used_sd = True
-            self.copy(self.p, self.g)
-            self.scale(self.p, -1.0)
-            self._zero_masked(self.p)
+        device = self.history_backend == "device"
+        if device:
+            self._compute_direction(masked=True, depth_bound=depth_bound)
+            self._box_direction_finish(self.g)
+        else:
+            self.copy(self.g_cache, self.g)
+            self._zero_masked(self.g)
+            self._compute_direction()  # p = -H g_free (p = -g_free without history)
+            self.copy(self.g, self.g_cache)
             self._direction_on_active(self.p, self.g)
+            gTp = self.dot(self.g, self.p)
+            used_sd = False
+            if not (gTp < 0.0):
+                # Projected steepest descent; Armijo below measures the actual displacement.
+                used_sd = True
+                self.copy(self.p, self.g)
+                self.scale(self.p, -1.0)
+                self._zero_masked(self.p)
+                self._direction_on_active(self.p, self.g)
         # Projected Armijo on the actual displacement
         # see lesson L244
         alpha = self.alpha0
@@ -215,8 +294,13 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             evals += 1
             self._project_trial(self.x_trial, self.x, self.p, alpha, lb)
             f_trial = self._eval_f_on_field(self.x_trial)
-            self.axpby(self.q, 1.0, self.x_trial, -1.0, self.x)
-            gTd = self.dot(self.g, self.q)
+            if stop_on_nonfinite and not math.isfinite(f_trial):
+                return {"accepted": False, "nonfinite": True, "f_new": f0, "ls_evals": evals}
+            if device:
+                gTd = float(self._displacement_and_slope(self.x, self.g))
+            else:
+                self.axpby(self.q, 1.0, self.x_trial, -1.0, self.x)
+                gTd = self.dot(self.g, self.q)
             if evals == 1:
                 gTd_first = gTd
             if math.isfinite(f_trial) and gTd < 0.0 and f_trial <= f0 + self.armijo_c1 * gTd:
@@ -225,6 +309,8 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 break
             alpha *= 0.5
         if not accepted:
+            if device:
+                used_sd = bool(self._box_out[7])
             # Largest requested decrease is below the energy's round-off: report ``stalled``.
             eps = self._energy_eps
             at_roundoff = abs(self.armijo_c1 * gTd_first) <= 16.0 * eps * max(1.0, abs(f0))
@@ -240,30 +326,41 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 "g_dot_displacement": gTd,
                 "last_trial_alpha": alpha * 2.0,
             }
-        self._max_abs_diff(self.x_trial, self.x, self._box_out)
-        self.copy(self.g_trial, self.g)
-        self.copy(self.x, self.x_trial)
+        if device:
+            self._accept_box_trial(self.x, self.g)
+        else:
+            self._max_abs_diff(self.x_trial, self.x, self._box_out)
+            self.copy(self.g_trial, self.g)
+            self.copy(self.x, self.x_trial)
         self._eval_g()
-        self.axpby(self.p, 1.0, self.g, -1.0, self.g_trial)
-        # Free-set pair with a relative curvature test, stored from these scalars: the
-        # inherited ``_update_history`` would re-apply an absolute 1e-12 floor that
-        # rejects valid pairs on a small-curvature energy.
-        self._zero_masked(self.q)
-        self._zero_masked(self.p)
-        self.sTy[None] = 0.0
-        self.yTy[None] = 0.0
-        self.sTs[None] = 0.0
-        self._triple_dots(self.q, self.p, self.sTy, self.yTy, self.sTs)
-        self._gather_pair_scalars(self._box_out)
-        self._natural_map(self.x, self.g, lb, inv_a0, self._box_out)
-        kkt, n_active, step_inf, sTy, yTy, sTs = self._decode_bank(self._box_out.to_numpy())
-        pair_ok = (
-            math.isfinite(sTy)
-            and sTy > 0.0
-            and sTy > self.curvature_eps * math.sqrt(max(sTs, 0.0) * max(yTy, 0.0))
-        )
-        if pair_ok:
-            self._store_pair(self.q, self.p, sTy, yTy, sTs)
+        if device:
+            self._finish_box_step(lb, inv_a0)
+            bank = self._box_out.to_numpy()
+            kkt, n_active, step_inf = self._decode_bank(bank)[:3]
+            pair_ok = bool(bank[4])
+            used_sd = bool(bank[7])
+            self._accepted_steps = min(self.M, self._accepted_steps + int(pair_ok))
+        else:
+            self.axpby(self.p, 1.0, self.g, -1.0, self.g_trial)
+            # Free-set pair with a relative curvature test, stored from these scalars: the
+            # inherited ``_update_history`` would re-apply an absolute 1e-12 floor that
+            # rejects valid pairs on a small-curvature energy.
+            self._zero_masked(self.q)
+            self._zero_masked(self.p)
+            self.sTy[None] = 0.0
+            self.yTy[None] = 0.0
+            self.sTs[None] = 0.0
+            self._triple_dots(self.q, self.p, self.sTy, self.yTy, self.sTs)
+            self._gather_pair_scalars(self._box_out)
+            self._natural_map(self.x, self.g, lb, inv_a0, self._box_out)
+            kkt, n_active, step_inf, sTy, yTy, sTs = self._decode_bank(self._box_out.to_numpy())
+            pair_ok = (
+                math.isfinite(sTy)
+                and sTy > 0.0
+                and sTy > self.curvature_eps * math.sqrt(max(sTs, 0.0) * max(yTy, 0.0))
+            )
+            if pair_ok:
+                self._store_pair(self.q, self.p, sTy, yTy, sTs)
         return {
             "accepted": True,
             "f_new": f_new,
@@ -305,14 +402,18 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         eps_active: float | None = None,
         reset_history: bool = True,
         max_consecutive_failures: int = 3,
+        stop_on_nonfinite_trial: bool = False,
         verbose: bool = False,
     ) -> dict[str, Any]:
         """Minimise over ``[lb, ub]`` from ``x`` (projected first).
 
         ``status`` is ``"converged"`` (natural-map residual in ``residual_scale``
         units below ``kkt_tol``), ``"stalled"``, ``"budget"``, ``"nonfinite"`` or
-        ``"line_search_failed"``. ``reset_history=True`` drops the curvature pairs of
-        a previous solve, which describe a different objective.
+        ``"line_search_failed"``. ``nonfinite``: the energy or the gradient is not finite at
+        the start or at an accepted iterate (the last one included), or, with
+        ``stop_on_nonfinite_trial``, the energy is not finite at a trial point; without it a
+        non-finite trial energy halves the step like a rejected one. ``reset_history=True``
+        drops the curvature pairs of a previous solve, which describe a different objective.
         """
         self.x, self.g, self.loss = x, g, loss
         self.finalize()
@@ -348,8 +449,18 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 status = "converged"
                 break
             eps = min(eps_cap, kkt)  # Box width is 1 in damage units, so eps is in x units.
-            out = self._box_step(lb, f, eps, 1.0 / a0)
+            out = self._box_step(
+                lb,
+                f,
+                eps,
+                1.0 / a0,
+                stop_on_nonfinite_trial,
+                self._accepted_steps if reset_history else self.M,
+            )
             iterations = i + 1
+            if out.get("nonfinite", False):
+                status = "nonfinite"
+                break
             if not out["accepted"]:
                 last_line_search = {
                     k: out[k]
@@ -385,7 +496,10 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 status = "stalled"
                 break
         else:
-            status = "converged" if (kkt < kkt_tol and math.isfinite(f)) else "budget"
+            if not (math.isfinite(kkt) and math.isfinite(f)):
+                status = "nonfinite"
+            else:
+                status = "converged" if kkt < kkt_tol else "budget"
         return {
             "status": status,
             "converged": status == "converged",

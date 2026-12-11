@@ -11,7 +11,9 @@ from inspect import Parameter, signature
 
 import numpy as np
 import taichi as ti
+from taichi.lang.expr import Expr
 
+from ticonstit import _nw_engine
 from ticonstit.bricks.anisotropic_plasticity import (
     _require_piecewise_peeq_surface,
     build_raw_voigt_elastic_matrix,
@@ -24,6 +26,7 @@ from ticonstit.GTN.generalized_anisotropic import (
     GeneralizedGTNParams,
 )
 from ticonstit.utils.exact_zero import exact_zero_like
+from ticonstit.utils.finiteness import finite_as, isnan_as
 
 STATUS_ELASTIC = 0
 STATUS_PLASTIC = 1
@@ -125,16 +128,127 @@ def _positive_finite(name, value):
     return value
 
 
+_LU_FACTOR_OPERATION = "solvers.lu_factor"
+_LU_SOLVE_OPERATION = "solvers.lu_solve"
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+_LU_QUALIFIED = frozenset()
+# LU of order 9 exists from this engine capabilities version on.
+_LU_MIN_CAPABILITIES_VERSION = 7
+
+
+def _element_type(value):
+    return Expr(value).element_type()
+
+
+def _lu_engine_ready() -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and nw.CAPABILITIES_VERSION >= _LU_MIN_CAPABILITIES_VERSION
+
+
+def _lu9_path(value, opt_in=False) -> str:
+    """One path for both :func:`lu9_factor` and :func:`lu9_solve` on ``value``'s dtype."""
+    return _lu9_selected_path(_element_type(value), opt_in)
+
+
+def _lu9_selected_path(dtype, opt_in=False) -> str:
+    """``"native"`` only when the factor and the solve both take the native path.
+
+    Both functions of the pair use this one choice, so they never mix paths. Call it while
+    the kernel is compiled. An engine older than ``_LU_MIN_CAPABILITIES_VERSION`` takes the
+    reference, and raises ``RuntimeError`` when the native path is forced.
+
+    ``opt_in`` is the user opt-in of :class:`GeneralizedGTNReturn` (``native_lu9``): the
+    current (dtype, backend) counts as qualified, so the native pair is taken whenever the
+    engine provides both operations and the reference otherwise. The global override of
+    ``_nw_engine`` still takes precedence, and differentiated kernels take the reference.
+    """
+    ready = _lu_engine_ready()
+    arch = _nw_engine.current_arch_name()
+    qualified = _LU_QUALIFIED
+    if opt_in:
+        qualified = qualified | {
+            (_LU_FACTOR_OPERATION, str(dtype), arch),
+            (_LU_SOLVE_OPERATION, str(dtype), arch),
+        }
+    if not ready:
+        qualified = frozenset()
+    query = {
+        "dtype": str(dtype),
+        "arch": arch,
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    factor = _nw_engine.select_path(_LU_FACTOR_OPERATION, qualified, **query)
+    solve = _nw_engine.select_path(_LU_SOLVE_OPERATION, qualified, **query)
+    native = factor == _nw_engine.NATIVE and solve == _nw_engine.NATIVE
+    if native and not ready:
+        raise RuntimeError(
+            f"native 9x9 LU was requested but needs NW_Engine capabilities version "
+            f">= {_LU_MIN_CAPABILITIES_VERSION}"
+        )
+    return _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+
+
 @ti.func
-def lu9_factor(J, tol):
+def _lu9_factor_native(J, tol):
+    factor = ti.nw.solvers.lu_factor(J, pivot_tol=ti.cast(tol, _element_type(J)))
+    success = 1
+    if factor.status != ti.nw.solvers.STATUS_OK:
+        success = 0
+    return (
+        factor.lu,
+        factor.perm,
+        factor.row_scale,
+        factor.col_scale,
+        success,
+        factor.min_scaled_pivot,
+    )
+
+
+@ti.func
+def _lu9_solve_native(lu, perm, row_scale, col_scale, rhs):
+    # Callers solve only with a successful factor, so the status member is STATUS_OK; the
+    # smallest-pivot member is not read by the solve.
+    factor = ti.nw.solvers.LUFactor.from_tuple(
+        (lu, perm, row_scale, col_scale, ti.nw.solvers.STATUS_OK, 1.0),
+        9,
+        _element_type(lu),
+    )
+    return ti.nw.solvers.lu_solve(factor, rhs)
+
+
+@ti.func
+def lu9_factor(J, tol, opt_in: ti.template() = False):
     """Equilibrated, partially pivoted 9x9 LU of ``P R^-1 J C^-1``.
 
     Returns ``(lu, perm, row_scale, col_scale, success, min_scaled_pivot)``;
     ``perm[k]`` is the original row in position ``k``. A pivot is accepted only
     when its ratio to the equilibrated row scale exceeds ``tol``; on
     ``success == 0`` the factors must not be used.
-    """
 
+    The native path (``_lu9_path``, shared with :func:`lu9_solve`) returns the NW_Engine
+    factor's members, which have this layout and meaning. After a failed native factor only
+    ``success`` and ``min_scaled_pivot`` are meaningful; the reference returns its partly
+    eliminated matrix. After a failure the smallest pivot keeps its meaning (at or below
+    ``tol``) but its value may differ between the paths. ``opt_in`` is the user opt-in of
+    :func:`_lu9_selected_path`; pass the same value to :func:`lu9_solve`.
+    """
+    if ti.static(_lu9_path(J, opt_in) == _nw_engine.NATIVE):
+        return _lu9_factor_native(J, tol)
+    else:
+        return _lu9_factor_reference(J, tol)
+
+
+@ti.func
+def lu9_solve(lu, perm, row_scale, col_scale, rhs, opt_in: ti.template() = False):
+    """Solve ``J x = rhs`` from :func:`lu9_factor` output (one right-hand side)."""
+    if ti.static(_lu9_path(lu, opt_in) == _nw_engine.NATIVE):
+        return _lu9_solve_native(lu, perm, row_scale, col_scale, rhs)
+    else:
+        return _lu9_solve_reference(lu, perm, row_scale, col_scale, rhs)
+
+
+@ti.func
+def _lu9_factor_reference(J, tol):
     zero = exact_zero_like(J[0, 0])
     one = zero + 1
     row_scale = ti.Vector([zero for _ in range(9)])
@@ -214,9 +328,7 @@ def lu9_factor(J, tol):
 
 
 @ti.func
-def lu9_solve(lu, perm, row_scale, col_scale, rhs):
-    """Solve ``J x = rhs`` from :func:`lu9_factor` output (one right-hand side)."""
-
+def _lu9_solve_reference(lu, perm, row_scale, col_scale, rhs):
     zero = exact_zero_like(rhs[0])
     scaled = ti.Vector([zero for _ in range(9)])
     for row in ti.static(range(9)):
@@ -261,6 +373,11 @@ class GeneralizedGTNReturn:
             struct gathered by ``GeneralizedGTNPalette``: the criterion row, the elastic
             matrix, the rate floor and, for a hardening adapter with row support, the
             hardening row come from it, so no material value is a kernel constant.
+        native_lu9: compile-time user opt-in for the NW_Engine 9x9 LU (``solvers.lu_factor``
+            and ``solvers.lu_solve``) in the local Newton and in the tangent's solves, on
+            every backend the engine provides it for; otherwise the reference LU. Off by
+            default. The ``_nw_engine`` path override takes precedence. It may also be set
+            on the instance before the first kernel that uses it is compiled.
     """
 
     def __init__(
@@ -281,8 +398,12 @@ class GeneralizedGTNReturn:
         rate_floor=None,
         tol_phi=None,
         parameter_payload=False,
+        native_lu9=False,
     ):
         npdt = _numpy_dtype(ti_type)
+        if not isinstance(native_lu9, bool):
+            raise TypeError("native_lu9 must be a compile-time bool.")
+        self.native_lu9 = native_lu9
         if not isinstance(potential, GeneralizedAnisotropicGTNPotential):
             raise TypeError("potential must be a GeneralizedAnisotropicGTNPotential.")
         if potential.float_ti != ti_type:
@@ -336,7 +457,6 @@ class GeneralizedGTNReturn:
         self.params = params
         self.float_ti = ti_type
         self.eps = float(np.finfo(npdt).eps)
-        self.max_float = float(np.finfo(npdt).max)
         self.max_iter = _non_negative_int("max_iter", max_iter, _MAX_NEWTON_ITERATIONS)
         self.line_search_steps = _non_negative_int(
             "line_search_steps", line_search_steps, _MAX_LINE_SEARCH_STEPS
@@ -564,7 +684,7 @@ class GeneralizedGTNReturn:
 
     @ti.func
     def _finite(self, x):
-        return (x == x) and (ti.abs(x) <= ti.cast(self.max_float, self.float_ti))
+        return finite_as(x, self.float_ti)
 
     @ti.func
     def stiffness(self):
@@ -1079,12 +1199,13 @@ class GeneralizedGTNReturn:
             out.z[i] = sigma_trial[i]
         out.z[8] = f_c
 
-        elastic = valid and (phi_trial <= tol_phi)
+        ordered_trial = valid and not isnan_as(phi_trial, self.float_ti)
+        elastic = ordered_trial and (phi_trial <= tol_phi)
         if elastic:
             out.S_alpha = _slope
             out.elastic = 1
             out.converged = 1
-        elif valid and (phi_trial == phi_trial):
+        elif ordered_trial:
             band_f = self._c(_PROJECTION_BAND * self.eps) * ti.max(one, f_c)
             seed_da = self._rate_floor_p(crit_params) * dt_k
             pivot_tol = self._c(_PIVOT_EPS_MULTIPLE * self.eps)
@@ -1223,7 +1344,9 @@ class GeneralizedGTNReturn:
                         for i, j in ti.static(ti.ndrange(9, 9)):
                             finite_j = finite_j and self._finite(ev.J[i, j])
                         if finite_j:
-                            lu, perm, rs, cs, lu_ok, min_pivot = lu9_factor(ev.J, pivot_tol)
+                            lu, perm, rs, cs, lu_ok, min_pivot = lu9_factor(
+                                ev.J, pivot_tol, self.native_lu9
+                            )
                     # One solve site serves the Newton step and the converged knot slope.
                     rhs = -ev.R
                     newton_step = False
@@ -1242,7 +1365,7 @@ class GeneralizedGTNReturn:
                     else:
                         newton_step = True
                     if newton_step or slope_step:
-                        dz = lu9_solve(lu, perm, rs, cs, rhs)
+                        dz = lu9_solve(lu, perm, rs, cs, rhs, self.native_lu9)
                         if slope_step:
                             fraction_slope = dz[7]
                         else:

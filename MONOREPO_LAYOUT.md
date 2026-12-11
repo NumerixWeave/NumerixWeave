@@ -12,11 +12,12 @@ release-policy reference for NumerixWeave.
 |---|---|
 | Computational libraries | `ticonstit`, `tisolvers`, `tiprpo` (distributions `nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`) |
 | Capability contract/service library (published, alpha) | `nw-capabilities` (HTTP stack in `server` extra) |
+| Distributed-memory library (experimental) | `tidist` (distribution `nw-tidist`): transports, partitions, halo and interface exchange, multi-process test harness; `mpi` and `torch` extras for the transports |
 | Developer/integration library (workspace only, not published) | `nw-flowtrace` |
 | Applications | `tifem`, `tifft`, `tipf` (distributions `nw-tifem`, `nw-tifft`, `nw-tipf`) |
-| Bundles | `numerixweave` (`bundles/numerixweave`): the umbrella install, the three computational libraries plus the extras `[tifem]`, `[tifft]`, `[tipf]`, `[all]` |
+| Bundles | `numerixweave-engine` supplies the beta backend and libraries, with optional application extras |
 | Build backend | `uv_build` for publishable distributions |
-| Python | `>=3.11, <3.14` in every distribution and at the workspace root (§8, "Supported Python versions") |
+| Python | `>=3.12, <3.13` in every distribution and at the workspace root (§8, "Supported Python versions") |
 | Distribution names | `nw-` + the import name (`nw-tifem` installs `import tifem`); `nw-capabilities` and `nw-flowtrace` already carry the prefix. The prefix is needed because the bare name `tifft` belongs to an unrelated project on PyPI |
 | Source layout | `src/<import_name>/` for every distribution |
 | Distribution | PyPI, built from this repository, `NumerixWeave/NumerixWeave` (public beta in preparation; see §9) |
@@ -43,6 +44,7 @@ NumerixWeave/
 │   ├── ticonstit/
 │   ├── tisolvers/
 │   ├── tiprpo/
+│   ├── tidist/
 │   ├── nw-capabilities/
 │   └── nw-flowtrace/
 ├── apps/
@@ -50,7 +52,7 @@ NumerixWeave/
 │   ├── tifft/
 │   └── tipf/
 ├── bundles/
-│   └── numerixweave/   (umbrella: pyproject.toml, README.md, LICENSE)
+│   └── numerixweave-engine/  (the umbrella on NW_Engine; outside the uv workspace)
 ├── laws/
 ├── examples/
 │   ├── constit/
@@ -103,26 +105,34 @@ NumerixWeave/
    runtime dependencies of libraries or applications.
 
 `tools/check_dependency_graph.py` enforces rules 1, 3 and 4, the version
-bounds between members described in §8 and the zero-code bundle rule. They are
-`INV-DG-1..5` in
+bounds between members described in §8, the zero-code bundle rule and the
+placement of the Taichi backend (§8, "Taichi requirement"). They are
+`INV-DG-1..6` in
 `INVARIANTS.md`, which also holds the import, layout,
 `pyproject.toml`, failure-registry and experimental-feature rules.
 
 ### Current edges
 
-| Consumer | `ticonstit` | `tisolvers` | `tiprpo` |
-|---|---:|---:|---:|
-| `tifem` | yes | yes | yes |
-| `tifft` | yes | yes | yes |
-| `tipf` | yes | yes | yes |
+| Consumer | `ticonstit` | `tisolvers` | `tiprpo` | `tidist` |
+|---|---:|---:|---:|---:|
+| `tifem` | yes | yes | yes | yes |
+| `tifft` | yes | yes | yes | — |
+| `tipf` | yes | yes | yes | yes |
 
 ```text
-ticonstit     tisolvers      tiprpo
-    │             │             │
-    ├─────────────┼─────────────┼──────▶ tifem
-    ├─────────────┼─────────────┼──────▶ tifft
-    └─────────────┼─────────────┼──────▶ tipf
+ticonstit     tisolvers      tiprpo        tidist
+    │             │             │             │
+    ├─────────────┼─────────────┼─────────────┼──────▶ tifem
+    ├─────────────┼─────────────┼──────▶ tifft│
+    └─────────────┼─────────────┼─────────────┴──────▶ tipf
 ```
+
+`tidist` is a core dependency of `tipf`, which runs `binary_allen_cahn` / `explicit_fd` as
+an x-slab decomposition, and of `tifem`, which runs f64 HEX8 explicit dynamics as a
+centroid-slab decomposition (both the experimental `parallel.decomposition`). An application gains
+the edge when it gains a distributed route, and `tidist` never becomes a dependency of
+`tisolvers`: tisolvers defines the reduction protocol it calls, `tidist` implements it
+structurally without importing it, and the application injects the instance.
 
 `nw-flowtrace` has no edge to any member. `tifem` imports it at run time only when
 it happens to be installed (the optional capability preview), and no extra of any
@@ -156,6 +166,17 @@ Owns shared preprocessing and postprocessing: microstructure ingestion and
 generation, damage seeding, mesh/voxel helpers, manifests, output staging,
 VTI/VTU/NPZ writing, and SPR recovery.
 
+### `tidist`
+
+Owns the physics-free parts of a run on R processes, one rank per GPU on CUDA: rank
+discovery from the launcher, the transport contract and its implementations (`serial`,
+`loopback`, `host` over torch.distributed gloo or mpi4py, `nccl` with Torch CUDA buffers;
+`cuda_mpi` reserved),
+slab and node partitions, exchange schedules and pack/unpack kernels, collective status and
+abort, device binding, the per-rank offline-cache slot, and the `run_ranks` multi-process
+test harness. It does not own fields, boundary conditions, solvers or output layouts.
+Experimental.
+
 ### `nw-flowtrace`
 
 Owns evidence-aware flow tracing. Its default static AST backend is
@@ -180,7 +201,10 @@ do not load them or discover providers.
 - `tifft` owns FFT-Galerkin state, Green operators, FFT workflow assembly,
   and homogenization configuration.
 - `tipf` owns grids, stencils, phase-field strategies, model registry,
-  phase-field configuration, handoff production, and package-owned debugging.
+  phase-field configuration, handoff production, and package-owned debugging; for
+  its x-slab route also the padded slab storage, the boundary policy compiled into
+  slab indices, the stage exchange hooks and the rank-sharded output, on top of
+  `tidist`.
 
 ## 5. Extras and optional stacks
 
@@ -188,10 +212,13 @@ do not load them or discover providers.
 - `nw-tifft`: `mesh`, `viz`, `ml`, `notebooks`, `full`.
 - `nw-tipf`: `debug`, `viz`, `notebooks`, `full`.
 - `nw-tiprpo`: `viz`, `ml`, `mesh`, `notebooks`, `full`.
-- `numerixweave`: `tifem`, `tifft`, `tipf` (one application each, core
-  install only) and `all`. The base install is `nw-ticonstit`, `nw-tisolvers`
-  and `nw-tiprpo`. There is no `gui` extra: the desktop client is the separate
-  `NW_Studio` repository.
+- `nw-tisolvers`: `scipy`.
+- `nw-tidist`: `mpi` (mpi4py), `torch` (torch.distributed), `full`. mpi4py and
+  torch are imported lazily, by the transport that needs them; the base install is `numpy`.
+- `numerixweave-engine`: `tifem`, `tifft`, `tipf` (one application each, core
+  install only) and `all`. The base install is `nw-engine`, `nw-ticonstit`,
+  `nw-tisolvers` and `nw-tiprpo`. There is no `gui` extra: the desktop client
+  is the separate `NW_Studio` repository.
 - `nw-capabilities`: base contracts are the provider/client dependency;
   `server` adds FastAPI and Uvicorn for an explicit service host.
 - `nw-flowtrace`: core AST tracing remains the baseline. Jarvis installation
@@ -261,11 +288,13 @@ uv run python tools/build_docs_pdf.py
 | `nw-ticonstit` | SemVer | `0.18.0` |
 | `nw-tisolvers` | SemVer | `0.3.0` |
 | `nw-tiprpo` | SemVer | `0.6.0` |
+| `nw-tidist` | SemVer | `0.1.0` |
 | `nw-capabilities` | SemVer | `0.2.1` |
 | `nw-flowtrace` | SemVer | `0.1.0` |
 | `nw-tifem` | SemVer | `0.8.0` |
 | `nw-tifft` | SemVer | `0.3.1` |
 | `nw-tipf` | SemVer | `0.1.3` |
+| `numerixweave-engine` | SemVer | `0.1.0` |
 
 Package tags use `<distribution>-v<version>` with the distribution name, for
 example `nw-tifem-v0.6.0` or `nw-capabilities-v0.2.0`. Packages release
@@ -275,34 +304,24 @@ request is merged; contributors and automation do not tag.
 
 ### Supported Python versions
 
-Every distribution declares the same window, `requires-python = ">=3.11, <3.14"`,
-and the workspace root declares it too, so `uv.lock` resolves exactly the set
-users can install. The window is set by the binary dependencies:
-
-- `taichi` 1.7.4, the locked version, ships wheels for CPython 3.10 to 3.13
-  only (`cp310`..`cp313`; macOS arm64, manylinux x86_64, Windows x86_64). No
-  `cp314` wheel exists, so a 3.14 install cannot get a Taichi runtime. This is
-  the binding upper bound.
-- `torch` (2.6.0+cu124 on Linux, 2.11.0 elsewhere), `vtk` 9.6.1, `h5py`,
-  `pydantic-core`, `scipy` and `pandas` all have `cp311`..`cp313` wheels in
-  `uv.lock`.
-- The lower bound is 3.11: `numpy` 2.3 and later need Python 3.11, so a 3.10
-  install would resolve an older `numpy` than the release gate runs against.
-- The development environment runs CPython 3.13; the GitHub workflows that set a
-  version use 3.12.
-
-A library with an open upper bound would let pip select it for 3.14, then
-fail on `taichi`; the cap belongs on every member, not only on the
-applications. Raise the cap in every member at once when a `taichi` release
-with `cp314` wheels is locked, and add the classifier at the same time.
+The member manifests and the workspace root require CPython 3.12, the only version
+with NW_Engine wheels (Linux x86_64, Linux aarch64, macOS arm64). Widen the range
+when the engine ships wheels for more versions.
 
 ### Taichi requirement
 
-The suites are run with Taichi 1.7.4, the locked version. Every member that requires
-taichi (`nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`, `nw-tifem`, `nw-tifft`, `nw-tipf`,
-`nw-flowtrace`) states `taichi>=1.7.4,<1.8`. A new Taichi minor release can change compiler
-behaviour that the numerics depend on, so the cap is widened in every member at once only
-after that release passes the test suites.
+The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
+arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
+
+```bash
+pip install numerixweave-engine
+```
+
+Libraries and applications declare no backend. The bundle requires `nw-engine`
+in its base dependencies. Each member that uses Taichi checks for exactly one
+provider of the `taichi` import package. The workspace root installs `nw-engine`
+from PyPI for development, on the platforms that have an engine wheel.
 
 ### Dependencies between members
 
@@ -350,10 +369,13 @@ public `NumerixWeave/NumerixWeave` repository by the tag-triggered trusted-publi
 workflow `.github/workflows/publish-pypi.yml` (see "Publishing to PyPI"
 below). There is no internal index.
 
-Published distributions: `nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`,
+Published distributions: `nw-ticonstit`, `nw-tisolvers`, `nw-tiprpo`, `nw-tidist`
+(experimental),
 `nw-capabilities` (alpha: the capability contracts and the optional local
-service), `nw-tifem`, `nw-tifft`, `nw-tipf` and the umbrella `numerixweave`.
+service), `nw-tifem`, `nw-tifft`, `nw-tipf` and the bundle `numerixweave-engine`.
 `nw-flowtrace` is a workspace member and is not published.
+
+The engine bundle is built by path because it is outside the uv workspace.
 
 Capability providers depend on the base `nw-capabilities` wheel. A development
 service environment first runs `uv sync --all-packages`, then adds the server
@@ -388,21 +410,20 @@ PyPI Trusted Publishing (OIDC); no API token exists.
 
 - **Trigger.** The maintainer pushes a package tag on `main` (§8):
   `<distribution>-v<version>`, one pattern per published distribution:
-  `nw-ticonstit-v*`, `nw-tisolvers-v*`, `nw-tiprpo-v*`, `nw-capabilities-v*`,
+  `nw-ticonstit-v*`, `nw-tisolvers-v*`, `nw-tiprpo-v*`, `nw-tidist-v*`, `nw-capabilities-v*`,
   `nw-tifem-v*`, `nw-tifft-v*`, `nw-tipf-v*` and, for the umbrella,
-  `numerixweave-v*`. `nw-flowtrace` has no pattern because it is not
-  published.
+  `numerixweave-engine-v*`. `nw-flowtrace` is not published.
 - **Checks.** The run stops unless the tag's version equals the
   `[project] version` of that member's `pyproject.toml` and the tagged commit
   is on `main`. It builds that member alone,
-  `uv build --package <distribution> --no-sources`, which gives one sdist and
+  `uv build <member-directory> --no-sources`, which gives one sdist and
   one wheel, and checks both with `tools/smoke_test_wheels.py --check-only`
   (wheels of the NumerixWeave distributions they require are built from the
   same commit for that check only). Only the two files of the tagged
   distribution are uploaded, from the GitHub environment `pypi`.
 - **Order.** A wheel's requirements on other NumerixWeave distributions
   resolve from PyPI, so libraries are tagged before the applications that
-  require them, and the applications before `numerixweave`. A version on
+  require them, and the applications before `numerixweave-engine`. A version on
   PyPI cannot be replaced; a fix needs a new version and a new tag.
 - **Dry run.** A manual run of the workflow (Actions → "Publish to PyPI" →
   Run workflow) takes a distribution and the ref to build, and uploads to

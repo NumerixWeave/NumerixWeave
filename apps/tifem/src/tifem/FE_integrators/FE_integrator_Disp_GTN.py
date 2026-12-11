@@ -36,6 +36,9 @@ class MechanicalIntegrator(_PlasticIntegrator):
     control element deletion; the strategy overwrites them before the first kernel JIT.
     """
 
+    # Its own force kernels have no absolute-force scatter.
+    ABS_FORCE_SCATTER = False
+
     #: The implicit corotational residual of this class has a consistent TL tangent.
     CONSISTENT_TL_TANGENT_REFUSAL = ""
 
@@ -532,8 +535,8 @@ class MechanicalIntegrator(_PlasticIntegrator):
             isnuc=isnuc,
             chi_n=chi_n,
         )
-        Cep_end = self._kinematics.update_Cep_from_MID(Cep_mid, R_half)
-        C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+        Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
+        C_mat = self._push_store_tangent(Cep_end, F)
         sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
         S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
         self._tl_Cmat[element, GPi] = C_mat
@@ -637,7 +640,7 @@ class MechanicalIntegrator(_PlasticIntegrator):
                 isnuc=isnuc,
                 chi_n=chi_n,
             )
-            C_mat = self._kinematics.push_spatial_c_to_material_C(Cep_end, F)
+            C_mat = self._push_store_tangent(Cep_end, F)
             sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
             S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
             self._tl_Cmat[element, GPi] = C_mat

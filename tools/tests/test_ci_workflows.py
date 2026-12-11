@@ -55,6 +55,7 @@ class TestCIWorkflows:
         members = doc["jobs"]["test"]["strategy"]["matrix"]["member"]
         for expected in (
             "libs/tiprpo",
+            "libs/tidist",
             "libs/nw-flowtrace",
             "libs/tisolvers",
             "apps/tifem",
@@ -160,7 +161,7 @@ class TestCIWorkflows:
 
     @pytest.mark.integration
     def test_publish_pypi_tags_cover_exactly_the_published_distributions(self) -> None:
-        """One tag pattern per published member; nw-flowtrace is never published."""
+        """One tag pattern per published distribution."""
         doc = _load_yaml(PUBLISH_PYPI_YML)
         triggers = doc.get("on", doc.get(True))
         assert set(triggers) == {"push", "workflow_dispatch"}
@@ -176,7 +177,11 @@ class TestCIWorkflows:
 
     @pytest.mark.integration
     def test_publish_pypi_uses_oidc_only_in_the_upload_jobs(self) -> None:
-        """The build job cannot mint a token; uploads run from the pypi/testpypi environments."""
+        """The build job cannot mint a token; uploads run from per-distribution environments.
+
+        PyPI refuses a second pending trusted publisher with the same repository,
+        workflow and environment, so each distribution has its own environment.
+        """
         doc = _load_yaml(PUBLISH_PYPI_YML)
         assert doc["permissions"] == {"contents": "read"}
         assert doc["concurrency"]["cancel-in-progress"] is False
@@ -184,12 +189,12 @@ class TestCIWorkflows:
         assert "permissions" not in jobs["build"]
         assert PUBLIC_REPOSITORY_GUARD in jobs["build"]["if"]
         build_runs = " ".join(s.get("run", "") for s in jobs["build"]["steps"])
-        assert 'uv build --package "$DIST"' in build_runs
+        assert 'uv build "$MEMBER"' in build_runs
         assert "tools/smoke_test_wheels.py" in build_runs
         assert "git merge-base --is-ancestor" in build_runs
         for name, event, environment in (
-            ("pypi", "push", "pypi"),
-            ("testpypi", "workflow_dispatch", "testpypi"),
+            ("pypi", "push", "pypi-${{ needs.build.outputs.distribution }}"),
+            ("testpypi", "workflow_dispatch", "testpypi-${{ needs.build.outputs.distribution }}"),
         ):
             job = jobs[name]
             assert job["needs"] == "build"

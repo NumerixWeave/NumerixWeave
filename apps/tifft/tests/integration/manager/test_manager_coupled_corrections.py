@@ -48,6 +48,8 @@ def _deck(tmp_path: Path, correction: dict[str, Any] | None) -> dict[str, Any]:
         damage["coupled_correction"] = correction
     return {
         "name": "coupled_corrections",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "allow_experimental": True,
         "grid": {"dims": (4, 4, 4), "spacing": [1.0, 0.5, 2.0]},
         "physics": {"damage": {"enabled": True, "model": "phase_field"}},

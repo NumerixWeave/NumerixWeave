@@ -1,0 +1,32 @@
+{
+  "id": "L20261201-v85n",
+  "date_found": "2026-12-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.manager.test_initial_gp_temperature",
+    "file": "apps/tifem/tests/integration/manager/test_initial_gp_temperature.py",
+    "symbol": "test_first_plastic_step_softens_at_room_temperature",
+    "line_hint": "flow = SIGMA0 * (1.0 + peeq / EPS0) ** N_HARD * (1.0 - 293.15 / T_MELT) (rate factor taken as 1 below edot0)"
+  },
+  "found_by": {
+    "type": "local test run",
+    "trigger": "A full run of apps/tifem/tests/integration/manager on a later branch on 2026-12-01; the file had been red on main since the smooth rate factors landed (ef703d5fb, 2026-11-30)."
+  },
+  "symptom": "test_first_plastic_step_softens_at_room_temperature failed its rtol 1e-5 comparison on main: the von Mises stress of one quasi-static step was above the expected sigma0 (1 + p/eps0)^n (1 - T0/T_melt) by the factor (1 + p/(edot0 dt))^m, m = 0.02.",
+  "root_cause": "The rate-factor change made the power-law factor (1 + x)^m with x = edot/edot0 instead of 1 below the reference rate. The quasi-static strategy evaluates the rate over dt = 1 s, so every plastic quasi-static step now carries a factor above 1, and any test whose expected stress assumed 'rate factor 1 below edot0' moved. The focused reruns before the landing covered the ticonstit files and the tifem files expected to be affected; this file tests the initial Gauss-point temperature, not a rate law, and was not among them. No automatic CI runs on a pull request into main, so the file stayed red until an unrelated full directory run.",
+  "fix": "Test only: the expected flow stress carries the rate factor (1 + p/(edot0 dt))^m with dt = 1 s.",
+  "prevention": "A constitutive change that alters the stress of every step of a route (here every plastic quasi-static step, through the rate factor at low rate) needs the full integration suites of the consuming apps before it lands, not only the files expected to be affected: a test of an unrelated feature can pin the changed quantity through a closed-form stress. To size the rerun, search the consumers' tests for the cards and parameters the change touches (here power-law or Johnson-Cook cards with a rate exponent), not for the names of the changed functions.",
+  "references": {
+    "commit": "40446ca2c",
+    "issue": "",
+    "pr": "1329",
+    "plan": "branch fix/gp-temperature-test-rate-factor"
+  },
+  "related": [
+    "L20261130-2dsv"
+  ]
+}

@@ -2,8 +2,10 @@ import math
 
 import taichi as ti
 
+from ..utils import transfer_guard
 from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
+from ._device_recurrence import DeviceRecurrenceMixin
 from .base import (
     DiagonalPreconditioner,
     IdentityPreconditioner,
@@ -12,9 +14,11 @@ from .base import (
     PreconditionerBase,
 )
 
+_CONT, _CONV, _BREAK_PRE, _BREAK_POST = range(4)
+
 
 @ti.data_oriented
-class CGPCGSolver(LinearSolverBase):
+class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
     """CG, or PCG when ``solve`` gets a non-identity ``precond``.
 
     ``solve`` returns ``(info, iters, rnorm)``: 0 converged, 1 maxiter, 2 breakdown,
@@ -22,6 +26,17 @@ class CGPCGSolver(LinearSolverBase):
     product ``r.z`` that is not positive and finite: the operator or the preconditioner is not
     SPD there, and continuing would divide by a sign-flipped or vanishing scalar (``beta`` blew
     up to inf/NaN on an indefinite block-Jacobi preconditioner). ``x`` keeps the last iterate.
+
+    With recurrence_backend="auto", CG and PCG use the device recurrence when supported
+    and the host recurrence otherwise. After warm-up, device CG was faster on NVIDIA GB10
+    at every f64 size measured (32 to 4,194,304 unknowns). The first solve in a process
+    also compiles the device kernels. With the device recurrence, PCG reads one status per
+    ordinary iteration. Residual replacement also checks the refreshed product.
+    Device Kahan reductions include the final compensation term, so host and device
+    results can differ by rounding.
+    Above 64 partial sums, device reductions in Kahan mode use a two-level compensated fold.
+    A preconditioner using the default apply_masked runs one extra apply on the
+    convergence or curvature-breakdown iteration.
     """
 
     def __init__(
@@ -32,13 +47,23 @@ class CGPCGSolver(LinearSolverBase):
         residual_replace_period=50,
         name="CG/PCG",
         use_precond: bool = False,
+        *,
+        reductions=None,
+        recurrence_backend: str = "auto",
     ):
+        self.recurrence_backend = recurrence_backend
         self.residual_replace_period = residual_replace_period
         self.fused = True
         self._use_precond = use_precond
         self._device_diagonal_pcg = False
         self._solve_started = False
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
     def allocate_workspace(self):
         self.r = self.build_field("r")
@@ -54,6 +79,10 @@ class CGPCGSolver(LinearSolverBase):
             self.z = None
             self.place_fields(self.r, self.p, self.Ap)
 
+        self._place_recurrence()
+        if self.recurrence_backend == "device":
+            self._active_dev = ti.field(ti.i32)
+            self.builder.place(self._active_dev)
         self.fields = finalize_tree(self.builder)
 
     def enable_device_diagonal_pcg(self) -> None:
@@ -88,6 +117,120 @@ class CGPCGSolver(LinearSolverBase):
         self.finalize()
         self._device_diagonal_pcg = True
 
+    @ti.func
+    def _update_device_residual(self, x: ti.template()):
+        self._device_dot(self.dot_acc, self.p, self.Ap)
+        curvature = self.dot_acc[None]
+        self._step_status[None] = _BREAK_PRE
+        if finite_as(curvature, self._reduce_dtype):  # noqa: SIM102
+            if curvature > 0:
+                self._alpha_dev[None] = self._rho_dev[None] / curvature
+                self._step_status[None] = _CONT
+        self._clear_sum(self.dot_acc, 0)
+        for I in ti.grouped(x):
+            if self._step_status[None] == _CONT:
+                alpha = ti.cast(self._alpha_dev[None], self._update_dtype)
+                x[I] += alpha * self.p[I]
+                self.r[I] -= alpha * self.Ap[I]
+                self._accumulate_product(self.dot_acc, 0, I, self.r[I], self.r[I])
+        self._finish_sum(self.dot_acc, 0)
+        if self._step_status[None] == _CONT:
+            self._r2_dev[None] = self.dot_acc[None]
+            if (
+                finite_as(self.dot_acc[None], self._reduce_dtype)
+                and ti.sqrt(self.dot_acc[None]) <= self._thresh_dev[None]
+            ):
+                self._step_status[None] = _CONV
+
+    @ti.func
+    def _advance_direction(self, source: ti.template(), rho_new: ti.template()):
+        if self._step_status[None] == _CONT:
+            self._beta_dev[None] = rho_new[None] / ti.max(self._rho_dev[None], ti.f64(1e-300))
+            self._rho_dev[None] = rho_new[None]
+        for I in ti.grouped(self.p):
+            if self._step_status[None] == _CONT:
+                self.p[I] = (
+                    source[I] + ti.cast(self._beta_dev[None], self._update_dtype) * self.p[I]
+                )
+
+    @ti.kernel
+    def _cg_step_device(self, x: ti.template()) -> ti.i32:
+        self._rho_dev[None] = self._r2_dev[None]
+        self._update_device_residual(x)
+        self._advance_direction(self.r, self._r2_dev)
+        return self._step_status[None]
+
+    @ti.kernel
+    def _cg_refresh_r2_device(self):
+        self._device_dot(self._r2_dev, self.r, self.r)
+
+    @ti.kernel
+    def _pcg_step_a_device(self, x: ti.template()):
+        self._update_device_residual(x)
+        self._active_dev[None] = self._step_status[None] == _CONT
+
+    @ti.kernel
+    def _pcg_step_b_device(self) -> ti.i32:
+        self._clear_sum(self.dot_acc, 0)
+        for I in ti.grouped(self.r):
+            if self._active_dev[None]:
+                self._accumulate_product(self.dot_acc, 0, I, self.r[I], self.z[I])
+        self._finish_sum(self.dot_acc, 0)
+        if self._step_status[None] == _CONT:
+            self._step_status[None] = _BREAK_POST
+            if finite_as(self.dot_acc[None], self._reduce_dtype):  # noqa: SIM102
+                if self.dot_acc[None] > 0:
+                    self._step_status[None] = _CONT
+        self._advance_direction(self.z, self.dot_acc)
+        return self._step_status[None]
+
+    @ti.kernel
+    def _pcg_refresh_device(self) -> ti.i32:
+        self._device_dot(self._rho_dev, self.r, self.z)
+        valid = False
+        if finite_as(self._rho_dev[None], self._reduce_dtype):
+            valid = self._rho_dev[None] > 0
+        return valid
+
+    @ti.kernel
+    def _init_cg_device(self, thresh: ti.f64, r2: ti.f64, rho: ti.f64):
+        self._thresh_dev[None] = thresh
+        self._r2_dev[None] = r2
+        self._rho_dev[None] = rho
+
+    def _solve_device(self, b, x, maxiter, precond=None):
+        masked_apply = getattr(precond, "apply_masked", None)
+        it = 0
+        while it < maxiter:
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
+            self.apply_A(self.Ap, self.p)
+            if precond is None:
+                status = self._cg_step_device(x)
+            else:
+                self._pcg_step_a_device(x)
+                if masked_apply is None:
+                    self.apply_precond(self.z, self.r)
+                else:
+                    masked_apply(self.z, self.r, self._active_dev)
+                status = self._pcg_step_b_device()
+            if status == _BREAK_PRE:
+                return 2, it, float(self._r2_dev[None]) ** 0.5
+            it += 1
+            if status == _BREAK_POST:
+                return 2, it, float(self._r2_dev[None]) ** 0.5
+            if status == _CONV:
+                self.recompute_residual(self.r, b, x)
+                return 0, it, self.dot(self.r, self.r) ** 0.5
+            if self.residual_replace_period > 0 and it % self.residual_replace_period == 0:
+                self.recompute_residual(self.r, b, x)
+                self._cg_refresh_r2_device()
+                if precond is not None:
+                    self.apply_precond(self.z, self.r)
+                    if not self._pcg_refresh_device():
+                        return 2, it, float(self._r2_dev[None]) ** 0.5
+        return 1, it, float(self._r2_dev[None]) ** 0.5
+
     def _solve_cg(self, b, x, rtol, atol, maxiter):
         self.recompute_residual(self.r, b, x)
         r2 = self.dot(self.r, self.r, _label="cg:r0_norm")
@@ -98,8 +241,13 @@ class CGPCGSolver(LinearSolverBase):
             return 0, 0, r0
 
         self.copy(self.p, self.r)
+        if self.fused and self.recurrence_backend == "device":
+            self._init_cg_device(self._device_threshold(r0, bnorm, rtol, atol), r2, r2)
+            return self._solve_device(b, x, maxiter)
         info, it = 1, 0
         while it < maxiter:
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
             self.apply_A(self.Ap, self.p)
             pAp = self.dot(self.p, self.Ap, _label="cg:(p.Ap)")
             if not (0.0 < pAp < float("inf")):
@@ -153,9 +301,14 @@ class CGPCGSolver(LinearSolverBase):
             return 2, 0, r0
 
         self.copy(self.p, self.z)
+        if self.fused and self.recurrence_backend == "device":
+            self._init_cg_device(self._device_threshold(r0, bnorm, rtol, atol), r2, rho)
+            return self._solve_device(b, x, maxiter, precond)
         info, it = 1, 0
 
         while it < maxiter:
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
             self.apply_A(self.Ap, self.p)
             pAp = self.dot(self.p, self.Ap, _label="pcg:(p.Ap)")
             if not (0.0 < pAp < float("inf")):
@@ -282,6 +435,8 @@ class CGPCGSolver(LinearSolverBase):
         self._advance_device_pcg_direction(True)
         rnorm = r0
         for iteration in range(1, maxiter + 1):
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
             self.apply_A(self.Ap, self.p)
             self._dot_to_acc(self.p, self.Ap)
             self._check_device_pcg_curvature()

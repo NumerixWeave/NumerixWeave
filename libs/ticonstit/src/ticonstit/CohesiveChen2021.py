@@ -1,13 +1,19 @@
 """Frictionless Chen, Gelebart, Marano and Marrow (2021) interface law (stateless).
 
 The caller owns accepted damage ``z_n``; tractions and the 3x3 tangent are in the
-interface basis ``(s_n, s_t1, s_t2)``.
+interface basis ``(s_n, s_t1, s_t2)``. :func:`chen2021_trial` is the one device
+implementation: the composite-boxel solver (``CompositeLocalCZM_ti``) and
+:class:`Chen2021Law` both call it. The NumPy oracle is
+``CompositeLocalCZM._chen2021_host_batch``.
 """
 
 from dataclasses import dataclass
 
 import numpy as np
 import taichi as ti
+
+_vec3 = ti.types.vector(3, ti.f64)
+_mat3 = ti.types.matrix(3, 3, ti.f64)
 
 _K_FORMULA = "t0j**2 / (2.0 * (1.0 - eta) * Gcj)"
 _S0_FORMULA = "t0j / Kj"
@@ -123,6 +129,47 @@ def resolve_chen2021_params(raw):
     )
 
 
+@ti.func
+def chen2021_trial(s_n, s_t1, s_t2, z_n, K_n, K_t, s0n, s0t, eta):
+    """Frictionless trial at frozen ``z_n`` (no history write): ``(t, dt/ds, z, zhat, q)``.
+
+    ``q = sqrt(<s_n>+^2/s0n^2 + |s_t|^2/s0t^2)``, ``zhat = min(1, (q-1)/(eta q))`` for ``q > 1``,
+    ``z = max(z_n, zhat)``; compression is undamaged. The damage term of the tangent is
+    active only while ``zhat`` grows (``q > 1``, ``zhat < 1``, ``zhat >= z_n``).
+    """
+    sn_pos = ti.max(s_n, 0.0)
+    sn_neg = ti.min(s_n, 0.0)
+    st2n = s_t1 * s_t1 + s_t2 * s_t2
+    q = ti.sqrt((sn_pos / s0n) * (sn_pos / s0n) + st2n / (s0t * s0t))
+    zhat = 0.0
+    if q > 1.0:
+        zhat = ti.min(1.0, (q - 1.0) / (eta * q))
+    z = ti.max(z_n, zhat)
+    t = _vec3(
+        [
+            K_n * sn_neg + (1.0 - z) * K_n * sn_pos,
+            (1.0 - z) * K_t * s_t1,
+            (1.0 - z) * K_t * s_t2,
+        ]
+    )
+    c = _mat3(0.0)
+    c[0, 0] = K_n
+    if s_n > 0.0:
+        c[0, 0] = (1.0 - z) * K_n
+    c[1, 1] = (1.0 - z) * K_t
+    c[2, 2] = (1.0 - z) * K_t
+    if q > 1.0 and zhat < 1.0 and zhat >= z_n:
+        inv = 1.0 / (eta * q * q)
+        dq = _vec3(0.0)
+        if s_n > 0.0:
+            dq[0] = sn_pos / (q * s0n * s0n)
+        dq[1] = s_t1 / (q * s0t * s0t)
+        dq[2] = s_t2 / (q * s0t * s0t)
+        v = _vec3([K_n * sn_pos, K_t * s_t1, K_t * s_t2])
+        c -= v.outer_product(inv * dq)
+    return t, c, z, zhat, q
+
+
 @ti.dataclass
 class Chen2021Input:
     """Current separation and immutable accepted interface damage."""
@@ -205,90 +252,45 @@ class Chen2021Law:
 
     @ti.func
     def update(self, inp: Chen2021Input) -> Chen2021Output:
-        """Trial update at frozen accepted ``z_n``. Does not write history."""
-        eps = 1e-30
+        """Trial update at frozen accepted ``z_n`` through :func:`chen2021_trial`, plus the energy."""
         K_n = self.K_n[None]
         K_t = self.K_t[None]
-        s0n = self.s0n[None]
-        s0t = self.s0t[None]
-        eta = self.eta[None]
-
-        sn = inp.s_n
-        st1 = inp.s_t1
-        st2 = inp.s_t2
-        z_n = inp.z_n
-
-        sn_pos = ti.max(sn, 0.0)
-        sn_neg = ti.min(sn, 0.0)
-        st2n = st1 * st1 + st2 * st2
-        q = ti.sqrt((sn_pos / s0n) * (sn_pos / s0n) + st2n / (s0t * s0t))
-
-        zhat = 0.0
-        if q > 1.0:
-            zhat = ti.min(1.0, (q - 1.0) / (eta * q))
-        z = ti.max(z_n, zhat)
-
-        t_n = K_n * sn_neg + (1.0 - z) * K_n * sn_pos
-        t_t1 = (1.0 - z) * K_t * st1
-        t_t2 = (1.0 - z) * K_t * st2
-
-        C00 = ti.select(sn > 0.0, (1.0 - z) * K_n, K_n)
-        C11 = (1.0 - z) * K_t
-        C22 = (1.0 - z) * K_t
-        C01 = 0.0
-        C02 = 0.0
-        C10 = 0.0
-        C12 = 0.0
-        C20 = 0.0
-        C21 = 0.0
-
-        if q > 1.0:
-            if zhat < 1.0:
-                if zhat >= z_n:
-                    inv_eta_q2 = 1.0 / (eta * q * q)
-                    dq0 = 0.0
-                    if sn > 0.0:
-                        dq0 = sn_pos / (q * s0n * s0n + eps)
-                    dq1 = st1 / (q * s0t * s0t + eps)
-                    dq2 = st2 / (q * s0t * s0t + eps)
-                    dz0 = inv_eta_q2 * dq0
-                    dz1 = inv_eta_q2 * dq1
-                    dz2 = inv_eta_q2 * dq2
-                    vn = K_n * sn_pos
-                    vt1 = K_t * st1
-                    vt2 = K_t * st2
-                    C00 -= vn * dz0
-                    C01 -= vn * dz1
-                    C02 -= vn * dz2
-                    C10 -= vt1 * dz0
-                    C11 -= vt1 * dz1
-                    C12 -= vt1 * dz2
-                    C20 -= vt2 * dz0
-                    C21 -= vt2 * dz1
-                    C22 -= vt2 * dz2
-
+        t, c, z, zhat, q = chen2021_trial(
+            inp.s_n,
+            inp.s_t1,
+            inp.s_t2,
+            inp.z_n,
+            K_n,
+            K_t,
+            self.s0n[None],
+            self.s0t[None],
+            self.eta[None],
+        )
+        sn_pos = ti.max(inp.s_n, 0.0)
+        sn_neg = ti.min(inp.s_n, 0.0)
+        st2n = inp.s_t1 * inp.s_t1 + inp.s_t2 * inp.s_t2
         psi = (
             0.5 * K_n * sn_neg * sn_neg
             + 0.5 * (1.0 - z) * K_n * sn_pos * sn_pos
             + 0.5 * (1.0 - z) * K_t * st2n
         )
         return Chen2021Output(
-            t_n=t_n,
-            t_t1=t_t1,
-            t_t2=t_t2,
+            t_n=t[0],
+            t_t1=t[1],
+            t_t2=t[2],
             z=z,
             zhat=zhat,
             q=q,
             psi=psi,
-            dtn_dsn=C00,
-            dtn_dst1=C01,
-            dtn_dst2=C02,
-            dtt1_dsn=C10,
-            dtt1_dst1=C11,
-            dtt1_dst2=C12,
-            dtt2_dsn=C20,
-            dtt2_dst1=C21,
-            dtt2_dst2=C22,
+            dtn_dsn=c[0, 0],
+            dtn_dst1=c[0, 1],
+            dtn_dst2=c[0, 2],
+            dtt1_dsn=c[1, 0],
+            dtt1_dst1=c[1, 1],
+            dtt1_dst2=c[1, 2],
+            dtt2_dsn=c[2, 0],
+            dtt2_dst1=c[2, 1],
+            dtt2_dst2=c[2, 2],
         )
 
     @ti.kernel

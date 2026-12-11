@@ -8,6 +8,7 @@ import numpy as np
 import taichi as ti
 
 from .block_ops import finite
+from .scales import INFINITY_BITS, magnitude_bits, usable_scale
 
 LOCAL_CAPACITY = 16
 
@@ -65,20 +66,38 @@ class BatchedProjectedJacobi:
         c = ti.cast(1.0, ti.f64) / ti.sqrt(ti.cast(1.0, ti.f64) + t * t)
         return (c, t * c, t)
 
+    @ti.func
+    def _matrix_scale(self, f, n, bad):
+        """``(max |M|, bad)`` over the leading ``n x n`` block, the maximum from the value bits.
+
+        Nonfinite entries set ``bad``; NaN entries are left out of the maximum, as
+        the float maximum left them out, so the ``asymmetry`` reported for such a
+        matrix is the one of its other entries. A non-zero subnormal maximum also
+        sets ``bad`` (status 3) and is returned as zero: dividing by it gives a
+        result that depends on the thread's flush-to-zero mode (see :mod:`.scales`).
+        """
+        peak = ti.i64(0)
+        for i in range(n):
+            for j in range(n):
+                a = self.matrix[f, i, j]
+                if not finite(a):
+                    bad = 1
+                bits = magnitude_bits(a)
+                if bits <= ti.i64(INFINITY_BITS):
+                    peak = ti.max(peak, bits)
+        if peak != 0 and not usable_scale(peak):
+            bad = 1
+            peak = 0
+        return ti.bit_cast(peak, ti.f64), bad
+
     @ti.kernel
     def solve_device(self, order: ti.template()):
         for f in range(self.batch_size):
             requested = order[f]
             n = ti.min(ti.max(requested, 0), self.capacity)
-            scale = ti.cast(0.0, ti.f64)
             bad = ti.cast(requested < 1 or requested > self.capacity, ti.i32)
             self.status[f,] = 0
-            for i in range(n):
-                for j in range(n):
-                    a = self.matrix[f, i, j]
-                    if not finite(a):
-                        bad = 1
-                    scale = ti.max(scale, ti.abs(a))
+            scale, bad = self._matrix_scale(f, n, bad)
             if ti.static(self.local):
                 self._decompose_local(f, n, scale, bad)
             else:
@@ -91,15 +110,9 @@ class BatchedProjectedJacobi:
             if active[f]:
                 requested = order[f]
                 n = ti.min(ti.max(requested, 0), self.capacity)
-                scale = ti.cast(0.0, ti.f64)
                 bad = ti.cast(requested < 1 or requested > self.capacity, ti.i32)
                 self.status[f] = 0
-                for i in range(n):
-                    for j in range(n):
-                        a = self.matrix[f, i, j]
-                        if not finite(a):
-                            bad = 1
-                        scale = ti.max(scale, ti.abs(a))
+                scale, bad = self._matrix_scale(f, n, bad)
                 if ti.static(self.local):
                     self._decompose_local(f, n, scale, bad)
                 else:

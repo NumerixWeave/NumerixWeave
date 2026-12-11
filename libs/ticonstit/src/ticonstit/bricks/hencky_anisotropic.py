@@ -20,15 +20,21 @@ from ticonstit.criteria import (
 )
 from ticonstit.registry import LawSpec, register
 
+from .. import _nw_engine
 from ..utils.exact_zero import exact_zero_like
 from ..utils.math_utils import R4
 from ..utils.tensor_spectral import (
     I4rt,
     I4s,
     _idx,
+    _select_spectral_path,
     dlog_spd,
     spd_exp,
+    spd_exp_nw,
     spd_log,
+    spd_log_dlog_nw,
+    spd_log_nw,
+    use_native_spectral,
     voigt6_to_r4,
 )
 
@@ -51,6 +57,7 @@ from .anisotropic_plasticity import (
 from .behaviour_contracts import (
     FINITE_STRAIN_BEHAVIOUR_CONTRACT,
     BehaviourCompatibility,
+    component_name,
 )
 from .runtime_hardening import BAKED, runtime_hardening
 
@@ -158,6 +165,86 @@ def _ddot44(A, B):
     return C
 
 
+# Opt-in PK1 tangent chain on the NW_Engine inline tensor helpers (``ti.nw.tensors``).
+#
+# Experimental and off by default. It replaces only the 4th-order algebra of
+# ``_tangent_from_converged`` (from the converged 6x6 operator to ``dP/dF``); the local
+# solve, the trial log derivative and the spectral switch above are untouched, so the two
+# switches combine freely. Same tangent to rounding: the helpers sum in a different order.
+# Measured on one GB10 in f64 only: faster warm and a slightly shorter first launch on CUDA
+# and on the CPU; not yet run on an A100 or on x86_64.
+HENCKY_TANGENT_CHAIN_OPERATIONS = (
+    "tensors.voigt_to_mandel",
+    "tensors.flat81_to_t4",
+    "tensors.t4_to_flat81",
+    "tensors.tensor4_compose",
+    "tensors.tensor4_mode",
+)
+
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+HENCKY_TANGENT_CHAIN_QUALIFIED = frozenset()
+
+# Capabilities version the chain is written against (the inline helpers and mixed layouts).
+HENCKY_TANGENT_CHAIN_MIN_CAPABILITIES_VERSION = 19
+
+
+def tangent_chain_selected_path(dtype=ti.f64) -> str:
+    """``"native"`` when every operation of ``HENCKY_TANGENT_CHAIN_OPERATIONS`` takes the
+    native path, else ``"reference"``.
+
+    Call it while the kernel is compiled: the choice is fixed per compilation. The chain
+    computes in f64 (the ``R4`` layout), so ``dtype`` is f64. An engine older than
+    ``HENCKY_TANGENT_CHAIN_MIN_CAPABILITIES_VERSION`` takes the reference, and raises
+    ``RuntimeError`` when the native path is forced. Independent of
+    ``tensor_spectral.spectral_selected_path`` except under a global path override.
+    """
+    return _select_spectral_path(
+        HENCKY_TANGENT_CHAIN_OPERATIONS,
+        HENCKY_TANGENT_CHAIN_QUALIFIED,
+        dtype,
+        "Hencky tangent chain helpers",
+        min_version=HENCKY_TANGENT_CHAIN_MIN_CAPABILITIES_VERSION,
+    )
+
+
+def use_native_tangent_chain() -> bool:
+    """Compile-time switch of the Hencky PK1 tangent chain; ``False`` by default."""
+    return tangent_chain_selected_path(ti.f64) == _nw_engine.NATIVE
+
+
+@ti.func
+def _pk1_tangent_chain_nw(Cep6, dlnbe4_s, be_s, tau, Finv) -> R4:
+    """``dP/dF`` (R4) of ``_tangent_from_converged`` on ``ti.nw.tensors``, in f64.
+
+    ``K = C4ep : dlog(be^tr) : 2 I4s be^tr - I4rt tau`` and ``K = F^-1 K F^-T`` as 9x9 ``T4``
+    values (``M[3i+j, 3k+l] = K[i,j,k,l]``), then ``dP_ij/dF_kl = K[j, i, k, l]``.
+
+    - ``voigt_to_mandel`` then ``mandel_to_t4`` gives ``voigt6_to_r4`` of the raw tensorial
+      Voigt operator, including the half weight on its shear columns.
+    - Mode products on leg 3 with a transposed matrix are the ``_dot42`` right products.
+    - ``_ddot44`` contracts with the right pair reversed; ``tensor4_compose`` does not. The
+      two agree here because each right operand (``2 I4s be^tr`` and the product it enters)
+      is symmetric in that pair through ``I4s`` or ``C4ep``, also for a non-symmetric ``F``.
+    - The two-sided push is a mode product with ``F^-1`` on legs 0 and 3.
+    """
+    C4ep = ti.nw.tensors.mandel_to_t4(ti.nw.tensors.voigt_to_mandel(ti.cast(Cep6, ti.f64)))
+    D = ti.nw.tensors.flat81_to_t4(dlnbe4_s)
+    dbe = 2.0 * ti.nw.tensors.tensor4_mode(
+        ti.nw.tensors.sym_projector_t4(ti.f64), ti.cast(be_s, ti.f64).transpose(), 3
+    )
+    K = ti.nw.tensors.tensor4_compose(C4ep, ti.nw.tensors.tensor4_compose(D, dbe))
+    K = K - ti.nw.tensors.tensor4_mode(
+        ti.nw.tensors.identity_t4(ti.f64), ti.cast(tau, ti.f64).transpose(), 3
+    )
+    Finv64 = ti.cast(Finv, ti.f64)
+    K = ti.nw.tensors.tensor4_mode(ti.nw.tensors.tensor4_mode(K, Finv64, 0), Finv64, 3)
+    dPdF = R4(0.0)
+    for i, j in ti.static(ti.ndrange(3, 3)):
+        for c in ti.static(range(9)):
+            dPdF[27 * i + 9 * j + c] = K[3 * j + i, c]
+    return dPdF
+
+
 def isotropic_hencky_raw_voigt_matrix(K: float, mu: float):
     """Raw tensorial Voigt operator of ``C4e = K II + 2 mu (I4s - II/3)`` (shear diagonal 2 mu)."""
 
@@ -200,22 +287,6 @@ def _positive_float(config, key: str, *, allow_zero: bool = False) -> float:
     return value
 
 
-def _component_name(component: object) -> str:
-    """Resolve a normalized criterion component's model name."""
-
-    if isinstance(component, str):
-        return component.lower()
-    if isinstance(component, Mapping):
-        value = component.get("model", component.get("name"))
-        if value is not None:
-            return str(value).lower()
-    for attribute in ("model", "name"):
-        value = getattr(component, attribute, None)
-        if value is not None:
-            return str(value).lower()
-    raise ValueError("Normalized criterion component must expose a model or name attribute.")
-
-
 @ti.data_oriented
 class HenckyAssociativePlasticityBlock:
     """Registered generic finite-strain Hencky associative plasticity brick.
@@ -225,7 +296,13 @@ class HenckyAssociativePlasticityBlock:
     default / ``pk2``), optional Newton controls; other keys are ignored (the whole
     ``HyperElastic`` block is forwarded), except the retired ``runtime_constants`` and
     ``runtime_hardening`` switches, which raise. ``ti_type`` governs the local algebra only; the
-    spectral path is always f64.
+    spectral path is always f64. Its functions (``ln be``, ``exp``, ``d ln be``) are the
+    ``tensor_spectral`` reference by default; ``tensor_spectral.spectral_selected_path``
+    can switch a compiled kernel to the NW_Engine adapters, which in the tangent entries take
+    ``ln be^tr`` and its derivative from one decomposition. Independently,
+    :func:`tangent_chain_selected_path` (experimental, off by default; NW_Engine capabilities
+    19 or later) can compute the 4th-order chain from the converged operator to ``dP/dF`` on
+    the inline ``ti.nw.tensors`` helpers instead of the R4 contractions.
 
     Parameter values are read at run time, so a new card reuses the compiled kernels: the
     elastic operators ``C``/``Cbar`` live in 0-D fields (:meth:`set_elastic_constants`), the
@@ -267,7 +344,7 @@ class HenckyAssociativePlasticityBlock:
         if hardening is None:
             raise ValueError("HenckyAssociativePlasticity requires a hardening component.")
 
-        criterion_name = _component_name(criterion)
+        criterion_name = component_name(criterion, role="criterion")
         if criterion_name not in _FINITE_STRAIN_CRITERIA:
             raise ValueError(
                 "HenckyAssociativePlasticity does not support criterion "
@@ -501,6 +578,33 @@ class HenckyAssociativePlasticityBlock:
         T[2, 1] = v[5]
         return T
 
+    # Spectral path, fixed when the kernel is compiled (``use_native_spectral``): the
+    # ``tensor_spectral`` reference by default, else the NW_Engine adapters.
+    @ti.func
+    def _spd_log(self, A):
+        if ti.static(use_native_spectral()):
+            return spd_log_nw(A)
+        else:
+            return spd_log(A)
+
+    @ti.func
+    def _spd_exp(self, A):
+        if ti.static(use_native_spectral()):
+            return spd_exp_nw(A)
+        else:
+            return spd_exp(A)
+
+    @ti.func
+    def _trial_log_derivative(self, be_s, dlnbe4_trial):
+        """``d ln be^tr / d be^tr`` (R4): ``dlnbe4_trial`` on the native path, else ``dlog_spd``.
+
+        On the native path ``dlnbe4_trial`` must come from ``_trial_state(..., True)``.
+        """
+        if ti.static(use_native_spectral()):
+            return dlnbe4_trial
+        else:
+            return dlog_spd(be_s)
+
     @ti.func
     def trial_kirchhoff(self, F, F_t, be_t):
         """Trial state ``(be^tr, ln be^tr, tau^tr (Voigt), F^-1)``, ``be^tr = Fd be_t Fd^T``, ``Fd = F F_t^-1``."""
@@ -508,9 +612,34 @@ class HenckyAssociativePlasticityBlock:
         Finv = F.inverse()
         Fdelta = F @ F_t.inverse()
         be_s = Fdelta @ be_t @ Fdelta.transpose()
-        lnbe_s = spd_log(be_s)
+        lnbe_s = self._spd_log(be_s)
         tau_trial = self._Cbar_op() @ self._t2v(lnbe_s)
         return be_s, lnbe_s, tau_trial, Finv
+
+    @ti.func
+    def _trial_kirchhoff_dlog(self, F, F_t, be_t):
+        """:meth:`trial_kirchhoff` plus ``d ln be^tr / d be^tr`` (R4) from one decomposition (native path)."""
+
+        Finv = F.inverse()
+        Fdelta = F @ F_t.inverse()
+        be_s = Fdelta @ be_t @ Fdelta.transpose()
+        lnbe_s, dlnbe4_s = spd_log_dlog_nw(be_s)
+        tau_trial = self._Cbar_op() @ self._t2v(lnbe_s)
+        return be_s, lnbe_s, tau_trial, Finv, dlnbe4_s
+
+    @ti.func
+    def _trial_state(self, F, F_t, be_t, want_dlog: ti.template()):
+        """:meth:`trial_kirchhoff` plus the trial log derivative for a tangent entry.
+
+        The derivative is computed here only on the native path with ``want_dlog``, where it
+        shares the decomposition of ``ln be^tr``; otherwise the fifth value is a zero
+        placeholder and the reference tangent computes ``dlog_spd`` itself.
+        """
+        if ti.static(want_dlog and use_native_spectral()):
+            return self._trial_kirchhoff_dlog(F, F_t, be_t)
+        else:
+            be_s, lnbe_s, tau_trial, Finv = self.trial_kirchhoff(F, F_t, be_t)
+            return be_s, lnbe_s, tau_trial, Finv, R4(0.0)
 
     @ti.func
     def _finite_scalar(self, value):
@@ -701,11 +830,14 @@ class HenckyAssociativePlasticityBlock:
         return tau, dgamma, iterations, converged, plastic, A, b, c, d
 
     @ti.func
-    def _converged_state(self, F, F_t, be_t, ep_t, dt, temperature, yield_scale, params):
+    def _converged_state(
+        self, F, F_t, be_t, ep_t, dt, temperature, yield_scale, params, want_dlog: ti.template()
+    ):
         """Return map and objective state evolution; no tangent is assembled.
 
         ``ln be = ln be^tr - 2 dgamma n``, ``be = exp(ln be)`` (SPD), ``ep = ep_t + dgamma``,
-        ``P = tau F^-T``; returns everything ``_tangent_from_converged`` needs. Inadmissible
+        ``P = tau F^-T``; returns everything ``_tangent_from_converged`` needs (a tangent entry
+        passes ``want_dlog=True``, see :meth:`_trial_state`). Inadmissible
         kinematics give a finite placeholder (``P = 0``, elastic tangent, ``converged = 0``) with the
         incoming finite ``be``/``ep`` passed through unchanged, because the tifem TL force pass
         commits history unconditionally through a flagless entry.
@@ -730,7 +862,9 @@ class HenckyAssociativePlasticityBlock:
             be_t_use = identity
             ep_t_use = ti.cast(0.0, self.float_ti)
 
-        be_s, lnbe_s, tau_trial, Finv = self.trial_kirchhoff(F_use, F_t_use, be_t_use)
+        be_s, lnbe_s, tau_trial, Finv, dlnbe4_s = self._trial_state(
+            F_use, F_t_use, be_t_use, want_dlog
+        )
         tau_v, dgamma, iterations, converged, plastic, A, b, c, d = self.update(
             tau_trial, ep_t_use, dt, temperature, yield_scale, row
         )
@@ -743,7 +877,7 @@ class HenckyAssociativePlasticityBlock:
             self.criterion, self.frozen_segment_criterion, tau_v, ep_new, active, row
         )
         lnbe = lnbe_s - 2.0 * dgamma * self._v2t(normal)
-        be_new = spd_exp(lnbe)
+        be_new = self._spd_exp(lnbe)
         tau = self._v2t(tau_v)
         P = tau @ Finv.transpose()
         # Rejection: hand back the caller's own history (I/0 only if that is itself inadmissible).
@@ -766,15 +900,22 @@ class HenckyAssociativePlasticityBlock:
             d,
             be_s,
             Finv,
+            dlnbe4_s,
         )
 
     @ti.func
-    def _tangent_from_converged(self, plastic, converged, A, b, c, d, be_s, tau, Finv):
+    def _tangent_from_converged(
+        self, plastic, converged, A, b, c, d, be_s, tau, Finv, dlnbe4_trial
+    ):
         """``dP/dF`` from the converged local system, without replaying the return map.
 
         ``C4ep = dtau/dln be^tr`` is one solve of ``[[A, b], [c^T, d]]`` against ``[C_bar; 0]``
         (exactly ``C_bar`` below yield or on failure); then ``K4 = C4ep : dlog(be^tr) : 2 I4s be^tr
         - I4rt tau``, ``K4 = F^-1 K4 F^-T``, ``dP_ij/dF_kl = K4[j, i, k, l]``.
+
+        The 4th-order chain after ``Cep6`` is fixed when the kernel is compiled
+        (``use_native_tangent_chain``): the R4 contractions below by default, else
+        :func:`_pk1_tangent_chain_nw`.
         """
 
         Cep6 = self._Cbar_op()
@@ -782,17 +923,21 @@ class HenckyAssociativePlasticityBlock:
             Cep_plastic, tangent_ok, _pivot = _algorithmic_tangent(self._Cbar_op(), A, b, c, d)
             if tangent_ok == 1:
                 Cep6 = Cep_plastic
-        # voigt6_to_r4 removes the work-metric factor 2 of the raw operator's shear columns.
-        C4ep = voigt6_to_r4(Cep6)
-        dlnbe4_s = dlog_spd(be_s)
-        dbe4_s = _dot42(I4s(), be_s) * 2.0
-        K4 = _ddot44(C4ep, _ddot44(dlnbe4_s, dbe4_s))
-        K4 = _dot42(I4rt(), tau) * (-1.0) + K4
-        K4 = _dot42(_dot24(Finv, K4), Finv.transpose())
-        dPdF = R4(0.0)
-        for i, j, k, l in ti.ndrange(3, 3, 3, 3):
-            dPdF[_idx(i, j, k, l)] = K4[_idx(j, i, k, l)]
-        return dPdF
+        if ti.static(use_native_tangent_chain()):
+            dlnbe4_s = self._trial_log_derivative(be_s, dlnbe4_trial)
+            return _pk1_tangent_chain_nw(Cep6, dlnbe4_s, be_s, tau, Finv)
+        else:
+            # voigt6_to_r4 removes the work-metric factor 2 of the raw operator's shear columns.
+            C4ep = voigt6_to_r4(Cep6)
+            dlnbe4_s = self._trial_log_derivative(be_s, dlnbe4_trial)
+            dbe4_s = _dot42(I4s(), be_s) * 2.0
+            K4 = _ddot44(C4ep, _ddot44(dlnbe4_s, dbe4_s))
+            K4 = _dot42(I4rt(), tau) * (-1.0) + K4
+            K4 = _dot42(_dot24(Finv, K4), Finv.transpose())
+            dPdF = R4(0.0)
+            for i, j, k, l in ti.ndrange(3, 3, 3, 3):
+                dPdF[_idx(i, j, k, l)] = K4[_idx(j, i, k, l)]
+            return dPdF
 
     @ti.func
     def _pk2_from_pk1(self, P, dPdF, Finv):
@@ -832,6 +977,7 @@ class HenckyAssociativePlasticityBlock:
             d,
             be_s,
             Finv,
+            dlnbe4_s,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -841,8 +987,11 @@ class HenckyAssociativePlasticityBlock:
             state.temperature,
             state.yield_scale,
             params,
+            True,
         )
-        dPdF = self._tangent_from_converged(plastic, converged, A, b, c, d, be_s, tau, Finv)
+        dPdF = self._tangent_from_converged(
+            plastic, converged, A, b, c, d, be_s, tau, Finv, dlnbe4_s
+        )
         return P, dPdF, be_new, ep_new
 
     @ti.func
@@ -864,6 +1013,7 @@ class HenckyAssociativePlasticityBlock:
             d,
             be_s,
             Finv,
+            dlnbe4_s,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -873,8 +1023,11 @@ class HenckyAssociativePlasticityBlock:
             state.temperature,
             state.yield_scale,
             params,
+            True,
         )
-        dPdF = self._tangent_from_converged(plastic, converged, A, b, c, d, be_s, tau, Finv)
+        dPdF = self._tangent_from_converged(
+            plastic, converged, A, b, c, d, be_s, tau, Finv, dlnbe4_s
+        )
         S, dSdF = self._pk2_from_pk1(P, dPdF, Finv)
         return S, dSdF, be_new, ep_new
 
@@ -897,6 +1050,7 @@ class HenckyAssociativePlasticityBlock:
             _d,
             _be_s,
             _Finv,
+            _dlnbe4_s,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -906,6 +1060,7 @@ class HenckyAssociativePlasticityBlock:
             state.temperature,
             state.yield_scale,
             params,
+            False,
         )
         return P, be_new, ep_new
 
@@ -932,6 +1087,7 @@ class HenckyAssociativePlasticityBlock:
             d,
             be_s,
             Finv,
+            dlnbe4_s,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -941,8 +1097,11 @@ class HenckyAssociativePlasticityBlock:
             state.temperature,
             state.yield_scale,
             params,
+            True,
         )
-        dPdF = self._tangent_from_converged(plastic, converged, A, b, c, d, be_s, tau, Finv)
+        dPdF = self._tangent_from_converged(
+            plastic, converged, A, b, c, d, be_s, tau, Finv, dlnbe4_s
+        )
         # Postcondition with the dimensional output bound (independent of the stress unit).
         reported = converged
         if self._finite_output_matrix(P) == 0:
@@ -988,6 +1147,7 @@ class HenckyAssociativePlasticityBlock:
             _d,
             _be_s,
             _Finv,
+            _dlnbe4_s,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -997,6 +1157,7 @@ class HenckyAssociativePlasticityBlock:
             state.temperature,
             state.yield_scale,
             params,
+            False,
         )
         reported = converged
         if self._finite_output_matrix(P) == 0:
@@ -1162,7 +1323,7 @@ class HenckyAssociativePlasticityBlock:
                     reason = reason | ti.cast(CERT_YIELD_RESIDUAL, ti.i32)
 
             # History relation, both branches (dgamma = 0 gives be = be^tr).
-            expected_be = spd_exp(expected_lnbe)
+            expected_be = self._spd_exp(expected_lnbe)
             be_scale = ti.cast(1.0, float_ti)
             be_error = zero
             for i, j in ti.static(ti.ndrange(3, 3)):
@@ -1288,6 +1449,11 @@ __all__ = [
     "CERT_STRESS_RESIDUAL",
     "CERT_STRUCTURE",
     "CERT_YIELD_RESIDUAL",
+    "HENCKY_TANGENT_CHAIN_MIN_CAPABILITIES_VERSION",
+    "HENCKY_TANGENT_CHAIN_OPERATIONS",
+    "HENCKY_TANGENT_CHAIN_QUALIFIED",
     "HenckyAssociativePlasticityBlock",
     "isotropic_hencky_raw_voigt_matrix",
+    "tangent_chain_selected_path",
+    "use_native_tangent_chain",
 ]

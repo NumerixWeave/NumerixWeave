@@ -197,6 +197,7 @@ def _history(manager):
 
 
 @pytest.mark.parametrize(("material", "drive"), [(m, d) for m in CARDS for d in DRIVES])
+@pytest.mark.bit_identity
 def test_inert_thermal_stagger_moves_like_plain_explicit(tmp_path, material, drive):
     plain = _history(_manager(tmp_path / "plain", material, drive, thermal=False))
     stagger = _history(_manager(tmp_path / "stagger", material, drive, thermal=True))

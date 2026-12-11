@@ -13,9 +13,9 @@ import taichi as ti
 
 
 @pytest.fixture(scope="module")
-def taichi_cpu():
+def taichi_cpu(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
     yield
     gc.collect()
     ti.reset()
@@ -46,7 +46,10 @@ _MATERIAL = {
 _PF_MATERIAL = {
     **_MATERIAL,
     "id": "dtype_asb",
-    "PF_model": {"pf_type": "asb", "params": {"Gc": 1.0e4, "ell": 1.0e-3, "xi": 1.0}},
+    "PF_model": {
+        "pf_type": "asb",
+        "params": {"Gc": 1.0e4, "ell": 1.0e-3, "a1": 1.0, "a2": 0.0, "xi": 1.0},
+    },
 }
 
 

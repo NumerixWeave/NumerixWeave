@@ -118,6 +118,7 @@ def load_demo21_raw_for_short_horizon(tmp_path: Path) -> dict[str, Any]:
     # tangent (omega''(0) ~ 2 a_t^2) so stiff that the forward-Euler step falls to ~1e-12 s
     # once spall starts; at h/b ~ 5 it stays ~5e-11 s.
     mat_pf["spall"]["b"] = 5.0e-4
+    raw["allow_pfczm_nonconvex_onset"] = True  # b = 5e-4 is above the onset-convexity limit
     # The shipped config pins the elastic shear drive this CI Gc is scaled against; under the
     # plastic-work default phi_shear saturates within a few steps (test_pf_drive_smoke covers it).
     # The zhang_spall_pfczm normalization (a_t = 4 l_ch/(pi b)) is exercised unchanged.

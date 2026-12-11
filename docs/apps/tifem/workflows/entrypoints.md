@@ -84,9 +84,10 @@ and write VTU/PVD files for ParaView-style post-processing.
 ## FEM Demos
 
 The supported demo workflow reference is
-[FEM Demo Reference](fem-demos.md). It covers demos 10–23, 25 and 26 with flowtrace
-links, governing equations, and the selected solver algorithms, plus a
+[FEM Demo Reference](fem-demos.md). It covers demos 10–23, 25 and 26 with their
+governing equations and the selected solver algorithms, plus a
 "beyond the deck" table for the foundational and extra demos (00–05, 04b, 24).
+Per-demo call traces are not published; `nw-flowtrace` generates them locally.
 
 ## Capability service and Studio
 

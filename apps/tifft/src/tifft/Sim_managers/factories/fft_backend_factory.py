@@ -1,7 +1,4 @@
-"""FFT backend factory: ``FFTSolverConfig.backend`` -> PyTorch (default) or Taichi-f64 reference.
-
-``FFTBackend`` exposes ``forward``/``backward`` over a 3x3 tensor field for either backend.
-"""
+"""Build the configured tensor FFT. Automatic field-route selection belongs to the manager."""
 
 from __future__ import annotations
 
@@ -15,7 +12,7 @@ from tifft.Sim_managers.config.schema import FFTSolverConfig, resolve_torch_devi
 
 @dataclass(frozen=True)
 class FFTBackend:
-    """Uniform wrapper; ``backend_obj`` is ``FFT3D_PyTorch`` or ``FFT3D``, ``backend_name`` mirrors the config."""
+    """Uniform tensor FFT interface. ``backend_name`` identifies the implementation in use."""
 
     backend_name: str
     backend_obj: Any
@@ -30,7 +27,7 @@ class FFTBackend:
 
 
 class FFTBackendFactory:
-    """Build an ``FFTBackend`` from ``FFTSolverConfig`` (default ``'pytorch'``; ``'taichi_f64'`` opts in)."""
+    """Construct the tensor backend for the requested device and precision."""
 
     @staticmethod
     def build(
@@ -47,7 +44,7 @@ class FFTBackendFactory:
         Raises:
             ValueError: an explicit cuda/mps device is unavailable, or ``'mps'`` with f64.
         """
-        if cfg.backend == "pytorch":
+        if cfg.backend in ("auto", "pytorch", "cufft"):
             import torch
 
             torch_dtype = torch.float32 if ti_type == "f32" else torch.float64
@@ -62,6 +59,12 @@ class FFTBackendFactory:
                     "require. Use ti_type='f32' for MPS, or torch_device='cpu' / "
                     "'auto' for f64."
                 )
+            if cfg.backend == "cufft":
+                if device_str != "cuda":
+                    raise ValueError("solver.fft.backend='cufft' requires a CUDA tensor device")
+                from tifft.Math.fft_cufft import FFT3D_CuFFT
+
+                return FFTBackend("cufft", FFT3D_CuFFT(dims, device=device_str, dtype=torch_dtype))
             return FFTBackend(
                 backend_name="pytorch",
                 backend_obj=FFT3D_PyTorch(dims=dims, dtype=torch_dtype, device=device_str),
@@ -72,5 +75,5 @@ class FFTBackendFactory:
                 backend_obj=FFT3D(dims=dims),
             )
         raise ValueError(
-            f"Unsupported FFT backend {cfg.backend!r}; expected one of 'pytorch' | 'taichi_f64'."
+            f"Unsupported FFT backend {cfg.backend!r}; expected 'auto', 'pytorch', 'taichi_f64', or 'cufft'."
         )

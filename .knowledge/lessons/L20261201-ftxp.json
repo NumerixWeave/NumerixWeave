@@ -1,0 +1,32 @@
+{
+  "id": "L20261201-ftxp",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.j2_small_strain; ticonstit.bricks.multi_flow",
+    "file": "libs/ticonstit/src/ticonstit/bricks/j2_small_strain.py and libs/ticonstit/src/ticonstit/bricks/multi_flow.py",
+    "symbol": "radial_return_residual, j2_newton_return, J2MisesFlow.hardening_rate",
+    "line_hint": "dflow = dR * rate * thermal + R * drate * thermal  (no 1/Dt on drate)"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "2026-11-30, an overstress sweep of j2_newton_return with a Johnson-Cook card at explicit steps (smooth rate factor work): 1558 of 1803 flowed points unconverged at dt = 5e-9 s."
+  },
+  "symptom": "j2_newton_return left most flowed points unconverged at small Dt with a rate-active law: at Dt = 5e-9 s 80 to 90 % for Johnson-Cook (C = 0.05), power law and Voce, with failures up to Dt = 1e-2 s for edot0 = 1e-3. The brick's converged flag was False; tifft keeps the old state and fails the step.",
+  "root_cause": "The residual is g = sigma_eq_tr - 3 mu dl - R(p+dl) H(dl/Dt) Q, so dg/ddl = -3 mu - (dR H + R H'/Dt) Q. The brick's slope omitted the 1/Dt 'by design' and its docstring said to drive rate laws at Dt = 1, but no caller honours that: tifft's J2RadialReturnBehaviour passes SimData.constitutive_dt (the physical step) and the substepper passes Dt/n. With R H'(0)/Dt up to 5e16 Pa against 3 mu = 2e11 Pa, Newton ran as a chord method with a slope orders of magnitude too small; it converges only while the true slope is below twice the used one, i.e. not at explicit steps. The consistent tangent and the final update already used 1/Dt.",
+  "fix": "The Newton slope carries R H'/Dt (also in J2MisesFlow.hardening_rate). At Dt = 1 the result is bitwise unchanged. The sweep (Dt 1e-9..1e-2 s, peeq 1e-4..0.3, overstress 1e-6..3) converges everywhere in f64 and f32 with round-off error against a bisection reference, with the unchanged Armijo budget.",
+  "prevention": "A local Newton slope must be the derivative of the residual for the arguments callers actually pass; a convention such as 'drive at Dt = 1' is a latent defect unless every caller is checked and a test pins it. Test local returns at the physical step sizes of explicit and implicit routes, at points that have already flowed.",
+  "references": {
+    "commit": "3b2c5da03",
+    "issue": "1250",
+    "pr": "1316",
+    "plan": "post-beta defect line F; branch fix/implicit-gtn-rate-closure"
+  },
+  "related": [
+    "L20261130-9z9j"
+  ]
+}

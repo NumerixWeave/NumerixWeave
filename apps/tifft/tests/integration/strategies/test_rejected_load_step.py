@@ -170,6 +170,8 @@ def _damage_manager(tmp_path: Any, **overrides: Any) -> UnifiedSimManager:
         {
             "version": "1.0",
             "name": "rejected_load_step_pff_transaction",
+            # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+            "allow_pfczm_nonconvex_onset": True,
             "grid": {"dims": (4, 4, 4), "spacing": 0.25, "periodic": True},
             "physics": {
                 "mechanics": {"enabled": True, "analysis_type": "quasi_static"},
@@ -186,7 +188,7 @@ def _damage_manager(tmp_path: Any, **overrides: Any) -> UnifiedSimManager:
                     "Elastic": {"K": 10.0, "G": 4.0},
                     "PF_model": {
                         "pf_type": "spall",
-                        "params": {"Gc": 1.0, "ell": 0.5},
+                        "params": {"Gc": 1.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0},
                     },
                 },
                 {

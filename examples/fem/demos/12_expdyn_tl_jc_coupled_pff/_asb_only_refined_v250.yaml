@@ -13,6 +13,8 @@
 # =============================================================================
 
 name: sim12_asb_only_refined_v250
+# The local energy is non-convex at damage onset: a1 = 1 is below its floor m + a2 = 2 for xi = 1.
+allow_pfczm_nonconvex_onset: true
 
 mesh:
   # 52 x 52 x 520 cubes, h = 5/52 mm = 0.096 mm, so the seed's ell0/h = 1.30 (the
@@ -95,7 +97,10 @@ materials:
         model: canonical
         Gc: 2.0e3                      # ASB fracture energy [J/m^2] (doubled — keep threshold near peak psi_drive_asb)
         ell: 1.250e-04                 # PF length scale [m] (refined mesh)
-        # xi, m, kappa, eta_d, c_alpha take PFParams defaults (xi=1, m=2,
+        xi: 1.0                        # AT1 crack function
+        a1: 1.0                        # rational degradation, not (1-d)^2 (a1 = 2, a2 = -0.5)
+        a2: 0.0
+        # m, kappa, eta_d, c_alpha take PFParams defaults (m=2,
         # kappa=1e-8, eta_d=1e-6, c_alpha=0 -> auto from UniPF_Frac).
 
 boundary_conditions:

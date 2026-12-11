@@ -263,3 +263,16 @@ class TreeHandle:
 def finalize_tree(builder) -> TreeHandle:
     """``builder.finalize()``, returning a :class:`TreeHandle` instead of an ``SNodeTree``."""
     return TreeHandle(builder.finalize())
+
+
+def place_each(builder, axes, dims, fields) -> None:
+    """Place every field of ``fields`` on ``builder`` under its own ``dense(axes, dims)`` node.
+
+    One dense node per field is a structure-of-arrays layout: a kernel that streams one
+    field reads only that field's bytes. Placing several fields under one dense node
+    interleaves them cell by cell instead, so each pass over one field also drags the
+    others through the cache. The nodes are siblings in the builder's single tree, so the
+    tree count (:data:`SNODE_TREE_LIMIT`) does not grow, and the memory is the same.
+    """
+    for field in fields:
+        builder.dense(axes, dims).place(field)

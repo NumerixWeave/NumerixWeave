@@ -14,10 +14,12 @@ Runtime dependencies declared by the package are:
 
 - NumPy
 - Pydantic
-- Taichi
 - PyVista
 - VTK
 - SciPy
+
+`tiprpo` uses Taichi but does not declare it (`INV-DG-6`): the Taichi backend,
+NW_Engine (`nw-engine`), comes from the `numerixweave-engine` bundle.
 
 Optional extras:
 
@@ -56,4 +58,4 @@ gain those workspace dependencies.
 
 ## Backends
 
-On Apple Metal tiprpo is **experimental and f32 only** (damage seeding and the voxel `Output` averages are covered by the Metal smoke lane). See [backend and precision support](../backend_support.md).
+On Apple Metal tiprpo is **experimental and f32 only** (damage seeding and the voxel `Output` averages are covered by the Metal smoke lane). The beta's macOS arm64 NW_Engine wheel is CPU only, so Metal is not available with it. See [backend and precision support](../backend_support.md).

@@ -159,6 +159,7 @@ def test_rhs_and_operator_carry_the_viscous_term_at_mu_2p5_a0(make_single_pff_br
     assert bound_on == pytest.approx(bound_off + comps_on["safety"] * mu, rel=1e-13)
 
 
+@pytest.mark.bit_identity
 def test_off_and_mu_zero_are_bit_identical_to_a_bridge_without_the_block(
     make_single_pff_bridge,
 ):

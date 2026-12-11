@@ -547,6 +547,7 @@ def test_tolerance_strip_trial_is_physically_plastic():
     assert out[0] > 0.0
 
 
+@pytest.mark.usefixtures("bit_identity_cpu")
 def test_alternate_seed_cannot_reclassify_tolerance_strip_plastic_trial():
     """A seed inside the elastic strip changes initialization, never the gate."""
 
@@ -878,6 +879,7 @@ def _budget_pair(block, sigma_n_np, deps_np, peeq_n):
     )
 
 
+@pytest.mark.usefixtures("bit_identity_cpu")
 def test_converging_ordinary_attempt_is_returned_bit_for_bit():
     """Where the ordinary attempt converges, the driver adds exactly nothing."""
 
@@ -1983,6 +1985,7 @@ def _j2_oracle(sigma):
     return np.sqrt(1.5 * deviator @ _G @ deviator)
 
 
+@pytest.mark.usefixtures("bit_identity_cpu")
 def test_elastic_update_result_order_and_tangent_match_independent_oracle():
     sigma_n = np.array([12.0, -7.0, 4.0, 1.5, -2.5, 3.5])
     delta_eps = np.array([0.03, -0.012, 0.007, 0.011, -0.017, 0.023])
@@ -2305,9 +2308,12 @@ def _history_fixed_finite_difference(block, sigma_n, deps, peeq_n, step):
             1,
             id="j2-f64-max-iteration-boundary",
         ),
-        # f32 central-difference noise: with the elastic matrix read from a field the
-        # measured error is 7.4e-3 (it was below 6e-3 with the matrix as a constant).
-        pytest.param(J2Criterion(), ti.f32, 2.0e-3, 8.0e-3, {}, None, id="j2-f32"),
+        # f32 central differences: at this step the truncation error alone is 3.6e-3 (the
+        # f64 case shows it), and f32 rounding in the difference adds several 1e-3 that
+        # move with the compiler's instruction order: measured 4.0e-3 to 7.4e-3 on stock
+        # Taichi and 7.2e-3 to 9.0e-3 on NW Engine, whose f32 tangent differs from stock by
+        # only 5e-5. The margins below (all > 1) still reject a wrong tangent.
+        pytest.param(J2Criterion(), ti.f32, 2.0e-3, 1.2e-2, {}, None, id="j2-f32"),
         pytest.param(
             Hill48Criterion((0.7, 0.45, 0.6, 1.4, 1.2, 1.6)),
             ti.f64,

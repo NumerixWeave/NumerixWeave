@@ -37,6 +37,7 @@ def _make_config(
     has_damage: bool = True,
     plastic: bool = False,
     analysis_type: str = "quasi_static",
+    on_stagger_failure: str = "raise",
 ) -> SimpleNamespace:
     dt_val = total / max(n_steps, 1)
 
@@ -68,6 +69,7 @@ def _make_config(
                 rtol=1e-8,
                 atol=1e-10,
                 maxiter=50,
+                on_stagger_failure=on_stagger_failure,
             ),
             newmark=SimpleNamespace(beta=0.25, gamma=0.5),
             n_phi_skip=n_phi_skip,
@@ -510,20 +512,76 @@ class TestStaggeredStep:
         assert "mechanical_s" in phase_timings
         assert "archive_state_s" in phase_timings
 
-    def test_step_does_not_archive_unconverged_state(self):
-        config = _make_config(max_stagger=1, stagger_tol=1e-12)
+    @pytest.mark.parametrize(("status", "archived"), [("stagnated", True), ("failed", False)])
+    def test_transient_step_archives_a_kept_stagnated_solve_only(self, status, archived):
+        """A 'stagnated' mechanical solve is kept without a cut-back, so it is committed."""
+        config = _make_config(has_damage=False, analysis_type="implicit_dynamic")
+        sim = _make_sim()
+        comp = _make_components(sim, has_pf=False, has_thermal=False)
+        comp.fe_operators["mechanical"].compute_lumped_mass.return_value = np.ones(24)
+        strategy = StaggeredMultiPhysicsStrategy(config, comp)
+        strategy.initialize()
+        strategy._mech_sub = SimpleNamespace(
+            step=lambda t, dt: SimpleNamespace(
+                converged=False,
+                iterations=4,
+                residual_norm=1e-9,
+                metadata={"status": status, "reason": "why", "tol": 1e-10},
+            )
+        )
+        archive = MagicMock()
+        strategy._archive_state = archive
+
+        result = strategy._step()
+
+        assert result.converged is False
+        assert result.solver_failed is (not archived)
+        assert archive.called is archived
+
+    @staticmethod
+    def _exhausting_strategy(policy: str, linear_outcome: Any = None):
+        """One pass per step whose displacement moves: the stagger runs out of passes."""
+        config = _make_config(max_stagger=1, stagger_tol=1e-12, on_stagger_failure=policy)
         sim = _make_sim()
         sim.Displacement.to_numpy.side_effect = [
             np.zeros((8, 3)),
             np.ones((8, 3)),
         ]
         comp = _make_components(sim)
+        comp.solvers.linear.solve.return_value = linear_outcome
         strategy = StaggeredMultiPhysicsStrategy(config, comp)
         strategy.initialize()
+        return strategy, sim
+
+    def test_exhausted_stagger_raises_and_commits_nothing(self):
+        strategy, sim = self._exhausting_strategy("raise")
+
+        with pytest.raises(RuntimeError, match=r"step 1 .* after 1 passes") as info:
+            strategy._step()
+
+        assert "displacement 1.000e+00 (tol 1.0e-06, solver.mechanical.stagger_tol)" in str(
+            info.value
+        )
+        assert "solver.thermal.on_stagger_failure: accept_last" in str(info.value)
+        sim.Swap.assert_not_called()
+
+    def test_accept_last_commits_the_kept_pass(self):
+        strategy, sim = self._exhausting_strategy("accept_last")
 
         result = strategy._step()
 
         assert result.converged is False
+        assert result.solver_failed is False
+        assert result.metadata["stagger"]["passes"] == 1
+        sim.Swap.assert_called_once()
+
+    def test_accept_last_does_not_commit_a_failed_mechanical_solve(self):
+        strategy, sim = self._exhausting_strategy("accept_last", linear_outcome=(1, 25, 1.0))
+
+        result = strategy._step()
+
+        assert result.converged is False
+        assert result.solver_failed is True
         sim.Swap.assert_not_called()
 
     def test_archive_state_copies_implicit_plastic_fields(self):

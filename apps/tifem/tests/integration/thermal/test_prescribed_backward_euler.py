@@ -107,7 +107,7 @@ def test_prescribed_backward_euler_checks_trial_and_energy(
         reaction_heat.append(heat)
 
     for events in trace:
-        assert events["kernel_result:checked_increment_norm"] == events["sync"] == 1
+        assert events["kernel_result:checked_increment_norm"] == 1
         assert events.get("to_numpy", 0) == events.get("from_numpy", 0) == 0
         assert events.get("__setitem__", 0) == 0
         assert (

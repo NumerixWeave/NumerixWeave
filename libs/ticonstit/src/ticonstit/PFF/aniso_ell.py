@@ -26,7 +26,6 @@ __all__ = [
     "ell_ratio_from_structure_ti",
     "naive_gradient_length",
     "normalize_ell_axes",
-    "surface_energy_per_area",
 ]
 
 # Relative cutoff on |grad d| (vs max over the field) below which the closure returns ell_ref.
@@ -175,15 +174,6 @@ def ell_ratio_field(
         smooth_radius=smooth_radius,
     )
     return field / float(ell_ref)
-
-
-def surface_energy_per_area(Gc: float, ell_local, ell_gradient) -> np.ndarray:
-    r"""``E_s = Gc sqrt(ell_gradient / ell_local)`` (AT1 and AT2)."""
-    a = np.asarray(ell_local, dtype=float)
-    b = np.asarray(ell_gradient, dtype=float)
-    if np.any(a <= 0.0) or np.any(b <= 0.0):
-        raise ValueError("ell_local and ell_gradient must be strictly positive")
-    return float(Gc) * np.sqrt(b / a)
 
 
 def at1_half_width(ell_local, ell_gradient) -> np.ndarray:

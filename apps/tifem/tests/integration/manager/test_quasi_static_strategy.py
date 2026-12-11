@@ -202,7 +202,7 @@ class TestQuasiStaticInit:
 # ---------------------------------------------------------------------------
 class TestNewtonSolve:
     def test_converges_first_iter_zero_residual(self):
-        """Zero residual → convergence at iteration 1."""
+        """Zero residual → converged in zero iterations, without calling the solver."""
         config = _make_config(atol=1e-10)
         sim = _make_sim()
         comp = _make_components(sim)
@@ -211,7 +211,8 @@ class TestNewtonSolve:
 
         converged, iters, r_norm = strategy._newton_solve()
         assert converged is True
-        assert iters == 1
+        assert iters == 0
+        comp.solvers.nonlinear.solve.assert_not_called()
         assert r_norm < 1e-10
 
     def test_converges_relative_tolerance(self):
@@ -1014,10 +1015,111 @@ class TestQuasiStaticCoupled:
             assert strategy._step().converged is False
         assert "max|dphi| = 5.000e-01" in caplog.text
 
-        strategy_r, _, _ = _build_coupled_strategy(max_stagger=2, stagger_tol=1e-3)
+        strategy_r, sim_r, _ = _build_coupled_strategy(max_stagger=2, stagger_tol=1e-3)
         strategy_r.config.solver.damage.on_stagger_failure = "raise"
         with patch(_HELPER_PATCH, return_value=0.5), pytest.raises(RuntimeError, match="raise"):
             strategy_r._step()
+        sim_r.Swap.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("policy", "max_stagger"),
+        [("accept_best", 2), ("accept_last", 2), ("raise", 1)],
+    )
+    def test_kept_unconverged_stagger_step_is_archived(self, policy, max_stagger):
+        """A step kept after an exhausted stagger (or a single pass) is archived, reported unconverged."""
+        strategy, sim, _comp = _build_coupled_strategy(max_stagger=max_stagger, stagger_tol=1e-3)
+        strategy.config.solver.damage.on_stagger_failure = policy
+        with patch(_HELPER_PATCH, return_value=0.5):
+            result = strategy._step()
+        assert result.converged is False
+        assert result.solver_failed is False
+        sim.Swap.assert_called_once()
+
+    @pytest.mark.parametrize("predictor_ref", [None, 50.0])
+    def test_every_stagger_pass_uses_the_load_step_reference(self, predictor_ref):
+        """A later pass that starts below rtol * r_ref converges in zero iterations.
+
+        Pass 1 starts at ||R|| = 10 and Newton brings it to 3e-6; the phase field then asks for
+        a second pass, which starts there. Judged against its own start, rtol * 3e-6 = 3e-12
+        sits below atol = 1e-10, the solver is called again and stagnates at the round-off
+        floor; judged against the load-step reference it is already converged.
+        """
+        strategy, _sim, comp = _build_single_strategy(max_stagger=3, stagger_tol=1e-3)
+        strategy._rtol, strategy._atol = 1e-6, 1e-10
+        state = {"r": 10.0}
+        strategy._compute_residual_norm = lambda: state["r"]
+        strategy._predict_load_step = lambda: predictor_ref
+
+        def nk_solve(*_args, **_kwargs):
+            if comp.solvers.nonlinear.solve.call_count == 1:
+                state["r"] = 3e-6
+                return {"F_norm": 3e-6, "iters": 4, "status": "converged"}
+            return {
+                "F_norm": 3e-6,
+                "iters": 1,
+                "status": "stagnated",
+                "reason": "stagnated: round-off floor",
+            }
+
+        comp.solvers.nonlinear.solve.side_effect = nk_solve
+        real_newton = strategy._newton_solve
+        seen: list[tuple[Any, Any]] = []
+
+        def newton(r_ref=None):
+            out = real_newton(r_ref=r_ref)
+            seen.append((r_ref, strategy._last_newton_diagnostics.get("reference_norm")))
+            return out
+
+        strategy._newton_solve = newton
+        with patch(_HELPER_PATCH, side_effect=[0.5, 1e-9]):
+            result = strategy._step()
+
+        assert result.converged is True
+        assert result.solver_failed is False
+        assert comp.solvers.nonlinear.solve.call_count == 1
+        assert result.iterations == 4  # pass 2 took zero iterations
+        step_ref = 10.0 if predictor_ref is None else predictor_ref
+        assert seen == [(predictor_ref, step_ref), (step_ref, step_ref)]
+        assert strategy._last_newton_diagnostics["tol"] == pytest.approx(1e-6 * step_ref)
+
+    def test_unconverged_pass_reports_newton_status_reason_and_tolerance(self, caplog):
+        strategy, _sim, comp = _build_single_strategy(max_stagger=2, stagger_tol=1e-3)
+        strategy._rtol, strategy._atol = 1e-6, 1e-10
+        strategy._compute_residual_norm = lambda: 2.0
+        comp.solvers.nonlinear.solve.return_value = {
+            "F_norm": 0.25,
+            "iters": 3,
+            "status": "failed",
+            "reason": "line search failed to reduce ||F||",
+        }
+        with caplog.at_level(logging.WARNING), patch(_HELPER_PATCH, return_value=0.5):
+            result = strategy._step()
+        assert result.solver_failed is True
+        assert result.metadata.get("newton") == {
+            "status": "failed",
+            "reason": "line search failed to reduce ||F||",
+            "iterations": 3,
+            "residual_norm": 0.25,
+            "tol": pytest.approx(2e-6),
+        }
+        assert (
+            "Newton status 'failed' (line search failed to reduce ||F||) after 3 iterations, "
+            "||R|| = 2.500000e-01, tol = 2.000000e-06"
+        ) in caplog.text
+
+    def test_failed_newton_with_phase_field_is_not_archived(self):
+        strategy, sim, comp = _build_coupled_strategy(max_stagger=2, stagger_tol=1e-3)
+        comp.solvers.nonlinear.solve.return_value = {
+            "F_norm": 1.0,
+            "iters": 1,
+            "status": "max_iters",
+            "total_krylov_iters": 0,
+        }
+        sim.Force.to_numpy.return_value = np.ones((8, 3))
+        with patch(_HELPER_PATCH, return_value=0.5):
+            result = strategy._step()
+        assert result.converged is False
+        sim.Swap.assert_not_called()
 
     def test_coupled_output_emits_phi_spall_phi_shear(self):
         """``_get_output_fields`` (coupled) returns ``phi_spall`` + ``phi_shear``."""

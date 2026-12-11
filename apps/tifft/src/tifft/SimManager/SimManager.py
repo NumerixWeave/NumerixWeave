@@ -231,7 +231,12 @@ class SimManager:
         sd.Mech_RHS()
         final_residual = self._field_norm(sd.b_mech)
         relative_residual = self._relative_residual(final_residual, initial_residual)
-        converged = int(info) == 0 and final_residual <= threshold
+        # The gate is the true residual against ``threshold`` (relative to the stress norm). The
+        # Krylov solver stops on its own residual against rtol * ||b_mech||, which is stricter
+        # whenever ||b_mech|| is below the stress norm, so a solve can reach its iteration cap
+        # (info 1) on a state that already passes the gate; such a state is accepted. A breakdown
+        # (info 2) or an invalid setup (info -1) is never accepted.
+        converged = int(info) in (0, 1) and final_residual <= threshold
         return {
             "converged": converged,
             "status": "converged" if converged else f"krylov_info_{int(info)}",
@@ -285,7 +290,7 @@ class SimManager:
             if sd.staggered:
                 self._sync_staggered_state()
                 ti.sync()
-            sd.Calc_Stress(sd.res1, sd.res2)
+            sd.refresh_final_mechanical_constitutive()
             ti.sync()
             converged = sd.local_constitutive_failed[None] == 0
             if not converged:

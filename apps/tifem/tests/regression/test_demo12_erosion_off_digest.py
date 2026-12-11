@@ -47,12 +47,22 @@ _DIGESTS = {
         # unrotated midpoint rate (lesson L20261114-0qf7): stress moves by 0.09 MPa (9.2e-5 of
         # the field max), Stress_eff by 1.2 MPa (6.8e-4), PEEQ by 9.5e-6, Phi_shear by 6.5e-5,
         # velocity by 4.7e-5 of its max; 61 steps as before.
-        "Displacement": "793124ced3078779",
-        "Velocity": "132c474860960847",
-        "Stress": "35a8acfbada6f61f",
-        "Stress_eff": "672aafee56943f73",
-        "PEEQ": "4e414837dd077b21",
-        "Phi_shear": "05547e39efa3beb2",
+        # Re-recorded when the radial return started taking one Newton update after its stop
+        # (no stress step where the local iteration count changes): stress moves by 4.5e-7 of
+        # the field max, Stress_eff by 2.8e-7, PEEQ by 8.6e-8, Phi_shear by 8.2e-8, velocity by
+        # 4.6e-8 of its max; 61 steps as before.
+        # Re-recorded when the Johnson-Cook hardening term became the shifted smooth pair
+        # B (p + 1e-12)^n: stress moves by 3.9e-10 of the field max, Stress_eff by 2.2e-10,
+        # PEEQ by 1.4e-11; 61 steps as before.
+        # Re-recorded when the Johnson-Cook rate factor became 1 + C ln(1 + edot/edot0):
+        # stress moves by 1.05e-4 of the field max (0.10 MPa), Stress_eff by 6.1e-5, PEEQ by
+        # 1.0e-5, Phi_shear by 4.1e-6, velocity by 4.7e-6 of its max; 61 steps as before.
+        "Displacement": "65018329bbfb67a1",
+        "Velocity": "d099557f86c31044",
+        "Stress": "c197d6e4e93644ef",
+        "Stress_eff": "22726c1925699534",
+        "PEEQ": "09cdd2acdd01ee71",
+        "Phi_shear": "077b8a2b74288ec3",
     },
 }
 

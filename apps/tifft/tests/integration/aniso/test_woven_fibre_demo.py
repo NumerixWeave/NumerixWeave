@@ -8,10 +8,13 @@ test_history_oriented_hill.py.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 
 import numpy as np
+import pytest
+import taichi as ti
 import yaml
 
 from tifft.Sim_managers.config.schema import SimConfig
@@ -155,3 +158,54 @@ class TestWovenFibreDemo:
             "oriented-Hill warp and weft tows produced identical mean stress — "
             "the per-tow orientation is not reflected in the output"
         )
+
+
+def test_cufft_fields_refuses_cpu(monkeypatch):
+    monkeypatch.delenv("TI_ARCH", raising=False)
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64)
+    raw = _resolve_demo_config("config.yaml").model_dump()
+    raw["solver"]["fft"]["mechanical_backend"] = "cufft_fields"
+    with pytest.raises(ValueError, match="Taichi CUDA"):
+        UnifiedSimManager(config=SimConfig.model_validate(raw))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("preconditioner", ["none", "reference_green"])
+def test_cufft_fields_runs_woven_hgo_through_manager(
+    require_cufft, tmp_path, monkeypatch, preconditioner
+):
+    from tifft.Math.fft_pytorch import FFT3D_PyTorch
+    from tifft.Sim_managers.wiring.reference_green import ReferenceGreenPreconditioner
+
+    ti.reset()
+    ti.init(arch=ti.cuda, default_fp=ti.f64, enable_fallback=False, fast_math=False)
+    resolve = _resolve_demo_config
+    apply = ReferenceGreenPreconditioner.apply
+    applications = []
+
+    def config(name):
+        raw = resolve(name).model_dump()
+        raw["solver"]["fft"].pop("backend", None)
+        raw["solver"]["mechanical"]["preconditioner"] = preconditioner
+        raw["solver"]["fft"].pop("mechanical_backend", None)
+        raw["output"]["directory"] = str(tmp_path / "out")
+        return SimConfig.model_validate(raw)
+
+    def refuse_legacy_fft(*args, **kwargs):
+        pytest.fail("mechanical field route called the Torch FFT")
+
+    def observed_apply(self, z, r):
+        apply(self, z, r)
+        assert self.field_apply_calls == self.apply_calls
+        applications.append(self.field_apply_calls)
+
+    monkeypatch.setattr(ReferenceGreenPreconditioner, "apply", observed_apply)
+    monkeypatch.setitem(globals(), "_resolve_demo_config", config)
+    monkeypatch.setattr(FFT3D_PyTorch, "_do_fft", staticmethod(refuse_legacy_fft))
+    TestWovenFibreDemo().test_woven_fibre_demo_runs_end_to_end()
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    assert manifest["fft_backend_selection"] == "default"
+    assert manifest["mechanical_backend"] == "cufft_fields"
+    assert manifest["cufft_fields"]["fence_mode"] in {"fenced", "unfenced"}
+    assert bool(applications) == (preconditioner == "reference_green")

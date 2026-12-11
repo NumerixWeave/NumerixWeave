@@ -7,12 +7,10 @@ frame of its orientation) and a Neo-Hookean card (``HyperElastic.model: neo_hook
 
 - free expansion on symmetry planes: zero stress and ``F = F* = e^theta I``, so the Green-Lagrange
   strain is ``(e^{2 theta} - 1) / 2``;
-- fully clamped, isotropic expansion: ``F = I`` and ``F_mech = e^{-theta} I``. Neo-Hookean
-  ``sigma = K (J_m - 1) I`` with ``J_m = e^{-3 theta}`` (the isochoric part vanishes); anisotropic
-  ``sigma = e^theta C : E_m``, ``E_m = (e^{-2 theta} - 1)/2 I``;
 - fully clamped, orthotropic expansion along an Euler-rotated card frame ``R``:
   ``F* = R diag(e^{alpha_i dT}) R^T``, ``F_mech = F*^-1``, and the Cauchy stress is the law's at
-  ``F_mech`` (NumPy reference from the energy);
+  ``F_mech`` (NumPy reference from the energy). Isotropic expansion in the identity frame is the
+  special case ``alpha_i = alpha``, ``R = I`` of this check;
 - the assembled tangent applied to a direction equals the central difference of the assembled
   internal force at a random displacement and a non-uniform temperature.
 
@@ -126,22 +124,6 @@ def test_free_expansion_is_stress_free(tmp_path, law):
 
 
 @pytest.mark.parametrize("law", LAWS)
-def test_clamped_isotropic_expansion(tmp_path, law):
-    mgr = eb.run(_raw(tmp_path, law, "clamped"))
-    g = np.exp(-THETA)
-    if law == "neo_hookean":
-        p = KAPPA * (g**3 - 1.0)
-        ref = [p, p, p, 0.0, 0.0, 0.0]
-    else:
-        ref = eb.voigt(_law_cauchy(law, g * np.eye(3), np.eye(3)))
-        # Closed form for the identity frame: e^theta C : E_m.
-        e_m = 0.5 * (g * g - 1.0)
-        closed = np.exp(THETA) * np.concatenate([C_ANISO[:3, :3].sum(axis=1) * e_m, np.zeros(3)])
-        np.testing.assert_allclose(ref, closed, rtol=1e-13, atol=1e-13 * np.abs(closed).max())
-    _check(mgr.fields.to_original_numpy("Stress"), ref)
-
-
-@pytest.mark.parametrize("law", LAWS)
 def test_clamped_rotated_orthotropic_expansion(tmp_path, law):
     mgr = eb.run(_raw(tmp_path, law, "clamped", principal=ALPHAS, rotated=True))
     R = _R()
@@ -184,10 +166,12 @@ def test_tangent_matches_finite_difference_of_the_force(tmp_path, law):
     assert np.abs(force(u0) - eig_force).max() > 1e-3 * np.abs(eig_force).max()
 
 
-@pytest.mark.parametrize("law", LAWS)
-def test_implicit_dynamic_is_refused(tmp_path, law):
-    """Implicit dynamics is checked on the constant-stiffness elastic routes only."""
-    raw = _raw(tmp_path, law, "clamped")
+def test_implicit_dynamic_is_refused(tmp_path):
+    """Implicit dynamics is checked on the constant-stiffness elastic routes only.
+
+    Both laws take the same stateless TL route and the same refusal, so one law suffices.
+    """
+    raw = _raw(tmp_path, "anisotropic", "clamped")
     raw["physics"]["mechanics"]["analysis_type"] = "implicit_dynamic"
     raw["solver"]["time"]["integrator"] = {"type": "newmark_average_accel"}
     raw["solver"].pop("damage")

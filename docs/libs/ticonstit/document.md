@@ -140,7 +140,7 @@ consumer supplies grid gradient/divergence callables; `ticonstit` never imports
 
 | Module | Description | Rationale |
 |---|---|---|
-| `PFF/UniPF_Frac.py` | Unified fracture/damage characteristic functions, degradation, gamma density, phase coefficients, viscous coefficients. | One damage carrier can represent AT1/AT2/CZM-like forms via parameters. |
+| `PFF/UniPF_Frac.py` | Unified fracture/damage characteristic functions, degradation, gamma density, phase coefficients. | One damage carrier can represent AT1/AT2/CZM-like forms via parameters. |
 | `PFF/SEdecomposition.py` | Volumetric/deviatoric and spectral energy decompositions. | Supplies crack-driving and non-driving energy splits. |
 | `PFF/decomposition_adapter.py` | `ASB`, `SPALL`, `COUPLED` adapters selecting deviatoric or tensile-volumetric drive. | Makes all PFF models bind to a uniform `psi_drive(K, mu, state, J, history)`. |
 | `EOS/EOS_functions.py` | Gruneisen EOS pressure object. | Supplies hydrostatic pressure for EOS-coupled CPP. |
@@ -274,6 +274,22 @@ eval_components(peeq, edot, T) -> (R, rate, thermal, dR, drate, dthermal)
 
 `PureElastic` implements the same surface with a sentinel yield stress `1e30`
 and zero hardening/rate derivatives.
+
+Rate factors follow one rule, with $x = \dot\varepsilon/\dot\varepsilon_0$:
+
+| Carrier | $H(\dot\varepsilon)$ | $dH/d\dot\varepsilon$ |
+|---|---|---|
+| `JohnsonCook`, `JohnsonCookGenerated` | $1 + C\ln(1 + x)$ | $C/\big(\dot\varepsilon_0(1 + x)\big)$ |
+| `PowerLawModel`, `VoceHardeningModel`, `SwiftVoce` (with `edot0`, `m`) | $(1 + x)^m$ | $m(1 + x)^{m-1}/\dot\varepsilon_0$ |
+
+Each factor is 1 at $\dot\varepsilon = 0$, never below 1, smooth for $\dot\varepsilon \ge 0$
+with a finite slope there, and tends to the classical $1 + C\ln x$ or $x^m$ for $x \gg 1$.
+At the reference rate the Johnson-Cook factor is $C\ln 2$ above the classical one (3.5 % for
+$C = 0.05$); the static strength $R(p)\,Q(T)$ is unchanged. The classical forms floored at
+1 have a kink at $\dot\varepsilon = \dot\varepsilon_0$, where the radial return's first
+Newton step from a zero increment overshoots the root and its line search cannot return at
+explicit time steps. `EVP_Uni` still clamps every carrier's factor to $[1, 10^8]$, which only
+acts on laws outside this rule (Nixon's power law, user laws).
 
 ## 7. Algorithmic Boxes
 
@@ -492,7 +508,24 @@ $$
 
 GTN stress integration is `GTN_Uni.constitutive_model`, built from a GTN card by
 `build_gtn_objects`. `GTN_Update_Flag` selects the `"Implicit"` return map or
-the `"Rate_Tangent"` update. The rate-tangent update:
+the `"Rate_Tangent"` update.
+
+The implicit (Aravas) return solves `R1 = dEp dPhi/dq - dEq dPhi/dp = 0` and
+`R2 = Phi = 0` in the volumetric and deviatoric increments `(dEp, dEq)`, with the
+hardening of the matrix flow stress lagged at the start-of-step matrix strain
+`eps_M0`. With a rate-dependent matrix (`do_rate=1`) the flow stress also depends
+on the matrix rate, `sigma_bar = R(eps_M0) H(d eps_M / dt) Q(T)`, and the matrix
+strain increment is fixed by the work closure
+`(1 - f0) d eps_M sigma_bar = p dEp + q dEq`. The return solves that closure at
+every iterate (a bracketed scalar Newton, monotone because `H` is non-decreasing)
+and its Newton matrix is the exact Jacobian of `(R1, R2)`, including the term
+`d sigma_bar / d(d eps_M) = R H'(edot) Q / dt`. That term grows as `1/dt`, so a
+return that lags the rate by one iterate, or leaves this term out of its Jacobian,
+stops converging at explicit time steps. The consistent tangent differentiates the
+same system. The return stops on `|R1|, |R2| < tol_res`, or on a Newton increment
+below `tol_inc` that is not larger than the previous one.
+
+The rate-tangent update:
 
 1. builds metric-dependent elastic stiffness;
 2. computes deviatoric stress and hydrostatic stress;
@@ -578,8 +611,8 @@ CPP when EOS is present.
 materials[0]["PF_model"] = {
     "pf_type": "coupled",
     "params": {
-        "asb": {"Gc": 1.0, "ell": 0.01, "kappa": 1e-6, "xi": 1.0},
-        "spall": {"Gc": 1.0, "ell": 0.01, "kappa": 1e-6, "xi": 1.0},
+        "asb": {"Gc": 1.0, "ell": 0.01, "kappa": 1e-6, "xi": 1.0, "a1": 2.0, "a2": -0.5},
+        "spall": {"Gc": 1.0, "ell": 0.01, "kappa": 1e-6, "xi": 1.0, "a1": 2.0, "a2": -0.5},
     },
 }
 objects = build_material_objects(materials, is_eng=2)
@@ -698,7 +731,8 @@ The consumer owns fields, stencils, time stepping, and projection ordering.
 
 | Class | Parameters |
 |---|---|
-| `JohnsonCook` | `A`, `B`, `n`, `C`, `edot0`, `m`, `T_ref`, `T_melt` |
+| `JohnsonCookGenerated` (`generated.plasticity.JohnsonCook`) | `A`, `B`, `n_JC`, `C_JC`, `edot_ref`, `m_JC`, `T_ref`, `T_melt` |
+| `JohnsonCook` (deprecated alias of `JohnsonCookGenerated`) | `A`, `B`, `n`, `C`, `edot0`, `m`, `T_ref`, `T_melt` |
 | `PowerLawModel` | `sigma0`, `eps0`, `n`, `edot0`, `m`, `k`, `T_melt` |
 | `PowerLawSimp` | `sigma0`, `K`, `n`, optional `p0` |
 | `VoceHardeningModel` | `sigma0`, `Q_inf`, `b`, `edot0`, `m`, `alpha`, `T_ref` |
@@ -712,7 +746,7 @@ The consumer owns fields, stencils, time stepping, and projection ordering.
 | `ElasticAnisotropic` | `get_Lmat(is_eng)` |
 | `ThermalIsotropic` | `get_conductivity(T)`, `get_specific_heat(T)`, `get_alpha_T()`, `get_QT()` |
 | `EOS_functions` | `get_pressure(mu, internal_energy)` after construction |
-| `UniPF_Frac` | `alpha`, `omega`, `degradation`, `gamma_density`, `phase_coeffs`, `phase_coeffs_viscous`, `compute_c_alpha` |
+| `UniPF_Frac` | `alpha`, `omega`, `degradation`, `gamma_density`, `phase_coeffs`, `compute_c_alpha` |
 | `StrainEnergyDecomposition` | volumetric/deviatoric/spectral energy and stress helpers |
 | `ASB`, `SPALL`, `COUPLED` | `psi_drive(K, mu, state, J, history)` |
 

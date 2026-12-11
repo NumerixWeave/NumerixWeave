@@ -59,6 +59,12 @@ PF_FT = 0.85e9  # material spall strength ft
 # crack sharper than b, so the 300 um penny is the seed's d0 core and the damage
 # band around it is ~b wide.
 SEED_ELL0 = PF_B
+# PF_B is above the onset-convexity limit of the zhang_spall_pfczm law for this l_ch, so the
+# configs carry the override with the facts as a comment.
+PFCZM_OVERRIDE_COMMENT = (
+    "# b = 0.0005 is above the onset-convexity limit b <= 0.0002623 for l_ch = 0.000654 "
+    "(a1 = 1.665 < 3.175): damage onset is discontinuous."
+)
 SEED_SPACING = SEED_ELL0 / 3.0  # ~167 um (demo 17 ell0/3 rule)
 
 
@@ -75,6 +81,7 @@ def base_config(name, bore_m, results_dir):
     tag = round(bore_m * 1e3 * 10)
     return {
         "name": name,
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": f"meshes/taylor_tube_bore{tag}.inp",
             "element_type": "hex8",
@@ -335,6 +342,13 @@ def header(spec, kind):
     return "\n".join(lines)
 
 
+def _dump(cfg):
+    """YAML text of one config, with the override comment above its key."""
+    key = "allow_pfczm_nonconvex_onset: true\n"
+    text = yaml.safe_dump(cfg, sort_keys=False, default_flow_style=False)
+    return text.replace(key, PFCZM_OVERRIDE_COMMENT + "\n" + key, 1)
+
+
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(out_dir, exist_ok=True)
@@ -346,7 +360,7 @@ def main():
         path = os.path.join(out_dir, spec["name"] + ".yaml")
         with open(path, "w") as f:
             f.write(header(spec, "CASE"))
-            yaml.safe_dump(cfg, f, sort_keys=False, default_flow_style=False)
+            f.write(_dump(cfg))
         written.append(path)
 
     for spec in baseline_specs():
@@ -355,7 +369,7 @@ def main():
         path = os.path.join(out_dir, spec["name"] + ".yaml")
         with open(path, "w") as f:
             f.write(header(spec, "BASELINE"))
-            yaml.safe_dump(cfg, f, sort_keys=False, default_flow_style=False)
+            f.write(_dump(cfg))
         written.append(path)
 
     print(f"Wrote {len(written)} configs to {out_dir}/")

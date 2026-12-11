@@ -212,3 +212,169 @@ def test_wu_pfczm_crack_band_dissipates_gc(tmp_path, monkeypatch, ell):
     expected = GC_WU * (1.0 + h / (math.pi * ell))
     print(f"\nell={ell}: crack/expected={crack / expected:.6f}, d_m={d[m]:.5f}, tau_m={tau_m:.3e}")
     assert abs(crack / expected - 1.0) < 1.0e-2
+
+
+# HEX20 necked column (AT1, spall, box-constrained phase field). HEX20 evaluates the reaction
+# at the nodes with HRZ weights; this pins the load peak and the crack functional that follow.
+H20 = 0.5e-3  # [m] element edge
+NZ_H20 = 4
+GC_H20 = 500.0
+ELL_H20 = 5.0e-4
+PEAK_H20 = 67.74442138  # [N]
+CRACK_H20 = 8.3775704e-05  # [J]
+
+
+def _necked_hex20_column(path):
+    """1 x 1 x ``NZ_H20`` HEX20 column narrowed to 80 % at mid-height (node sets bot, top, all)."""
+    meshio = pytest.importorskip("meshio")
+    from _helpers.erosion_bar import hex20_column
+
+    column = meshio.read(hex20_column(path, NZ_H20))
+    z = column.points[:, 2]
+    neck = 1.0 - 0.2 * np.exp(-(((z - 0.5 * z.max()) / (1.5 * H20)) ** 2))
+    column.points[:, :2] *= neck[:, None]
+    column.point_sets = {
+        "bot": np.flatnonzero(np.isclose(z, z.min())),
+        "top": np.flatnonzero(np.isclose(z, z.max())),
+        "all": np.arange(len(z)),
+    }
+    meshio.write(path, column, file_format="abaqus")
+    return column
+
+
+def _run_hex20_column(tmp_path, params, *, top_disp, n_steps, on_stagger_failure, **config_kw):
+    """Step the necked column; return (top reactions [N], per-step nodal Phi, converged flags,
+    final crack functional [J])."""
+    import taichi as ti
+
+    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    column = _necked_hex20_column(tmp_path / "column.inp")
+    dirichlet = [
+        {"field": "displacement", "region": "all", "components": ["x", "y"], "value": 0.0},
+        {"field": "displacement", "region": "bot", "components": ["z"], "value": 0.0},
+        {
+            "field": "displacement",
+            "region": "top",
+            "components": ["z"],
+            "value": rig._ramp(top_disp),
+        },
+    ]
+    raw = rig.config(
+        tmp_path,
+        [rig.card(0, 0, "spall", params, E=210.0e9, nu=0.3)],
+        dirichlet,
+        pf_type="spall",
+        n_steps=n_steps,
+        **config_kw,
+    )
+    raw["mesh"].update(file=str(tmp_path / "column.inp"), element_type="hex20")
+    raw["mesh"].pop("integration")
+    raw["solver"]["damage"]["on_stagger_failure"] = on_stagger_failure
+    gc_collect = __import__("gc").collect
+    gc_collect()
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=False, log_level=ti.WARN)
+    manager = UnifiedSimManager(config=SimConfig(**raw))
+    mech = manager.components.fe_operators["mechanical"]
+    pf = manager.components.fe_operators["phase_field"].integrator
+    top = column.point_sets["top"]
+
+    crack_total = ti.field(ti.f64, shape=())
+
+    def crack_kernel(integ, law):
+        for e in range(integ.NELM):
+            X = integ.Sim.get_el_pos(e)
+            phi = integ.Sim.map_scalar_node_to_elem(e, integ.Sim.Phi)
+            for g in range(integ.Sim.element.nGP):
+                d = integ.Sim.element.val_at_GP(g, phi)
+                grad = integ.Sim.element.valGrad_at_GP(g, X, phi)
+                crack_total[None] += (
+                    law.gamma_density(d, grad) * integ.Sim.Vol0[e, g] * integ.Sim.element.GPs[g][3]
+                )
+
+    # This module postpones annotations, so the kernel's are set as objects.
+    crack_kernel.__annotations__ = {"integ": ti.template(), "law": ti.template()}
+    crack_kernel = ti.kernel(crack_kernel)
+
+    strategy = manager.strategy
+    strategy.initialize()
+    loads, phis, converged = [], [], []
+    for step in range(n_steps):
+        result = strategy._advance_execution_step(step)
+        strategy._time = result.time
+        mech.assemble_residual(manager.Displacement, manager, manager.Force)
+        loads.append(float(manager.Force.to_numpy()[top, 2].sum()))
+        phis.append(manager.Phi.to_numpy().copy())
+        converged.append(bool(result.converged))
+    crack_kernel(pf, manager.Constit.PF_Spall)
+    return np.array(loads), np.array(phis), converged, float(crack_total[None])
+
+
+def test_hex20_necked_column_peak_load_and_crack_energy(tmp_path):
+    params = {
+        "model": "canonical",
+        "Gc": GC_H20,
+        "ell": ELL_H20,
+        "xi": 1.0,
+        "m": 2.0,
+        "a1": 2.0,
+        "a2": -0.5,
+        "eta_d": 0.0,
+    }
+    n_steps = 8
+    load, phis, _, energy = _run_hex20_column(
+        tmp_path,
+        params,
+        top_disp=4.0e-6,
+        n_steps=n_steps,
+        max_stagger=100,
+        stagger_tol=1.0e-6,
+        phi_rtol=1.0e-10,
+        on_stagger_failure="accept_best",
+    )
+    print(f"\nHEX20 column: loads {load}, crack {energy!r}, phi [{phis.min()}, {phis.max()}]")
+    # Box-constrained damage: within [0, 1] at every step.
+    assert phis.min() >= 0.0 and phis.max() <= 1.0
+    assert 0 < int(np.argmax(load)) < n_steps - 1  # the peak is inside the window
+    np.testing.assert_allclose(load.max(), PEAK_H20, rtol=1e-6)
+    np.testing.assert_allclose(energy, CRACK_H20, rtol=1e-5)
+
+
+# The same column with PF-CZM (wu_pfczm, linear softening) on the history route: an
+# unconstrained CG increment per stagger pass, clamped to [Phi0, 1]. Every step has to meet
+# stagger_tol on the clamped field (on_stagger_failure='raise'). ft = 3e8 Pa keeps the onset
+# convex for Gc = 500 J/m^2 and ell = 5e-4 m.
+FT_WU_H20 = 3.0e8  # [Pa]
+N_WU_H20 = 10
+TOP_WU_H20 = 6.0e-6  # [m] final top displacement; the load peaks at step 5 of 10
+PEAK_WU_H20 = 79.7510783  # [N]
+CRACK_WU_H20 = 1.05646798e-04  # [J]
+
+
+def test_hex20_necked_column_pf_czm_history_route(tmp_path):
+    params = {"model": "wu_pfczm", "Gc": GC_H20, "ell": ELL_H20, "ft": FT_WU_H20}
+    n_steps = N_WU_H20
+    load, phis, converged, energy = _run_hex20_column(
+        tmp_path,
+        params,
+        top_disp=TOP_WU_H20,
+        n_steps=n_steps,
+        solver_approach="history",
+        phi_solver="cg",
+        max_stagger=200,
+        stagger_tol=1.0e-7,
+        phi_rtol=1.0e-10,
+        on_stagger_failure="raise",
+    )
+    print(
+        f"\nHEX20 PF-CZM column: loads {load!r}, crack {energy!r}, "
+        f"phi [{phis.min()!r}, {phis.max()!r}]"
+    )
+    assert all(converged)
+    assert phis.min() >= 0.0 and phis.max() <= 1.0
+    assert np.all(np.diff(phis, axis=0) >= 0.0)  # irreversible at every node
+    assert 0 < int(np.argmax(load)) < n_steps - 1  # the peak is inside the window
+    np.testing.assert_allclose(load.max(), PEAK_WU_H20, rtol=1e-6)
+    np.testing.assert_allclose(energy, CRACK_WU_H20, rtol=1e-5)

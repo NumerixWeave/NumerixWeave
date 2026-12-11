@@ -79,6 +79,20 @@ class PhaseFieldJacobi(DiagonalPreconditioner):
             self.diag_field[I] = self.mass[I] + gradient_diag[I]
 
     @ti.kernel
+    def _combine_field(self, gradient_diag: ti.template()):
+        for I in ti.grouped(self.diag_field):
+            self.diag_field[I] = self.mass[I] + gradient_diag[I]
+
+    @ti.kernel
+    def _assemble_hom_diag(self, lam: ti.f64, l00: ti.f64):
+        for I in ti.grouped(self.mass):
+            m = self.mass[I]
+            gu = self.out_u[I] - m * self.mode_u[I]
+            gv = self.out_v[I] - m * self.mode_v[I]
+            c = (gu * self.mode_u[I] + gv * self.mode_v[I]) / lam
+            self.diag_field[I] = m + c * l00
+
+    @ti.kernel
     def _hom_coefficient(self, lam: ti.f64, l00: ti.f64, out: ti.types.ndarray()):
         for I in ti.grouped(self.mass):
             m = self.mass[I]
@@ -112,6 +126,10 @@ class PhaseFieldJacobi(DiagonalPreconditioner):
         sd.PF_Grad_Het(self.delta)
         ti.sync()
         w = sd.res1[..., 0, 0:3] ** 2 + sd.res2[..., 0, 0:3] ** 2
+        direct = getattr(sd.fft, "transform_complex", None)
+        if direct is not None:
+            spectrum = direct(k) * torch.conj(direct(w))
+            return direct(spectrum, inverse=True).real.sum(dim=-1).contiguous()
         spectrum = torch.fft.fftn(k, dim=dims) * torch.conj(torch.fft.fftn(w, dim=dims))
         return torch.fft.ifftn(spectrum, dim=dims).real.sum(dim=-1).contiguous()
 
@@ -127,14 +145,27 @@ class PhaseFieldJacobi(DiagonalPreconditioner):
         ti.sync()
         return out
 
+    def _prepare_hom_diagonal(self, apply_A):
+        l00 = float(self.sd.phase_laplacian_field(self.delta)[(0,) * len(self._shape)])
+        lam = float(self.sd.phase_laplacian_field(self.mode_u)[(0,) * len(self._shape)])
+        if not (math.isfinite(lam) and lam > 0.0):
+            raise ValueError(f"phase-field Laplacian symbol must be positive; got {lam!r}")
+        apply_A(self.out_u, self.mode_u)
+        apply_A(self.out_v, self.mode_v)
+        self._assemble_hom_diag(lam, l00)
+
     def prepare(self, apply_A) -> None:
         """Assemble ``diag(A)`` for the operator just built."""
         apply_A(self.mass, self.ones)
         if self.assembly == "het":
-            gradient_diag = self._het_gradient_diagonal()
+            if getattr(self.sd, "_phase_field_fft_enabled", False):
+                self._combine_field(self.sd.phase_gradient_diagonal_field(self.delta))
+            else:
+                self._combine(self._het_gradient_diagonal())
+        elif getattr(self.sd, "_phase_field_fft_enabled", False):
+            self._prepare_hom_diagonal(apply_A)
         else:
-            gradient_diag = self._hom_gradient_diagonal(apply_A)
-        self._combine(gradient_diag)
+            self._combine(self._hom_gradient_diagonal(apply_A))
         ti.sync()
         self.builds += 1
 

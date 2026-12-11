@@ -404,3 +404,24 @@ class TestLogStrainJ2ReturnMap:
         assert not np.allclose(sim_data.P_cache.to_numpy(), P_A)
         assert not np.allclose(sim_data.be_new.to_numpy(), be_A)
         assert sim_data.ep_new.to_numpy().mean() > ep_A.mean()
+
+    def test_failed_local_update_sets_the_local_failure_flag(self) -> None:
+        """An inadmissible point (det F < 0) reports ``converged = 0`` through the cached path.
+
+        SimManager rolls the step back on ``local_constitutive_failed``; before ``LogStrainJ2``
+        had a converged-reporting entry this path called the flagless ``eval_pk1`` and kept
+        the trial stress silently.
+        """
+        sim_data, _ = _build_plastic_sim_data()
+        _set_uniform_history(sim_data, F_t=np.eye(3), be_t=np.eye(3), ep_t=0.0)
+        _set_uniform_F(sim_data, np.diag([-1.0, 1.0, 1.0]))
+        sim_data.local_constitutive_failed[None] = 0
+        _run_eval_cache(sim_data)
+        assert sim_data.local_constitutive_failed[None] == 1
+
+        # An admissible plastic point leaves it clear.
+        F = np.eye(3) + np.array([[0.07, 0.18, 0.05], [0.04, -0.06, 0.09], [0.03, 0.08, 0.02]])
+        _set_uniform_F(sim_data, F)
+        sim_data.local_constitutive_failed[None] = 0
+        _run_eval_cache(sim_data)
+        assert sim_data.local_constitutive_failed[None] == 0

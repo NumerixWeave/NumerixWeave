@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from tipf.Sim_managers.unified_manager import UnifiedSimManager
 
 
-# Must match tipf.Sim_managers.handoff._SCHEMA_VERSION.
+# Must match tipf.Sim_managers.handoff.SCHEMA_VERSION.
 _SCHEMA_VERSION: int = 1
 
 _KERNEL_ARG_KEYS: tuple[str, ...] = (

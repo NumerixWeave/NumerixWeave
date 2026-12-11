@@ -148,10 +148,13 @@ def _run_once(block) -> np.ndarray:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _ti_session():
+def _ti_session(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.ERROR)
+    ti.init(
+        arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.ERROR, **bit_identity_init_kwargs
+    )
     yield
+    ti.reset()
 
 
 def test_elastic_and_twin_hardening_recard_reuses_the_kernel_bitwise():

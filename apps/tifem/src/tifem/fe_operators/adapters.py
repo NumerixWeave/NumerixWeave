@@ -9,10 +9,12 @@ from typing import Any
 
 import numpy as np
 import taichi as ti
+from taichi.lang.field import ScalarField
 
 from tifem.Sim_managers.allocation.thermal_support import ThermalSupport
 
 from .base import FEOperatorBase
+from .residual_scale import ResidualAbsScale, supports_abs_force
 
 try:
     from tifem.bc_loads import subtract_fields
@@ -47,9 +49,16 @@ def _make_field_like_force(ref) -> "ti.Field | None":
     return None
 
 
+def _cohesive_is_matrix_free(coh) -> bool:
+    """True when the cohesive element keeps per-Gauss-point moduli instead of ``Ktangent``."""
+    return getattr(coh, "matrix_free_tangent", False) is True
+
+
 def _resolve_cohesive_element(sim) -> "Any | None":
     """Return ``sim.cohesive_element`` only when it is a real cohesive element, else ``None``.
 
+    An element in the matrix-free tangent form has no dense ``Ktangent``; its per-Gauss-point
+    store ``tangent_gp`` identifies it instead.
     see lesson L042
     """
     coh = getattr(sim, "cohesive_element", None)
@@ -57,9 +66,12 @@ def _resolve_cohesive_element(sim) -> "Any | None":
         return None
     # A MagicMock (non-tuple shape, missing seam methods) is not a cohesive element.
     try:
-        ktan = coh.Ktangent
-        shape = tuple(ktan.shape)
-        if len(shape) != 3:
+        if _cohesive_is_matrix_free(coh):
+            if len(tuple(coh.tangent_gp.shape)) != 2:
+                return None
+            if not callable(getattr(coh, "Calc_Tangent_Points_Cohesive", None)):
+                return None
+        elif len(tuple(coh.Ktangent.shape)) != 3:
             return None
         if not hasattr(coh, "connectivity") or not isinstance(coh.nnodes, int):
             return None
@@ -333,6 +345,22 @@ class MechanicalOperatorPartial(FEOperatorBase):
         self._work_fext = _LazyLikeForce(sim.Force)
 
         self._cohesive = _resolve_cohesive_element(sim)
+        self._abs_scale: ResidualAbsScale | None = None
+
+    def enable_residual_scale(self) -> bool:
+        """Scatter ``|f^e|`` with the force; not with a cohesive element or an integrator without it."""
+        if self._abs_scale is not None:
+            return True
+        if self._cohesive is not None or not supports_abs_force((self.integrator,)):
+            return False
+        self._abs_scale = ResidualAbsScale(self.sim.Force, (self.integrator,))
+        return True
+
+    def residual_scale(self, constraints: Any = None) -> float | None:
+        """``||sum_e |f^e| + |f_ext|||_2`` of the last residual over the free DOFs, or ``None``."""
+        if self._abs_scale is None:
+            return None
+        return self._abs_scale.norm(constraints)
 
     @property
     def formulation(self) -> str:
@@ -346,6 +374,85 @@ class MechanicalOperatorPartial(FEOperatorBase):
 
     def ndof(self) -> int:
         return self._ndof
+
+    def _local_return_law(self) -> Any:
+        """The integrator's ``EVP_Uni`` law, whose flag marks only failed local returns.
+
+        Other laws are left out on purpose: ``GTN_Uni`` also sets its flag for points of
+        coalesced (frozen) material, which is not a failed update, and the grouped route
+        reads EVP groups only for the same reason.
+        """
+        from ticonstit.EVP_Uni import constitutive_model
+
+        law = getattr(self.integrator, "_constit", None)
+        if not isinstance(law, constitutive_model):
+            return None
+        return law if isinstance(law.simulation_failed_flag, ScalarField) else None
+
+    def trial_state_fields(self) -> dict[str, Any]:
+        """Device fields a failed local return writes, if the law has them.
+
+        ``return_map_failure`` is the law's flag; ``EVP_Uni`` also counts the failed returns and
+        keeps their largest relative residual. An implicit strategy resets these fields at the
+        start of each trial and reads the flag with the residual norm, failing the step when it
+        is set, as it does for the per-material flags of a grouped operator. The flag comes
+        first, so a failure is reported under its name.
+        """
+        law = self._local_return_law()
+        if law is None:
+            return {}
+        fields = {"return_map_failure": law.simulation_failed_flag}
+        count = getattr(law, "failed_point_count", None)
+        residual = getattr(law, "failed_point_residual", None)
+        if isinstance(count, ScalarField) and isinstance(residual, ScalarField):
+            fields["return_map_failure_count"] = count
+            fields["return_map_failure_residual"] = residual
+        return fields
+
+    def local_failure_report(self) -> str:
+        """Count and largest relative residual ``|g| / flow`` of the failed local returns of the
+        current trial, or ``""`` when the law does not record them. Read it before a rollback,
+        which restores these fields."""
+        fields = self.trial_state_fields()
+        if "return_map_failure_count" not in fields:
+            return ""
+        count = int(fields["return_map_failure_count"][None])
+        residual = float(fields["return_map_failure_residual"][None])
+        return (
+            f"{count} local return(s) did not converge, largest relative residual "
+            f"|g|/flow = {residual:.3e}"
+        )
+
+    def explicit_local_failure_fields(self) -> dict[str, Any]:
+        """Device fields an ungrouped explicit step reads after its stress update.
+
+        The ``EVP_Uni`` return-map fields (``trial_state_fields``), or the ``GTN_Uni``
+        rate-tangent flag, set when its Picard or ``newton_sbar`` corrector ends above its
+        tolerance (the law's ``simulation_failed_flag`` is left out, see ``_local_return_law``).
+        """
+        fields = self.trial_state_fields()
+        law = getattr(self.integrator, "_constit", None)
+        flag = getattr(law, "rate_tangent_nonconv_flag", None)
+        if not fields and isinstance(flag, ScalarField):
+            # The largest |Phi| is written only at a failure; listed so the step resets it.
+            fields = {
+                "rate_tangent_failure": flag,
+                "rate_tangent_worst_phi": law.rate_tangent_worst_phi,
+            }
+        return fields
+
+    def explicit_local_failure_report(self, index: int) -> str:
+        """Describe the failure of flag ``index`` of ``explicit_local_failure_fields``."""
+        names = tuple(self.explicit_local_failure_fields())
+        if names[index] == "rate_tangent_failure":
+            law = self.integrator._constit
+            return (
+                "the GTN rate-tangent corrector did not converge (largest |Phi| = "
+                f"{float(law.rate_tangent_worst_phi[None]):.3e}, tol = "
+                f"{float(law.rate_tangent_nonconv_tol[None]):.3e})"
+            )
+        report = self.local_failure_report()
+        return "the local return map failed" + (f" ({report})" if report else "")
 
     def compute_lumped_mass(self) -> np.ndarray:
         """Nodal lumped mass from ``sim.Mass`` repeated per displacement component (length ``nnodes * dim``)."""
@@ -382,6 +489,8 @@ class MechanicalOperatorPartial(FEOperatorBase):
         """
         self._stats["n_residual_evals"] += 1
         self.sim.Force.fill(0.0)
+        if self._abs_scale is not None:
+            self._abs_scale.begin()
         self.integrator.Calc_Inner_Force()
         # Cohesive f_int adds into the same sim.Force before the copy; dt = 0.0 (inert viscosity hook).
         if self._cohesive is not None:
@@ -398,26 +507,32 @@ class MechanicalOperatorPartial(FEOperatorBase):
                 residual = self.sim.Force if out_r is None else out_r
                 self.assemble_external_loads(state, work_fext, add=False)
                 subtract_fields(residual, work_fext, residual)
+                if self._abs_scale is not None:
+                    self._abs_scale.add_abs(work_fext)
 
     def apply_A(self, v: Any, state: Any, out_y: Any) -> None:
         """Apply tangent stiffness: out_y = K * v."""
         self._stats["n_matvec_evals"] += 1
         self.integrator.Mat_Vec_Ku(v, out_y)
         if self._cohesive is not None:
-            _cohesive_matvec_accumulate(
-                self._cohesive.Ktangent,
-                self._cohesive.connectivity,
-                v,
-                out_y,
-                self._cohesive.nnodes,
-            )
+            if _cohesive_is_matrix_free(self._cohesive):
+                self._cohesive.tangent_matvec_accumulate(v, out_y)
+            else:
+                _cohesive_matvec_accumulate(
+                    self._cohesive.Ktangent,
+                    self._cohesive.connectivity,
+                    v,
+                    out_y,
+                    self._cohesive.nnodes,
+                )
 
     def update_operator(self, state: Any, policy: dict[str, Any] | None = None) -> None:
         """Reassemble element stiffness ``K = B^T C B`` (plus the cohesive tangent and diagonal).
 
         Small-strain bulk-only operators skip re-assembly unless ``policy={"force": True}``
         or the bound stiffness field was refilled; a cohesive element always re-assembles
-        (its tangent depends on opening/damage). A rejected Gauss point raises before any
+        (its tangent depends on opening/damage), as the dense element matrix or, in its
+        matrix-free form, as the per-Gauss-point moduli. A rejected Gauss point raises before any
         bookkeeping changes.
         """
         force = (policy or {}).get("force", False)
@@ -434,17 +549,26 @@ class MechanicalOperatorPartial(FEOperatorBase):
         self.integrator.Calc_Element_Stiffness()
         self._tangent_revision += 1
         if self._cohesive is not None:
-            self._cohesive.Calc_Element_Stiffness_Cohesive(
-                self.sim.position, self.sim.Displacement, 0.0
-            )
+            matrix_free = _cohesive_is_matrix_free(self._cohesive)
+            if matrix_free:
+                self._cohesive.Calc_Tangent_Points_Cohesive(
+                    self.sim.position, self.sim.Displacement, 0.0
+                )
+            else:
+                self._cohesive.Calc_Element_Stiffness_Cohesive(
+                    self.sim.position, self.sim.Displacement, 0.0
+                )
             global_diag = getattr(self.sim, "GlobalDiag", None)
             if global_diag is not None and hasattr(global_diag, "shape"):
-                _cohesive_diag_accumulate(
-                    self._cohesive.Ktangent,
-                    self._cohesive.connectivity,
-                    global_diag,
-                    self._cohesive.nnodes,
-                )
+                if matrix_free:
+                    self._cohesive.tangent_diag_accumulate(global_diag)
+                else:
+                    _cohesive_diag_accumulate(
+                        self._cohesive.Ktangent,
+                        self._cohesive.connectivity,
+                        global_diag,
+                        self._cohesive.nnodes,
+                    )
         self._tangent_assembled = True
         self._assembled_stiffness_revision = revision
         super().update_operator(state, policy)

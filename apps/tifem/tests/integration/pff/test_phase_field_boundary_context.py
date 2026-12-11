@@ -42,6 +42,8 @@ def test_quasi_static_phase_field_with_a_traction_runs(tmp_path):
 
     raw = {
         "name": "pf_traction",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": str(_write_bar(tmp_path / "bar.inp")),
             "element_type": "hex8",
@@ -69,7 +71,14 @@ def test_quasi_static_phase_field_with_a_traction_runs(tmp_path):
                 "Elastic": {"E": 200e9, "nu": 0.3, "rho": 7850.0},
                 "PF_model": {
                     "pf_type": "spall",
-                    "params": {"Gc": 2700.0, "ell": 1.0e-3, "kappa": 1e-8},
+                    "params": {
+                        "Gc": 2700.0,
+                        "ell": 1.0e-3,
+                        "xi": 1.0,
+                        "a1": 1.0,
+                        "a2": 0.0,
+                        "kappa": 1e-8,
+                    },
                 },
             }
         ],

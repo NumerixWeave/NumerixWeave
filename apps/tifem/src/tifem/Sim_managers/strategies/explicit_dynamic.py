@@ -518,8 +518,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             reachable_taichi_fields((sim, self._mech_op)), keep=(acceleration_field, force)
         )
         guard.take()
-        force_before = force.to_numpy()
+        # Everything after the take is inside the try: the clone tree holds an SNode tree slot
+        # and device memory, so any failure (even the host read below) must restore and release.
+        # see lesson L20261128-fm24
         try:
+            force_before = force.to_numpy()
             self._evaluate_start_force()
             # Read before the restore, which clears the failure flags with the rest.
             failure = self._start_evaluation_failure()
@@ -860,9 +863,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         self._apply_displacement_bcs()
 
         if self._grouped_step_snapshot is None:
+            local_flags = self._reset_explicit_local_flags()
             self._update_stress()
             self._assemble_internal_forces()
             self._raise_on_kinematic_failure(t)
+            self._raise_on_local_failure(t, local_flags)
         else:
             self._mech_op.assemble_residual(x=None, state=self._sim, out_r=None)
             self._subtract_explicit_loads()
@@ -1890,6 +1895,40 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
                 f"{type(self).__name__}: explicit step {self._step_count + 1} "
                 f"(t = {self._time + self._dt:.6g}, dt = {self._dt:.6g}): {failure}"
             )
+
+    def _reset_explicit_local_flags(self) -> tuple:
+        """Reset and return the local-update failure flags of an ungrouped operator's law.
+
+        ``MechanicalOperatorPartial.explicit_local_failure_fields``: the ``EVP_Uni`` return-map
+        flag and counters, or the ``GTN_Uni`` rate-tangent flag. Empty for other operators.
+        """
+        fields = getattr(self._mech_op, "explicit_local_failure_fields", None)
+        flags = tuple(fields().values()) if callable(fields) else ()
+        if flags:
+            from tifem.Sim_managers.strategies._material_trial import reset_failure_flags
+
+            reset_failure_flags(flags)
+        return flags
+
+    def _raise_on_local_failure(self, t: float, flags: tuple) -> None:
+        """Stop when a local constitutive update of the step failed (one scalar read per step).
+
+        Like an invalid kinematic state, the ungrouped step has no snapshot to retry from.
+        """
+        if not flags:
+            return
+        import taichi as ti
+
+        from tifem.Sim_managers.strategies._material_trial import first_failed_flag
+
+        status = self.__dict__.get("_local_flag_status")
+        if status is None:
+            status = self._local_flag_status = ti.field(ti.i32, shape=())
+        index = first_failed_flag(flags, status)
+        if index is None:
+            return
+        failure = self._mech_op.explicit_local_failure_report(index)
+        raise RuntimeError(f"Explicit step at t={t:.6g}, dt={self._dt:.6g}: {failure}")
 
     def _raise_on_kinematic_failure(self, t: float) -> None:
         """Stop when a checked stateless TL owner saw a nonpositive Jacobian or a nonfinite response.

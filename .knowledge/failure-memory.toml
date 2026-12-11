@@ -18,7 +18,7 @@ lock = ".knowledge/.failure-memory.lock"
 lessons = "disposable"
 routes = "disposable"
 mirror = "disposable"
-graph = "committed"
+graph = "disposable"
 loadouts = "disposable"
 
 [validation]

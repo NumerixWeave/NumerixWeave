@@ -14,6 +14,7 @@ name: you install `nw-tifem` and `import tifem`.
 | [tiConstit](ticonstit-documentation/index.md) | `nw-ticonstit` | Library | Constitutive laws and point-wise stress updates: elastic, EVP, GTN, cohesive, EOS, thermal, phase-field fracture, and microstructure physics |
 | [tiSolvers](tisolvers-documentation/index.md) | `nw-tisolvers` | Library | Linear, nonlinear, multigrid, preconditioning, and constrained-damage solvers on Taichi fields |
 | [tiPRPO](tiprpo-documentation/index.md) | `nw-tiprpo` | Library | Shared preprocessing and postprocessing for voxel/mesh workflows, damage seeding, and VTI/VTU/NPZ output |
+| [tiDist](tidist-documentation/index.md) | `nw-tidist` | Library (experimental) | Multi-process runs of Taichi solvers: transports, partitions, halo and interface exchange, multi-rank test harness; used by the experimental distributed routes of tiFEM and tiPF |
 | [nw-capabilities](capabilities/studio-setup.md) | `nw-capabilities` | Library | Capability contracts for providers and clients, and the local capability service (`server` extra) that NumerixWeave Studio connects to |
 | [nw-flowtrace](nw-flowtrace-documentation/index.md) | `nw-flowtrace` | Library (workspace only, not published) | Static, runtime, and hybrid execution-flow tracing with evidence metadata |
 | [tiFEM](tifem-documentation/index.md) | `nw-tifem` | Application | FEM framework for small-strain and total-Lagrangian mechanics, dynamics, damage, and heat transfer |
@@ -40,6 +41,13 @@ tisolvers ─┬──────────────▶ tifem
 
 tiprpo ────┬──────────────▶ tifem
            ├──────────────▶ tifft
+           └──────────────▶ tipf
+
+nw-capabilities ─┬────────▶ tifem
+                 ├────────▶ tifft
+                 └────────▶ tipf
+
+tidist ────┬──────────────▶ tifem
            └──────────────▶ tipf
 ```
 

@@ -107,7 +107,14 @@ class TestRegistration:
             )
 
     def test_decks_without_the_block_get_no_record(self):
-        plain = {"Gc": YARN_PF["Gc"], "ell": YARN_PF["ell"], "kappa": 1.0e-8}
+        plain = {
+            "Gc": YARN_PF["Gc"],
+            "ell": YARN_PF["ell"],
+            "xi": 1.0,
+            "a1": 1.0,
+            "a2": 0.0,
+            "kappa": 1.0e-8,
+        }
         configs = [matrix_material(MATRIX_PF)]
         for mid, a in ((1, (1.0, 0.0, 0.0)), (2, (0.0, 1.0, 0.0))):
             C4 = transversely_isotropic_C4(np.asarray(a), **YARN)
@@ -690,6 +697,7 @@ class TestProviderPaths:
             new_domains.append(replace(d, yarn_cohesive=varying))
         bridge._dm.domains = new_domains
 
+    @pytest.mark.bit_identity
     def test_cached_and_per_voxel_branches_are_bit_identical(self):
         bridge = build_bridge(yarn_configs({"G_IIc": 0.05, "sigma_s": 8.0}))
         sd = bridge._sim_data
@@ -797,6 +805,7 @@ class TestMieheMatrixNeighbour:
 # crack_density mode
 # ---------------------------------------------------------------------------
 class TestCrackDensityMode:
+    @pytest.mark.bit_identity
     def test_default_is_the_voxel_band_bit_for_bit(self):
         """'voxel_band' (default) == the original family: the same record numbers
         and the same stress as an explicit crack_spacing equal to the voxel extent."""
@@ -879,6 +888,13 @@ class TestCrackDensityMode:
 # ---------------------------------------------------------------------------
 class TestFailClosed:
     def test_homogeneous_pf_assembly_is_rejected(self):
-        same = {"Gc": YARN_PF["Gc"], "ell": YARN_PF["ell"], "kappa": 1.0e-8}
+        same = {
+            "Gc": YARN_PF["Gc"],
+            "ell": YARN_PF["ell"],
+            "xi": 1.0,
+            "a1": 1.0,
+            "a2": 0.0,
+            "kappa": 1.0e-8,
+        }
         with pytest.raises(ValueError, match="heterogeneous PF assembly"):
             build_bridge(yarn_configs(matrix_pf=same))

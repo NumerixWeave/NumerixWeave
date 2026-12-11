@@ -31,7 +31,16 @@ ALPHA = 1.2e-5
 T_SF, T_HOT = 300.0, 450.0
 THETA = ALPHA * (T_HOT - T_SF)
 RTOL = 1e-10
-PF_PARAMS = {"Gc": 2.7e3, "ell": 0.5, "kappa": 1.0e-8, "xi": 0.0, "m": 2.0, "eta_d": 0.0}
+PF_PARAMS = {
+    "Gc": 2.7e3,
+    "ell": 0.5,
+    "a1": 1.0,
+    "a2": 0.0,
+    "kappa": 1.0e-8,
+    "xi": 0.0,
+    "m": 2.0,
+    "eta_d": 0.0,
+}
 DAMAGE = {
     "enabled": True,
     "model": "phase_field",

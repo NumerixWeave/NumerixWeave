@@ -134,9 +134,9 @@ def _read_out(env, e):
 # Update: per-element parameter palette.
 # ===========================================================================
 @pytest.fixture(scope="module")
-def palette_env():
+def palette_env(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
 
     from ticonstit import GTN_Uni as gtn_module
 
@@ -277,9 +277,9 @@ _S_N_STRESS, _SIG_N_STRESS = 2.0e8, 1.2e9
 
 
 @pytest.fixture(scope="module")
-def pergp_env():
+def pergp_env(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
 
     from ticonstit import GTN_Uni as gtn_module
     from ticonstit.GTN import NucleationBundle

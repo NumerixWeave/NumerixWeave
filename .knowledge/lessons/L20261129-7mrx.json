@@ -1,0 +1,33 @@
+{
+  "id": "L20261129-7mrx",
+  "date_found": "2026-11-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-29",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies._load_predictor",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_load_predictor.py",
+    "symbol": "TangentLoadPredictor.predict",
+    "line_hint": "the linearisation at u_n (assemble_tangent / eval_residual order); same pattern in StaggeredMultiPhysicsStrategy._solve_mechanical (staggered.py, update_operator / assemble_residual)"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Design runs of fem demo 18 (TL J2 + phase field, 32^3 HEX8): geometric_stiffness true needed more Newton iterations than false (5 vs 4; 7 vs 5 under a 30 deg rigid rotation), with identical converged fields."
+  },
+  "symptom": "With geometric_stiffness true the step-start residual after the load predictor was several times larger (4358 vs 719 in the rotated demo, 16.3 vs 4.28 on a small block), the first Newton steps contracted by only 0.4-0.9 with Armijo cuts to 0.01-0.45, and a 3^3 block turned 30 deg took 92 Newton iterations instead of 30. The Krylov method made no difference.",
+  "root_cause": "The corotational TL plastic, phase-field plastic and GTN tangents take S_pk2 for K_geo and the PK2 pull-back modulus from Sim.Stress, the stress written by the last residual evaluation, not from a stress recomputed at the assembly displacement. The predictor assembled the tangent at u_n immediately after evaluating the residual at the plain start u_n + du_d (whole increment in the boundary layer), so those terms used a large, distorted stress. With the flag off the tangent reads only the archived state and was unaffected. Inside Newton the order was right (NewtonKrylov.step evaluates the residual before assembling).",
+  "fix": "23342655c: TangentLoadPredictor.predict evaluates the residual at u_n before assemble_tangent; StaggeredMultiPhysicsStrategy._solve_mechanical evaluates the residual before update_operator. Newton counts return to parity with geometric_stiffness false.",
+  "prevention": "Any tangent consumer must evaluate the residual at the assembly displacement immediately before assembling, because stress-based tangent terms read the last residual's state. Regression tests: apps/tifem/tests/unit/manager/test_load_predictor_residual_before_tangent.py, test_staggered_mechanical_residual_before_tangent.py.",
+  "references": {
+    "commit": "23342655c",
+    "issue": "",
+    "pr": "1240",
+    "plan": ""
+  },
+  "related": [
+    "L20261105-nb94"
+  ],
+  "notes": "Converged results agree within tolerance; they can differ where the poor start made Newton fail, since the step is then cut back (or kept unconverged with cutback disabled). The default corotational tangent (tl_tangent symmetric/exact) is still not the full Jacobian (FD errors 3e-4 to 5e-2); only tl_tangent consistent is. Not the same defect, left unchanged: QuasiStaticStrategy._newton_solve_with_nonlinear and MechanicalSubSolver._implicit_dynamic_step_with_nonlinear assemble before the first residual, but NewtonKrylov.step re-evaluates the residual and rebuilds the tangent at iteration 0; MechanicalSubSolver._quasi_static_step (frozen tangent assembled before the residual) is reachable only through SinglePhysicsStrategy, which the orchestrator does not create. Companion fix b0c320797: the phase-field plastic TL tangent now adds the pull-back stress modulus next to K_geo."
+}

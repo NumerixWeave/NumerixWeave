@@ -36,6 +36,8 @@ def jc_pf_config(
     """Raw explicit TL JC + coupled PF config; ``impact_speed`` adds the demo's braked-wall impact."""
     raw: dict[str, Any] = {
         "name": "vpf_hourglass",
+        # the demo spall card (b = 5e-4) is above the PF-CZM onset-convexity limit for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {
             "file": str(tmp_path / "mesh.inp"),
             "element_type": "hex8",
@@ -80,7 +82,14 @@ def jc_pf_config(
                     "pf_type": "coupled",
                     "deviatoric_spall_closure": closure,
                     "params": {
-                        "asb": {"model": "canonical", "Gc": 1.0e3, "ell": 5.0e-4},
+                        "asb": {
+                            "model": "canonical",
+                            "Gc": 1.0e3,
+                            "ell": 5.0e-4,
+                            "xi": 1.0,
+                            "a1": 1.0,
+                            "a2": 0.0,
+                        },
                         "spall": {
                             "model": "zhang_spall_pfczm",
                             "Gf": 2.7e3,

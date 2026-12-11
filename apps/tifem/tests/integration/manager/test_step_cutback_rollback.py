@@ -303,3 +303,228 @@ def test_group_failure_restores_live_and_archived_material_state(tmp_path, monke
     assert strategy._dt == DT
     for name, expected in before.items():
         np.testing.assert_array_equal(getattr(manager, name).to_numpy(), expected, err_msg=name)
+
+
+# --- failed local returns on the single-material route -------------------------------------
+#
+# A failed local return (``EVP_Uni`` radial return out of iterations or with a stalled line
+# search) sets the law's ``simulation_failed_flag``. The implicit strategies read it with the
+# residual norm, so the step fails exactly as an unconverged Newton solve does on that route.
+
+SWIFT_VOCE = {"sigma0": 350.0e6, "Q_inf": 150.0e6, "b": 12.0, "K": 400.0e6, "n": 0.4, "p0": 2.0e-3}
+
+
+@pytest.fixture
+def stalling_law():
+    """Register ``StallingTestLaw``: SwiftVoce with a slope whose radial return always stalls.
+
+    The slope ``-1e30`` drives the Newton derivative to its ``-1e-24`` cap, so every plastic
+    point's first step overshoots and the line search cannot reduce the residual.
+    """
+    from ticonstit import registry
+    from ticonstit.generated.plasticity.swift_voce import SwiftVoce
+
+    @ti.data_oriented
+    class StallingTestLaw(SwiftVoce):
+        @ti.func
+        def eval_components(self, peeq, edot, T, yield_scale: ti.f64 = 1.0):
+            R, H, Q, _dR, dH, dQ = SwiftVoce.eval_components(self, peeq, edot, T, yield_scale)
+            return R, H, Q, -1.0e30, dH, dQ
+
+    saved = registry.snapshot_registry_for_tests()
+    spec = registry.get("plasticity", "SwiftVoce")
+    registry.register_plasticity(
+        "StallingTestLaw",
+        StallingTestLaw,
+        spec.required,
+        spec.optional,
+        generated=True,
+        source_hash="test",
+        contract=spec.contract,
+    )
+    yield "StallingTestLaw"
+    registry.restore_registry_for_tests(saved)
+
+
+def _stalling_manager(tmp, route, law, cutback):
+    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    mesh = tmp / "bar.inp"
+    _write_mesh(mesh)
+    gc.collect()
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=True, log_level=ti.WARN)
+    raw = _raw(route, False, mesh, tmp / "out", cutback)
+    material = raw["materials"][0]
+    material["type"] = law
+    material["Plastic"] = dict(SWIFT_VOCE)
+    return UnifiedSimManager(config=SimConfig(**raw))
+
+
+@pytest.mark.parametrize("route", ["implicit_dynamic", "quasi_static"])
+def test_failed_local_return_cuts_back_and_exhausts_with_its_count(tmp_path, route, stalling_law):
+    from tifem.Sim_managers.strategies.base import CutbackBudgetExhausted
+
+    manager = _stalling_manager(tmp_path, route, stalling_law, {"max_cuts": 2})
+    with pytest.raises(CutbackBudgetExhausted) as info:
+        manager.run()
+    message = str(info.value)
+    # One HEX8 bar of two elements: 16 Gauss points, all plastic and all stalled.
+    assert "the local return map failed" in message
+    assert "local return(s) did not converge" in message
+    assert int(message.split("(")[1].split(" local return")[0]) >= 16
+    # The state is the last accepted step's: elastic, so no plastic strain was committed.
+    assert manager.PEEQ.to_numpy().max() == 0.0
+
+
+@pytest.mark.parametrize("route", ["implicit_dynamic", "quasi_static"])
+def test_failed_local_return_without_cutback_stops_the_run(tmp_path, route, stalling_law, caplog):
+    """With cut-back off a failed step is not retried, so the run stops at it."""
+    manager = _stalling_manager(tmp_path, route, stalling_law, {"enabled": False})
+    strategy = manager.strategy
+    strategy.initialize()
+    with (
+        caplog.at_level("WARNING", logger="tifem.Sim_managers.strategies.base"),
+        pytest.raises(RuntimeError, match="local return") as excinfo,
+    ):
+        for step in range(NSTEPS):
+            result = strategy._advance_execution_step(step)
+            strategy._time = result.time
+    message = str(excinfo.value)
+    assert "Implicit step failed at step" in message
+    assert "local return(s) did not converge" in message
+    assert "solver.time.cutback.enabled: true" in message
+    assert "the local return map failed" in caplog.text
+    # A rejected step leaves the start state: no plastic strain is ever committed.
+    assert manager.PEEQ.to_numpy().max() == 0.0
+
+
+@pytest.mark.parametrize("route", ["implicit_dynamic", "quasi_static"])
+def test_cut_back_retry_starts_with_a_cleared_local_failure_flag(tmp_path, monkeypatch, route):
+    """A flag left set by the failed attempt would fail every retry; it is reset per attempt."""
+    from tifem.Sim_managers.strategies.quasi_static import QuasiStaticStrategy
+    from tifem.Sim_managers.strategies.sub_solvers.mechanical import MechanicalSubSolver
+
+    holder = {}
+    law = {}
+
+    def mark_failed_once(strategy):
+        step = strategy._step_count
+        calls = holder.setdefault("calls", [])
+        first = not any(c[0] == step for c in calls)
+        calls.append((step, strategy._dt))
+        if step == FAIL_STEP and first:
+            constit = law["constit"]
+            constit.simulation_failed_flag[None] = 1
+            constit.failed_point_count[None] = 3
+            constit.failed_point_residual[None] = 0.5
+
+    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    mesh = tmp_path / "bar.inp"
+    _write_mesh(mesh)
+    gc.collect()
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=True, log_level=ti.WARN)
+    manager = UnifiedSimManager(config=SimConfig(**_raw(route, False, mesh, tmp_path / "o", {})))
+    strategy = manager.strategy
+    law["constit"] = manager.components.fe_operators["mechanical"].integrator._constit
+
+    if route == "quasi_static":
+        real = QuasiStaticStrategy._newton_solve
+
+        def newton(self, r_ref=None):
+            mark_failed_once(self)
+            return real(self, r_ref=r_ref)
+
+        monkeypatch.setattr(QuasiStaticStrategy, "_newton_solve", newton)
+    else:
+        real_step = MechanicalSubSolver.step
+
+        def step(self, t, dt):
+            mark_failed_once(strategy)
+            return real_step(self, t, dt)
+
+        monkeypatch.setattr(MechanicalSubSolver, "step", step)
+
+    with pytest.MonkeyPatch.context() as log_patch:
+        warnings = []
+        from tifem.Sim_managers.strategies import base as base_module
+
+        log_patch.setattr(base_module.logger, "warning", lambda msg, *a: warnings.append(msg % a))
+        manager.run()
+
+    assert strategy._step_count == NSTEPS
+    dts = [dt for s, dt in holder["calls"] if s == FAIL_STEP]
+    assert dts == pytest.approx([DT, DT / 2, DT / 2], rel=1e-12)
+    assert any("3 local return(s) did not converge" in w and "5.000e-01" in w for w in warnings)
+
+
+def test_failed_local_return_fails_the_quasi_static_stagger_step(tmp_path, stalling_law, caplog):
+    """The staggered strategy with quasi-static mechanics (one projected solve per pass)
+    reads the flag after each mechanical pass: the step is unconverged and not archived."""
+    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.strategies.staggered import StaggeredMultiPhysicsStrategy
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    mesh = tmp_path / "bar.inp"
+    _write_mesh(mesh)
+    gc.collect()
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=True, log_level=ti.WARN)
+    raw = _raw("quasi_static", True, mesh, tmp_path / "out", {})
+    material = raw["materials"][0]
+    material["type"] = stalling_law
+    material["Plastic"] = dict(SWIFT_VOCE)
+    manager = UnifiedSimManager(config=SimConfig(**raw))
+    strategy = manager.strategy
+    assert isinstance(strategy, StaggeredMultiPhysicsStrategy)
+    strategy.initialize()
+    results = []
+    with caplog.at_level("WARNING", logger="tifem.Sim_managers.strategies.base"):
+        for step in range(NSTEPS):
+            result = strategy._advance_execution_step(step)
+            strategy._time = result.time
+            results.append(result)
+    failed = [r for r in results if not r.converged]
+    assert failed, "no stagger step reported the failed local returns"
+    for result in failed:
+        assert "local return(s) did not converge" in result.metadata["material_failure"]
+    assert "the local return map failed" in caplog.text
+    assert manager.PEEQ0.to_numpy().max() == 0.0  # nothing archived from a failed step
+
+
+def test_failed_local_return_stops_the_ungrouped_explicit_run(tmp_path, stalling_law):
+    """The ungrouped explicit step has no snapshot to retry from: it stops, as it does on
+    invalid kinematics, naming the failed returns."""
+    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    mesh = tmp_path / "bar.inp"
+    _write_mesh(mesh)
+    gc.collect()
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=True, log_level=ti.WARN)
+    raw = _raw("explicit_dynamic", False, mesh, tmp_path / "out", {})
+    raw["materials"][0]["type"] = stalling_law
+    raw["materials"][0]["Plastic"] = dict(SWIFT_VOCE)
+    raw["solver"]["mechanical"] = {"type": "explicit_central_diff"}
+    raw["solver"]["time"] = {
+        "total": 2.0e-6,
+        "dt": 1.0e-8,
+        "n_steps": 200,
+        "integrator": {"type": "central_difference"},
+    }
+    # Pull the free face fast enough to yield within the run.
+    raw["boundary_conditions"]["dirichlet"][-1] = {
+        "field": "velocity",
+        "region": "z1",
+        "components": ["z"],
+        "value": 20.0,
+    }
+    manager = UnifiedSimManager(config=SimConfig(**raw))
+    with pytest.raises(RuntimeError, match="local return map failed") as info:
+        manager.run()
+    assert "local return(s) did not converge" in str(info.value)

@@ -26,7 +26,7 @@ def _demo05_mesh(demo_meshes):
 
 
 def _base_raw(surface_temp: float | None = None) -> dict:
-    raw = yaml.safe_load((DEMO05 / "config.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((DEMO05 / "coarse_config.yaml").read_text(encoding="utf-8"))
     raw["mesh"]["file"] = str(MESH)
     raw["physics"]["thermal"]["coupling"] = "sequential"
     raw["physics"]["thermal"]["initial_temperature"] = 300.0

@@ -33,6 +33,7 @@ or be removed in any minor release; see the Experimental tier of
 | `composite_boxel.pf.model` | **Experimental** value `smeared_cohesive` |
 | `composite_boxel.bulk_pf` | **Experimental** block |
 | `solver.mechanical.nonlinear_mode` | **Experimental** value `anderson_fixed_point` |
+| `solver.fft.backend`, `mechanical_backend`, `phase_backend` | **Experimental in FP32** when selecting `cufft` or `cufft_fields` |
 | `solver.mechanical.fixed_point` | **Experimental** block |
 | `solver.damage.coupled_correction` | **Experimental** block |
 | `solver.damage.kkt_rms_tol` | **Experimental** field |
@@ -50,6 +51,53 @@ materials:
       pf_type: modal_amor
       mechanical_degradation: modal_amor
 ```
+
+## `solver.fft.backend`
+
+The default `auto` selects direct cuFFT for production runs with a supported
+field route, FP64 Taichi CUDA, a CUDA tensor device, and loadable cuFFT and
+CUDA driver libraries. The shipped FFT demos explicitly set `backend: pytorch`
+and keep using Torch FFT. Explicit `cufft`
+selects direct transforms on CUDA tensors. Both explicit tensor backends keep
+legacy field storage unless a field backend is requested separately.
+
+Automatic selection logs a single fallback reason and uses PyTorch when CUDA
+or a required library is unavailable. Explicit cuFFT requests fail in that
+case. Set `NW_TIFFT_CUFFT_LIB` to select a cuFFT shared library.
+FP32 defaults to PyTorch. Explicit FP32 cuFFT options need
+`allow_experimental: true`; finite-strain and variational field mechanics require FP64.
+
+## `solver.fft.mechanical_backend`
+
+With automatic FFT selection, eligible mechanics use `cufft_fields`. Set
+`legacy` to retain tensor storage. On periodic 3D residual strain-Galerkin
+decks this covers the mechanical RHS, Krylov action, and reference Green
+application. Supported preconditioners are `none`, `diagonal`, and
+`reference_green`. Small strain uses strain control. Finite strain requires
+deformation-gradient control and damage-free mechanics. Field storage also
+covers the variational energy projector and the residual displacement J-FFT
+stencil with `none`, `green`, or `green_jacobi`, including the homogeneous
+and damage-dependent Green preconditioners. The variational solver retains
+its own experimental opt-in.
+
+## `solver.fft.phase_backend`
+
+Automatic FFT selection uses `cufft_fields` for periodic, damage-enabled
+residual and variational decks. This includes homogeneous and heterogeneous
+phase operators, their preconditioners, anisotropic-length refresh, and
+homogeneous energy diagnostics. Set `legacy` to keep the tensor path.
+
+`manifest.json` records `fft_backend`, `fft_backend_selection` (explicit,
+default, or fallback), `fft_backend_reason`, `mechanical_backend`, and
+`phase_backend`. When a field projector runs, `cufft_fields.fence_mode` and
+`cufft_fields.fence_reason` record its stream ordering. With
+`NW_TIFFT_CUFFT_FENCE` unset, a verified default engine stream allows
+unfenced operation; other configurations use fences. Set it to `1` to
+force fences, or `0` to force unfenced execution for measurement.
+
+Across the qualified workloads, whole steps ran 1.7–2.8× faster than Torch.
+At 128³ on A100, device memory above baseline was 3,580 MiB for cuFFT and
+3,286 MiB for Torch (about 9% more).
 
 ## `solver.mechanical` — `MechanicalSolverConfig`
 
@@ -193,7 +241,7 @@ manager test (peak damage 0.24) matches the Krylov run to about 3e-9 in damage a
 
 | key | values | default | meaning |
 |---|---|---|---|
-| `solver.fft.backend` | `pytorch` \| `taichi_f64` | `pytorch` | FFT backend; `taichi_f64` is the reference |
+| `solver.fft.backend` | `auto` \| `pytorch` \| `taichi_f64` \| `cufft` | `auto` | Qualified FP64 CUDA routes use cuFFT, with PyTorch fallback. |
 | `solver.fft.mechanical_scheme` (alias `scheme`) | `standard` \| `rotated` \| `fd` \| `central` | `standard` | derivative symbol of the mechanical Green operator |
 | `solver.fft.phase_field_scheme` (alias `laplacian_scheme`) | `standard` | `standard` | derivative symbol of the phase-field Helmholtz operator |
 | `solver.fft.nyquist` | `component` \| `plane` \| `native` | `component` | treatment of the Nyquist bins on even grids; `native` needs `rotated` or `fd` |
@@ -253,7 +301,7 @@ implemented mode.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `frozen` (**experimental**) | bool | `false` | install `initial_damage` and never solve the phase field: one mechanical solve per step on the fixed, stiffness-degrading damage. Requires `enabled: true`, `model: phase_field` and `initial_damage`; `solver.damage` is refused. The manifest records `damage_frozen: true` |
+| `frozen` (**experimental**) | bool | `false` | install `initial_damage` and never solve the phase field: one mechanical solve per step on the fixed, stiffness-degrading damage. Requires `enabled: true`, `model: phase_field` and `initial_damage`; `solver.damage` is refused. The manifest records `damage_frozen: true` Demo `fft/01` uses it (with `allow_experimental: true`). |
 | `a1_latch` (`monotone` **experimental**) | `live` \| `monotone` | `live` | un-initiated branch of the smeared-cohesive Wu coefficient `a1`. `monotone` latches it so it never decreases — a different constitutive response, recorded in the manifest under `a1_latch`. Needs a smeared-cohesive carrier (`composite_boxel.pf.model: smeared_cohesive` or a material `yarn_cohesive` block) |
 
 ## `optimization` and `debug`
@@ -261,6 +309,7 @@ implemented mode.
 | key | type | default | meaning |
 |---|---|---|---|
 | `optimization.stub_dead_staging_fields` | bool | `false` | shrink the staging fields the FFT strategies never read (`Dstrain`, `Ddamage`, `Stag_strain`) to one-element stubs |
+| `optimization.cache_cohesive_jump_inverses` (**experimental**) | bool | `false` | store the jump-solve inverses of the smeared-cohesive tangents (composite pair boxels, yarn planes with or without a cohesive fiber plane) and reuse them in every Krylov application instead of inverting a 3 by 3 system per voxel each time. Storage: six values per symmetric inverse, 48 bytes per cohesive voxel in f64 and 96 with a fiber plane, allocated at the first tangent application. The values are rebuilt at the first application after each residual evaluation or cohesive history update, and when the Jacobian policy or floor changes. Same results to rounding. Status: off by default and not qualified as a default. A nine-value layout was measured on a GB10 in f64 at 4,096 and 262,144 points; cached over recomputed time at 1, 10 and 50 applications per build was 1.20 to 1.76, 0.97 to 1.25 and 0.91 to 1.01 on one plane, and 1.22 to 2.20, 1.04 to 1.71 and 1.01 to 1.65 on two planes. The six-value layout has not been timed. It needs a cheaper layout or a case with a costlier inverse, and a measured gain. The penalty-free axial fiber route, the direct-field tangent and finite strain recompute as before |
 | `debug.print_solver_diagnostics` | bool | `false` | print one line per mechanical solve (per stagger pass on damage runs) and per step |
 | `debug.solver_iteration_csv` | path \| `null` | `null` | one row per mechanical solve: step, stagger pass, Newton and Krylov counts, residuals, phase-field iterations and increments |
 | `debug.step_diagnostics_csv` | path \| `null` | `null` | one row per accepted step: time, convergence, iteration counts, stagger outcome |
@@ -349,6 +398,96 @@ requirement for this field.
 
 ## `materials[].PF_model.params` — `PFParams`
 
+### `model: canonical` states its coefficients
+
+`canonical` (also the default when `model` is absent) passes the `UniPF_Frac` coefficients
+through and selects no law, so a `canonical` card must state `xi`, `a1` and `a2`; `m` defaults
+to 2, `a3` to 0 and `c_alpha: 0` is computed from `xi`. A card that leaves one out fails
+validation with a message that names the quadratic set and the presets. The rule covers each
+driver of a coupled material and `composite_boxel.pf`.
+
+| `model` | law | `xi` | `m`, `a1`, `a2`, `a3` | `c_alpha` |
+|---|---|---|---|---|
+| `canonical` | none: the stated coefficients | required | `m` (2), `a1` required, `a2` required, `a3` (0) | given, or computed from `xi` |
+| `canonical`, AT1 | `alpha = d`, `omega = (1-d)^2` | 1 | 2, 2, -0.5, 0 | 8/3 |
+| `at2_miehe` | AT2, `alpha = d^2`, `omega = (1-d)^2` | 0 | 2, 2, -0.5, 0 | 2 |
+| `wu_pfczm` | Wu PF-CZM | 2 | `softening`: `linear` 2, `a1`, -0.5, 0; `exponential` 2.5, `a1`, `2^(5/3) - 3`, 0; `cornelissen` 2, `a1`, 1.3868, 0.6567; `a1 = 4 E Gc/(pi ell ft^2)` | `pi` |
+| `smeared_cohesive` (experimental) | mixed-mode cohesive interface | 2 | Wu `linear`, `a1` from `sigma_n` | `pi` |
+
+`eta_d` (default `1e-6`) is accepted on every `canonical` card but no tifft solver reads it, so it
+has no effect on a run and is not a viscous regularisation. Damage viscosity is
+`solver.damage.viscosity`.
+
+There is no AT1 preset: AT1 is the `canonical` row with `xi: 1, m: 2, a1: 2, a2: -0.5, a3: 0`.
+
+### Onset-convexity floor — every model, `canonical` included
+
+Every phase-field block (each driver of a coupled material, and `composite_boxel.pf`) is checked
+on its own law. With `c = Gc/(c_α ell)`, damage starts at `H_c = xi c/a1`, and the local energy
+`c alpha(d) + H omega(d)` is convex there only for `a1` at or above the floor of the crack
+function:
+
+| `xi` | crack function | floor on `a1` | quadratic set `m = 2, a1 = 2, a2 = -0.5, a3 = 0` |
+|---|---|---|---|
+| 0 | AT2, `alpha = d^2` | none (damage starts at `H = 0+`); a homogeneous path that jumps warns | admissible |
+| 1 | AT1, `alpha = d` | `m + a2` | admissible |
+| 2 | PF-CZM, `alpha = 2d - d^2` | `m + a2 + 1/2` | admissible (on the floor) |
+
+Below the floor validation fails, naming the material, the driver, the law (`xi`, `m`,
+`a1`-`a3`, and which of them are defaults), `H_c` and the floor. A `canonical` card with
+`m = 2`, `a1 = 1`, `a2 = 0` is below the AT1 floor 2; the remedy is coefficients that meet the
+floor (for example the quadratic set) or the override. The top-level `allow_pfczm_nonconvex_onset` (`bool`, default `false`; not an
+experimental-option opt-in) turns the error into a warning for every law, despite the PF-CZM
+name, and the run records `"allow_pfczm_nonconvex_onset": true` in `manifest.json`. The
+derivation (`f''(0; H_c) = 2c (1 - xi + xi (a1 - m - a2))`) is in tifem's
+`workflows/phase-field-families.md`. `smeared_cohesive` is not checked.
+
+What the override costs on the staggered route. Below the floor `omega''(0) < 0` (for
+`m = 2, a1 = 1, a2 = 0`, `omega''(0) = -2`), so the phase tangent mass at an undamaged voxel is
+negative and is clipped to the positive floor `1e-10`. In the first stagger pass that reaches
+`H_c` the bounded phase problem is then almost singular, and FISTA stops at `maxiter` far from
+a solution. Under the default `solver.damage.on_stagger_failure: raise` that pass fails the
+step and the run stops with "Phase-field solve did not converge at step ..." (see
+[a failed stagger pass](#solverdamageon_stagger_failure-a-failed-stagger-pass)).
+
+With `on_stagger_failure: accept_last` the unconverged iterate is kept. It leaves a large patch
+at the upper bound `d = 1`, where the degraded stiffness is `kappa` times the intact one. The
+next mechanical solve then faces a stiffness contrast of `1/kappa` (`1e8` with the default
+`kappa`), and its CG iteration count depends on the shape of that patch rather than on the
+load. On an `8^3` two-phase deck (`ell = 2` voxels, `krylov_maxiter: 4000`, `rtol: 1e-11`)
+that re-equilibration took 1970 iterations at macro strain `1e-2`, 2777 at `9e-3`, about 16000
+at `8.5e-3`, and more than 4000 at `8e-3`. The runs that reach the cap fail with "mechanical
+step ... did not converge during stagger 2". When the solve completes, the following passes
+shrink the patch again: the accepted step ends with peak damage 0.003 at `8.5e-3`, 0.006 at
+`9e-3` and 0.037 at `1e-2`. A larger `kappa` (`1e-4` converged in 1848 iterations on the
+same deck) or a larger `krylov_maxiter` gets past that pass; the `diagonal` and
+`reference_green` preconditioners, MINRES and `ti_type: f32` did not help there. Prefer
+coefficients that meet the floor.
+
+### `model: wu_pfczm` — length-scale rules
+
+`wu_pfczm` calibrates `a1 = 4 l_ch/(pi ell)` with `l_ch = E Gc/ft^2` (`E` from the material's
+`Elastic` block, `9KG/(3K+G)` for a `{K, G}` block, the calibration `E` of an anisotropic block;
+`composite_boxel.pf.E` for the composite interface). Validation applies three rules:
+
+| rule | limit | outcome |
+|---|---|---|
+| onset-convexity floor | `a1 >= m + a2 + 1/2`: 2 `linear` (`ell <= 0.637 l_ch`), 3.175 `exponential` (`0.401 l_ch`), 3.887 `cornelissen` (`0.328 l_ch`) | error, unless `allow_pfczm_nonconvex_onset: true` |
+| advisory | `ell <= l_ch/4` (`a1 >= 16/pi`) | warning |
+| resolution | largest voxel spacing `<= ell/5` | warning |
+
+Below the floor the pointwise energy `Gc/(pi ell) alpha(d) + H omega(d)` is concave at damage
+onset, so damage jumps from 0 instead of following the calibrated softening curve; the error
+names the material, `a1` with `l_ch` and `ell`, and the largest admissible `ell`, and
+`allow_pfczm_nonconvex_onset` applies as above. The advisory says that published PF-CZM results use `ell` between about 0.1
+and 0.38 of `l_ch` and that length-scale insensitivity is not established above that; the
+PF-CZM papers resolve `ell` with `h` between `ell/5` and `ell/10`. Warnings are
+`ticonstit.PFF.normalize_pf_params.PFCZMLengthScaleWarning` (a `UserWarning`, used for every
+law despite its name), one per material (and one for `composite_boxel.pf`). Wu and Nguyen (J. Mech. Phys. Solids 119, 2018, eq. 2.39)
+give the weaker `a1 >= 3/2` for the linear law; the derivation of the floor is in tifem's
+`workflows/phase-field-families.md`. `smeared_cohesive` (pair boxels compute their own `a1`) is
+not checked.
+
 ### `yarn_cohesive` — a fixed fiber-parallel crack plane inside the material
 
 `model: smeared_cohesive` on a **material** `PF_model` (not on
@@ -388,6 +527,8 @@ no-flux walls on the yarn boundary, `tifft.Operators.compact_fd_neumann`).
 
 | Field | Type | Default | Constraint |
 |---|---|---|---|
+| `formulation` | `cohesive_plane` \| `wu_nguyen_axial` | `cohesive_plane` | `cohesive_plane`: the penalty/opening plane described here. `wu_nguyen_axial`: opt-in penalty-free Wu–Nguyen PF-CZM on the tensile axial energy only; needs `crack_density: single_surface`, no `crack_spacing`, and refuses an explicit `beta` |
+| `softening` | `linear` | `linear` | traction–separation shape of `wu_nguyen_axial`; only the linear law is implemented |
 | `fiber_axis` | `(float, float, float)` | required | finite, non-zero, orthogonal to `normal`; unitized |
 | `X_t` | `float` | required | `> 0`, fiber-direction tensile strength (MPa); initiation by the normal traction only, `f_t(B) = X_t/sqrt(1−B)` |
 | `G_Ic` | `float` | required | `> 0`, rupture toughness per unit surface (N/mm); `G_c(B) = G_Ic` (BK inert) |
@@ -459,8 +600,8 @@ refuses `cg` when any phase-field family of the deck (every material, both
 branches of a coupled material, `composite_boxel.pf`) is anything else. For AT1
 and Wu (`alpha'(0) > 0`) the elastic stage needs the lower bound: the unbounded
 minimiser is negative wherever `2H < Gc/(c_α ell)` and grows like `1/H` as the
-tangent mass reaches its floor (demo 01's AT1 deck reached `d ≈ -87` in the first
-step). The canonical `xi: 0` default (`a1 = 1`, rational `omega`) has negative
+tangent mass reaches its floor (demo 01's former evolving AT1 deck reached `d ≈ -87` in the first
+step). A canonical `xi: 0` card with `a1: 1`, `a2: 0` (rational `omega`) has negative
 curvature, so the floored tangent is not the Hessian and one unbounded step
 overshoots past 1. On AT2 the history operator is symmetric positive definite and
 the `cg` result matches `pdas_cg` while the box is inactive
@@ -482,6 +623,7 @@ the `cg` result matches `pdas_cg` while the box is inactive
 | `warmup_iters` | `int > 0` \| `None` | `None` (= `maxiter`) | `hybrid` only: FISTA warm-up iterations before the PDAS stage |
 | `lipschitz_mode` / `lipschitz_value` / `lipschitz_safety` | see schema | `power` / `None` / `1.05` | FISTA step-size policy (`fista` only; `analytic` needs the `pff_lipschitz_provider` override, [providers.md](../workflows/providers.md)) |
 | `preconditioner` | `none` \| `diagonal` \| `history_spectral` | `diagonal` | `cg` route only (the bounded solvers ignore it). `none` runs plain CG. `diagonal` (default) is Jacobi PCG with the exact diagonal of the phase operator (the unbounded `cg` route is exact only for quadratic AT2, so in practice this runs on AT2 decks), re-assembled at every operator build: `A·1` for the local mass (history, degradation, viscosity, cohesive terms) plus the gradient part's diagonal from the same `Mult_Q`/spectral-derivative kernels the operator uses. `history_spectral` (**experimental**) installs the frozen homogeneous spectral inverse `1/(mean(A·1) + G_L |q|²)` of the AT2 history operator (refrozen on every operator build); needs `type: cg`, history irreversibility and `reduction_mode: kahan` |
+| `diagonal_preconditioner` | `bool` | `false` | opt-in FISTA mass-plus-gradient majorizer for constant-null gradient operators; requires `type: fista`, `lipschitz_mode: analytic` and `stop_units: gradient` |
 | `inner_method` | `cg` \| `minres` \| `gmres` | `cg` | `pdas_vi` inner Krylov method |
 | `reduction_mode` | `kahan` \| `pairwise` | `kahan` | dot-product reduction forwarded to the bounded solvers |
 
@@ -535,15 +677,49 @@ iterations, PDAS-CG / hybrid in 4–5 outer iterations, and every solver's own
 verdict agrees with an independent `phi` error. The defaults (`step`, `absolute`, no inner
 knobs) reproduce the previous behaviour bit for bit. A bounded-damage setting that
 has worked well on the fiber channel is `stop_units: gradient`, `atol_state_units: a0`,
-`atol_state: 1e-5`, `maxiter: 1500`; the defaults stay `step` / `absolute` / `1e-4` /
-`300`.
+`atol_state: 1e-5`, `maxiter: 1500`; the defaults stay `step` / `absolute` / `None` /
+`500`.
 
 Round-trip note: a canonically rendered document carries every key with its
 default. The `stop_units` / `inner_*` / `warmup_iters` validators are value-based
-and round-trip for every `type`; the older Lipschitz validator is presence-based
-(explicit `lipschitz_mode` on a non-`fista` solver is refused even at its default,
-pinned by `test_phi_solver_config.py`), which is why a rendered `pdas_cg`
-document does not re-validate today (`apps/tifft/tests/capabilities/test_documents.py`, demo 02).
+and round-trip for every `type`. The Lipschitz validator is presence-based
+(explicit `lipschitz_mode` on a non-`fista` solver is refused even at its default),
+so a rendered non-`fista` block leaves out the `lipschitz_*` keys; a rendered
+`pdas_cg` document therefore re-validates.
+
+## `solver.damage.on_stagger_failure` — a failed stagger pass
+
+A stagger pass fails when a phase-field solve of the primary field or of a fiber channel
+stops without meeting its own tolerance. That covers stopping at its iteration cap, a
+breakdown, an infeasible or non-finite state, and (with `pff_lhs_mode: newton` and
+`newton_inner_maxiter > 1`) using every re-linearisation build without the iterate settling
+below `newton_inner_tol`. Each solver is judged by its own measure:
+
+| `phi_solver.type` | converged when | failed (reported `stop_reason`) |
+|---|---|---|
+| `fista` | the projected-gradient residual meets `max(atol, rtol r0, tol)`, or `atol_state`, or the natural-map certificate under `kkt_tol`; tested at the last iteration too | `maxiter` |
+| `pdas_cg` | stable active set, no box violation and the outer residual below `rtol` (`atol_state` when set); tested after every iteration | `maxiter` |
+| `pdas_vi` | stable active set, no KKT violation and the projected-gradient metric below its threshold; the iterate left by the last solve is tested as well | `max_iters`, `inner_failed`, `infeasible` |
+| `hybrid` | the FISTA warm-up's own stop or the PDAS stage converged | `maxiter` |
+| `cg` | the linear CG converged (`info = 0`) | `maxiter`, `breakdown` |
+| `lbfgs_b` | the KKT residual is below `kkt_tol` | `budget`, `nonfinite`, `line_search_failed`, `stalled` without `dtol` |
+
+A solver that meets its tolerance on its last allowed iteration has converged. The relief
+exits a deck opts into do not fail a pass: FISTA's `active_frac_cap`, and the `dtol` /
+`atol_state` exits that stay uncertified under `kkt_tol` (`dtol_uncertified`,
+`atol_state_uncertified`).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `on_stagger_failure` | `raise` \| `accept_last` | `raise` | `raise`: stop the run at the failed pass. The load step is rolled back inside its transaction, so nothing of it is committed or written; earlier steps stay written. The error names the step, the macro strain the step reaches, the pass, the field (phase field or fiber channel), the solver, its iterations against `maxiter`, its tested residual against its tolerance, and the remedies: a smaller load step (more `solver.time.n_steps`), a larger `phi_solver.maxiter`, coefficients that meet the onset-convexity floor for a law below it, or `accept_last`. `accept_last`: keep the unconverged iterate and continue the stagger as before; each failed pass warns (`RuntimeWarning`) and is listed in the step's `pff` diagnostics as `phase_solve_failures` (stagger pass, field, solver, stop reason, iterations, `maxiter`, residual, tolerance; the key is present only when a pass failed). |
+
+Reaching `max_stagger` without meeting the stagger tolerances is not a failed pass: that step
+is kept and reported with `max_stagger_exhausted`, as before. The sub-solver payload of every
+pass carries `phase_solve_converged` and `phase_solve_failure` (`null` when it converged).
+
+The composite-boxel bulk route (`composite_boxel.bulk_pf`) does not read this key: it accepts
+a pass only on its own natural-map certificate and raises when `max_outer` runs out, so an
+inner FISTA solve that stops at its cap is never committed there.
 
 ## `solver.damage` — KKT certificate, inner nonlinear loop, line search
 
@@ -604,7 +780,7 @@ records the closure, the drive per phase and the work under `composite_bulk_pf`.
 
 Requires `composite_boxel.interface` with `bulk_coupling: constituent_degradation` (hence
 `residual: nonlinear`), enabled staggered phase-field damage, f64, `Elastic` materials that
-are canonical AT1 (`model: canonical`, `xi = 1`, no `ell_axes` / `yarn_cohesive`) with
+are canonical AT1 (`model: canonical`, `xi: 1`, `a1: 2`, `a2: -0.5`, no `ell_axes` / `yarn_cohesive`) with
 `mechanical_degradation: modal_amor` (the mechanics matched with the `amor` drive), and
 `phi_solver.type: fista` (its other settings are not read; the route runs its own FISTA).
 Refused: `composite_boxel.pf`, multiphase boxels in the lattice (at build), `kkt_tol`,
@@ -714,7 +890,7 @@ is the constituent-mixture AT1 closure of the materials' `PF_model.params`.
 
 Requires a composite-boxel lattice of pure and pair boxels (multiphase boxels are refused at
 build), small strain, f64, `loading.control: strain`, enabled phase-field damage, `Elastic`
-materials with canonical AT1 `PF_model.params` (no `ell_axes` / `yarn_cohesive`) and one
+materials with canonical AT1 `PF_model.params` (`xi: 1`, `a1: 2`, `a2: -0.5`; no `ell_axes` / `yarn_cohesive`) and one
 shared `kappa` / `m`, and **`ti.init(fast_math=False)`** (refused at build otherwise: the
 certificate compares objective and gradient repeats at 1e-12). Refused: any `composite_boxel`
 block (the route owns the pair mechanics), frozen damage, `coupled_correction`, `viscosity`,

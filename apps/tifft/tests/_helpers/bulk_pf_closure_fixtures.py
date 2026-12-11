@@ -7,8 +7,8 @@ from tifft.domains.composite_bulk_pf import (
     resolve_constituent_bulk_pf_profile,
 )
 
-MATRIX_RAW = {"Gc": 0.038, "ell": 0.065, "kappa": 1.0e-4}
-YARN_RAW = {"Gc": 0.040, "ell": 0.065, "kappa": 1.0e-4}
+MATRIX_RAW = {"Gc": 0.038, "ell": 0.065, "xi": 1.0, "a1": 2.0, "a2": -0.5, "kappa": 1.0e-4}
+YARN_RAW = {"Gc": 0.040, "ell": 0.065, "xi": 1.0, "a1": 2.0, "a2": -0.5, "kappa": 1.0e-4}
 
 
 def matrix_yarn_profiles():

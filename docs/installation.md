@@ -1,51 +1,25 @@
 # Installation
 
-!!! warning "Not on PyPI yet"
-    The packages on this page are published to PyPI with the first public beta.
-    Until then the `pip install` commands below do not find them; use the
-    [developer install](#developer-install) instead.
+NumerixWeave is a family of Python packages. Each library and application installs under its
+distribution name, `nw-` plus the import name: `nw-tifem` provides `import tifem`.
+The `nw-*` packages declare no Taichi backend; the `numerixweave-engine` bundle
+supplies it (NW_Engine), so install the bundle alongside them. None of the
+commands below needs a checkout of the repository.
 
-NumerixWeave is a family of Python packages. Each one installs under its
-distribution name, `nw-` plus the import name: `pip install nw-tifem` gives you
-`import tifem`. None of the commands below needs a checkout of the repository.
+## Install the beta
 
-## Requirements
-
-- CPython 3.11, 3.12 or 3.13. Taichi 1.7 publishes no wheels for 3.14,
-  so every package declares `requires-python = ">=3.11, <3.14"`.
-- A platform with a Taichi wheel: Linux x86_64, macOS arm64 or Windows x86_64.
-- Taichi 1.7.4 is the tested version. Every package requires `taichi>=1.7.4,<1.8`; the
-  bound is widened after a new Taichi minor release passes the test suites.
-
-| Platform | Supported Taichi backends | PyTorch from PyPI | Notes |
-|---|---|---|---|
-| Linux x86_64 | CPU, CUDA (NVIDIA driver required) | CUDA build | The qualified configuration: CPU and CUDA in f64 |
-| macOS arm64 | CPU; Metal experimental, f32 only | CPU + MPS build | Run tifem and tifft on CPU (`TI_BACKEND=cpu`); see [backend support](backend_support.md) |
-| Windows x86_64 | CPU | CPU build | |
-| Linux aarch64 | none | | Not supported: Taichi publishes no aarch64 Linux wheels |
-
-## Install the packages
-
-The `numerixweave` package installs the libraries and, through extras, the
-applications:
+The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
+arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 
 ```bash
-pip install numerixweave            # nw-ticonstit, nw-tisolvers, nw-tiprpo
-pip install "numerixweave[tifem]"   # + nw-tifem, finite elements
-pip install "numerixweave[tifft]"   # + nw-tifft, FFT-Galerkin homogenization
-pip install "numerixweave[tipf]"    # + nw-tipf, multi-phase phase field
-pip install "numerixweave[all]"     # all three applications
+pip install numerixweave-engine
 ```
 
-Or install one package directly; its NumerixWeave dependencies come with it:
-
-```bash
-pip install nw-tifem
-pip install nw-tifft
-pip install nw-tipf
-pip install nw-ticonstit nw-tisolvers nw-tiprpo
-pip install nw-capabilities         # capability contracts for a client such as Studio (alpha)
-```
+The bundle includes `nw-ticonstit`, `nw-tisolvers` and `nw-tiprpo`. Add
+`[tifem]`, `[tifft]`, `[tipf]` or `[all]` to the bundle name in the command
+to include applications. Use a fresh environment because stock Taichi and
+NW_Engine supply the same `taichi` import package.
 
 `nw-capabilities` is the import-light contract package that the applications'
 capability providers depend on and that a client such as NumerixWeave Studio
@@ -57,8 +31,7 @@ extra installs it.
 
 Between NumerixWeave packages the requirements are pinned to one minor
 version (`nw-ticonstit>=0.18.0,<0.19`): under 0.x versioning a minor release
-may change the API, so upgrade the packages together, for example
-`pip install -U "numerixweave[all]"`.
+may change the API, so upgrade the packages together, using the same release wheel listing.
 
 ### Optional extras
 
@@ -76,21 +49,26 @@ may change the API, so upgrade the packages together, for example
 | | `notebooks` | `ipykernel` |
 | | `debug` | nothing at present (matplotlib is a core dependency); kept so the name stays valid |
 | | `full` | all of the above |
+| `nw-tisolvers` | `scipy` | `scipy` (two-level Schwarz preconditioner, sparse A1 assembly, and the L-BFGS-B reference solver) |
 | `nw-tiprpo` | `viz` | `vtk`, `plotly` |
 | | `mesh` | `meshio` |
 | | `ml` | `torch` |
 | | `notebooks` | `ipykernel` |
 | | `full` | all of the above |
+| `nw-tidist` (experimental) | `mpi` | `mpi4py` (the `host` transport under MPI, and the control channel of `nccl_native`) |
+| | `torch` | `torch` (the `host` transport over gloo, and the `nccl` transport) |
+| | `full` | both of the above |
 | `nw-capabilities` | `server` | FastAPI and Uvicorn, for hosting the local capability service |
 
-Example: `pip install "nw-tifem[mesh,viz]"`.
+Example: `pip install "numerixweave-engine[tifem]" "nw-tifem[mesh,viz]"`.
+
+`full` installs all feature extras for that member. The bundle supplies the backend.
 
 ## PyTorch and CUDA
 
 `nw-tifft` needs PyTorch (its production FFT backend), and the `ml` extras
 pull it too. The packages ask for plain `torch>=2.6.0`, so pip installs
-whatever build PyPI serves for your platform: a CUDA build on Linux, a CPU
-build on Windows, a CPU + MPS build on macOS.
+the build available for your Python version and platform.
 
 To choose the CUDA build yourself, install `torch` from the PyTorch index
 **before** installing NumerixWeave; pip then keeps it. The development
@@ -98,23 +76,20 @@ workspace uses CUDA 12.4:
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cu124
-pip install "numerixweave[tifft]"
+pip install "numerixweave-engine[tifft]"
 ```
 
 With uv:
 
 ```bash
 uv pip install torch --index-url https://download.pytorch.org/whl/cu124
-uv pip install "numerixweave[tifft]"
+uv pip install "numerixweave-engine[tifft]"
 ```
 
 The newest PyTorch on the `cu124` index is 2.6.0, the floor NumerixWeave
 needs. For a newer PyTorch pick the index that matches your driver
 (`.../whl/cu126`, `.../whl/cu128`, ...; see the PyTorch installation
 selector). For a CPU-only Linux install use `.../whl/cpu`.
-
-Taichi does not depend on PyTorch: the Taichi wheel brings its own CUDA
-support and needs only the NVIDIA driver.
 
 ## Developer install
 
@@ -127,6 +102,10 @@ cd NumerixWeave
 uv sync --all-packages
 uv run pytest libs/tisolvers/tests -q
 ```
+
+The workspace root installs `nw-engine` from PyPI. Engine wheels exist only for
+CPython 3.12 on Linux x86_64, Linux aarch64 and macOS arm64, so the workspace
+requires Python 3.12; `uv sync` selects or downloads it.
 
 The workspace also routes `torch` to the PyTorch `cu124` index on Linux and
 the CPU index on Windows (`[tool.uv.sources]` in the root `pyproject.toml`).

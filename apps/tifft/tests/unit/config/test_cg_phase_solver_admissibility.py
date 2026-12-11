@@ -22,6 +22,9 @@ def _deck(phi_solver: dict | None, *params_updates: dict) -> dict:
     else:
         deck["solver"]["damage"]["phi_solver"] = phi_solver
     for material, update in zip(deck["materials"], params_updates, strict=False):
+        if update.get("model", "canonical") != "canonical":
+            for key in ("xi", "a1", "a2"):  # the preset derives them
+                material["PF_model"]["params"].pop(key, None)
         material["PF_model"]["params"].update(update)
     return deck
 
@@ -78,12 +81,16 @@ def test_cg_checks_both_branches_of_a_coupled_material() -> None:
         "pf_type": "coupled",
         "params": {
             "asb": {"model": "at2_miehe", "Gc": 4.7, "ell": 0.125},
-            "spall": {"Gc": 4.7, "ell": 0.125},
+            "spall": {"Gc": 4.7, "ell": 0.125, "xi": 1.0, "a1": 1.0, "a2": 0.0},
         },
     }
     with pytest.raises(ValidationError, match=r"material 0 spall \(model='canonical', xi=1\)"):
         SimConfig.model_validate(deck)
-    deck["materials"][0]["PF_model"]["params"]["spall"]["model"] = "at2_miehe"
+    deck["materials"][0]["PF_model"]["params"]["spall"] = {
+        "model": "at2_miehe",
+        "Gc": 4.7,
+        "ell": 0.125,
+    }
     SimConfig.model_validate(deck)
 
 

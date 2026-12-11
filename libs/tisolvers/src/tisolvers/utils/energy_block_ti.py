@@ -14,7 +14,7 @@ import taichi as ti
 
 from .backend import is_cpu_arch, resolve_reduce_dtype
 from .energy_block import EnergyBlockNorms, EnergyBlockVector, EnergyVectorSpace
-from .reductions import fast_math_enabled, kahan_fold_into
+from .reductions import fast_math_enabled, finite_as, fold_block_count, kahan_fold_into
 
 _MIN_PARTIALS = 64
 _MAX_PARTIALS = 4096
@@ -82,6 +82,9 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
             self._reduce_dtype,
             shape=(3, self._num_partials * self._partial_stride),
         )
+        self._fold_blocks = ti.field(
+            self._reduce_dtype, shape=(2, fold_block_count(self._num_partials))
+        )
         self._scalar = ti.field(self._reduce_dtype, shape=())
         self._compensation = ti.field(self._reduce_dtype, shape=())
         self._invalid = ti.field(ti.i32, shape=())
@@ -137,6 +140,7 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
             lane,
             ti.static(self._fold_guarded),
             self._reduce_dtype,
+            self._fold_blocks,
         )
 
     @ti.kernel
@@ -154,7 +158,7 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         self._invalid[None] = 0
         for index in ti.grouped(self.weights):
             value = self.weights[index]
-            if value < 0.0 or ti.math.isnan(value) or ti.math.isinf(value):
+            if value < 0.0 or not finite_as(value, self._dtype):
                 self._invalid[None] = 1
 
     def _validate_weights(self) -> None:
@@ -265,16 +269,18 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         self._fold_max(1)
         return EnergyBlockNorms(mechanical_max, float(self._scalar[None]))
 
+    @ti.func
+    def _entry_finite(self, index):
+        ok = finite_as(self.damage[index], self._dtype)
+        for i, j in ti.static(ti.ndrange(3, 3)):
+            ok = ok and finite_as(self.mechanical[index][i, j], self._dtype)
+        return ok
+
     @ti.kernel
     def _all_finite_kernel(self):
         self._invalid[None] = 0
         for index in ti.grouped(self.mechanical):
-            for i, j in ti.static(ti.ndrange(3, 3)):
-                value = self.mechanical[index][i, j]
-                if ti.math.isnan(value) or ti.math.isinf(value):
-                    self._invalid[None] = 1
-            value = self.damage[index]
-            if ti.math.isnan(value) or ti.math.isinf(value):
+            if not self._entry_finite(index):
                 self._invalid[None] = 1
 
     def all_finite(self) -> bool:
@@ -291,35 +297,28 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         self._copy_projected_mechanics()
 
     @ti.kernel
-    def _validate_damage_projection(
+    def _project_damage_checked(
         self,
         lower: ti.template(),
         upper: ti.template(),
-    ):
+    ) -> ti.i32:
         self._invalid[None] = 0
         for index in ti.grouped(self.damage):
             value = self.damage[index]
             lo = lower[index]
             hi = upper[index]
             if (
-                ti.math.isnan(value)
-                or ti.math.isinf(value)
-                or ti.math.isnan(lo)
-                or ti.math.isinf(lo)
-                or ti.math.isnan(hi)
-                or ti.math.isinf(hi)
+                not finite_as(value, self._dtype)
+                or not finite_as(lo, lower.dtype)
+                or not finite_as(hi, upper.dtype)
                 or lo > hi
             ):
                 self._invalid[None] = 1
 
-    @ti.kernel
-    def _project_damage_kernel(
-        self,
-        lower: ti.template(),
-        upper: ti.template(),
-    ):
         for index in ti.grouped(self.damage):
-            self.damage[index] = ti.min(upper[index], ti.max(lower[index], self.damage[index]))
+            if self._invalid[None] == 0:
+                self.damage[index] = ti.min(upper[index], ti.max(lower[index], self.damage[index]))
+        return self._invalid[None]
 
     def project_damage(self, lower, upper) -> None:
         if (
@@ -327,10 +326,8 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
             or tuple(int(v) for v in upper.shape) != self._shape
         ):
             raise ValueError("damage bounds must share the mixed-vector grid shape")
-        self._validate_damage_projection(lower, upper)
-        if int(self._invalid[None]) != 0:
+        if self._project_damage_checked(lower, upper):
             raise ValueError("damage or bounds are nonfinite, or lower exceeds upper")
-        self._project_damage_kernel(lower, upper)
 
     @ti.kernel
     def _apply_damage_mask_kernel(self, mask: ti.template()):

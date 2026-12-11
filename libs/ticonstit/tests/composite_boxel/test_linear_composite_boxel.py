@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _helpers.energy_oracles import strain_energy
 
 from ticonstit.CompositeBoxel import (
     CompositeBoxelMixtureDescriptor,
@@ -21,7 +22,6 @@ from ticonstit.utils.elastic_tensor import (
     contract_C4,
     isotropic_C4,
     lame_from_Ev,
-    strain_energy,
     tensor4_to_voigt_pattern1,
     tensor4_to_voigt_pattern2,
     validate_minor_major_symmetry,

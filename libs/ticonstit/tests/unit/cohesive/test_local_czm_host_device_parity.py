@@ -22,9 +22,11 @@ from ticonstit.CohesiveChen2021 import resolve_chen2021_params
 from ticonstit.CompositeLocalCZM import solve_local_czm, solve_local_czm_batch
 from ticonstit.CompositeLocalCZM_ti import (
     STATUS_CONVERGED,
+    STATUS_NONFINITE,
     LocalCZMDeviceSolver,
     allocate_device_inputs,
     allocate_device_state,
+    allocate_schur_sensitivity,
     pull_device_result,
     upload_device_inputs,
     upload_strain,
@@ -202,3 +204,39 @@ def test_unload_reload_is_secant_and_leaves_damage_unchanged(_ti_f64):
     # Reloading past the previous maximum resumes softening.
     beyond = [h for h in history if h["phase"] == "reload" and h["lam"] > LOAD[-1] + 1e-15]
     assert np.all(beyond[-1]["z"] > z_peak)
+
+
+def test_nonfinite_residual_and_schur_derivatives(_ti_f64):
+    solver = LocalCZMDeviceSolver(C_YARN, C_MATRIX, resolve_chen2021_params(PARAMS_RAW))
+    inputs = allocate_device_inputs(2)
+    out = allocate_device_state(2, diagnostics=False)
+    sens = allocate_schur_sensitivity(2)
+    strain = ti.field(ti.f64, shape=(2, 3, 3))
+    upload_device_inputs(inputs, NORMALS, A_GAMMA, F_YARN, 1.0 - F_YARN, np.zeros(2))
+    solver.solve(2, strain, inputs, out, return_tangent=False)
+    np.testing.assert_array_equal(out.status.to_numpy(), STATUS_CONVERGED)
+    inputs.dg_yarn.from_numpy(np.array([np.nan, np.inf]))
+    solver.schur_sensitivity(2, strain, inputs, out, sens, strict=False)
+    assert sens.failure_count() == 2
+    np.testing.assert_array_equal(sens.ok.to_numpy(), 0)
+    np.testing.assert_array_equal(sens.dsig_bar_dd.to_numpy(), 0)
+    bad_strain = np.zeros((2, 3, 3))
+    bad_strain[:, 0, 0] = [np.nan, np.inf]
+    strain.from_numpy(bad_strain)
+    solver.solve(2, strain, inputs, out, return_tangent=False)
+    np.testing.assert_array_equal(out.status.to_numpy(), STATUS_NONFINITE)
+
+
+def test_nonfinite_drive_derivatives_keep_zero_fallback(_ti_f64):
+    solver = LocalCZMDeviceSolver(C_YARN, C_MATRIX, resolve_chen2021_params(PARAMS_RAW))
+    inputs = allocate_device_inputs(2)
+    out = allocate_device_state(2)
+    strain = ti.field(ti.f64, shape=(2, 3, 3))
+    upload_strain(strain, 1e-5 * _strain_directions())
+    upload_device_inputs(inputs, NORMALS, A_GAMMA, F_YARN, 1.0 - F_YARN, np.zeros(2))
+    inputs.dg_yarn.from_numpy(np.array([np.nan, np.inf]))
+    inputs.dg_matrix.fill(1.0)
+    solver.solve(2, strain, inputs, out, drive_derivative=True, return_tangent=False)
+    np.testing.assert_array_equal(out.status.to_numpy(), STATUS_CONVERGED)
+    for field in (out.dtrace_yarn, out.dtrace_matrix, out.dpsi_plus_yarn, out.dpsi_plus_matrix):
+        np.testing.assert_array_equal(field.to_numpy(), 0)

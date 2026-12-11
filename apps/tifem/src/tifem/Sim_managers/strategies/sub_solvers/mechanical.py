@@ -1,11 +1,7 @@
-"""Mechanical sub-solver ``MechanicalSubSolver`` for quasi-static, explicit and implicit dynamics.
+"""Mechanical sub-solver for explicit dynamics and implicit Newmark integration.
 
-Composed by multi-physics strategies (standalone quasi-static runs use
-``QuasiStaticStrategy``); the owning strategy keeps time. Residuals follow
-``r = f_int - f_ext``; Newton steps solve ``K du = -r``. Implicit dynamics is
-Newmark-beta with all per-iteration state on Taichi fields. The quasi-static step here and
-``QuasiStaticStrategy`` are separate implementations that a test checks converge to the same
-answer.
+The owning strategy keeps time. Residuals follow ``r = f_int - f_ext``, and
+Newton steps solve ``K du = -r`` using Taichi fields.
 """
 
 import logging
@@ -15,8 +11,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import taichi as ti
 
+from tifem.Sim_managers.strategies._inner_solve_report import record_inner_cap_hits
 from tifem.Sim_managers.strategies._material_trial import grouped_failure_flags
-from tifem.Sim_managers.strategies.base import copy_state_pairs
+from tifem.Sim_managers.strategies.base import copy_state_pairs, newton_converged
 from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
 
 if TYPE_CHECKING:
@@ -206,15 +203,11 @@ def _require_residual_solver(nonlinear: Any) -> None:
 class MechanicalSubSolver:
     """One mechanical step per call for the configured ``analysis_type``.
 
-    Explicit dynamics needs the run's ``components`` (constraints, time-dependent BC updaters,
-    loads, mesh): its step is the one of ``ExplicitDynamicStrategy`` (``ExplicitDynamicGTNStrategy``
-    for GTN damage), held as ``_explicit`` and driven step by step through
-    :meth:`advance_explicit`, so the thermo-mechanical stagger advances explicit mechanics, dt
-    control included, exactly as a run without the thermal PDE does. With
-    ``explicit_damage_step`` the stepper is the strategy class a run without the thermal PDE
-    selects for the configuration (``SolveStrategyOrchestrator.mechanics_strategy_class``), so
-    phase-field damage, its stagger iteration and element erosion are stepped there too
-    (:attr:`advances_phase_field`).
+    Explicit dynamics needs the run's components for constraints, time-dependent BCs,
+    loads and mesh. The thermo-mechanical stagger calls :meth:`advance_explicit` with
+    the same explicit strategy that the orchestrator selects without the thermal PDE.
+    That strategy controls the time step and advances any phase-field damage and
+    element erosion (:attr:`advances_phase_field`).
     """
 
     def __init__(
@@ -225,10 +218,8 @@ class MechanicalSubSolver:
         sim: Any,
         *,
         components: Any = None,
-        explicit_damage_step: bool = False,
     ) -> None:
         self._operator = operator
-        self._explicit_damage_step = explicit_damage_step
         self._solver_set = solver_set
         self._config = config
         self._sim = sim
@@ -264,13 +255,15 @@ class MechanicalSubSolver:
         self._cfl_factor = config.solver.time.cfl_factor
         self._lumped_mass: np.ndarray | None = None
 
-        # Small strain + no plasticity => constant K (no geometric term): QS Newton
-        # takes one iteration. has_plasticity is the shared predicate.
-        from tifem.Sim_managers.config.predicates import has_plasticity
+        from tifem.Sim_managers.config.predicates import (
+            has_plasticity,
+            mechanical_tangent_policy,
+        )
 
         self._is_small_strain = mech.formulation == "small_strain"
         self._has_plasticity = has_plasticity(config)
-        self._constant_tangent = self._is_small_strain and not self._has_plasticity
+        self._tangent_policy = mechanical_tangent_policy(config)
+        self._constant_tangent = self._is_small_strain and self._tangent_policy is None
         self._tangent_assembled = False
 
         # Work fields mirroring sim.Displacement: matvec input, Newton du, Newmark
@@ -414,7 +407,7 @@ class MechanicalSubSolver:
         if self._constant_tangent and self._tangent_assembled:
             return
 
-        policy = {"force": True} if (self._is_small_strain and self._has_plasticity) else None
+        policy = self._tangent_policy
         if policy is None:
             op.update_operator(state=None)
         else:
@@ -683,14 +676,12 @@ class MechanicalSubSolver:
         self._sync_lumped_mass_field()
 
     def step(self, t: float, dt: float) -> SubSolveResult:
-        """Execute one quasi-static or implicit-dynamic step of size ``dt`` ending at ``t``.
+        """Execute one implicit-dynamic step of size ``dt`` ending at ``t``.
 
         The GTN failure check runs afterwards. Explicit dynamics goes through
         :meth:`advance_explicit`, whose GTN step runs its own element-failure pass.
         """
-        if self._analysis_type == "quasi_static":
-            result = self._quasi_static_step(t, dt)
-        elif self._analysis_type == "explicit_dynamic":
+        if self._analysis_type == "explicit_dynamic":
             raise RuntimeError(
                 "MechanicalSubSolver: explicit dynamics chooses its own dt and step end; "
                 "call advance_explicit(start, step) instead of step(t, dt)"
@@ -733,120 +724,6 @@ class MechanicalSubSolver:
         if callable(commit_step):
             commit_step(sim)
 
-    def _quasi_static_step(self, t: float, dt: float) -> SubSolveResult:
-        """Quasi-static Newton solve (nonlinear solver if configured, else Taichi fallback).
-
-        A constant tangent (small strain, elastic) is assembled once and Newton
-        is capped at one iteration.
-        """
-        op = self._operator
-        sim = self._sim
-        linear = self._solver_set.linear
-        nonlinear = self._solver_set.nonlinear
-
-        if hasattr(op, "apply_bcs"):
-            op.apply_bcs(t, dt)
-
-        if self._constant_tangent and self._tangent_assembled:
-            logger.debug("small_strain fast path: reusing constant tangent K")
-        else:
-            if hasattr(op, "update_operator"):
-                # Small strain + plasticity: C_ep changes, force reassembly.
-                policy = (
-                    {"force": True} if (self._is_small_strain and self._has_plasticity) else None
-                )
-                op.update_operator(state=None, policy=policy)
-            self._tangent_assembled = True
-
-        max_newton = 1 if self._constant_tangent else self._maxiter
-
-        _require_residual_solver(nonlinear)
-        if nonlinear is not None:
-            nonlinear.set_residual(lambda: op.assemble_residual(sim.Displacement, sim, sim.Force))
-            nonlinear.set_jacobian_vector_product(lambda out, v: op.apply_A(v, sim, out))
-            tol = min(self._rtol, self._atol) if self._atol > 0 else self._rtol
-            result_dict = nonlinear.solve(
-                sim.Displacement,
-                sim.Force,
-                max_iters=max_newton,
-                tol=tol,
-                verbose=False,
-            )
-            status = result_dict.get("status", "converged")
-            converged = status == "converged"
-            iterations = result_dict.get("iters", 0)
-            residual_norm = result_dict.get("F_norm", 0.0)
-
-            return SubSolveResult(
-                converged=converged,
-                iterations=iterations,
-                residual_norm=float(residual_norm),
-                field_change=0.0,
-            )
-
-        return self._quasi_static_fallback_taichi(op, sim, linear, max_newton)
-
-    def _quasi_static_fallback_taichi(
-        self, op: Any, sim: Any, linear: Any, max_newton: int
-    ) -> SubSolveResult:
-        """Newton loop entirely on Taichi fields with the linear solver.
-
-        ``sim.Force`` holds ``r = f_int - f_ext``; it is negated in place for
-        ``K du = -r`` and ``u += du``. On a max-iter exit the sign is restored.
-        """
-        if self._work_du is None:
-            raise RuntimeError(
-                "Quasi-static Taichi fallback requires the work_du field to be "
-                "allocated before solving."
-            )
-
-        linear.set_operator(lambda out, v: op.apply_A(v, sim, out))
-
-        converged = False
-        residual_norm = 0.0
-        field_change = 0.0
-        n_iters = 0
-
-        for _iteration in range(max_newton):
-            n_iters = _iteration + 1
-
-            op.assemble_residual(sim.Displacement, sim, sim.Force)
-
-            # Solver norm2 (pairwise/Kahan) matches the NK path's residual norm.
-            residual_norm = linear.norm2(sim.Force)
-            if residual_norm < self._atol:
-                converged = True
-                break
-
-            _scale_vec_in_place(sim.Force, -1.0)
-
-            self._work_du.fill(0)
-
-            linear.solve(
-                sim.Force,
-                self._work_du,
-                self._rtol,
-                self._atol,
-                self._maxiter,
-            )
-
-            _axpy_vec_into(sim.Displacement, 1.0, self._work_du)
-
-        # Max-iter exit leaves sim.Force = -r; restore r.
-        if not converged and n_iters > 0:
-            _scale_vec_in_place(sim.Force, -1.0)
-
-        # No Newton step was taken if the first residual already met atol.
-        if n_iters > 0 and (not converged or n_iters > 1):
-            field_change = linear.norm2(self._work_du)
-
-        return SubSolveResult(
-            converged=converged,
-            iterations=n_iters,
-            residual_norm=residual_norm,
-            field_change=field_change,
-        )
-
     def _initialize_explicit(self) -> float:
         """Build and initialise the explicit stepper; return its initial stable step.
 
@@ -868,21 +745,12 @@ class MechanicalSubSolver:
                 "MechanicalSubSolver: explicit dynamics needs the run's components "
                 "(constraints, time-dependent BCs, loads, mesh); pass components=..."
             )
+        from tifem.Sim_managers.strategies import SolveStrategyOrchestrator
         from tifem.Sim_managers.strategies.explicit_dynamic import ExplicitDynamicStrategy
-        from tifem.Sim_managers.strategies.explicit_dynamic_gtn import (
-            ExplicitDynamicGTNStrategy,
-        )
 
-        if self._explicit_damage_step:
-            from tifem.Sim_managers.strategies import SolveStrategyOrchestrator
-
-            cls = SolveStrategyOrchestrator.mechanics_strategy_class(self._config, self._components)
-            if not issubclass(cls, ExplicitDynamicStrategy):
-                raise RuntimeError(
-                    f"MechanicalSubSolver: {cls.__name__} is not an explicit strategy"
-                )
-        else:
-            cls = ExplicitDynamicGTNStrategy if self._gtn_enabled else ExplicitDynamicStrategy
+        cls = SolveStrategyOrchestrator.mechanics_strategy_class(self._config, self._components)
+        if not issubclass(cls, ExplicitDynamicStrategy):
+            raise RuntimeError(f"MechanicalSubSolver: {cls.__name__} is not an explicit strategy")
         stepper = cls(self._config, self._components)
         stepper._checkpoint_mgr = None
         stepper._element_dump_mgr = None
@@ -1356,9 +1224,18 @@ class MechanicalSubSolver:
             constraints.apply_state(sim.Displacement, sim)
         eval_residual()
 
+        reason = None
         if isinstance(result, dict):
             status = str(result.get("status", "max_iters"))
             iterations = int(result.get("iters", 0))
+            reason = result.get("reason")
+            step_hint = getattr(self, "_debug_step_hint", None)
+            record_inner_cap_hits(
+                self,
+                result,
+                where="Implicit-dynamic Newton solve"
+                + ("" if step_hint is None else f" of step {step_hint}"),
+            )
         else:
             status = "converged" if bool(getattr(result, "converged", False)) else "max_iters"
             iterations = int(getattr(result, "iterations", 0))
@@ -1390,7 +1267,7 @@ class MechanicalSubSolver:
             )
 
         return SubSolveResult(
-            converged=status == "converged",
+            converged=newton_converged(status),
             iterations=iterations,
             residual_norm=float(residual_norm),
             field_change=float(field_change),
@@ -1398,6 +1275,8 @@ class MechanicalSubSolver:
                 "history_rows": history_rows,
                 "analysis_type": "implicit_dynamic",
                 "status": status,
+                "reason": reason,
+                "tol": float(tol),
             },
         )
 

@@ -377,6 +377,7 @@ _PAGE_FIELDS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "/mesh/hourglass_control",
             "/mesh/cohesive_block",
             "/mesh/cohesive_quadrature",
+            "/mesh/cohesive_tangent",
         ),
     ),
     (
@@ -563,6 +564,12 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
                 "/mesh/cohesive_quadrature",
                 {},
                 label="Cohesive quadrature",
+                exposure_fallback=ExposureLevel.ADVANCED,
+            ),
+            _authoring_field(
+                "/mesh/cohesive_tangent",
+                {},
+                label="Cohesive tangent",
                 exposure_fallback=ExposureLevel.ADVANCED,
             ),
         )

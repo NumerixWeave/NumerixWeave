@@ -23,13 +23,15 @@ _E, _NU, _RHO = 210.0e9, 0.30, 7850.0
 _MU = _E / (2.0 * (1.0 + _NU))
 _SIGMA_Y = 250.0e6
 # High Gc keeps the damage at zero over the run (the drive is checked at g(d) = 1).
-_PF = {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4}
+_PF = {"model": "canonical", "Gc": 1.0e9, "ell": 5.0e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 _DRIVE = {"elastic": True, "plastic": True}
 
 
 def _config(tmp_path) -> dict[str, Any]:
     return {
         "name": "pf_plastic_implicit_drive",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "unused.inp", "element_type": "hex8", "dim": 3},
         "physics": {
             "mechanics": {

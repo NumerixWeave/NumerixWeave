@@ -4,14 +4,49 @@ Entry point: :class:`ProjectedBlockDiagonalPreconditioner`. Exact on
 ``range(G)`` for a homogeneous ``A = G C G``. Mandel order ``(xx, yy, zz,
 sqrt2 xy, sqrt2 xz, sqrt2 yz)`` keeps the 6x6 symmetric. A block whose
 Cholesky fails falls back to the floored diagonal; the count is reported.
+
+The block inverse is formed when the kernel is compiled on one of two paths
+(``_nw_engine.select_path``): the unrolled Cholesky below (reference, the default), or
+``ti.nw.solvers.cholesky_factor`` with the same pivot threshold followed by six
+``cholesky_solve`` calls on the unit vectors (native, for a qualified (dtype, backend)
+pair on NW_Engine). Both read the same symmetrised block and agree to rounding, not
+bitwise; the native inverse is symmetric only to rounding. Both paths run the same
+finiteness scan and failure counters and apply the same floored-diagonal fallback (written
+out once per path).
 """
 
 import taichi as ti
 
+from .. import _nw_engine
 from .base import PreconditionerBase
 
 _SQRT2 = 1.4142135623730951
 _N = 6
+
+CHOLESKY_FACTOR = "solvers.cholesky_factor"
+CHOLESKY_SOLVE = "solvers.cholesky_solve"
+
+# (operation, dtype, backend) triples; one is added only with measured qualification evidence.
+QUALIFIED = frozenset()
+
+
+def selected_path(dtype) -> str:
+    """``"native"`` when the factor and the solve both take the native path for ``dtype``
+    in the kernel being compiled, else ``"reference"``."""
+    query = {
+        "dtype": str(dtype),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    paths = {
+        _nw_engine.select_path(operation, QUALIFIED, **query)
+        for operation in (CHOLESKY_FACTOR, CHOLESKY_SOLVE)
+    }
+    return _nw_engine.NATIVE if paths == {_nw_engine.NATIVE} else _nw_engine.REFERENCE
+
+
+def _use_native(dtype) -> bool:
+    return selected_path(dtype) == _nw_engine.NATIVE
 
 
 @ti.data_oriented
@@ -96,42 +131,66 @@ class ProjectedBlockDiagonalPreconditioner(PreconditionerBase):
             lower = ti.Matrix.zero(self.blocks.dtype, _N, _N)
             ok = 1 if (finite == 1 and peak > 0.0) else 0
             tol = 1.0e-12 * peak
-            for i in ti.static(range(_N)):
-                acc = block[i, i]
-                for k in ti.static(range(i)):
-                    acc -= lower[i, k] * lower[i, k]
-                if acc <= tol:
-                    ok = 0
-                pivot = ti.sqrt(acc) if ok == 1 else 1.0
-                lower[i, i] = pivot
-                for j in ti.static(range(i + 1, _N)):
-                    off = block[j, i]
-                    for k in ti.static(range(i)):
-                        off -= lower[j, k] * lower[i, k]
-                    lower[j, i] = off / pivot
-
             result = ti.Matrix.zero(self.blocks.dtype, _N, _N)
-            if ok == 1:
-                # B^-1 = L^-T L^-1.
-                linv = ti.Matrix.zero(self.blocks.dtype, _N, _N)
-                for i in ti.static(range(_N)):
-                    linv[i, i] = 1.0 / lower[i, i]
-                    for j in ti.static(range(i)):
-                        acc = 0.0
-                        for k in ti.static(range(j, i)):
-                            acc += lower[i, k] * linv[k, j]
-                        linv[i, j] = -acc / lower[i, i]
-                for a, b in ti.static(ti.ndrange(_N, _N)):
-                    acc = 0.0
-                    for k in ti.static(range(_N)):
-                        acc += linv[k, a] * linv[k, b]
-                    result[a, b] = acc
+            if ti.static(_use_native(self.blocks.dtype)):
+                # Same threshold; a non-finite block or a pivot <= tol fails the status. The
+                # failed factor is all zeros and is not read: the fallback below replaces it.
+                # The engine works in the field dtype (``block`` follows default_fp).
+                factor = ti.nw.solvers.cholesky_factor(
+                    ti.cast(block, self.blocks.dtype), diag_tol=ti.cast(tol, self.blocks.dtype)
+                )
+                if factor.status != ti.nw.solvers.STATUS_OK:
+                    ok = 0
+                if ok == 1:
+                    # Column b of B^-1 solves B x = e_b.
+                    for b in ti.static(range(_N)):
+                        unit = ti.Vector.zero(self.blocks.dtype, _N)
+                        unit[b] = 1.0
+                        column = ti.nw.solvers.cholesky_solve(factor, unit)
+                        for a in ti.static(range(_N)):
+                            result[a, b] = column[a]
+                else:
+                    # Not positive definite: magnitude-floored diagonal for this voxel only.
+                    ti.atomic_add(self.fallbacks[None], 1)
+                    for a in ti.static(range(_N)):
+                        magnitude = ti.max(ti.abs(block[a, a]), floor * peak)
+                        result[a, a] = 1.0 / magnitude if magnitude > 0.0 else 1.0
             else:
-                # Not positive definite: magnitude-floored diagonal for this voxel only.
-                ti.atomic_add(self.fallbacks[None], 1)
-                for a in ti.static(range(_N)):
-                    magnitude = ti.max(ti.abs(block[a, a]), floor * peak)
-                    result[a, a] = 1.0 / magnitude if magnitude > 0.0 else 1.0
+                for i in ti.static(range(_N)):
+                    acc = block[i, i]
+                    for k in ti.static(range(i)):
+                        acc -= lower[i, k] * lower[i, k]
+                    if acc <= tol:
+                        ok = 0
+                    pivot = ti.sqrt(acc) if ok == 1 else 1.0
+                    lower[i, i] = pivot
+                    for j in ti.static(range(i + 1, _N)):
+                        off = block[j, i]
+                        for k in ti.static(range(i)):
+                            off -= lower[j, k] * lower[i, k]
+                        lower[j, i] = off / pivot
+
+                if ok == 1:
+                    # B^-1 = L^-T L^-1.
+                    linv = ti.Matrix.zero(self.blocks.dtype, _N, _N)
+                    for i in ti.static(range(_N)):
+                        linv[i, i] = 1.0 / lower[i, i]
+                        for j in ti.static(range(i)):
+                            acc = 0.0
+                            for k in ti.static(range(j, i)):
+                                acc += lower[i, k] * linv[k, j]
+                            linv[i, j] = -acc / lower[i, i]
+                    for a, b in ti.static(ti.ndrange(_N, _N)):
+                        acc = 0.0
+                        for k in ti.static(range(_N)):
+                            acc += linv[k, a] * linv[k, b]
+                        result[a, b] = acc
+                else:
+                    # Not positive definite: magnitude-floored diagonal for this voxel only.
+                    ti.atomic_add(self.fallbacks[None], 1)
+                    for a in ti.static(range(_N)):
+                        magnitude = ti.max(ti.abs(block[a, a]), floor * peak)
+                        result[a, a] = 1.0 / magnitude if magnitude > 0.0 else 1.0
             self.inverse[I] = result
 
     @ti.kernel

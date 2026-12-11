@@ -1,7 +1,8 @@
 """Hand-authored transitional plasticity-law carriers; provenance is in ``../_manifest.json``.
 
 Re-exports the six carrier classes. ``JohnsonCook`` here registers as
-``"JohnsonCookGenerated"``, distinct from ``Stress_models.PlasticityModels.JohnsonCook``.
+``"JohnsonCookGenerated"`` and owns the Johnson–Cook formulas;
+``Stress_models.PlasticityModels.JohnsonCook`` (``"JohnsonCook"``) is its deprecated alias.
 """
 
 from ticonstit.generated.plasticity.armstrong_frederick import ArmstrongFrederick

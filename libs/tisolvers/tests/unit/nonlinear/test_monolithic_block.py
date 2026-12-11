@@ -7,7 +7,6 @@ damage-like fields.
 # NOTE: no ``from __future__ import annotations`` -- Taichi kernels in the
 # module under test.
 
-import gc
 import itertools
 import math
 
@@ -37,15 +36,6 @@ NX = N * M * M
 
 
 ND = N
-
-
-@pytest.fixture(autouse=True)
-def _ti():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, log_level=ti.WARN)
-    yield
-    gc.collect()
-    ti.reset()
 
 
 def _scalar(n):
@@ -1489,6 +1479,7 @@ def test_pack_and_unpack_round_trip_every_slot_and_the_three_arg_form_still_work
         nk.operator.pack(nk._make_v(), x, d, [])
 
 
+@pytest.mark.bit_identity
 def test_without_extra_blocks_the_operator_and_the_step_are_bitwise_the_two_field_ones():
     mask = np.array([1, 0, 1, 1, 0])
     dense = _Multi(seed=6, n_extra=0, mask=mask)

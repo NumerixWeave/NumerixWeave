@@ -1,4 +1,4 @@
-"""GMRES (``GMRESSolver``, ``GMRESSolverFused``, ``GMRESSolverFusedV2``, ``GMRESSolverFast``):
+"""GMRES (``GMRESSolver``, ``GMRESSolverFused``, ``GMRESSolverFusedV2``):
 accurate restarted solves, block-MGS Arnoldi, signed pivots, true-residual certification in
 the caller's units and non-finite rejection.
 """
@@ -6,6 +6,7 @@ the caller's units and non-finite rejection.
 import gc
 import math
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,7 +28,15 @@ from tisolvers.linear import (
     LayoutSpec,
 )
 from tisolvers.linear.base import LinearSolverBase, PreconditionerBase
-from tisolvers.linear.gmres_fast import GMRESSolverFast
+from tisolvers.linear.gmres import (
+    ADD_CORRECTION,
+    CHECK_REORTH,
+    STEP_CONTINUE,
+    STEP_CONVERGED,
+    STEP_NONFINITE,
+    STEP_REORTH,
+    _gmres_small_solve_backend,
+)
 from tisolvers.utils.layout import Layout
 
 # Taichi's offline cache stays off unless the environment sets TI_OFFLINE_CACHE:
@@ -291,18 +300,18 @@ class _ScalePreconditioner(PreconditionerBase):
         self._apply(z, r, self.scale)
 
 
-@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused, GMRESSolverFast])
+@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused])
 def test_back_solve_preserves_negative_pivot_sign(solver_type) -> None:
     assert solver_type.back_solve([[-1.0]], [1.0], 1) == pytest.approx([-1.0])
 
 
-@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused, GMRESSolverFast])
+@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused])
 def test_back_solve_rejects_singular_pivot(solver_type) -> None:
     with pytest.raises(ArithmeticError, match="singular"):
         solver_type.back_solve([[0.0]], [1.0], 1)
 
 
-@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused, GMRESSolverFast])
+@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused])
 def test_back_solve_uses_dtype_appropriate_effective_singularity(solver_type) -> None:
     H = [[1.0, 1.0], [0.0, 1.0e-8], [0.0, 0.0]]
     f32_pivot_rtol = 64.0 * 1.1920928955078125e-7
@@ -348,10 +357,10 @@ def test_device_true_residual_gate_rejects_nonfinite_norm_and_threshold() -> Non
     assert not accepted
 
 
-def _negative_scalar_problem(solver_type=GMRESSolver, dtype=ti.f64):
+def _negative_scalar_problem(solver_type=GMRESSolver, dtype=ti.f64, **options):
     layout = LayoutSpec(ndim=1, dims=(1,), kind="scalar")
-    kwargs = {"restart": 2, "reorth": True}
-    if solver_type in (GMRESSolver, GMRESSolverFast):
+    kwargs = {"restart": 2, "reorth": True, **options}
+    if solver_type is GMRESSolver:
         kwargs["use_mgs"] = True
     solver = solver_type(layout, dtype=dtype, **kwargs)
 
@@ -372,7 +381,7 @@ def _negative_scalar_problem(solver_type=GMRESSolver, dtype=ti.f64):
 
 @pytest.mark.parametrize(
     "solver_type",
-    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2, GMRESSolverFast],
+    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2],
 )
 @pytest.mark.parametrize("dtype", [ti.f64, ti.f32])
 def test_negative_scalar_happy_breakdown_returns_correct_solution(solver_type, dtype) -> None:
@@ -387,9 +396,10 @@ def test_negative_scalar_happy_breakdown_returns_correct_solution(solver_type, d
     assert residual == pytest.approx(0.0, abs=atol)
 
 
-@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused, GMRESSolverFast])
+@pytest.mark.parametrize("solver_type", [GMRESSolver, GMRESSolverFused])
 def test_estimated_zero_cannot_override_true_residual(monkeypatch, solver_type) -> None:
-    solver, b, x = _negative_scalar_problem(solver_type)
+    options = {"small_solve_backend": "host"} if solver_type is GMRESSolver else {}
+    solver, b, x = _negative_scalar_problem(solver_type, **options)
 
     # Reproduce the old sign-discarded coefficient while leaving the Arnoldi
     # estimate at exact happy breakdown.  The solver must not report success.
@@ -407,7 +417,10 @@ def test_fused_v2_estimated_zero_cannot_override_true_residual(monkeypatch) -> N
 
     # Suppress the otherwise correct Krylov update.  Happy-breakdown still
     # reports an estimated zero, while the actual residual remains one.
-    monkeypatch.setattr(solver, "_accumulate_solution_fused", lambda _m, _x: None)
+    if solver.small_solve_backend == "device":
+        monkeypatch.setattr(solver, "_back_solve_and_accumulate", lambda _m, _x: 1)
+    else:
+        monkeypatch.setattr(solver, "back_solve", lambda *_args: [0.0])
     info, iterations, residual = solver.solve(b, x, rtol=1.0e-12, atol=0.0, maxiter=1)
 
     assert info != 0
@@ -418,20 +431,17 @@ def test_fused_v2_estimated_zero_cannot_override_true_residual(monkeypatch) -> N
 
 @pytest.mark.parametrize(
     "solver_type",
-    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2, GMRESSolverFast],
+    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2],
 )
 def test_first_cycle_rejection_returns_initial_true_not_preconditioned_residual(
     monkeypatch, solver_type
 ) -> None:
-    solver, b, x = _negative_scalar_problem(solver_type)
+    options = {"small_solve_backend": "host"} if solver_type is GMRESSolver else {}
+    solver, b, x = _negative_scalar_problem(solver_type, **options)
     preconditioner = _ScalePreconditioner(7.0)
 
-    if solver_type is GMRESSolverFusedV2:
-
-        def reject_backsolve(_m):
-            solver.backsolve_ok[None] = 0
-
-        monkeypatch.setattr(solver, "_back_solve", reject_backsolve)
+    if solver.small_solve_backend == "device":
+        monkeypatch.setattr(solver, "_back_solve_and_accumulate", lambda _m, _x: 0)
     else:
 
         def reject_backsolve(*_args, **_kwargs):
@@ -457,12 +467,12 @@ def test_first_cycle_rejection_returns_initial_true_not_preconditioned_residual(
 
 @pytest.mark.parametrize(
     "solver_type",
-    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2, GMRESSolverFast],
+    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2],
 )
 def test_nonfinite_arnoldi_data_is_rejected_before_correction(solver_type) -> None:
     layout = LayoutSpec(ndim=1, dims=(1,), kind="scalar")
     kwargs = {"restart": 2, "reorth": True}
-    if solver_type in (GMRESSolver, GMRESSolverFast):
+    if solver_type is GMRESSolver:
         kwargs["use_mgs"] = True
     solver = solver_type(layout, dtype=ti.f64, **kwargs)
 
@@ -489,7 +499,7 @@ def test_nonfinite_arnoldi_data_is_rejected_before_correction(solver_type) -> No
 
 @pytest.mark.parametrize(
     "solver_type",
-    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2, GMRESSolverFast],
+    [GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2],
 )
 def test_work_diagnostics_partition_operator_applications(solver_type) -> None:
     solver, b, x = _negative_scalar_problem(solver_type)
@@ -513,9 +523,8 @@ N = 64
 
 
 @pytest.fixture
-def cpu_f64():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE)
+def cpu_f64(taichi_suite_init):
+    taichi_suite_init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE)
     yield
     gc.collect()
     ti.reset()
@@ -601,6 +610,7 @@ def test_the_true_residual_target_is_still_the_callers_unscaled_atol(cpu_f64):
 
 
 @pytest.mark.unit
+@pytest.mark.bit_identity
 def test_it_is_a_bitwise_no_op_without_a_preconditioner(cpu_f64):
     """The safety property: every existing caller is untouched."""
     first = _solve(None, 1.0e-8)
@@ -1152,30 +1162,6 @@ def test_gmres_fused_vs_standard_gmres(small_layout_scalar2d):
     assert res2 <= 1e-5 * b_norm, "Fused GMRES should be accurate"
 
 
-# ----------------------------
-# Tests: GMRESSolverFast (experimental) sanity tests
-# ----------------------------
-
-
-def test_gmres_fast_basic_convergence(small_layout_scalar2d):
-    """Sanity test for experimental GMRESSolverFast."""
-    layout = small_layout_scalar2d
-    A = advection_diffusion_operator(layout, kappa=0.2, adv=(1.0, 0.3))
-
-    # Use larger restart and reorth=True for better convergence
-    solver = GMRESSolverFast(
-        layout, restart=30, use_mgs=True, reorth=True, reduction_mode="pairwise"
-    )
-    solver.set_operator(A)
-    b, x = new_fields(solver, ["b", "x"])
-    fill_with_sine(b, freq=1.5)
-
-    info, iters, rnorm = solver.solve(b, x, rtol=1e-5, atol=1e-10, maxiter=800)
-    print(f"GMRESSolverFast: info={info}, iters={iters}, rnorm={rnorm}")
-    assert info == 0, f"GMRESSolverFast failed: info={info}"
-    assert rnorm <= 1e-5 * max(1.0, solver.norm2(b))
-
-
 pytestmark = pytest.mark.unit
 
 
@@ -1219,10 +1205,15 @@ def test_gmres_fused_v2_nonfinite_rhs_fails_in_both_modes(fast_math, bad):
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 @pytest.mark.parametrize("where", ["g", "H"])
-def test_gmres_fused_v2_back_solve_rejects_nonfinite_data(fast_math, bad, where):
-    """The device back-solve rejects nonfinite ``g`` or ``H`` entries (were ordered compares)."""
+@pytest.mark.parametrize("backend", ["host", "device"])
+def test_gmres_fused_v2_back_solve_rejects_nonfinite_data(fast_math, bad, where, backend):
+    """Reject nonfinite triangular data in both floating-point modes."""
+    if backend == "device":
+        _require_device_gmres()
     restart = 3
-    solver = GMRESSolverFusedV2(LayoutSpec.scalar(1, (N_NONFINITE,)), restart=restart)
+    solver = GMRESSolverFusedV2(
+        LayoutSpec.scalar(1, (N_NONFINITE,)), restart=restart, small_solve_backend=backend
+    )
     solver.finalize()
     hessenberg = np.zeros((restart + 1, restart))
     hessenberg[:restart, :restart] = np.eye(restart) * 2.0
@@ -1231,16 +1222,433 @@ def test_gmres_fused_v2_back_solve_rejects_nonfinite_data(fast_math, bad, where)
         g[1] = bad
     else:
         hessenberg[0, 1] = bad
-    solver.H.from_numpy(hessenberg)
-    solver.g.from_numpy(g)
-    solver._back_solve(restart)
-    assert solver.backsolve_ok[None] == 0
+    if backend == "host":
+        with pytest.raises(ArithmeticError, match="non-finite"):
+            solver.back_solve(hessenberg.tolist(), g.tolist(), restart)
+    else:
+        solver.H.from_numpy(hessenberg)
+        solver.g.from_numpy(g)
+        x = ti.field(ti.f64, shape=N_NONFINITE)
+        assert solver._back_solve_and_accumulate(restart, x) == 0
 
     # Control: the same system with finite data is accepted.
     g[:] = 1.0
     hessenberg[0, 1] = 0.0
-    solver.H.from_numpy(hessenberg)
-    solver.g.from_numpy(g)
-    solver._back_solve(restart)
-    assert solver.backsolve_ok[None] == 1
-    np.testing.assert_array_equal(solver.y.to_numpy(), np.full(restart, 0.5))
+    if backend == "host":
+        y = solver.back_solve(hessenberg.tolist(), g.tolist(), restart)
+    else:
+        solver.H.from_numpy(hessenberg)
+        solver.g.from_numpy(g)
+        assert solver._back_solve_and_accumulate(restart, x) == 1
+        y = solver.y.to_numpy()
+    np.testing.assert_array_equal(y, np.full(restart, 0.5))
+
+
+def test_gmres_backend_selection(monkeypatch):
+    monkeypatch.delattr(ti, "nw", raising=False)
+    assert _gmres_small_solve_backend("host", ti.f32) == "host"
+    assert _gmres_small_solve_backend("auto", ti.f64) == "host"
+    with pytest.raises(ValueError, match="device GMRES"):
+        _gmres_small_solve_backend("device", ti.f64)
+    with pytest.raises(ValueError, match="unknown"):
+        _gmres_small_solve_backend("other", ti.f64)
+    nw = SimpleNamespace(capabilities=lambda: {"version": 6}, supports=lambda *a, **kw: True)
+    monkeypatch.setattr(ti, "nw", nw, raising=False)
+    assert _gmres_small_solve_backend("auto", ti.f64) == "host"
+    with pytest.raises(ValueError, match="device GMRES"):
+        _gmres_small_solve_backend("device", ti.f64)
+    nw.capabilities = lambda: {"version": 7}
+    nw.supports = lambda *a, **kw: False
+    assert _gmres_small_solve_backend("auto", ti.f32) == "host"
+    arch = ti.lang.impl.current_cfg().arch
+    nw.supports = lambda op, **kw: (
+        op == "solvers.givens_rotation" and kw == {"arch": arch, "dtype": ti.f64}
+    )
+    if arch in (ti.cpu, ti.cuda):
+        assert _gmres_small_solve_backend("auto", ti.f32) == "device"
+        assert _gmres_small_solve_backend("device", ti.f64) == "device"
+
+
+def _require_device_gmres():
+    nw = getattr(ti, "nw", None)
+    arch = ti.lang.impl.current_cfg().arch
+    if (
+        nw is None
+        or nw.capabilities().get("version", 0) < 7
+        or arch not in (ti.cpu, ti.cuda)
+        or not nw.supports("solvers.givens_rotation", dtype=ti.f64, arch=arch)
+    ):
+        pytest.skip("requires capabilities version 7 with device Givens rotations")
+
+
+@pytest.fixture(params=[False, True], ids=["strict", "fast"])
+def device_math(request, taichi_suite_init):
+    _require_device_gmres()
+    taichi_suite_init(fast_math=request.param)
+
+
+@pytest.mark.parametrize("bad", [None, "H", "g", "pivot"])
+def test_device_triangular_correction(device_math, bad):
+    solver = GMRESSolver(
+        LayoutSpec(ndim=1, dims=(1,), kind="scalar"), restart=2, small_solve_backend="device"
+    )
+    (x,) = solver.build_and_place("x")
+    solver.finalize()
+    solver.H[0, 0], solver.H[0, 1], solver.H[1, 1] = -2, 3, 4
+    solver.g[0], solver.g[1] = 4, 8
+    solver.V[0] = [1, 2, 0]
+    x[0] = 10
+    if bad == "H":
+        solver.H[0, 1] = float("nan")
+    elif bad == "g":
+        solver.g[1] = float("inf")
+    elif bad == "pivot":
+        solver.H[1, 1] = 1e-16
+    assert solver._back_solve_and_accumulate(2, x) == int(bad is None)
+    assert x[0] == (15 if bad is None else 10)
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_device_first_cycle_true_residual(monkeypatch, device_math, accepted):
+    solver, b, x = _negative_scalar_problem(small_solve_backend="device")
+    value = int(accepted)
+
+    @ti.func
+    def substitute(k):
+        solver.y[k - 1] = 0
+        solver._backsolve_ok[None] = value
+
+    monkeypatch.setattr(solver, "_back_solve_device", substitute)
+    result = solver.solve(b, x, rtol=1e-12, atol=0, maxiter=1, precond=_ScalePreconditioner(7))
+    assert result == (1 if accepted else 2, 1, 1.0)
+    assert x[0] == 0
+    assert solver.last_solve_diagnostics["singular_pivot_rejections"] == int(not accepted)
+    assert solver.last_solve_diagnostics["estimated_pass_true_fail_events"] == int(accepted)
+
+
+@pytest.mark.parametrize(
+    "kind,dims",
+    [
+        ("scalar", (16,)),
+        ("scalar", (16, 2)),
+        ("scalar", (16, 2, 2)),
+        ("vector", (16, 2)),
+        ("matrix", (16, 2)),
+    ],
+)
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
+@pytest.mark.parametrize("reorth", [False, True])
+@pytest.mark.parametrize("mode", ["kahan", "pairwise"])
+@pytest.mark.parametrize("preconditioner", ["identity", "diagonal", "scaled"])
+def test_device_restarted_gmres_parity(kind, dims, dtype, reorth, mode, preconditioner):
+    _check_restarted_parity(kind, dims, dtype, reorth, mode, preconditioner, "dgks")
+
+
+@pytest.mark.parametrize("kind", ["scalar", "vector", "matrix"])
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
+@pytest.mark.parametrize("mode", ["kahan", "pairwise"])
+def test_unconditional_reorth_parity(kind, dtype, mode):
+    _check_restarted_parity(kind, (16, 2), dtype, True, mode, "scaled", "always")
+
+
+def _check_restarted_parity(kind, dims, dtype, reorth, mode, preconditioner, policy):
+    _require_device_gmres()
+    layout = LayoutSpec(ndim=len(dims), dims=dims, kind=kind, vec_dim=2, mat_dim=2)
+
+    @ti.kernel
+    def diagonal(y: ti.template(), x: ti.template()):
+        for I in ti.grouped(x):
+            y[I] = (1 + I[0]) * x[I]
+
+    pc = None
+    if preconditioner != "identity":
+        d = ti.field(dtype, shape=dims)
+        indices = np.indices(dims)[0]
+        d.from_numpy(
+            np.asarray(
+                1 + indices / 32 if preconditioner == "diagonal" else np.full(dims, 7),
+                dtype=np.float64 if dtype == ti.f64 else np.float32,
+            )
+        )
+        pc = DiagonalPreconditioner(layout, d)
+    results = []
+    for backend in ("host", "device"):
+        solver = GMRESSolver(
+            layout,
+            dtype=dtype,
+            restart=2,
+            max_restart=4,
+            reorth=reorth,
+            reorth_policy=policy,
+            reduction_mode=mode,
+            small_solve_backend=backend,
+        )
+        solver.set_operator(diagonal)
+        b, x = solver.build_and_place("b", "x")
+        solver.finalize()
+        assert solver.escalate_restart() == 4
+        rhs = b.to_numpy()
+        rhs[...] = np.linspace(1, 2, rhs.size).reshape(rhs.shape)
+        b.from_numpy(rhs)
+        rtol = 1e-10 if dtype == ti.f64 else 1e-5
+        info, iters, residual = solver.solve(b, x, rtol=rtol, atol=0, maxiter=200, precond=pc)
+        solution = x.to_numpy()
+        diagonal_values = np.arange(1, 17).reshape((16,) + (1,) * (rhs.ndim - 1))
+        assert info == 0 and iters > 2 * solver.restart
+        threshold = rtol * np.linalg.norm(rhs)
+        assert residual <= threshold
+        assert np.linalg.norm(rhs - diagonal_values * solution) <= threshold * 1.01
+        results.append((iters, residual, solution, solver.last_solve_diagnostics))
+    host, device = results
+    assert abs(host[0] - device[0]) <= 1
+    # A fused multiply-add may round once while the host rounds both operations.
+    residual_tol, solution_tol, absolute = (
+        (1e-10, 1e-8, 1e-12) if dtype == ti.f64 else (1e-4, 1e-4, 1e-5)
+    )
+    assert device[1] == pytest.approx(host[1], rel=residual_tol, abs=absolute)
+    np.testing.assert_allclose(device[2], host[2], rtol=solution_tol, atol=max(absolute, 1e-10))
+    assert device[3].keys() == host[3].keys()
+    for key, expected in host[3].items():
+        actual = device[3][key]
+        assert type(actual) is type(expected)
+        if isinstance(expected, float):
+            assert actual == pytest.approx(expected, rel=residual_tol, abs=absolute)
+        elif key in ("iterations", "arnoldi_operator_applications"):
+            assert actual == device[0] and expected == host[0]
+        elif key == "true_residual_verification_applications" and device[0] != host[0]:
+            assert abs(actual - expected) <= 1
+        else:
+            assert actual == expected
+
+
+@pytest.mark.parametrize("scale", [1e-80, 1.0, 1e80])
+def test_device_scaled_happy_breakdown(device_math, scale):
+    solver, b, x = _negative_scalar_problem(small_solve_backend="device")
+
+    @ti.kernel
+    def scaled(y: ti.template(), v: ti.template()):
+        for i in v:
+            y[i] = -ti.f64(scale) * v[i]
+
+    solver.set_operator(scaled)
+    b[0] = scale
+    info, iters, residual = solver.solve(b, x, rtol=1e-12, atol=0, maxiter=2)
+    assert (info, iters) == (0, 1)
+    assert x[0] == pytest.approx(-1.0, abs=1e-14)
+    assert residual <= 1e-12 * scale
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_device_nonfinite_operator(device_math, value):
+    solver, b, x = _negative_scalar_problem(small_solve_backend="device")
+
+    def apply(out, inp):
+        if inp is x:
+            out.fill(0)
+        else:
+            out.fill(value)
+
+    solver.set_operator(apply)
+    assert solver.solve(b, x) == (2, 1, 1.0)
+    assert x[0] == 0
+
+
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
+@pytest.mark.parametrize("pivot", [0, 1e-8])
+def test_device_pivot_tolerance(device_math, dtype, pivot):
+    solver, _, x = _negative_scalar_problem(dtype=dtype, small_solve_backend="device")
+    solver.H[0, 0], solver.H[1, 1] = 1, pivot
+    solver.V[0] = [0, 1, 0]
+    solver.g[1] = 1
+    accepted = dtype == ti.f64 and pivot != 0
+    assert solver._back_solve_and_accumulate(2, x) == int(accepted)
+    assert x[0] == pytest.approx(1 / pivot if accepted else 0)
+
+
+@pytest.mark.parametrize(
+    "diagonal,zero_norm", [("positive", False), ("negative", False), ("nan", False), ("nan", True)]
+)
+def test_device_overflow_in_previous_rotation(device_math, monkeypatch, diagonal, zero_norm):
+    solver = GMRESSolver(
+        LayoutSpec(ndim=1, dims=(4,), kind="scalar"),
+        restart=2,
+        reduction_mode="pairwise",
+        small_solve_backend="device",
+    )
+    b, x = solver.build_and_place("b", "x")
+    solver.finalize()
+    b.fill(1)
+    solver.set_operator(_nonsym_tridiag_1d(solver.layout))
+    finish = solver._finish_arnoldi_step
+
+    def overflow(j, pass_kind):
+        if j == 1:
+            solver.sn[0] = 0
+            solver.cs[0] = {"positive": 1e308, "negative": -1e308, "nan": math.nan}[diagonal]
+            solver.h_device[0] = solver.h_device[1] = 4
+            if zero_norm:
+                solver.dot_acc[None] = 0
+        return finish(j, pass_kind)
+
+    monkeypatch.setattr(solver, "_finish_arnoldi_step", overflow)
+    assert solver.solve(b, x, rtol=0, atol=0, maxiter=2) == (2, 2, 2.0)
+    assert solver.last_solve_diagnostics["singular_pivot_rejections"] == int(
+        diagonal != "nan" or zero_norm
+    )
+    np.testing.assert_array_equal(x.to_numpy(), 0)
+
+
+def test_device_givens_column(device_math):
+    solver = GMRESSolver(
+        LayoutSpec(ndim=1, dims=(1,), kind="scalar"),
+        restart=2,
+        reduction_mode="pairwise",
+        small_solve_backend="device",
+    )
+    solver.finalize()
+    solver.h_device[0] = 3
+    solver.w[0] = 4
+    solver.dot_acc[None] = 16
+    solver.g[0] = 10
+    assert solver._finish_arnoldi_step(0, 0) == STEP_CONTINUE
+    assert solver.H[0, 0] == pytest.approx(5)
+    assert solver.g[0] == pytest.approx(6)
+    assert solver.g[1] == pytest.approx(-8)
+    assert solver.V[0][1] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("bad", ["c", "s", "r", "g"])
+def test_device_nonfinite_rotation_result(device_math, monkeypatch, bad):
+    solver, _, _ = _negative_scalar_problem(small_solve_backend="device", reduction_mode="pairwise")
+    c, s, r = (
+        math.nan if bad == name else value
+        for name, value in zip(("c", "s", "r"), (0.6, 0.8, 5.0), strict=True)
+    )
+
+    @ti.func
+    def rotation(a, b):
+        return ti.f64(c), ti.f64(s), ti.f64(r)
+
+    monkeypatch.setattr(ti.nw.solvers, "givens_rotation", rotation)
+    solver.h_device[0], solver.dot_acc[None] = 3, 16
+    solver.g[0] = math.inf if bad == "g" else 1
+    assert solver._finish_arnoldi_step(0, 0) == STEP_NONFINITE
+
+
+@pytest.mark.parametrize("mode", ["kahan", "pairwise"])
+def test_device_nonzero_reorth_correction(device_math, mode):
+    solver, _, _ = _negative_scalar_problem(small_solve_backend="device", reduction_mode=mode)
+    # A deliberately short basis vector leaves an exactly representable projection.
+    solver.V[0] = [0.75, 0, 0]
+    solver.w[0] = 1
+    solver._arnoldi_block_dot_with_norm(0)
+    if mode == "kahan":
+        solver._reduce_lanes_into(solver.h_device, 1)
+    solver._arnoldi_block_axpy_and_norm(0)
+    assert solver._finish_arnoldi_step(0, CHECK_REORTH) == STEP_REORTH
+    if mode == "kahan":
+        solver._reduce_lanes_into(solver.h_device, 1)
+    assert solver.h_device[0] == 21 / 64
+    solver._arnoldi_block_axpy_and_norm(0)
+    solver.g[0] = 1
+    assert solver._finish_arnoldi_step(0, ADD_CORRECTION) == STEP_CONTINUE
+    assert solver.H[0, 0] == pytest.approx(math.hypot(0.75 + 21 / 64, (7 / 16) ** 2))
+
+
+@pytest.mark.parametrize("restart_beta", [0.0, -1.0, math.nan, math.inf, 1e-301])
+def test_device_estimated_convergence_restart(device_math, monkeypatch, restart_beta):
+    solver = GMRESSolver(LayoutSpec.scalar(1, (2,)), restart=2, small_solve_backend="device")
+    b, x = solver.build_and_place("b", "x")
+    solver.finalize()
+    b[0] = 1
+
+    @ti.kernel
+    def apply(out: ti.template(), inp: ti.template()):
+        out[0], out[1] = inp[0], inp[0] / 8 + inp[1]
+
+    solver.set_operator(apply)
+
+    # Leave x at zero so the true residual rejects the first estimate.
+    def leave_candidate_unchanged(k, dst):
+        if len(seeds) == 1:
+            assert solver._step_status[None] == STEP_CONVERGED
+        return 1
+
+    monkeypatch.setattr(solver, "_back_solve_and_accumulate", leave_candidate_unchanged)
+    norm = solver.norm2
+    seed = solver._init_cycle_and_seed_V0
+    seeds = []
+
+    def norm2(field):
+        if field is solver.z0 and seeds:
+            return restart_beta
+        return norm(field)
+
+    def seed_cycle(beta, inv, tol):
+        seeds.append((beta, inv))
+        if len(seeds) == 1:
+            seed(beta, inv, tol)
+        else:
+            # Exercise the next step with a representable basis after observing its arguments.
+            seed(1, 1, tol)
+
+    monkeypatch.setattr(solver, "norm2", norm2)
+    monkeypatch.setattr(solver, "_init_cycle_and_seed_V0", seed_cycle)
+    result = solver.solve(b, x, rtol=0.2, atol=0, maxiter=2)
+    assert solver.last_solve_diagnostics["residual_replacement_restarts"] == 1
+    if restart_beta == 1e-301:
+        assert seeds == [(1, 1), (restart_beta, 1 / restart_beta)]
+        assert result == (1, 2, 1)
+    else:
+        assert seeds == [(1, 1)]
+        assert result == (2, 1, 1)
+
+
+@pytest.mark.parametrize("failure", ["no_operator", "bad_tolerance", "zero_beta"])
+def test_gmres_shared_input_failures(failure):
+    solver, b, x = _negative_scalar_problem(small_solve_backend="host")
+    if failure == "no_operator":
+        solver.set_operator(None)
+        info, iters, residual = solver.solve(b, x)
+        assert (info, iters) == (-1, 0)
+        assert math.isnan(residual)
+    elif failure == "bad_tolerance":
+        assert solver.solve(b, x, rtol=float("nan")) == (2, 0, 1.0)
+    else:
+        assert solver.solve(b, x, precond=_ScalePreconditioner(0)) == (2, 0, 1.0)
+    assert x[0] == 0
+
+
+def test_device_nonfinite_verification(device_math):
+    solver, b, x = _negative_scalar_problem(small_solve_backend="device")
+    apply = solver._A_apply
+    calls = 0
+
+    def invalid_verification(out, inp):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            out.fill(float("nan"))
+        else:
+            apply(out, inp)
+
+    solver.set_operator(invalid_verification)
+    info, iters, residual = solver.solve(b, x)
+    assert (info, iters) == (2, 1)
+    assert math.isnan(residual)
+    assert x[0] == -1
+
+
+def test_fused_presets():
+    layout = LayoutSpec.scalar(1, (2,))
+    for cls, backend in ((GMRESSolverFused, "host"), (GMRESSolverFusedV2, "auto")):
+        solver = cls(layout)
+        assert solver.restart == 30 and not solver.can_escalate_restart()
+        assert solver.reorth and solver.reorth_policy == "always"
+        assert solver.small_solve_backend == _gmres_small_solve_backend(backend, ti.f64)
+    assert (
+        GMRESSolverFused(layout, reduction_mode="pairwise", use_two_phase=True).reduction_mode
+        == "kahan"
+    )
+    with pytest.raises(ValueError, match="reorth_policy"):
+        GMRESSolver(layout, reorth_policy="sometimes")

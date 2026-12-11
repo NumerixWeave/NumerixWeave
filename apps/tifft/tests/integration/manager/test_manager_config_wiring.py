@@ -27,9 +27,14 @@ def _deck(out: Path, *, n_steps: int, dt: float, damage: bool = False) -> dict[s
     """Two-phase sphere deck whose phases share moduli, so the response is closed form."""
     material: dict[str, Any] = {"type": "Elastic", "Elastic": {"K": _K, "G": _G}}
     if damage:
-        material["PF_model"] = {"pf_type": "spall", "params": {"Gc": 1.0, "ell": 0.5}}
+        material["PF_model"] = {
+            "pf_type": "spall",
+            "params": {"Gc": 1.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+        }
     deck: dict[str, Any] = {
         "name": "config_wiring",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "grid": {"dims": (4, 4, 4), "spacing": 0.25},
         "physics": {"damage": {"enabled": damage, "model": "phase_field" if damage else "none"}},
         "materials": [{"id": i, **material} for i in (0, 1)],

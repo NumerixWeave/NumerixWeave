@@ -184,8 +184,8 @@
       "path_agrees_with_winner": true
     },
     {
-      "id": "tifem__fem__demos__05_quench_block__config",
-      "path": "examples/fem/demos/05_quench_block/config.yaml",
+      "id": "tifem__fem__demos__05_quench_block__coarse_config",
+      "path": "examples/fem/demos/05_quench_block/coarse_config.yaml",
       "package_path_app": "tifem",
       "expected_winner": "tifem",
       "ambiguity_margin": 11.2,
@@ -214,8 +214,8 @@
       "path_agrees_with_winner": true
     },
     {
-      "id": "tifem__fem__demos__05_quench_block__refined_config",
-      "path": "examples/fem/demos/05_quench_block/refined_config.yaml",
+      "id": "tifem__fem__demos__05_quench_block__config",
+      "path": "examples/fem/demos/05_quench_block/config.yaml",
       "package_path_app": "tifem",
       "expected_winner": "tifem",
       "ambiguity_margin": 11.2,

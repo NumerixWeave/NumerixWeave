@@ -27,9 +27,9 @@ def _gauss(x, f, s, m):
 
 
 @pytest.fixture(scope="module")
-def env():
+def env(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64)
+    ti.init(arch=ti.cpu, default_fp=ti.f64, **bit_identity_init_kwargs)
     from ticonstit.GTN import NucleationBundle
     from ticonstit.GTN_Uni import GTNParamPalette
     from ticonstit.Stress_models.ElasticIsotropic import ElasticIsotropic

@@ -33,6 +33,26 @@ logger = logging.getLogger(__name__)
 
 
 @ti.data_oriented
+def _refuse_unwired_decomposition(config: SimConfig) -> None:
+    """Refuse a ``parallel.decomposition`` the manager does not act on, before any allocation.
+
+    The ``parallel`` block validates (``centroid_slab`` with ``allow_experimental: true``) and
+    the host-side ``tifem.parallel`` modules exist, but no tifem manager or launcher sets up a
+    distributed run from it yet. Without this check such a config would run serially on every
+    rank, each over the whole mesh.
+    """
+    parallel = getattr(config, "parallel", None)
+    decomposition = getattr(parallel, "decomposition", "none")
+    if decomposition != "none":
+        raise NotImplementedError(
+            f"parallel.decomposition={decomposition!r} is not wired in tifem yet: the config "
+            "validates, but UnifiedSimManager does not set up a distributed run from it, so the "
+            "run would be serial. Remove the parallel block (or set decomposition: none) to run "
+            "serially. Distributed runs are wired in tipf (parallel.decomposition: x_slab, "
+            "python -m tipf.parallel)."
+        )
+
+
 class UnifiedSimManager(SimManagerBase):
     """Build a simulation from a ``SimConfig``: allocate fields, assemble components, pick the strategy."""
 
@@ -47,6 +67,8 @@ class UnifiedSimManager(SimManagerBase):
 
         Raises:
             UnsupportedBackendError: Taichi was initialised on Metal (not supported).
+            NotImplementedError: ``parallel.decomposition`` is not ``none``; the option
+                validates but is not wired in tifem yet.
             SNodeTreeLimitError: the Taichi program has no room for this manager's
                 SNode trees (managers built earlier in the process still hold theirs).
         """
@@ -63,6 +85,7 @@ class UnifiedSimManager(SimManagerBase):
             logger.info("Config provided programmatically")
         else:
             raise ValueError("Must provide either config_path or config")
+        _refuse_unwired_decomposition(self.config)
 
         ti_type_str = self.config.optimization.ti_type
         ti_type = ti.f32 if ti_type_str == "f32" else ti.f64
@@ -109,6 +132,9 @@ class UnifiedSimManager(SimManagerBase):
         from tifem.Sim_managers.config.material_traits import validate_domain_material_routes
 
         validate_domain_material_routes(self.config, self.domain_manager.domains)
+        from tifem.Sim_managers.allocation.pfczm_resolution import warn_pfczm_resolution
+
+        warn_pfczm_resolution(self.config, mesh, mat_id)
         if (
             elements_by_type is not None
             and self.config.materials[0].type == "PowerLawModel"
@@ -361,10 +387,12 @@ class UnifiedSimManager(SimManagerBase):
     def _record_experimental_options(self) -> None:
         """Warn once and write ``run_metadata.json`` when the config uses experimental options.
 
-        Runs without experimental options write no metadata file.
+        ``allow_pfczm_nonconvex_onset: true`` is recorded in the same file. Runs with neither
+        write no metadata file.
         """
         labels = warn_experimental_options(experimental_options_in_use(self.config), app="tifem")
-        if not labels:
+        pfczm_override = self.config.allow_pfczm_nonconvex_onset
+        if not labels and not pfczm_override:
             return
         directory = Path(self.config.output.directory)
         directory.mkdir(parents=True, exist_ok=True)
@@ -373,6 +401,8 @@ class UnifiedSimManager(SimManagerBase):
             "config_name": self.config.name,
             "experimental_options": list(labels),
         }
+        if pfczm_override:
+            metadata["allow_pfczm_nonconvex_onset"] = True
         (directory / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
 
     def solve_static(self, *, warm_start: bool = False, t: float | None = None) -> Any:

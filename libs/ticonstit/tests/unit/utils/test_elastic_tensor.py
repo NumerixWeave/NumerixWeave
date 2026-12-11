@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from _helpers.energy_oracles import strain_energy
 
 from ticonstit.HyperElastic import _tensor4_to_voigt
 from ticonstit.Stress_models.ElasticAnisotropic import (
@@ -26,7 +27,6 @@ from ticonstit.utils.elastic_tensor import (
     lame_from_Ev,
     lame_from_KG,
     mandel_to_tensor4,
-    strain_energy,
     tensor4_to_mandel,
     tensor4_to_voigt_pattern1,
     tensor4_to_voigt_pattern2,

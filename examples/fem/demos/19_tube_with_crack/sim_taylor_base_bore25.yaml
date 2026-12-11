@@ -9,6 +9,8 @@
 # thickness (sub-study B) change.
 # ===========================================================================
 name: sim_taylor_base_bore25
+# b = 0.0005 is above the onset-convexity limit b <= 0.0002623 for l_ch = 0.000654 (a1 = 1.665 < 3.175): damage onset is discontinuous.
+allow_pfczm_nonconvex_onset: true
 mesh:
   file: meshes/taylor_tube_bore25.inp
   element_type: hex8

@@ -13,6 +13,7 @@ from typing import Any, Literal
 import taichi as ti
 
 from ..linear import LinearSolverBase, PreconditionerBase
+from ..utils.collective import refuse_distributed_inner_solver
 from .base import NonlinearBase, NonlinLayout
 
 FREQ_PER_NEWTON: str = "per_newton"
@@ -35,6 +36,13 @@ _INNER_BREAKDOWN_INFO = frozenset({2, 3, 4, -2})
 # ulps of ||x||): most entries of x do not change. It marks a null Newton direction and is
 # the shortest step the line search will try.
 _STEP_RESOLUTION_RTOL = 1e-14
+
+# A Newton iteration whose inner solve converged but that leaves ``||F_new|| >= 0.5 ||F_old||``
+# made no progress: near a root an inexact Newton step contracts by about its forcing term.
+_FLOOR_PROGRESS_RATIO = 0.5
+
+#: Default ``C`` of the residual round-off floor ``C * eps * S`` (see ``set_residual_scale``).
+DEFAULT_RESIDUAL_FLOOR_FACTOR = 64.0
 
 _GMRES_WORK_COUNT_KEYS = (
     "arnoldi_operator_applications",
@@ -157,6 +165,13 @@ def _active_default_fp():
         return ti.f64
 
 
+def machine_epsilon(dtype) -> float:
+    """Unit roundoff spacing ``eps`` of ``dtype`` (f64: 2**-52, f32: 2**-23, otherwise f16)."""
+    if dtype == ti.f64:
+        return 2.0**-52
+    return 2.0**-23 if dtype == ti.f32 else 2.0**-10
+
+
 def default_finite_diff_epsilon(dtype, n_dofs: int) -> float:
     """Default absolute FD step norm ``||x_+ - x||`` of the JVP for ``dtype``.
 
@@ -204,14 +219,17 @@ class NewtonKrylov(NonlinearBase):
         tangent_update_freq: str = "per_newton",
         preconditioner_update_freq: str | None = None,
         name: str = "NewtonKrylov",
+        *,
+        reductions=None,
+        residual_floor_factor: float = DEFAULT_RESIDUAL_FLOOR_FACTOR,
     ):
         """Configure the solver; unlisted arguments are the knobs their names say.
 
         Args:
             dtype: unknown/residual dtype; ``None`` follows the active ``default_fp``.
             method: inner Krylov solver built when ``linear_solver`` is not given (one of
-                :data:`KRYLOV_METHODS`). ``gmres_fused`` and ``minres`` have no restart
-                escalation. ``minres`` needs a symmetric Jacobian and, if preconditioned, a
+                :data:`KRYLOV_METHODS`). ``gmres_fused`` allocates its basis at the requested restart
+                with no escalation headroom. ``minres`` needs a symmetric Jacobian and, if preconditioned, a
                 preconditioner with a true metric (``has_metric()``); see :meth:`step`.
             jac_vec_product: ``(out, v)`` computing ``J v``; default forward FD.
             finite_diff_epsilon: norm of the forward-difference perturbation;
@@ -236,10 +254,21 @@ class NewtonKrylov(NonlinearBase):
                 (see lesson L382).
             tangent_update_freq / preconditioner_update_freq: rebuild cadences;
                 the latter defaults to the former and may not be finer.
+            residual_floor_factor: ``C`` of the round-off floor ``C * eps * S`` of
+                ``||F||``; read only when a scale ``S`` is registered with
+                :meth:`set_residual_scale`.
         """
         if dtype is None:
             dtype = _active_default_fp()
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        if linear_solver is not None:
+            refuse_distributed_inner_solver(type(self).__name__, linear_solver)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
         self.method = method
         self.jac_vec_product_user = jac_vec_product
@@ -281,6 +310,11 @@ class NewtonKrylov(NonlinearBase):
             if not math.isfinite(krylov_stall_ratio) or krylov_stall_ratio < 0.0:
                 raise ValueError("krylov_stall_ratio must be finite and non-negative, or None")
         self.krylov_stall_ratio: float | None = krylov_stall_ratio
+        residual_floor_factor = float(residual_floor_factor)
+        if not math.isfinite(residual_floor_factor) or residual_floor_factor <= 0.0:
+            raise ValueError("residual_floor_factor must be finite and positive")
+        self.residual_floor_factor = residual_floor_factor
+        self._residual_scale: Callable[[], float] | None = None
 
         self.preconditioner: PreconditionerBase | None = preconditioner
 
@@ -351,7 +385,7 @@ class NewtonKrylov(NonlinearBase):
                 name=f"{self.name}_BiCGSTAB",
             )
         elif self.method == "gmres_fused":
-            from ..linear.gmres_fused import GMRESSolverFused
+            from ..linear.gmres import GMRESSolverFused
 
             self.linear_solver = GMRESSolverFused(
                 layout=layout_spec,
@@ -460,6 +494,24 @@ class NewtonKrylov(NonlinearBase):
 
     def set_residual(self, eval_residual: Callable[[], None]):
         self._eval_residual = eval_residual
+
+    def set_residual_scale(self, scale: Callable[[], float] | None) -> None:
+        """Register the round-off scale of the residual, or ``None`` to drop it (the default).
+
+        ``scale()`` returns ``S = ||a||_2`` for the residual of the last evaluation, where
+        ``a_i`` is the sum of the absolute values of the terms summed into ``F_i`` (for a
+        finite-element residual ``a_i = sum_e |f^e_i| + |f_ext_i|``), over the same entries
+        as ``||F||``. Floating-point assembly loses about ``eps * a_i`` in ``F_i``, so
+        ``||F||`` cannot be resolved below ``floor = residual_floor_factor * eps * S``.
+
+        With a scale, :meth:`solve` ends with ``status='converged_at_floor'`` when an
+        iteration whose inner solve converged (``krylov_info == 0``) fails to halve
+        ``||F||`` (it stagnated below the resolution of ``x``, its line search was rejected,
+        or it took a step at the noise level) and ``||F|| <= floor``. Neither condition
+        alone is enough: a stall also happens above the floor, and the floor is an upper
+        bound of the round-off, not a measurement of it. Without a scale nothing changes.
+        """
+        self._residual_scale = scale
 
     def set_jacobian_vector_product(
         self,
@@ -990,6 +1042,29 @@ class NewtonKrylov(NonlinearBase):
             return False
         return bool(self.linear_solver.can_escalate_restart())
 
+    def _residual_floor_reached(self, diags: dict[str, Any]) -> tuple[float, float] | None:
+        """``(floor, S)`` when the last iteration ended at the round-off floor, else ``None``.
+
+        A rejected line search leaves the last trial residual in ``F``; it is re-evaluated at
+        ``x`` first, so ``F`` and the scale belong to the returned iterate.
+        """
+        if self._residual_scale is None:
+            return None
+        if int(diags.get("krylov_info", 1)) != 0 or diags.get("zero_direction", False):
+            return None
+        F_new = float(diags["F_norm"])
+        if not F_new >= _FLOOR_PROGRESS_RATIO * float(diags["F_norm_old"]):
+            return None
+        if diags["alpha"] == 0.0:
+            self._eval_F()
+        scale = float(self._residual_scale())
+        if not (math.isfinite(scale) and scale >= 0.0):
+            return None
+        floor = self.residual_floor_factor * machine_epsilon(self.dtype) * scale
+        if F_new <= floor:
+            return floor, scale
+        return None
+
     def solve(
         self,
         x,
@@ -1005,6 +1080,10 @@ class NewtonKrylov(NonlinearBase):
             dict with ``status`` (``'converged'``, ``'max_iters'``, ``'failed'``,
             ``'stagnated'``, ``'diverged'``), ``iters``, ``F_norm``, ``total_krylov_iters``,
             ``last_step``, ``linear_work`` and, with ``collect_history``, ``history``.
+            ``krylov_cap_hits`` counts the Newton iterations whose inner solve stopped at
+            its iteration cap (``krylov_info == 1``, ``krylov_maxiter`` iterations of
+            ``krylov_method``) without meeting the forcing-term target ``eta * ||F||``; such
+            a step is still taken as an inexact Newton direction.
             ``'failed'`` carries a ``reason``: the line search found no step above the
             resolution of ``x`` that lowers ``||F||``, or the inner solve returned a null or
             non-finite direction above tolerance (a Krylov breakdown, or a below-resolution
@@ -1012,6 +1091,11 @@ class NewtonKrylov(NonlinearBase):
             otherwise repeat the same iteration to ``max_iters``; ``x`` is left at the last
             accepted iterate. ``'stagnated'``: the below-resolution step of a converged inner
             solve did not lower ``||F||``, which is at its round-off floor above ``tol``.
+            ``'converged_at_floor'`` (only with :meth:`set_residual_scale`): ``||F||`` is
+            above ``tol`` but at or below the round-off floor and the last iteration made no
+            progress; the result adds ``reason``, ``residual_floor``, ``residual_scale`` and
+            ``residual_floor_factor``. It is checked before ``'stagnated'`` and ``'failed'``,
+            and ``x`` and ``F`` hold the last accepted iterate and its residual.
         """
         self.x = x
         self.F = F
@@ -1037,7 +1121,13 @@ class NewtonKrylov(NonlinearBase):
             self.armijo_c1 = self._armijo_c1_initial
 
         total_krylov_iters = 0
-        diagnostics = {"last_step": None, "linear_work": _empty_gmres_work()}
+        diagnostics = {
+            "last_step": None,
+            "linear_work": _empty_gmres_work(),
+            "krylov_cap_hits": 0,
+            "krylov_maxiter": int(self.krylov_maxiter),
+            "krylov_method": str(self.method),
+        }
         if collect_history:
             diagnostics["history"] = []
 
@@ -1051,6 +1141,8 @@ class NewtonKrylov(NonlinearBase):
 
                 F_norm = diags["F_norm"]
                 total_krylov_iters += diags["krylov_iters"]
+                if int(diags.get("krylov_info", 0)) == 1:
+                    diagnostics["krylov_cap_hits"] += 1
 
                 if verbose:
                     print(
@@ -1065,6 +1157,28 @@ class NewtonKrylov(NonlinearBase):
                         print(f"Converged in {i + 1} iterations")
                     return {
                         "status": "converged",
+                        **diagnostics,
+                        "iters": i + 1,
+                        "F_norm": F_norm,
+                        "total_krylov_iters": total_krylov_iters,
+                    }
+
+                at_floor = self._residual_floor_reached(diags)
+                if at_floor is not None:
+                    floor, scale = at_floor
+                    reason = (
+                        f"converged at the round-off floor: ||F|| = {F_norm:.6e} <= floor = "
+                        f"{floor:.6e} (C = {self.residual_floor_factor:g}, S = {scale:.6e}) "
+                        f"with no progress in the last iteration, tol = {tol:.6e}"
+                    )
+                    if verbose:
+                        print(f"Newton iteration {i} stopped: {reason}")
+                    return {
+                        "status": "converged_at_floor",
+                        "reason": reason,
+                        "residual_floor": floor,
+                        "residual_scale": scale,
+                        "residual_floor_factor": self.residual_floor_factor,
                         **diagnostics,
                         "iters": i + 1,
                         "F_norm": F_norm,

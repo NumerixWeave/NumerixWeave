@@ -30,6 +30,8 @@ class FGMRESSolver(LinearSolverBase):
         max_restart: int | None = None,
         host_stop_check: bool = True,
         name="FGMRES",
+        *,
+        reductions=None,
     ):
         if max_restart is None:
             max_restart = restart
@@ -50,7 +52,9 @@ class FGMRESSolver(LinearSolverBase):
         self.host_stop_check = bool(host_stop_check)
         # Needed by _partials_lanes_needed(), called from the base constructor.
         self._fgmres_lanes = max_restart + 2
-        super().__init__(layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout, dtype=dtype, reduction_mode=reduction_mode, name=name, reductions=reductions
+        )
 
     def _partials_lanes_needed(self):
         return self._fgmres_lanes
@@ -353,7 +357,7 @@ class FGMRESSolver(LinearSolverBase):
 
     @ti.kernel
     def _finish_column(self, j: ti.i32):
-        # Norm fold (serialized Kahan) and the small QR update share one launch.
+        # The norm fold and the small QR update share one kernel call.
         self._fold_lane_into(self.norm_acc, self.norm_comp, 0, j)
         if self.active[None] != 0:
             eps = 2.220446049250313e-16

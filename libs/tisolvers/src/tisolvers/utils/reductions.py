@@ -6,7 +6,24 @@ runtime zero (lesson L396). No ``from __future__
 import annotations``: Taichi rejects stringified ``ti.template()``.
 """
 
+from math import isqrt
+
 import taichi as ti
+
+from .backend import is_cpu_arch
+
+# On the GB10 the extra fold stage pays off above about 64 partials.
+_FOLD_THRESHOLD = 64
+
+
+def _fold_block_size(count: int) -> int:
+    # A square-root block size balances the serial work at the two levels.
+    return max(1, isqrt(count))
+
+
+def fold_block_count(count: int) -> int:
+    size = _fold_block_size(count)
+    return (count + size - 1) // size
 
 
 @ti.func
@@ -86,8 +103,15 @@ def opaque_as(value, zero, dtype: ti.template()):
 def opaque_zero(nonnegative):
     """A ``u32`` zero LLVM cannot prove, from an ``i32`` that is never negative.
 
-    ``nonnegative`` must be a kernel argument or field load; a loop index of
-    the same task does not qualify (its bounds give LLVM a range).
+    ``nonnegative`` must be a kernel argument or field load about which the
+    task tells the compiler nothing else. It must not be a loop index, the
+    bound of a loop that encloses the call or runs before it in the same task
+    (inside ``for i in range(n)`` the compiler may infer ``n > 0``), nor a value
+    tested by an enclosing condition (``if status == 0`` makes ``status < 0``
+    false). If the compiler can prove the sign, the zero folds to a constant,
+    the guard disappears and fast math removes the compensation: the result is
+    then the plain (possibly vectorized) sum. The safest source is a kernel
+    argument or field that is always 0 and used only for the guard.
     """
     return ti.cast(nonnegative < 0, ti.u32)
 
@@ -117,6 +141,45 @@ def kahan_add(total, correction, value, zero, guarded: ti.template()):
     return kahan_add_as(total, correction, value, zero, guarded, ti.f64)
 
 
+def _use_block_fold(count, block_sums):
+    return block_sums is not None and count > _FOLD_THRESHOLD and not is_cpu_arch()
+
+
+@ti.func
+def _fold_range(
+    sum_dtype: ti.template(),
+    comp_dtype: ti.template(),
+    bank: ti.template(),
+    lane,
+    start,
+    stop,
+    stride: ti.template(),
+    nonnegative,
+    guarded: ti.template(),
+    dtype: ti.template(),
+    native: ti.template(),
+    paired: ti.template() = False,
+):
+    zero = opaque_zero(nonnegative)
+    total = ti.cast(0.0, sum_dtype)
+    correction = ti.cast(0.0, comp_dtype)
+    plain = ti.cast(0.0, dtype)
+    for i in range(start, stop):
+        value = bank[lane, i * stride]
+        if ti.static(native):
+            total, correction = ti.nw._compensated.kahan_step(total, correction, value)
+            plain += value
+        else:
+            total, correction = kahan_add_as(total, correction, value, zero, guarded, dtype)
+            if ti.static(paired):
+                total, correction = kahan_add_as(
+                    total, correction, -bank[1, i * stride], zero, guarded, dtype
+                )
+    if ti.static(native):
+        total = ti.select(finite_as(total, dtype), total + correction, plain)
+    return total, correction
+
+
 @ti.func
 def kahan_fold_into(
     out: ti.template(),
@@ -128,23 +191,83 @@ def kahan_fold_into(
     nonnegative,
     guarded: ti.template(),
     dtype: ti.template(),
+    block_sums: ti.template() = None,
+    native: ti.template() = False,
 ):
-    """Serialized Kahan fold of ``bank[lane, i * stride]``, ``i < count``, into ``out[None]``.
+    """Fold a strided lane at kernel top level.
 
-    ``out``/``comp`` are 0-d fields; ``nonnegative`` is a runtime ``i32 >= 0``
-    (source of the opaque zero); ``guarded`` is :func:`fast_math_enabled` at
-    owner construction. Call at kernel top level.
+    The host recurrence keeps each block's sum and subtractive correction in
+    scratch, then folds both. The native recurrence stores one corrected sum
+    per block in place and uses the plain sum if the native accumulator overflows.
     """
-    out[None] = 0.0
-    comp[None] = 0.0
-    ti.loop_config(serialize=True)
-    for i in range(count):
-        zero = opaque_zero(nonnegative)
-        total, correction = kahan_add_as(
-            out[None], comp[None], bank[lane, i * stride], zero, guarded, dtype
-        )
-        comp[None] = correction
-        out[None] = total
+    two_level = ti.static(count > _FOLD_THRESHOLD if native else _use_block_fold(count, block_sums))
+    if ti.static(two_level):
+        size = ti.static(_fold_block_size(count))
+        blocks = ti.static(fold_block_count(count))
+        if ti.static(not native):
+            ti.static_assert(block_sums.shape[0] == 2 and block_sums.shape[1] >= blocks)
+        for block in range(blocks):
+            start = block * size
+            total, correction = _fold_range(
+                dtype,
+                dtype,
+                bank,
+                lane,
+                start,
+                ti.min(start + size, count),
+                stride,
+                nonnegative,
+                guarded,
+                dtype,
+                native,
+            )
+            if ti.static(native):
+                bank[lane, start * stride] = total
+            else:
+                block_sums[0, block] = total
+                block_sums[1, block] = correction
+    for _once in range(1):
+        if ti.static(native):
+            step = ti.static(_fold_block_size(count) if two_level else 1)
+            end = ti.static(fold_block_count(count) if two_level else count)
+            total, _ = _fold_range(
+                dtype, dtype, bank, lane, 0, end, step * stride, nonnegative, guarded, dtype, True
+            )
+            out[None] = total
+        else:
+            total = ti.cast(0.0, out.dtype)
+            correction = ti.cast(0.0, comp.dtype)
+            if ti.static(two_level):
+                total, correction = _fold_range(
+                    dtype,
+                    dtype,
+                    block_sums,
+                    0,
+                    0,
+                    ti.static(fold_block_count(count)),
+                    1,
+                    nonnegative,
+                    guarded,
+                    dtype,
+                    False,
+                    paired=True,
+                )
+            else:
+                total, correction = _fold_range(
+                    out.dtype,
+                    comp.dtype,
+                    bank,
+                    lane,
+                    0,
+                    count,
+                    stride,
+                    nonnegative,
+                    guarded,
+                    dtype,
+                    False,
+                )
+            comp[None] = correction
+            out[None] = total
 
 
 @ti.func

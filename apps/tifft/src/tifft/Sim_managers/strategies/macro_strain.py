@@ -8,6 +8,7 @@ step back. see lesson L134
 """
 
 import math
+import warnings
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -431,6 +432,67 @@ class MacroStrainStrategy(SolveStrategyBase):
             bool(cfg.require_inner_convergence),
         )
 
+    def _resolve_on_stagger_failure(self) -> str:
+        """``solver.damage.on_stagger_failure``; ``raise`` without ``damage_solver_config``."""
+        if self.damage_solver_config is None:
+            return "raise"
+        return str(getattr(self.damage_solver_config, "on_stagger_failure", "raise"))
+
+    def _check_phase_solves(
+        self, step_idx: int, stagger_pass: int, pff_diag: Any, secondary_diag: Any
+    ) -> None:
+        """Apply ``on_stagger_failure`` to the phase solves of one stagger pass.
+
+        A pass fails when the primary phase solve or a fiber channel's solve reports
+        ``phase_solve_converged`` False. ``raise`` raises inside the load-step transaction, so
+        the caller rolls the whole step back and nothing of it is committed or written;
+        ``accept_last`` warns and records the failure in ``self._step_phase_failures``.
+        """
+        failures: list[dict[str, Any]] = []
+        if isinstance(pff_diag, dict) and pff_diag.get("phase_solve_failure") is not None:
+            failures.append({"field": "phase field", **pff_diag["phase_solve_failure"]})
+        if isinstance(secondary_diag, dict):
+            for name, channel in (secondary_diag.get("channels") or {}).items():
+                if isinstance(channel, dict) and channel.get("phase_solve_failure") is not None:
+                    failures.append(
+                        {"field": f"fiber channel {name}", **channel["phase_solve_failure"]}
+                    )
+        if not failures:
+            return
+        level = np.asarray(self._step_macro_level, dtype=np.float64)
+        voigt = (("xx", 0, 0), ("yy", 1, 1), ("zz", 2, 2), ("xy", 0, 1), ("yz", 1, 2), ("zx", 2, 0))
+        if level.shape == (3, 3):
+            parts = [f"eps_{n}={level[i, j]:.4e}" for n, i, j in voigt if level[i, j] != 0.0]
+            macro = ", ".join(parts) or "0"
+        else:
+            macro = np.array2string(level, precision=4)
+        where = f"step {step_idx} (macro strain {macro}) in stagger pass {stagger_pass}"
+        causes = "; ".join(
+            f"{f['field']}: {f['solver']} stopped after {f['iterations']} iterations "
+            f"(maxiter {f['maxiter']}, {f['stop_reason']}), {f['test']}: "
+            f"{f['residual']:.3e} against {f['tolerance']:.3e}"
+            for f in failures
+        )
+        policy = self._resolve_on_stagger_failure()
+        if policy == "raise":
+            raise RuntimeError(
+                f"Phase-field solve did not converge at {where}: {causes}. The step is not "
+                "committed and the run stops (solver.damage.on_stagger_failure: raise). Use a "
+                "smaller load step (more solver.time.n_steps) or a larger "
+                "solver.damage.phi_solver.maxiter; for a law below the onset-convexity floor "
+                "(allow_pfczm_nonconvex_onset: true), use coefficients that meet it, such as "
+                "the quadratic set m = 2, a1 = 2, a2 = -0.5. Set "
+                "solver.damage.on_stagger_failure: accept_last to keep the unconverged iterate."
+            )
+        warnings.warn(
+            f"Phase-field solve did not converge at {where}: {causes}. The unconverged "
+            "iterate is kept (solver.damage.on_stagger_failure: accept_last).",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        for failure in failures:
+            self._step_phase_failures.append({"stagger_pass": int(stagger_pass), **failure})
+
     def execute(self) -> Iterator[StepResult]:
         """Run the loading sequence and yield one :class:`StepResult` per accepted step.
 
@@ -472,6 +534,8 @@ class MacroStrainStrategy(SolveStrategyBase):
         # Each execute() is a fresh loading history for the work integral.
         self._previous_macro_stress.fill(0.0)
         self._cumulative_external_work = 0.0
+        # Committed macro strain (sum of accepted increments), for failure messages.
+        committed_macro = np.zeros((3, 3), dtype=np.float64)
 
         max_stagger = self._resolve_max_stagger()
         (
@@ -515,6 +579,9 @@ class MacroStrainStrategy(SolveStrategyBase):
 
         for step_idx in range(self.n_steps):
             applied_strain = self.loading_fn(step_idx)
+            # The macro strain this step reaches, and the phase solves it kept unconverged.
+            self._step_macro_level = committed_macro + np.asarray(applied_strain, dtype=float)
+            self._step_phase_failures: list[dict[str, Any]] = []
             mech_diag: dict | None = None
             pff_diag: dict | None = None
             stagger_iters = 0
@@ -683,6 +750,9 @@ class MacroStrainStrategy(SolveStrategyBase):
                             secondary_diag = None
                             if self.secondary_damage_solve_fn is not None:
                                 secondary_diag = self.secondary_damage_solve_fn(step_idx)
+                            self._check_phase_solves(
+                                step_idx, stagger_iters, pff_diag, secondary_diag
+                            )
 
                             # No-config route: one pass, no metrics (orchestrator compatibility).
                             if not measure_outer_convergence:
@@ -947,6 +1017,7 @@ class MacroStrainStrategy(SolveStrategyBase):
                     raise
                 else:
                     self.commit_load_step_fn()
+            committed_macro = self._step_macro_level
 
             fields = self.field_provider(step_idx) if self.field_provider is not None else {}
             diagnostics: dict[str, Any] = {"mech": mech_diag if mech_diag is not None else {}}
@@ -994,6 +1065,9 @@ class MacroStrainStrategy(SolveStrategyBase):
                     pff_payload["anderson"] = anderson_payload
                 if correction_records:
                     pff_payload["coupled_corrections"] = correction_records
+                if self._step_phase_failures:
+                    # Present only when accept_last kept an unconverged phase solve.
+                    pff_payload["phase_solve_failures"] = list(self._step_phase_failures)
                 diagnostics["pff"] = pff_payload
 
             result = StepResult(

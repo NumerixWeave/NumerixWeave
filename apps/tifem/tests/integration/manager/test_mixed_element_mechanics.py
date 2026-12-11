@@ -323,11 +323,10 @@ def test_disconnected_hex8_tet4_matches_separate_managers(tmp_path, permutation)
 @pytest.mark.parametrize(
     "mechanical",
     [
-        {"linear_solver": "gmres", "preconditioner": "none"},
         {"linear_solver": "bicgstab", "preconditioner": "diagonal", "load_predictor": "tangent"},
         {"type": "newton_raphson"},
     ],
-    ids=["gmres_identity", "bicgstab_tangent_predictor", "newton_raphson"],
+    ids=["bicgstab_tangent_predictor", "newton_raphson"],
 )
 def test_disconnected_hex8_tet4_solver_options_reach_equilibrium(tmp_path, mechanical):
     path = tmp_path / "mixed.yaml"

@@ -4,9 +4,10 @@
 forward-Euler ``compute_c`` ``n_sub`` times at ``dt / n_sub``, re-solving the per-cell
 partition and refreshing ``D_alpha phi_alpha`` (``repartition``) before every sub-step but the
 first, with ``antitrapping_current`` frozen at its macro-step value. ``n_sub = ceil(dt / (safety * dt_c))`` keeps
-every sub-step at or below the explicit diffusion limit. A sub-cycle that leaves a non-finite
-state (or, opt-in, an unconverged partition) is rolled back to the step-start ``c`` / ``c_i``
-and retried with ``cut_factor`` times more sub-steps up to ``max_substeps``, then raises.
+every sub-step at or below the explicit diffusion limit. A sub-cycle that leaves an
+inadmissible state (``nonfinite_state_fields``: inf/NaN, or c outside [0, 1]) or, opt-in, an
+unconverged partition is rolled back to the step-start ``c`` / ``c_i`` and retried with
+``cut_factor`` times more sub-steps up to ``max_substeps``, then raises.
 
 Why this is not ``ticonstit.bricks.substepping.apply_substepped``: that ladder is a per-point
 ``@ti.func`` (one Gauss point, one thread; a J2-shaped ``step_fn``). A field sub-step needs a
@@ -32,7 +33,7 @@ class SubcyclePolicy:
     """Host-side sub-cycle knobs.
 
     ``substeps``: ``"auto"`` takes ``ceil(dt / (safety * dt_c))`` per step; an integer is used
-    as is. ``max_substeps`` / ``cut_factor``: the retry ladder on a non-finite sub-cycle.
+    as is. ``max_substeps`` / ``cut_factor``: the retry ladder on an inadmissible sub-cycle.
     """
 
     substeps: int | Literal["auto"] = "auto"
@@ -150,7 +151,7 @@ class SubcycledConcentrationStage:
                 if n_sub > ms // cf:
                     raise RuntimeError(
                         "SubcycledConcentrationStage: the concentration sub-cycle left a "
-                        f"non-finite state or an unconverged partition at n_sub={n_sub} "
+                        f"non-finite or out-of-range state or an unconverged partition at n_sub={n_sub} "
                         f"(dt/dt_c={dt / float(model.dt_c):.3g}, retries={retries}, "
                         f"max_substeps={ms}). INV-IMP-4: no hand-rolled fallback; reduce dt or "
                         "raise solver.implicit.subcycle.max_substeps."

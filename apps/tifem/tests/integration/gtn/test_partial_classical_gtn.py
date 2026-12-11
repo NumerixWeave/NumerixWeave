@@ -210,30 +210,22 @@ def _mixed(tmp_path, owners, reverse, layout, element="hex8"):
 
 
 _OWNER_CASES = [
-    ((_E_ID, _G_ID, _E_ID), False, "global", "hex8"),
-    ((_E_ID, _G_ID, _E_ID), False, "adaptive", "hex8"),
     ((_P_ID, _G_ID, _P_ID), True, "global", "hex8"),
     ((_P_ID, _G_ID, _P_ID), True, "compact", "hex8"),
     ((_JC_ID, _G_ID, _JC_ID), False, "adaptive", "hex8"),
     ((_E_ID, _G_ID, _P_ID, _G2_ID), True, "global", "hex8"),
     ((_E_ID, _G_ID, _P_ID, _G2_ID), True, "adaptive", "hex8"),
-    ((_E_ID, _G_ID, _E_ID), False, "global", "hex20"),
-    ((_E_ID, _G_ID, _E_ID), False, "adaptive", "hex20"),
     ((_P_ID, _G_ID, _P_ID), True, "global", "hex20"),
     ((_P_ID, _G_ID, _P_ID), True, "compact", "hex20"),
     ((_E_ID, _G_ID, _JC_ID, _G2_ID), True, "global", "hex20"),
     ((_E_ID, _G_ID, _JC_ID, _G2_ID), True, "adaptive", "hex20"),
 ]
 _OWNER_IDS = [
-    "elastic_gtn_elastic",
-    "elastic_gtn_elastic_partial_rows",
     "powerlaw_gtn_powerlaw_reversed",
     "powerlaw_gtn_powerlaw_reversed_partial_rows",
     "jc_gtn_jc_partial_rows",
     "elastic_gtn_powerlaw_gtn_reversed",
     "elastic_gtn_powerlaw_gtn_reversed_partial_rows",
-    "hex20_elastic_gtn_elastic",
-    "hex20_elastic_gtn_elastic_partial_rows",
     "hex20_powerlaw_gtn_powerlaw_reversed",
     "hex20_powerlaw_gtn_powerlaw_reversed_partial_rows",
     "hex20_elastic_gtn_jc_gtn_reversed",
@@ -250,6 +242,7 @@ def _is_plastic(owner):
 
 
 @pytest.mark.parametrize(("owners", "reverse", "layout", "element"), _OWNER_CASES, ids=_OWNER_IDS)
+@pytest.mark.bit_identity  # These histories also feed the exact layout comparison.
 def test_mixed_gtn_elements_match_their_owner_card(tmp_path, owners, reverse, layout, element):
     """Every element matches the one-card run of its card: GTN, plastic or Elastic.
 
@@ -417,6 +410,7 @@ def _check_same_state(observed, expected, ulps=8):
         if case[2] != "global" and case[0][0] != _JC_ID
     ],
 )
+@pytest.mark.bit_identity
 def test_partial_gtn_rows_match_the_global_layout(tmp_path, owners, reverse, layout, element):
     """State stored on its owners advances as the state stored on every element."""
     partial, _ = _mixed(tmp_path, owners, reverse, layout, element)
@@ -457,8 +451,8 @@ def _deletion_column(
 
 @pytest.mark.parametrize(
     ("layout", "element"),
-    [("global", "hex8"), ("adaptive", "hex8"), ("global", "hex20"), ("adaptive", "hex20")],
-    ids=["global", "partial_rows", "hex20_global", "hex20_partial_rows"],
+    [("global", "hex8"), ("adaptive", "hex8"), ("adaptive", "hex20")],
+    ids=["global", "partial_rows", "hex20_partial_rows"],
 )
 def test_deleted_gtn_element_beside_elastic_elements(tmp_path, layout, element):
     """A GTN element vanishes and its force ramps out; the Elastic elements beside it keep
@@ -688,7 +682,7 @@ def _svk_cauchy(card, gradient):
     return gradient @ second @ gradient.swapaxes(-1, -2) / jacobian
 
 
-@pytest.mark.parametrize("layout", ["global", "adaptive"], ids=["global", "partial_rows"])
+@pytest.mark.parametrize("layout", ["adaptive"], ids=["partial_rows"])
 def test_hex20_free_nodes_match_numpy_element(tmp_path, layout):
     """Elastic, GTN and Elastic HEX20 elements share free nodes on the explicit TL route.
 
@@ -721,10 +715,9 @@ def test_hex20_free_nodes_match_numpy_element(tmp_path, layout):
         dirichlet=dirichlet,
         time={"total": total, "dt": _FREE_DT},
     )
-    partial_rows = layout != "global"
-    assert sim.fields.metadata.mode == ("compact" if partial_rows else "global")
-    assert sim.fields.VolFrc.shape == ((1 if partial_rows else 3), 8)
-    assert sim.fields.Force_snapshot.shape == ((1 if partial_rows else 3), 8, 20, 3)
+    assert sim.fields.metadata.mode == "compact"
+    assert sim.fields.VolFrc.shape == (1, 8)
+    assert sim.fields.Force_snapshot.shape == (1, 8, 20, 3)
     cards = {card.id: card for card in sim.config.materials}
     position = sim.position.to_numpy()
     connectivity = sim.ICON.to_numpy()

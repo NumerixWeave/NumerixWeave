@@ -21,10 +21,12 @@ Library classes have no config of their own; these are experimental (no
 admission-rule reference test, may change or be removed in any minor release
 without a deprecation period; `INV-EXP-*` in `INVARIANTS.md`):
 
-- `tisolvers.linear.gmres_fast.GMRESSolverFast` — per-coefficient MGS GMRES
-  variant, not exported from `tisolvers.linear`. No application config selects
-  it and no application imports it; only the GMRES unit tests exercise it. Use
-  `GMRESSolver` for the public API.
+- `tisolvers.utils.collective` (`ReductionProvider`, `SERIAL_REDUCTIONS`,
+  `DistributedReductionsUnsupported`) and the keyword-only `reductions=` parameter of the
+  solver constructors — the seam that sums a distributed solve's inner products across
+  ranks. Only `MINRESSolver` with the identity preconditioner accepts a provider spanning
+  more than one rank; every other solver refuses one at construction. See
+  [Distributed reductions](../reduction-provider.md).
 
 ## Internal
 
@@ -34,7 +36,9 @@ without a deprecation period; `INV-EXP-*` in `INVARIANTS.md`):
 
 ## Dependency Surface
 
-`libs/tisolvers` declares two runtime dependencies, `taichi` and `numpy`.
+`libs/tisolvers` declares one runtime dependency, `numpy`. It uses Taichi but
+does not declare it (`INV-DG-6`): the Taichi backend, NW_Engine (`nw-engine`),
+comes from the `numerixweave-engine` bundle.
 SciPy is the optional extra `nw-tisolvers[scipy]`
 (`pip install "nw-tisolvers[scipy]"`): `TwoLevelSchwarzPreconditioner` and
 `SparseA1Operator.assemble` import it when they need it, and

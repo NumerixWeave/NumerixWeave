@@ -42,10 +42,10 @@ def _make_pf(params):
 
 
 @pytest.fixture(scope="module")
-def env():
+def env(taichi_initialized, bit_identity_init_kwargs):
     """Wu PF-CZM (xi=2) bulk model plus coefficient and potential runners."""
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
     pf = _make_pf(
         normalize_pf_params(
             {"model": "wu_pfczm", "Gc": 0.019, "ell": 0.065, "ft": 299.81, "kappa": 1e-4},

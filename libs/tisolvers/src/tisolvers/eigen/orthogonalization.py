@@ -3,6 +3,18 @@
 A column is kept when ``||q||^2 > tol^2 ||x||^2`` after two passes on the scaled
 column; ``basis[:, :rank] = source @ transform[:, :rank]`` and nonfinite data
 raises ``invalid``. Top-level loops of one kernel are ordered tasks with barriers.
+
+Column scale. Each column is divided by its largest ``|value|`` before the
+passes. That maximum is taken over the IEEE bits with the sign cleared, as an
+integer: for finite values the integer order of those bits is the order of
+``|value|``, so the result equals the float maximum. Taichi's CPU runtime sets
+flush-to-zero on the thread that calls ``ti.init`` (and on Linux arm64 its
+worker threads inherit it), where ``abs``, ``max`` and comparisons see a
+subnormal as zero; an integer maximum over loaded bits cannot be flushed.
+A column whose scale is zero is skipped as a zero column. A column whose scale
+is a non-zero subnormal, or whose reciprocal is not finite, raises
+``invalid`` on every platform, because dividing by such a scale is flushed or
+overflows depending on the thread's floating-point mode.
 """
 
 import taichi as ti
@@ -16,6 +28,9 @@ from .block_ops import (
     lanes_total,
     opaque,
 )
+from .scales import MAGNITUDE_MASK as MAGNITUDE_MASK
+from .scales import SMALLEST_NORMAL_BITS as SMALLEST_NORMAL_BITS
+from .scales import magnitude_bits, usable_scale
 
 CHUNK = 256
 
@@ -60,7 +75,8 @@ class BlockOrthogonalizer:
         self.coefficients = ti.field(dtype, shape=capacity)
         # Row k: chunk partials of basis[:, k] . scratch; row 0 also holds column norms (unfused).
         self.partials = ti.field(dtype, shape=(capacity, self.chunks))
-        # Fused: chunk maxima per source column, and partials of the original (0) / final (1) norm.
+        # Chunk maxima per column as magnitude bits stored in f64 (every schedule),
+        # and fused partials of the original (0) / final (1) norm.
         self.scale_partials = ti.field(dtype, shape=(capacity, self.chunks))
         self.norm_partials = ti.field(dtype, shape=(2, self.chunks))
         self.dots = ti.field(dtype, shape=capacity)
@@ -180,11 +196,11 @@ class BlockOrthogonalizer:
 
     @ti.func
     def _column_scale(self, j):
-        """Max-norm of source column ``j`` from its chunk maxima (exact, order-free)."""
-        scale = 0.0
+        """Magnitude bits of the max-norm of column ``j`` from its chunk maxima (exact, order-free)."""
+        bits = ti.i64(0)
         for chunk in range(self.chunks):
-            scale = ti.max(scale, self.scale_partials[j, chunk])
-        return scale
+            bits = ti.max(bits, magnitude_bits(self.scale_partials[j, chunk]))
+        return bits
 
     @ti.func
     def _deflate(self, value, i, k, directions: ti.template(), zero):
@@ -257,7 +273,7 @@ class BlockOrthogonalizer:
         self.invalid[None] = 0
         self.column[None] = 0
         for j, chunk in ti.ndrange(self.capacity, self.chunks):
-            peak = 0.0
+            peak = ti.i64(0)
             bad = 0
             for step in range(CHUNK):
                 i = chunk * CHUNK + step
@@ -267,8 +283,8 @@ class BlockOrthogonalizer:
                         value = source[i, j]
                         if not finite(value):
                             bad = 1
-                        peak = ti.max(peak, ti.abs(value))
-            self.scale_partials[j, chunk] = peak
+                        peak = ti.max(peak, magnitude_bits(value))
+            self.scale_partials[j, chunk] = ti.bit_cast(peak, ti.f64)
             if chunk == 0:
                 self.column_invalid[j] = 0
                 for k in range(self.capacity):
@@ -281,9 +297,10 @@ class BlockOrthogonalizer:
         """Seven tasks for trial column ``column``: two CGS passes, decide, write."""
         for chunk, k in ti.ndrange(self.chunks, self.capacity):
             j = self.column[None]
-            scale = self._column_scale(j)
+            bits = self._column_scale(j)
+            scale = ti.bit_cast(bits, ti.f64)
             rank = self.rank[None]
-            representable = scale > 0.0 and finite(1.0 / scale)
+            representable = usable_scale(bits)
             active = (
                 j < order[None]
                 and representable
@@ -313,7 +330,7 @@ class BlockOrthogonalizer:
                         self.coefficients[m] = 0.0
                         if m == j and active:
                             self.coefficients[m] = 1.0 / scale
-                    if (scale > 0.0 and not representable) or (
+                    if (bits != 0 and not representable) or (
                         j < order[None] and self.column_invalid[j] != 0
                     ):
                         ti.atomic_max(self.invalid[None], 1)
@@ -367,7 +384,7 @@ class BlockOrthogonalizer:
         self.rank[None] = 0
         self.column[None] = 0
         for j, chunk in ti.ndrange(self.capacity, self.chunks):
-            peak = 0.0
+            peak = ti.i64(0)
             bad = 0
             for step in range(CHUNK):
                 i = chunk * CHUNK + step
@@ -375,8 +392,8 @@ class BlockOrthogonalizer:
                     value = self.basis[i, j]
                     if not finite(value) or not finite(self.image[i, j]):
                         bad = 1
-                    peak = ti.max(peak, ti.abs(value))
-            self.scale_partials[j, chunk] = peak
+                    peak = ti.max(peak, magnitude_bits(value))
+            self.scale_partials[j, chunk] = ti.bit_cast(peak, ti.f64)
             if chunk == 0:
                 self.column_invalid[j] = 0
             if bad:
@@ -387,9 +404,10 @@ class BlockOrthogonalizer:
         """Seven tasks for basis column ``column`` of the in-place B-sweep."""
         for chunk, k in ti.ndrange(self.chunks, self.capacity):
             j = self.column[None]
-            scale = self._column_scale(j)
+            bits = self._column_scale(j)
+            scale = ti.bit_cast(bits, ti.f64)
             rank = self.rank[None]
-            representable = scale > 0.0 and finite(1.0 / scale)
+            representable = usable_scale(bits)
             active = (
                 j < self.source_rank[None]
                 and representable
@@ -422,7 +440,7 @@ class BlockOrthogonalizer:
                         self.coefficients[m] = 0.0
                         if active:
                             self.coefficients[m] = self.transform[m, j] / scale
-                    if (scale > 0.0 and not representable) or (
+                    if (bits != 0 and not representable) or (
                         j < self.source_rank[None] and self.column_invalid[j] != 0
                     ):
                         ti.atomic_max(self.invalid[None], 1)
@@ -495,16 +513,34 @@ class BlockOrthogonalizer:
     # inlined at kernel top level so their loops stay parallel tasks.
 
     @ti.func
+    def _commit_scale(self, j: ti.i32):
+        """Serial task: fold the chunk maxima of column ``j`` into ``scale`` and refuse it if unusable.
+
+        After this, ``scale`` is zero, normal, or nonfinite with ``invalid`` raised,
+        so the ``scale > 0`` tests downstream cannot meet a subnormal.
+        """
+        ti.loop_config(serialize=True)
+        for _ in range(1):
+            bits = self._column_scale(j)
+            self.scale[None] = ti.bit_cast(bits, ti.f64)
+            if bits != 0 and not usable_scale(bits):
+                self.invalid[None] = 1
+
+    @ti.func
     def _scale_column(self, source: ti.template(), order: ti.template(), j: ti.i32):
-        self.scale[None] = 0.0
-        for i in range(self.size):
-            if j < order[None]:
-                value = source[i, j]
-                if not finite(value):
-                    ti.atomic_max(self.invalid[None], 1)
-                ti.atomic_max(self.scale[None], ti.abs(value))
-        if self.scale[None] > 0.0 and not finite(1.0 / self.scale[None]):
-            self.invalid[None] = 1
+        # Integer chunk maxima in ``scale_partials`` (no integer field to take an
+        # atomic maximum on: the allocation ledger counts every field).
+        for chunk in range(self.chunks):
+            peak = ti.i64(0)
+            for step in range(CHUNK):
+                i = chunk * CHUNK + step
+                if i < self.size and j < order[None]:
+                    value = source[i, j]
+                    if not finite(value):
+                        ti.atomic_max(self.invalid[None], 1)
+                    peak = ti.max(peak, magnitude_bits(value))
+            self.scale_partials[j, chunk] = ti.bit_cast(peak, ti.f64)
+        self._commit_scale(j)
 
     @ti.func
     def _prepare_column(self, source: ti.template(), order: ti.template(), j: ti.i32):
@@ -665,15 +701,17 @@ class BlockOrthogonalizer:
         if j == 0:
             self.source_rank[None] = self.rank[None]
             self.rank[None] = 0
-        self.scale[None] = 0.0
-        for i in range(self.size):
-            if j < self.source_rank[None]:
-                value = self.basis[i, j]
-                if not finite(value) or not finite(self.image[i, j]):
-                    ti.atomic_max(self.invalid[None], 1)
-                ti.atomic_max(self.scale[None], ti.abs(value))
-        if self.scale[None] > 0.0 and not finite(1.0 / self.scale[None]):
-            self.invalid[None] = 1
+        for chunk in range(self.chunks):
+            peak = ti.i64(0)
+            for step in range(CHUNK):
+                i = chunk * CHUNK + step
+                if i < self.size and j < self.source_rank[None]:
+                    value = self.basis[i, j]
+                    if not finite(value) or not finite(self.image[i, j]):
+                        ti.atomic_max(self.invalid[None], 1)
+                    peak = ti.max(peak, magnitude_bits(value))
+            self.scale_partials[j, chunk] = ti.bit_cast(peak, ti.f64)
+        self._commit_scale(j)
         for i in range(self.size):
             self.scratch[i] = 0.0
             self.scratch_image[i] = 0.0

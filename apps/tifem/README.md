@@ -31,7 +31,7 @@ uv sync --all-packages
 ```
 
 Optional stacks are available through `mesh`, `viz`, `ml`,
-`notebooks`, and `full` extras.
+`notebooks`, and `full` extras. The beta engine bundle supplies the backend.
 
 ## Tests
 

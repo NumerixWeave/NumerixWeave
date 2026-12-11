@@ -185,7 +185,7 @@
       },
       "sha256": "71883fac27fc9ba0574e038fa626e0801c9d9050dd998fab16a439cf3029bf3a",
       "used_by": [
-        "fem/05 config.yaml",
+        "fem/05 coarse_config.yaml",
         "tifem thermal integration tests",
         "examples/fem/tests"
       ],
@@ -238,7 +238,7 @@
     {
       "name": "fem05_refined_block_eighth",
       "path": "examples/fem/demos/05_quench_block/meshes/refined_block_eighth.inp",
-      "generate": false,
+      "generate": true,
       "size_class": "medium",
       "needs_gmsh": false,
       "generator": {
@@ -247,7 +247,7 @@
       },
       "sha256": "193aadc40cf7b7a2036d3d3c712c94cb7af0137d70b82291f060726237bddfd7",
       "used_by": [
-        "fem/05 refined_config.yaml"
+        "fem/05 config.yaml"
       ],
       "description": "1->8 uniform refinement of the demo's base mesh."
     },

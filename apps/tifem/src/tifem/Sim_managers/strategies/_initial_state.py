@@ -210,32 +210,283 @@ def reachable_taichi_fields(roots: Iterable[Any], *, depth: int = 6) -> list[Any
     return list(found.values())
 
 
-class StartStateGuard:
-    """Host copies of Taichi fields, written back where an evaluation changed them.
+# Free device memory the guard leaves untouched when it clones on CUDA: the larger of this
+# fraction of the device and DEVICE_MARGIN_MIN_BYTES. The guarded evaluation still allocates
+# (Taichi's memory pool grows, solvers build workspaces), and other processes on the GPU can
+# take memory between the query and the allocation; the margin covers both.
+DEVICE_MARGIN_FRACTION = 0.10
+DEVICE_MARGIN_MIN_BYTES = 1 << 30
 
-    ``take`` copies every field to the host; ``restore`` compares each with its copy and
-    writes back, bitwise, the fields whose values changed, except those in ``keep``. Only the
-    changed fields are written, so a guard over fields the evaluation never touches costs one
-    read each. ``restore`` returns the number of fields it wrote back.
+
+def clone_margin_bytes(total_bytes: int) -> int:
+    """Free bytes a device of ``total_bytes`` must keep after the guard's clones are placed."""
+    return max(int(DEVICE_MARGIN_FRACTION * int(total_bytes)), DEVICE_MARGIN_MIN_BYTES)
+
+
+class StartStateGuard:
+    """Copies of Taichi fields, written back where an evaluation changed them.
+
+    ``take`` clones every Taichi field on the device into one ``FieldsBuilder`` tree.
+    ``restore`` compares each field with its clone on the device, bit for bit, copies back the
+    fields whose bytes changed (except those in ``keep``), then destroys the tree, so the
+    clones are transient and their SNode tree slot is free again. ``restore`` returns the
+    number of fields it wrote back. On this path no field passes through host memory or a
+    full-size device temporary; the host reads one int per field (the change flags). The
+    device holds the guarded fields twice until ``restore``.
+
+    Destroying the tree clears every compiled kernel of the program (Taichi holds SNode
+    pointers in them); kernels recompile on their next launch, from the offline cache when it
+    is enabled.
+
+    ``take`` keeps host copies instead (``mode == "host"``; the same result bit for bit, with
+    a device cost of one field-size staging buffer at a time), when:
+
+    - the program has no SNode tree slot left
+      (``tisolvers.utils.snode_trees.SNODE_TREE_LIMIT``);
+    - on CUDA, the free device memory minus :attr:`clone_bytes` would fall below
+      :func:`clone_margin_bytes`, or the free memory cannot be read
+      (``tifem.utils._cuda_memory.cuda_memory_info``; ``None`` also when no CUDA context is
+      current on the calling thread);
+    - the arch is neither the CPU nor CUDA, whose free memory cannot be checked.
+
+    On the CPU the clones take host memory, like the copies would, and no check is made.
+    Objects that are not Taichi fields (test doubles) always get host copies. Zero-size fields
+    hold no bytes and are not guarded. :meth:`record` describes the path the last ``take``
+    chose, for the run records.
     """
 
     def __init__(self, fields: Iterable[Any], *, keep: Iterable[Any] = ()) -> None:
         kept = {id(field) for field in keep if field is not None}
         self._fields = [field for field in fields if id(field) not in kept]
-        self._copies: list[np.ndarray] = []
+        # Per guarded field: its device clone, a host array, or None (zero-size).
+        self._copies: list[Any] = []
+        self._owned: Any = None
+        self._flags: Any = None
+        self.mode: str | None = None
+        self._reason: str | None = None
+        self._memory: tuple[int, int] | None = None
+
+    @property
+    def clone_bytes(self) -> int:
+        """Device bytes of the clone tree: one clone per guarded field plus an i32 flag each.
+
+        This is what the device path needs, whichever path ``take`` chooses; 0 when no guarded
+        object is a Taichi field.
+        """
+        clonable = [f for f in self._fields if _is_device_clonable(f)]
+        if not clonable:
+            return 0
+        return sum(_payload_bytes(f) for f in clonable) + 4 * len(self._fields)
+
+    @property
+    def transient_device_bytes(self) -> int:
+        """Device bytes the last ``take`` allocated, or, before any ``take``, would allocate now.
+
+        This is the start guard's term in the per-rank capacity accounting: :attr:`clone_bytes`
+        on the device path, 0 on the host path.
+        """
+        mode = self.mode if self.mode is not None else self._plan()[0]
+        return self.clone_bytes if mode == "device" else 0
+
+    def record(self) -> dict[str, Any]:
+        """JSON-ready facts of the last ``take`` (``mode`` is ``None`` before the first).
+
+        Keys: ``mode`` (``"device"`` or ``"host"``), ``fields`` (guarded objects),
+        ``clone_bytes``, ``transient_device_bytes``, ``free_device_bytes`` and
+        ``total_device_bytes`` (as read before the clones were placed; ``None`` unless the
+        guard asked CUDA) and ``reason`` (why the host path was taken, else ``None``).
+        """
+        free, total = self._memory if self._memory is not None else (None, None)
+        return {
+            "mode": self.mode,
+            "fields": len(self._fields),
+            "clone_bytes": self.clone_bytes,
+            "transient_device_bytes": self.transient_device_bytes if self.mode else 0,
+            "free_device_bytes": free,
+            "total_device_bytes": total,
+            "reason": self._reason,
+        }
 
     def take(self) -> None:
-        self._copies = [np.array(field.to_numpy(), copy=True) for field in self._fields]
+        self.release()
+        self.mode, self._reason, self._memory = self._plan()
+        if self.mode != "device":
+            self._copies = [_host_copy(field) for field in self._fields]
+            return
+        from tisolvers.utils.snode_trees import OwnedFields
+
+        owned = OwnedFields()
+        finalized = False
+        try:
+            # The flag field goes first, so the builder is never empty when a clone fails.
+            flags = owned.scalar(_i32(), (max(len(self._fields), 1),))
+            clones = [
+                _place_clone(owned, field) if _is_device_clonable(field) else None
+                for field in self._fields
+            ]
+            owned.finalize()
+            finalized = True
+            # Every clone is placed before the first copy launches a kernel. See lesson
+            # L20261111-b6tj.
+            for field, clone in zip(self._fields, clones, strict=True):
+                if clone is not None:
+                    clone.copy_from(field)
+        except BaseException:
+            _discard_clone_tree(owned, finalized=finalized)
+            self.mode = None
+            raise
+        self._owned, self._flags = owned, flags
+        self._copies = [
+            clone if clone is not None or _is_taichi_field(field) else _host_copy(field)
+            for field, clone in zip(self._fields, clones, strict=True)
+        ]
 
     def restore(self) -> int:
-        written = 0
-        for field, copy in zip(self._fields, self._copies, strict=True):
-            current = field.to_numpy()
-            # Bytes, not values: -0.0, NaN payloads and integer flags are restored exactly.
-            if current.tobytes() != copy.tobytes():
-                field.from_numpy(copy)
-                written += 1
-        return written
+        try:
+            if self._owned is None:
+                return self._restore_from_host()
+            from tifem.Sim_managers.strategies._state_compare_kernels import (
+                mark_differences,
+            )
+
+            device = [
+                (k, field, copy)
+                for k, (field, copy) in enumerate(zip(self._fields, self._copies, strict=True))
+                if copy is not None and not isinstance(copy, np.ndarray)
+            ]
+            for k, field, copy in device:
+                mark_differences(field, copy, self._flags, k)
+            changed = self._flags.to_numpy() if device else ()
+            written = 0
+            for k, field, copy in device:
+                if changed[k] != 0:
+                    field.copy_from(copy)
+                    written += 1
+            for field, copy in zip(self._fields, self._copies, strict=True):
+                if isinstance(copy, np.ndarray):
+                    written += _restore_host_copy(field, copy)
+            return written
+        finally:
+            self.release()
+
+    def release(self) -> None:
+        """Destroy the clone tree and drop every copy (idempotent); :meth:`record` stays."""
+        owned, self._owned, self._flags = self._owned, None, None
+        self._copies = []
+        if owned is not None:
+            owned.release()
+
+    def _plan(self) -> tuple[str, str | None, tuple[int, int] | None]:
+        """``(mode, reason for the host path, (free, total) device bytes or None)``."""
+        if not any(_is_device_clonable(field) for field in self._fields):
+            return "host", "no Taichi field to clone", None
+        from tisolvers.utils.snode_trees import SNODE_TREE_LIMIT, snode_trees_in_use
+
+        if snode_trees_in_use() >= SNODE_TREE_LIMIT:
+            return "host", "no free SNode tree slot", None
+        arch = _runtime_arch()
+        if arch == "cpu":
+            return "device", None, None
+        if arch != "cuda":
+            return "host", f"the free memory of arch {arch!r} cannot be checked", None
+        memory = _cuda_memory_info()
+        if memory is None:
+            return "host", "the free CUDA memory could not be read", None
+        free, total = memory
+        needed = self.clone_bytes
+        margin = clone_margin_bytes(total)
+        if free - needed < margin:
+            return (
+                "host",
+                f"{free} B free of {total} B: the {needed} B of clones would leave less than "
+                f"the {margin} B margin",
+                memory,
+            )
+        return "device", None, memory
+
+    def _restore_from_host(self) -> int:
+        return sum(
+            _restore_host_copy(field, copy)
+            for field, copy in zip(self._fields, self._copies, strict=True)
+            if copy is not None
+        )
+
+
+def _runtime_arch() -> str:
+    """``"cpu"``, ``"cuda"`` or the Taichi name of another arch of the live program."""
+    import taichi as ti
+
+    arch = ti.lang.impl.current_cfg().arch
+    if arch == ti.cuda:
+        return "cuda"
+    if arch in (ti.x64, ti.arm64):
+        return "cpu"
+    return str(getattr(arch, "name", arch))
+
+
+def _cuda_memory_info() -> tuple[int, int] | None:
+    from tifem.utils._cuda_memory import cuda_memory_info
+
+    return cuda_memory_info()
+
+
+def _discard_clone_tree(owned: Any, *, finalized: bool) -> None:
+    """Free the clone tree of a ``take`` that failed, finalized or not.
+
+    Taichi refuses every kernel launch while a ``FieldsBuilder`` is unfinalized, and
+    ``OwnedFields.release`` frees only a finalized tree, so a builder abandoned during
+    placement is finalized first (its partial tree is never used) and then destroyed.
+    """
+    if not finalized:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                owned.finalize()
+        except Exception:
+            return  # nothing to release; the original error is raised by the caller
+    owned.release()
+
+
+def _i32() -> Any:
+    import taichi as ti
+
+    return ti.i32
+
+
+def _is_device_clonable(field: Any) -> bool:
+    return _is_taichi_field(field) and all(int(n) > 0 for n in field.shape)
+
+
+def _payload_bytes(field: Any) -> int:
+    from tifem.Sim_managers.allocation.field_allocator import field_payload_bytes
+
+    return field_payload_bytes(field)
+
+
+def _host_copy(field: Any) -> np.ndarray | None:
+    if _is_taichi_field(field) and not _is_device_clonable(field):
+        return None
+    return np.array(field.to_numpy(), copy=True)
+
+
+def _restore_host_copy(field: Any, copy: np.ndarray) -> int:
+    # Bytes, not values: -0.0, NaN payloads and integer flags are restored exactly.
+    if field.to_numpy().tobytes() == copy.tobytes():
+        return 0
+    field.from_numpy(copy)
+    return 1
+
+
+def _place_clone(owned: Any, field: Any) -> Any:
+    """Place a field with ``field``'s dtype, shape and element layout in ``owned``'s tree."""
+    from taichi.lang.matrix import MatrixField
+
+    shape = tuple(int(n) for n in field.shape) or None
+    if isinstance(field, MatrixField):
+        if getattr(field, "ndim", 2) == 1:
+            return owned.vector(field.n, field.dtype, shape)
+        return owned.matrix(field.n, field.m, field.dtype, shape)
+    return owned.scalar(field.dtype, shape)
 
 
 def bc_start_rates(tbc: Any) -> tuple[float, float]:

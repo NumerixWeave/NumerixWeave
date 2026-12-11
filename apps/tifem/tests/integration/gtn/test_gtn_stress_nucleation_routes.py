@@ -103,6 +103,7 @@ def test_porosity_is_flat_until_the_driver_passes_its_previous_peak(tmp_path, an
 
 
 @pytest.mark.parametrize("analysis", _ROUTES)
+@pytest.mark.bit_identity
 def test_disabled_block_matches_an_absent_block_bitwise(tmp_path, analysis):
     runs = {}
     for label, block in (("absent", None), ("disabled", {"enabled": False})):

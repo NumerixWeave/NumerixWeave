@@ -417,10 +417,6 @@ def build_tifem_combo_audit(
         }
         for f in harvest.failures
     ]
-    legacy_hints = [
-        {"path": _relpath(root, hint.path), "role": hint.role, "evidence": hint.evidence.slug}
-        for hint in inv.legacy_hint_files
-    ]
     corrections = [
         {
             "claim": "Legacy sim-setup lesson flagged pf_type=coupled as a blocked ERROR.",
@@ -454,7 +450,6 @@ def build_tifem_combo_audit(
         "phi_solver_support": phi_solver_support,
         "combos": combos,
         "warnings": warnings,
-        "legacy_hints": legacy_hints,
         "corrections": corrections,
     }
 

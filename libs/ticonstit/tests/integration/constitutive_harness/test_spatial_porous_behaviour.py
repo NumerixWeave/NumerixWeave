@@ -176,7 +176,7 @@ def runtime():
             "alpha": 0.001,
             "T_ref": 293.0,
         }
-        car = GeneralizedPowerLawHardening(VoceHardeningModel(hardening), rate_floor=1e-7)
+        car = GeneralizedPowerLawHardening(VoceHardeningModel(hardening), rate_floor=0.0)
         mat = orc.base_material(
             C=support.C_ISO,
             crit=orc.CRIT_VM,
@@ -349,15 +349,15 @@ def test_initial_peak_actual_old_pf_temperature_zero_rate_and_pressure():
     alpha = 0.25
     sigma = np.array([-25.0, -25.0, -25.0, 8.0, -3.0, 4.0])
     state = adapter.initial_state(alpha=alpha, f=0.02, T=TEMP, sigma_pre=sigma)
-    # Independent Voce, power-law H(0), thermal Q and real UniPF expression.
+    # Independent Voce, power-law H(0) = (1 + 0/edot0)^m = 1 (zero floor), thermal Q and real
+    # UniPF expression.
     R = hp["sigma0"] + hp["Q_inf"] * (1 - math.exp(-hp["b"] * alpha))
-    H0 = (1e-7 / hp["edot0"]) ** hp["m"]
+    H0 = 1.0
     Q = math.exp(-hp["alpha"] * (TEMP - hp["T_ref"]))
     expected = pf_weight(DS) * R * H0 * Q - 25.0
     assert state["chi_max"] == pytest.approx(expected, rel=1e-13, abs=1e-13)
     assert state["isnuc"] == 0 and state["alphadot"] == state["W"] == 0
     assert abs((R * H0 * Q - 25) - expected) > 1.0  # ignored old PF witness
-    assert abs((pf_weight(DS) * R * Q - 25) - expected) > 1.0  # reference-rate witness
     fields = adapter.field_ids
     explicit = adapter.initial_state(alpha=alpha, f=0.02, T=TEMP, sigma_pre=sigma, chi_max=1234.0)
     assert explicit["chi_max"] == 1234.0 and adapter.field_ids == fields

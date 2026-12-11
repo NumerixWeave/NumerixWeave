@@ -9,11 +9,15 @@ from typing import Any, Literal
 import numpy as np
 import taichi as ti
 
+from ..utils.backend import resolve_reduce_dtype
+from ..utils.reductions import finite_as, isnan_as
+from ._lbfgs_backend import fold_lane_compensated, resolve_lbfgs_backend
 from .base import NonlinearBase, NonlinLayout
 
 # Kernel scalars resolve to ``default_fp``: an explicit ``ti.f64`` fails to
 # compile on Metal/Vulkan, which have no f64.
 float_type = float
+_DirectionResult = ti.types.struct(slope=ti.f64, used_sd=ti.i32)
 
 
 @ti.data_oriented
@@ -35,9 +39,15 @@ class LBFGSAdapter(NonlinearBase):
         max_ls_evals: int = 20,
         tol_grad: float = 1e-6,
         name: str = "LBFGS",
+        *,
+        reductions=None,
+        history_backend: str = "auto",
     ):
         """``gamma_rule`` picks ``H_0 = gamma I`` from the newest pair; ``reduction_mode`` is ``"kahan"`` or ``"pairwise"``."""
         # Set before super().__init__(), which calls allocate_workspace() (needs self.M).
+        self.history_backend = resolve_lbfgs_backend(history_backend, resolve_reduce_dtype(dtype))
+        self._solve_depth_bound = None
+        self._accepted_steps = 0
         self.M = history_size
         self.line_search = line_search
         self.wolfe_c1 = wolfe_c1
@@ -52,7 +62,13 @@ class LBFGSAdapter(NonlinearBase):
         self.g = None
         self.loss = None
 
-        super().__init__(layout=layout, dtype=dtype, reduction_mode=reduction_mode, name=name)
+        super().__init__(
+            layout=layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+        )
 
     def allocate_workspace(self):
         N = self._total_elements
@@ -103,6 +119,11 @@ class LBFGSAdapter(NonlinearBase):
         self.g_trial_T_p = ti.field(dtype=self.dtype, name=f"{self.name}_g_trial_T_p")
         self.gamma_last = ti.field(dtype=self.dtype, name=f"{self.name}_gamma_last")
 
+        if self.history_backend == "device":
+            self._step_scale = ti.field(self._reduce_dtype)
+            self._write_slot = ti.field(ti.i32)
+            self._used_sd = ti.field(ti.i32)
+            self.builder.place(self._step_scale, self._write_slot, self._used_sd)
         self.builder.dense(ti.i, self.M).place(self.rho, self.alpha_coeffs)
         self.builder.place(
             self.head,
@@ -116,7 +137,20 @@ class LBFGSAdapter(NonlinearBase):
             self.gamma_last,
         )
 
+    @ti.kernel
+    def _reset_history_device(self, reset_flag: ti.template()):
+        if ti.static(reset_flag):
+            self.curvature_ok_flag[None] = 1
+        self.head[None] = 0
+        self.m_size[None] = 0
+        self.gamma_last[None] = 1
+
     def reset(self):
+        self._accepted_steps = 0
+        if self.history_backend == "device":
+            self._reset_history_device(True)
+            self.zero_fields(self.p, self.q)
+            return
         self.head[None] = 0
         self.m_size[None] = 0
         self.curvature_ok_flag[None] = 1
@@ -125,6 +159,17 @@ class LBFGSAdapter(NonlinearBase):
 
     @ti.kernel
     def _triple_dots_atomic(
+        self,
+        s: ti.template(),
+        y: ti.template(),
+        sTy: ti.template(),
+        yTy: ti.template(),
+        sTs: ti.template(),
+    ):
+        self._triple_dots_atomic_into(s, y, sTy, yTy, sTs)
+
+    @ti.func
+    def _triple_dots_atomic_into(
         self,
         s: ti.template(),
         y: ti.template(),
@@ -154,6 +199,10 @@ class LBFGSAdapter(NonlinearBase):
 
     @ti.kernel
     def _triple_dots_partials(self, s: ti.template(), y: ti.template()):
+        self._triple_dots_partials_into(s, y)
+
+    @ti.func
+    def _triple_dots_partials_into(self, s: ti.template(), y: ti.template()):
         """Two-phase ``s^T y`` / ``y^T y`` / ``s^T s`` into lanes 0-2, one atomic per lane per element."""
         for c in range(ti.static(self._num_partials)):
             self.acc_partials[0, c * ti.static(self._partial_stride)] = 0.0
@@ -213,8 +262,68 @@ class LBFGSAdapter(NonlinearBase):
             self.s_hist[head, idx] = s[I]
             self.y_hist[head, idx] = y[I]
 
+    @ti.func
+    def _fold(self, lane):
+        return fold_lane_compensated(
+            self.acc_partials, lane, self._num_partials, self._partial_stride, self._reduce_dtype
+        )
+
+    @ti.func
+    def _store_pair_device(self, s: ti.template(), y: ti.template(), relative: ti.template()):
+        if ti.static(self.reduction_mode == "pairwise"):
+            self.sTy[None] = 0
+            self.yTy[None] = 0
+            self.sTs[None] = 0
+            self._triple_dots_atomic_into(s, y, self.sTy, self.yTy, self.sTs)
+        else:
+            self._triple_dots_partials_into(s, y)
+            self.sTy[None] = self._fold(0)
+            self.yTy[None] = self._fold(1)
+            self.sTs[None] = self._fold(2)
+        sy = ti.cast(self.sTy[None], self._reduce_dtype)
+        yy = ti.cast(self.yTy[None], self._reduce_dtype)
+        ss = ti.cast(self.sTs[None], self._reduce_dtype)
+        floor = ti.cast(1e-12, self._reduce_dtype)
+        threshold = floor * ti.max(1.0, ti.sqrt(ss) * ti.sqrt(yy))
+        if ti.static(relative):
+            threshold = self.curvature_eps * ti.sqrt(ss * yy)
+            floor = ti.cast(1e-300, self._reduce_dtype)
+        ok = (
+            finite_as(sy, self._reduce_dtype)
+            and finite_as(yy, self._reduce_dtype)
+            and finite_as(ss, self._reduce_dtype)
+            and finite_as(threshold, self._reduce_dtype)
+            and sy > threshold
+        )
+        self._write_slot[None] = -1
+        if ti.static(not relative):
+            self.curvature_ok_flag[None] = ok
+        if ok:
+            slot = self.head[None]
+            self._write_slot[None] = slot
+            self.rho[slot] = 1.0 / sy
+            self.head[None] = (slot + 1) % self.M
+            self.m_size[None] = ti.min(self.m_size[None] + 1, self.M)
+            if ti.static(self.gamma_rule == "(sTy)/(yTy)"):
+                self.gamma_last[None] = sy / ti.max(yy, floor)
+            else:
+                self.gamma_last[None] = ss / ti.max(sy, floor)
+        for I in ti.grouped(s):
+            if self._write_slot[None] >= 0:
+                index = self._lin_index(I)
+                self.s_hist[self._write_slot[None], index] = s[I]
+                self.y_hist[self._write_slot[None], index] = y[I]
+
+    @ti.kernel
+    def _update_history_device(self, s: ti.template(), y: ti.template()):
+        self._store_pair_device(s, y, False)
+
     def _update_history(self, s, y):
         """Store ``(s, y)`` if ``s^T y > 1e-12 max(1, |s| |y|)`` and update ``gamma``; else flag a rejection."""
+        if self.history_backend == "device":
+            self._update_history_device(s, y)
+            self._accepted_steps = min(self.M, self._accepted_steps + 1)
+            return
         self.sTy[None] = 0.0
         self.yTy[None] = 0.0
         self.sTs[None] = 0.0
@@ -324,8 +433,157 @@ class LBFGSAdapter(NonlinearBase):
 
             y[I] = y[I] + a * x_hist[x_idx, idx]
 
-    def _compute_direction(self) -> None:
+    @ti.func
+    def _inner(self, a, b):
+        product = a * b
+        total = 0.0
+        if ti.static(self._kind == "scalar"):
+            total = product
+        elif ti.static(self._kind == "vector"):
+            for i in ti.static(range(self._vdim)):
+                total += product[i]
+        else:
+            for i, j in ti.static(ti.ndrange(self._mdim, self._mdim)):
+                total += product[i, j]
+        return total
+
+    @ti.func
+    def _device_dot(
+        self,
+        x: ti.template(),
+        y: ti.template(),
+        slot,
+        history: ti.template(),
+        atomic: ti.template(),
+    ):
+        self.dot_acc[None] = 0
+        if ti.static(not atomic):
+            for c in range(self._num_partials if slot >= 0 else 0):
+                self.acc_partials[0, c * self._partial_stride] = 0
+        for I in ti.grouped(ti.ndrange(y.shape[0] if slot >= 0 else 0, *ti.static(y.shape[1:]))):
+            index = self._lin_index(I)
+            product = ti.cast(0, self._reduce_dtype)
+            if ti.static(history):
+                product = self._inner(x[slot, index], y[I])
+            else:
+                product = self._inner(x[I], y[I])
+            if ti.static(atomic):
+                self.dot_acc[None] += product
+            else:
+                self.acc_partials[0, self._partial_slot(index)] += product
+        if not atomic and slot >= 0:
+            self.dot_acc[None] = self._fold(0)
+
+    @ti.func
+    def _free_gradient(self, gradient: ti.template(), I, masked: ti.template()):
+        g = gradient[I]
+        if ti.static(masked):
+            g = ti.select(self.mask[I] == 0, g, 0.0)
+        return g
+
+    @ti.kernel
+    def _two_loop_step(
+        self,
+        g: ti.template(),
+        k: ti.i32,
+        backward: ti.template(),
+        masked: ti.template(),
+        first: ti.template(),
+    ):
+        if ti.static(backward):
+            self._two_loop_apply(g, first, k, True, masked, self.q, self.s_hist, self.y_hist)
+        else:
+            self._two_loop_apply(g, first, k, False, masked, self.p, self.y_hist, self.s_hist)
+
+    @ti.func
+    def _two_loop_apply(
+        self,
+        g: ti.template(),
+        first: ti.template(),
+        k,
+        backward: ti.template(),
+        masked: ti.template(),
+        vec: ti.template(),
+        dots: ti.template(),
+        updates: ti.template(),
+    ):
+        if ti.static(first):
+            for I in ti.grouped(vec):
+                if ti.static(backward):
+                    vec[I] = self._free_gradient(g, I, masked)
+                else:
+                    vec[I] = self.gamma_last[None] * self.q[I]
+        m = self.m_size[None]
+        age = k
+        if ti.static(backward):
+            age = m - 1 - k
+        slot = (self.head[None] - m + age + 2 * self.M) % self.M
+        self._device_dot(
+            dots, vec, ti.select(k < m, slot, -1), True, self.reduction_mode == "pairwise"
+        )
+        if k < m:
+            coeff = self.rho[slot] * self.dot_acc[None]
+            if ti.static(backward):
+                self.alpha_coeffs[age] = coeff
+                self._step_scale[None] = -coeff
+            else:
+                self._step_scale[None] = self.alpha_coeffs[age] - coeff
+        for I in ti.grouped(ti.ndrange(vec.shape[0] if k < m else 0, *ti.static(vec.shape[1:]))):
+            vec[I] += ti.cast(self._step_scale[None], float) * updates[slot, self._lin_index(I)]
+
+    @ti.kernel
+    def _direction_negate_device(self, g: ti.template(), masked: ti.template()):
+        for I in ti.grouped(self.p):
+            if self.m_size[None] == 0:
+                self.p[I] = -self._free_gradient(g, I, masked)
+            else:
+                self.p[I] = -self.p[I]
+
+    @ti.kernel
+    def _norm_sq_device(self, g: ti.template()) -> ti.f64:
+        self._device_dot(g, g, 0, False, self.reduction_mode == "pairwise")
+        return self.dot_acc[None]
+
+    def norm2(self, x):
+        if self.history_backend == "device":
+            return float(self._norm_sq_device(x)) ** 0.5
+        return super().norm2(x)
+
+    @ti.kernel
+    def _gTp_and_sd_fallback(self, g: ti.template()) -> _DirectionResult:
+        self.gTp[None] = 0
+        for I in ti.grouped(g):
+            self.gTp[None] += self._inner(g[I], self.p[I])
+        self._used_sd[None] = not isnan_as(self.gTp[None], self.dtype) and self.gTp[None] >= 0
+        if self._used_sd[None]:
+            self.gTp[None] = 0
+        for I in ti.grouped(g):
+            if self._used_sd[None]:
+                # Keep the runtime zero from the host axpby for infinite directions.
+                self.p[I] = (1 - self._used_sd[None]) * self.p[I] - g[I]
+                self.gTp[None] += self._inner(g[I], self.p[I])
+        return _DirectionResult(slope=self.gTp[None], used_sd=self._used_sd[None])
+
+    @ti.kernel
+    def _accept_trial_and_save(self, x: ti.template(), g: ti.template()):
+        for I in ti.grouped(x):
+            self.q[I] = self.x_trial[I] - x[I]
+            self.g_trial[I] = g[I]
+            x[I] = self.x_trial[I]
+
+    @ti.kernel
+    def _gradient_change(self, g: ti.template()):
+        for I in ti.grouped(g):
+            self.p[I] = g[I] - self.g_trial[I]
+
+    def _compute_direction(self, masked=False, depth_bound=None) -> None:
         """``p = -H_k g`` by the two-loop recursion (steepest descent without history)."""
+        if self.history_backend == "device":
+            for backward in (True, False):
+                for k in range(self.M if depth_bound is None else depth_bound):
+                    self._two_loop_step(self.g, k, backward, masked, k == 0)
+            self._direction_negate_device(self.g, masked)
+            return
         self.copy(self.q, self.g)
         active_m = self.m_size[None]
 
@@ -558,19 +816,24 @@ class LBFGSAdapter(NonlinearBase):
         f0 = self._eval_f()
         self._eval_g()
 
-        self._compute_direction()
+        self._compute_direction(depth_bound=self._solve_depth_bound)
 
-        self.gTp[None] = 0.0
-        self._dot_pairwise(self.gTp, self.g, self.p)
-        gTp_host = float(self.gTp[None])
-
-        used_steepest_descent = False
-        if gTp_host >= 0.0:
-            used_steepest_descent = True
-            self.axpby(self.p, 0.0, self.p, -1.0, self.g)
+        if self.history_backend == "device":
+            result = self._gTp_and_sd_fallback(self.g)
+            gTp_host = float(result.slope)
+            used_steepest_descent = bool(result.used_sd)
+        else:
             self.gTp[None] = 0.0
             self._dot_pairwise(self.gTp, self.g, self.p)
             gTp_host = float(self.gTp[None])
+
+            used_steepest_descent = False
+            if gTp_host >= 0.0:
+                used_steepest_descent = True
+                self.axpby(self.p, 0.0, self.p, -1.0, self.g)
+                self.gTp[None] = 0.0
+                self._dot_pairwise(self.gTp, self.g, self.p)
+                gTp_host = float(self.gTp[None])
 
         if self.line_search == "armijo":
             ls = self._armijo_search(f0, gTp_host)
@@ -584,9 +847,13 @@ class LBFGSAdapter(NonlinearBase):
         f_new = ls.get("f_new", f0)
 
         if not ls["accepted"]:
-            self.m_size[None] = 0
-            self.head[None] = 0
-            self.gamma_last[None] = 1.0
+            if self.history_backend == "device":
+                self._reset_history_device(False)
+                self._accepted_steps = 0
+            else:
+                self.m_size[None] = 0
+                self.head[None] = 0
+                self.gamma_last[None] = 1.0
 
             return {
                 "f_new": f0,
@@ -597,12 +864,15 @@ class LBFGSAdapter(NonlinearBase):
                 "used_steepest_descent": used_steepest_descent,
             }
 
-        self._compose_trial(self.x_trial, self.x, self.p, alpha)
-        self.axpby(self.q, 1.0, self.x_trial, -1.0, self.x)  # s in q
+        if self.history_backend == "device":
+            self._accept_trial_and_save(self.x, self.g)
+        else:
+            self._compose_trial(self.x_trial, self.x, self.p, alpha)
+            self.axpby(self.q, 1.0, self.x_trial, -1.0, self.x)  # s in q
 
-        self.copy(self.g_trial, self.g)
+            self.copy(self.g_trial, self.g)
 
-        self.copy(self.x, self.x_trial)
+            self.copy(self.x, self.x_trial)
 
         if ls.get("grad_cached", False):
             self.copy(self.g, self.g_cache)
@@ -610,7 +880,10 @@ class LBFGSAdapter(NonlinearBase):
             self._eval_g()
 
         # y = g_new - g_old, in p
-        self.axpby(self.p, 1.0, self.g, -1.0, self.g_trial)
+        if self.history_backend == "device":
+            self._gradient_change(self.g)
+        else:
+            self.axpby(self.p, 1.0, self.g, -1.0, self.g_trial)
 
         self._update_history(self.q, self.p)
 
@@ -654,7 +927,11 @@ class LBFGSAdapter(NonlinearBase):
         self.reset()
 
         for i in range(max_iters):
-            diags = self.step()
+            self._solve_depth_bound = self._accepted_steps
+            try:
+                diags = self.step()
+            finally:
+                self._solve_depth_bound = None
             f_new = diags["f_new"]
 
             if diags.get("ls_failed", False):

@@ -1,0 +1,32 @@
+{
+  "id": "L20261130-x6s3",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.utils.partials",
+    "file": "libs/tisolvers/src/tisolvers/utils/partials.py",
+    "symbol": "TwoPhasePartialsMixin._reduce_lanes_into",
+    "line_hint": "kernel _reduce_lanes_kernel; guard helper tisolvers.utils.reductions.opaque_zero"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "libs/tisolvers/tests/unit/utils/test_reductions.py::test_guarded_kahan_step_survives_fast_math failed for f32 and f64 on NW_Engine (a Taichi 1.7.4 fork built with LLVM 22.1.8, Linux arm64) and passed on upstream Taichi 1.7.4 (LLVM 15)."
+  },
+  "symptom": "Under fast math the guarded Kahan sum of 512 terms [1, eps/4, ...] returned 1.0000133514404297 instead of 1.0000152587890625 in f32 (1/8 of the compensation lost) and 1.0000000000000213 instead of 1.0000000000000284 in f64 (1/4 lost) on the CPU: the plain sum vectorised into 8 and 4 interleaved partial sums. On CUDA it returned exactly 1.0, all compensation lost. With fast math off every variant was exact. The GMRES and FGMRES Hessenberg folds used the same pattern.",
+  "root_cause": "The guard ORs a run-time zero into the Kahan intermediates so fast math cannot fold the correction term. The zero was opaque_zero(n) with n the bound of the enclosing loop (for lane in range(n)). LLVM 22 proves n > 0 inside the loop body, so n < 0 is a constant, the guard is removed, and fast math drops the compensation. LLVM 15 did not make that inference, which hid the defect.",
+  "fix": "The zero comes from a dedicated kernel argument that is always 0 and feeds only the guard. A probe on NW_Engine with LLVM 22.1.8, on CPU and CUDA (DGX Spark) and on CPU (Linux arm64 container), in f32 and f64, measured that a zero from the loop bound loses the compensation and a zero from the dedicated argument keeps all of it; kahan_fold_into (zero from a lane argument) was not affected. Commit ebe824719 on branch Ti_Ops-wave1-r4, not yet on main.",
+  "prevention": "A fast-math guard zero must come from a value about which the surrounding code tells the compiler nothing: not a loop index, not the bound of an enclosing loop, not a value tested by an enclosing condition. Use a kernel argument or field that is always zero and used only for the guard. A guard that works on one compiler version is not evidence: run the guarded-sum tests (test_guarded_kahan_step_survives_fast_math) on every engine build and LLVM version in use, on CPU and CUDA. The same rule failed in batched LOBPCG on LLVM 15 (lesson L20261130-5j6g on main).",
+  "references": {
+    "commit": "ebe824719",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L396"
+  ]
+}

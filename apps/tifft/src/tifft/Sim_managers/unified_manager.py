@@ -8,6 +8,7 @@ supplies the production hooks; any override skips the bridge (all-or-nothing whe
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ import numpy as np
 import taichi as ti
 
 from nw_capabilities.experimental import experimental_options_in_use, warn_experimental_options
+from tifft.Math.cufft_fields import check_cufft_libraries
 from tifft.Sim_managers.config.schema import (
     LoadingComponentEntry,
     SimConfig,
@@ -236,6 +238,108 @@ def _build_anderson_controller(bridge: Any, damage_cfg: Any) -> AndersonCoupledC
     )
 
 
+def _cufft_unavailable(arch, torch_device, *, tensor_fft):
+    if arch != ti.cuda:
+        return "cuFFT requires Taichi CUDA"
+    if tensor_fft and torch_device != "cuda":
+        return "cuFFT requires a CUDA tensor device"
+    try:
+        check_cufft_libraries()
+    except (OSError, RuntimeError) as exc:
+        return str(exc)
+    return None
+
+
+def _select_fft(config: SimConfig, arch, torch_device: str, overrides: bool):
+    """Resolve tensor and field backends together before allocating solver storage."""
+    fft = config.solver.fft
+    mech = config.solver.mechanical
+    physics = config.physics
+    fp64 = config.optimization.ti_type == "f64"
+    residual = config.solver.route == "residual"
+    energy = config.solver.route == "variational_energy"
+    jfft = mech.formulation == "displacement_jfft"
+    if jfft:
+        mechanical = residual and mech.preconditioner in {"none", "green", "green_jacobi"}
+    elif energy:
+        mechanical = fp64
+    else:
+        small = physics.mechanics.formulation == "small_strain"
+        mechanical = (
+            residual
+            and config.grid.periodic
+            and config.grid.dim in (None, 3)
+            and physics.mechanics.enabled
+            and mech.formulation == "strain_galerkin"
+            and mech.preconditioner in {"none", "diagonal", "reference_green"}
+            and (
+                (small and config.loading.control == "strain")
+                or (
+                    not small
+                    and fp64
+                    and not physics.damage.enabled
+                    and config.loading.control == "deformation_gradient"
+                )
+            )
+        )
+    phase = config.grid.periodic and physics.damage.enabled and (residual or energy)
+    field_mech = fft.mechanical_backend == "cufft_fields"
+    field_phase = fft.phase_backend == "cufft_fields"
+    explicit = fft.backend != "auto" or field_mech or field_phase
+    auto_fields = fft.backend == "auto" and fp64 and not overrides
+    if auto_fields:
+        field_mech |= mechanical and fft.mechanical_backend == "auto"
+        field_phase |= phase and fft.phase_backend == "auto"
+
+    backend = fft.backend
+    if backend == "auto":
+        backend = "cufft" if auto_fields and (field_mech or field_phase) else "pytorch"
+
+    selection = "explicit" if explicit else "default"
+    if explicit:
+        reason = "configured FFT backend"
+    elif backend == "cufft":
+        reason = "qualified FP64 CUDA field route"
+    elif not fp64:
+        reason = "FP32 defaults to PyTorch FFT"
+    elif overrides:
+        reason = "override callables use PyTorch FFT"
+    else:
+        reason = "no eligible FP64 field route"
+
+    if backend == "cufft" or field_mech or field_phase:
+        unavailable = _cufft_unavailable(arch, torch_device, tensor_fft=backend == "cufft")
+        if unavailable:
+            if explicit:
+                raise ValueError(f"solver.fft requested cuFFT but {unavailable}")
+            selection, reason = "fallback", unavailable
+            level = logging.WARNING if arch == ti.cuda else logging.INFO
+            logging.getLogger(__name__).log(level, "Using PyTorch FFT: %s", reason)
+            backend = "pytorch"
+            field_mech = field_phase = False
+
+    compatible_backends = {"cufft"} if energy or jfft else {"pytorch", "cufft"}
+    if field_mech and (not mechanical or backend not in compatible_backends):
+        raise ValueError(
+            "mechanical_backend='cufft_fields' requires a compatible CUDA mechanics route and FFT backend"
+        )
+    if field_phase and (not phase or backend != "cufft"):
+        raise ValueError(
+            "phase_backend='cufft_fields' requires periodic CUDA phase-field physics and backend='cufft'"
+        )
+    return (
+        fft.model_copy(
+            update={
+                "backend": backend,
+                "mechanical_backend": "cufft_fields" if field_mech else "legacy",
+                "phase_backend": "cufft_fields" if field_phase else "legacy",
+            }
+        ),
+        selection,
+        reason,
+    )
+
+
 class UnifiedSimManager:
     """User-facing entry point: wires factories + orchestrator + run loop."""
 
@@ -266,11 +370,36 @@ class UnifiedSimManager:
 
         self._formulation = config.physics.mechanics.formulation
 
+        _override_mode = _has_override_callables(
+            loading_fn=loading_fn,
+            mech_step=mech_step,
+            mech_reequilibrate=mech_reequilibrate,
+            pff_operator_builder=pff_operator_builder,
+            pff_rhs_builder=pff_rhs_builder,
+            pff_state_provider=pff_state_provider,
+            pff_lipschitz_provider=pff_lipschitz_provider,
+            field_provider=field_provider,
+            begin_load_step_fn=begin_load_step_fn,
+            rollback_load_step_fn=rollback_load_step_fn,
+            commit_load_step_fn=commit_load_step_fn,
+        )
         # one torch device for FFT and SimData; 'auto' skips MPS for f64 (no complex128)
         self._torch_device = resolve_torch_device(
             config.optimization.torch_device,
             allow_mps=(ti_type is ti.f32),
         )
+
+        fft, self._fft_selection, self._fft_reason = _select_fft(
+            config, ti.lang.impl.current_cfg().arch, self._torch_device, _override_mode
+        )
+        self._resolved_fft = fft
+        field_mechanics = fft.mechanical_backend == "cufft_fields"
+        self._jfft_field_fft = (
+            field_mechanics and config.solver.mechanical.formulation == "displacement_jfft"
+        )
+        self._energy_field_fft = field_mechanics and config.solver.route == "variational_energy"
+        self._field_fft = field_mechanics and not (self._jfft_field_fft or self._energy_field_fft)
+        self._phase_field_fft = fft.phase_backend == "cufft_fields"
 
         # reject explicit mps+f64 before any torch allocation
         if self._torch_device == "mps" and ti_type is ti.f64:
@@ -300,7 +429,7 @@ class UnifiedSimManager:
         nphases = max(self.materials.keys()) + 1 if self.materials else 1
 
         self.fft_backend = FFTBackendFactory.build(
-            config.solver.fft,
+            fft,
             dims=self.grid.dims,
             ti_type=config.optimization.ti_type,
             torch_device=self._torch_device,
@@ -351,19 +480,6 @@ class UnifiedSimManager:
 
         # No override callables -> production SimDataBridge; any override -> no bridge.
         self._bridge: SimDataBridge | None = None
-        _override_mode = _has_override_callables(
-            loading_fn=loading_fn,
-            mech_step=mech_step,
-            mech_reequilibrate=mech_reequilibrate,
-            pff_operator_builder=pff_operator_builder,
-            pff_rhs_builder=pff_rhs_builder,
-            pff_state_provider=pff_state_provider,
-            pff_lipschitz_provider=pff_lipschitz_provider,
-            field_provider=field_provider,
-            begin_load_step_fn=begin_load_step_fn,
-            rollback_load_step_fn=rollback_load_step_fn,
-            commit_load_step_fn=commit_load_step_fn,
-        )
         if is_displacement_jfft and _override_mode:
             raise ValueError(
                 "displacement_jfft owns its vector mechanics operator and load-step "
@@ -465,6 +581,7 @@ class UnifiedSimManager:
                 ),
                 a1_latch=damage_cfg.a1_latch,
                 stub_dead_staging_fields=config.optimization.stub_dead_staging_fields,
+                cache_cohesive_jump_inverses=(config.optimization.cache_cohesive_jump_inverses),
             )
             if damage_active:
                 _enable_anisotropic_ell(self._bridge, config)
@@ -585,6 +702,39 @@ class UnifiedSimManager:
                 fft_backend=self.fft_backend,
                 damage_enabled=damage_enabled,
             )
+
+        if self._field_fft:
+            if self._bridge is None:
+                raise ValueError("cufft_fields requires the production SimDataBridge")
+            sd = self._bridge.sim_data
+            sd.enable_mechanical_field_fft()
+
+        if self._phase_field_fft:
+            if self._bridge is None:
+                raise ValueError(
+                    "phase_backend='cufft_fields' requires the production SimDataBridge"
+                )
+            sd = self._bridge.sim_data
+            bulk_pf = (
+                config.composite_boxel is not None and config.composite_boxel.bulk_pf is not None
+            )
+            sd.enable_phase_field_fft(
+                heterogeneous=(
+                    bulk_pf
+                    or config.solver.route == "variational_energy"
+                    or self._bridge.pf_assembly_tag() == "het"
+                )
+            )
+
+        if self._energy_field_fft:
+            if self._bridge is None:
+                raise ValueError(
+                    "Field-native energy projection requires the production SimDataBridge"
+                )
+            sd = self._bridge.sim_data
+            sd._energy_field_fft_enabled = True
+            sd._field_projector = None
+            sd.energy_cufft_calls = 0
 
         # precision invariant; the resolved device lets the mps+f64 guard fire for 'auto' too
         assert_precision_invariant(
@@ -901,14 +1051,34 @@ class UnifiedSimManager:
             strategy.stagger_progress_fn = _progress
         results: list[StepResult] = []
         try:
+            if self._jfft_field_fft:
+                assert self.jfft_subsolver is not None
+                self.jfft_subsolver.enable_field_path()
             for result in strategy.execute():
                 run_diag.on_step(result)
                 results.append(result)
+            cufft_fields = self._cufft_fields_fence()
         finally:
-            run_diag.close()
+            try:
+                run_diag.close()
+            finally:
+                try:
+                    try:
+                        if (self._field_fft or self._energy_field_fft) and self._bridge is not None:
+                            self._bridge.sim_data.close_mechanical_field_fft()
+                    finally:
+                        if self._phase_field_fft and self._bridge is not None:
+                            self._bridge.sim_data.close_phase_field_fft()
+                finally:
+                    try:
+                        if self._jfft_field_fft and self.jfft_subsolver is not None:
+                            self.jfft_subsolver.close_field_path()
+                    finally:
+                        if self.fft_backend.backend_name == "cufft":
+                            self.fft_backend.backend_obj.close()
             if run_diag.wants_stagger_records:
                 strategy.stagger_progress_fn = previous_progress_fn
-        self._write_manifest(results)
+        self._write_manifest(results, cufft_fields=cufft_fields)
         finalize = getattr(self.output_manager, "finalize", None)
         if callable(finalize):
             finalize()
@@ -996,11 +1166,30 @@ class UnifiedSimManager:
             return _evaluate_time_varying(entry.value, t)
         return 0.0
 
-    def _write_manifest(self, results: list[StepResult]) -> None:
+    def _cufft_fields_fence(self):
+        """Read the run's stream choice before teardown releases its projectors."""
+        sd = self._bridge.sim_data if self._bridge is not None else None
+        green = getattr(self.jfft_subsolver, "green", None)
+        for owner, name in (
+            (sd, "_field_projector"),
+            (sd, "_phase_projector"),
+            (sd, "_standard_phase_projector"),
+            (green, "_field_fft_projector"),
+        ):
+            projector = getattr(owner, name, None)
+            if projector is not None:
+                return {"fence_mode": projector.fence_mode, "fence_reason": projector.fence_reason}
+        return None
+
+    def _write_manifest(self, results: list[StepResult], *, cufft_fields=None) -> None:
         manifest = {
             "config_name": self.config.name,
             "n_steps": len(results),
             "fft_backend": self.fft_backend.backend_name,
+            "fft_backend_selection": self._fft_selection,
+            "fft_backend_reason": self._fft_reason,
+            "mechanical_backend": self._resolved_fft.mechanical_backend,
+            "phase_backend": self._resolved_fft.phase_backend,
             "grid_dims": list(self.grid.dims),
             "damage_model": self.config.physics.damage.model,
             "steps": [
@@ -1012,8 +1201,12 @@ class UnifiedSimManager:
                 for r in results
             ],
         }
+        if cufft_fields is not None:
+            manifest["cufft_fields"] = cufft_fields
         manifest.update(_modal_amor_manifest_labels(self.config.materials))
         manifest["experimental_options"] = list(experimental_options_in_use(self.config))
+        if self.config.allow_pfczm_nonconvex_onset:
+            manifest["allow_pfczm_nonconvex_onset"] = True
         damage = self.config.physics.damage
         if damage.a1_latch != "live":
             # A material-response choice: runs with different latches are not comparable.

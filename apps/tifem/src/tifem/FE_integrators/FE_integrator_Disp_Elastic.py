@@ -8,7 +8,9 @@ tangent is the PK2 (B + BNL)^T C6 (B + BNL) + K_geo form, or with ``_tl_tangent_
 the exact, unsymmetric grad(N)^T (dP/dF) grad(N) form.
 With ``enable_hourglass_control`` the one-point HEX8 uses the element mean gradient and adds
 the stabilisation from its stored factors (``HourglassAssemblerMixin``): K_h on the small-strain
-route, the objective rotated-amplitude form on the SVK total-Lagrangian route.
+route, the objective rotated-amplitude form on the SVK total-Lagrangian route. On the
+small-strain route ``enable_hourglass_factored_tangent`` keeps K_h out of ``Sim.Ktangent`` and
+applies it from the factors (opt-in; see that method for its status).
 
 Eigenstrains (``bind_eigenstrain``, ``_eigenstrain.py``): the small-strain routes give the law
 ``eps - eps*(T)``; the SVK and stateless finite-strain routes give it ``F F*^-1(T)`` and map its
@@ -25,6 +27,7 @@ from ticonstit.utils.math_utils import R4_rotate
 from ticonstit.utils.tensor_spectral import r4_to_voigt6, voigt6_to_r4
 from tisolvers.utils.reductions import finite_as
 
+from ._abs_force import AbsForceMixin
 from ._block_jacobi_assembly import (
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
@@ -40,6 +43,7 @@ _MAX_REPORTED_FAILED_GPS = 4
 
 @ti.data_oriented
 class MechanicalIntegrator(
+    AbsForceMixin,
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
     TLAssemblerMixin,
@@ -47,6 +51,8 @@ class MechanicalIntegrator(
     EigenstrainKinematicsMixin,
 ):
     """Elastic mechanical FE integrator (small strain or TL); ``Precon_Ku`` comes from the mixin."""
+
+    ABS_FORCE_SCATTER = True
 
     CONSISTENT_TL_TANGENT_REFUSAL = (
         "the elastic integrator has no corotational closest-point step; its TL tangents are "
@@ -449,6 +455,25 @@ class MechanicalIntegrator(
             )
         return ""
 
+    def _hourglass_factored_tangent_error(self):
+        """The factored tangent covers the small-strain route, whose K_h does not depend on the state."""
+        if self._formulation != "small_strain":
+            return (
+                f"formulation '{self._formulation}' is not supported; the total-Lagrangian "
+                "stabilisation tangent depends on the element rotation and is assembled"
+            )
+        return ""
+
+    def assemble_block_jacobi(self, D):
+        """Scatter the nodal 3x3 diagonal blocks of the tangent into ``D`` (pre-zeroed by the caller).
+
+        With the factored hourglass tangent, ``Sim.Ktangent`` lacks K_h and its blocks are added
+        from the factors.
+        """
+        super().assemble_block_jacobi(D)
+        if self._hg_factored_tangent:
+            self._hg_add_block_diagonal(D)
+
     @ti.func
     def _hg_base_energy(self, element, U):
         """Mean-point stored energy: 1/2 V0 eps^T M C eps (small strain) or 1/2 V0 E^T M C E (SVK)."""
@@ -689,6 +714,14 @@ class MechanicalIntegrator(
                         self.Sim.GlobalDiag[node][c],
                         self.Sim.Ktangent[element, v * self.dim + c, v * self.dim + c],
                     )
+            # Factored hourglass tangent: Ktangent holds no K_h, so its diagonal is added here.
+            if ti.static(self._hg_factored_tangent):
+                H = self._hg_H[element]
+                for row in range(24):
+                    ti.atomic_add(
+                        self.Sim.GlobalDiag[self.Sim.ICON[element, row // 3]][row % 3],
+                        self._hg_stiffness_entry(element, H, row, row),
+                    )
 
     def Calc_Inner_Force(self):
         """Assemble the internal force; also writes Sim.Stress (Cauchy) and Sim.Strain.
@@ -866,10 +899,17 @@ class MechanicalIntegrator(
                 node = self.Sim.ICON[element, i]
                 for c in ti.static(range(self.dim)):
                     ti.atomic_add(self.Sim.Force[node][c], Forc_mat[i * self.dim + c])
+                    if ti.static(self._track_abs_force):
+                        ti.atomic_add(self._abs_force[node][c], ti.abs(Forc_mat[i * self.dim + c]))
 
     def Mat_Vec_Ku(self, x, Ax):
-        """Apply the owned element stiffnesses to the nodal vector."""
+        """Apply the owned element stiffnesses to the nodal vector.
+
+        With the factored hourglass tangent the stabilisation product is added from the factors.
+        """
         self._matvec_range(self._owned_count, x, Ax)
+        if self._hg_factored_tangent:
+            self._hg_factored_matvec_range(self._owned_count, x, Ax)
 
     @ti.kernel
     def _matvec_range(self, stop: ti.i32, x: ti.template(), Ax: ti.template()):
@@ -888,7 +928,24 @@ class MechanicalIntegrator(
 
             ti.atomic_add(Ax[node_i][comp_i], temp_res)
 
-    # Precon_Ku and assemble_block_jacobi come from the mixins.
+    @ti.kernel
+    def _hg_factored_matvec_range(self, stop: ti.i32, x: ti.template(), Ax: ti.template()):
+        """Add K_h x of the owned elements to ``Ax`` as H (A (H^T x_e)); ``Ax`` is not zeroed."""
+        ti.loop_config(block_dim=256)
+        for index in range(stop):
+            element = self._element_from_range(index)
+            x_e = ti.Matrix.zero(self.float_ti, 8, 3)
+            for a in ti.static(range(8)):
+                node = self.Sim.ICON[element, a]
+                for c in ti.static(range(3)):
+                    x_e[a, c] = x[node][c]
+            f = self._hg_stabilisation_force(element, x_e)
+            for a in ti.static(range(8)):
+                node = self.Sim.ICON[element, a]
+                for c in ti.static(range(3)):
+                    ti.atomic_add(Ax[node][c], f[3 * a + c])
+
+    # Precon_Ku comes from the mixin.
 
     @ti.func
     def get_E_tangent(self, element, Nodes_xyz, mirror: ti.template() = False):
@@ -1049,8 +1106,9 @@ class MechanicalIntegrator(
                             K_local[i, j] += temp_sum * Vwgt
 
             # Stabilisation stiffness, once per element, formed in registers from the factors:
-            # K_h[3a + i, 3b + j] = sum_{k, l} H[a, k] A[3k + i, 3l + j] H[b, l].
-            if ti.static(self._hourglass_control):
+            # K_h[3a + i, 3b + j] = sum_{k, l} H[a, k] A[3k + i, 3l + j] H[b, l]. Left out with
+            # the factored tangent, which applies it from the factors.
+            if ti.static(self._hourglass_control and not self._hg_factored_tangent):
                 H = self._hg_H[element]
                 for _i in range(self.nverts * self.dim):
                     for _j in range(self.nverts * self.dim):

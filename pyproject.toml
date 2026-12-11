@@ -2,7 +2,11 @@
 name = "numerixweave-workspace"
 version = "0"
 description = "NumerixWeave — monorepo for Taichi-based computational mechanics (workspace root, not published)"
-requires-python = ">=3.11, <3.14"
+requires-python = ">=3.12, <3.13"
+dependencies = [
+    # NW_Engine wheels exist only for CPython 3.12 on these three platforms.
+    "nw-engine==0.1.0 ; (sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'linux' and platform_machine == 'aarch64')",
+]
 
 # --------------------------------------------------------------------------- #
 # uv workspace                                                                #
@@ -18,11 +22,15 @@ members = [
     "libs/nw-flowtrace",
     "libs/tisolvers",
     "libs/tiprpo",
+    "libs/tidist",
     "apps/tifem",
     "apps/tifft",
     "apps/tipf",
-    "bundles/numerixweave",
 ]
+# `numerixweave-engine` requires `nw-engine`, which no index serves yet, so it cannot be
+# part of the workspace lock. It is built on its own:
+# `uv build bundles/numerixweave-engine --no-sources`.
+exclude = ["bundles/numerixweave-engine"]
 
 # Intra-workspace dependencies resolve to the local copy during development.
 # These sources never reach wheel metadata: a built wheel carries only the
@@ -34,6 +42,7 @@ members = [
 nw-ticonstit = { workspace = true }
 nw-tisolvers = { workspace = true }
 nw-tiprpo    = { workspace = true }
+nw-tidist    = { workspace = true }
 nw-tifem     = { workspace = true }
 nw-tifft     = { workspace = true }
 nw-tipf      = { workspace = true }
@@ -178,6 +187,7 @@ known-first-party = [
     "ticonstit",
     "tisolvers",
     "tiprpo",
+    "tidist",
     "tifem",
     "tifft",
     "tipf",
@@ -200,6 +210,7 @@ testpaths = ["libs", "apps", "tests"]
 python_files = "test_*.py"
 python_functions = "test_*"
 markers = [
+    "bit_identity: compare floating-point results exactly under strict Taichi math",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "unit: unit-level test (single function/kernel)",
     "integration: integration test (multiple components)",
@@ -213,6 +224,7 @@ markers = [
     "requires_meshio: marks tests that require meshio to be installed",
     "yld_audit: memory-heavy Yld residual audit; the compile-bound lane runs it as its own job",
     "metal: opt-in Metal f32 smoke lane; skipped unless macOS arm64 and TI_BACKEND=metal or NW_METAL_LANE=1",
+    "mpi: runs under mpiexec with mpi4py; skipped unless both are present",
 ]
 filterwarnings = [
     "ignore:.*locale.getdefaultlocale.*:DeprecationWarning:taichi._lib.utils",

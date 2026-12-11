@@ -24,8 +24,9 @@ from .criteria import Hill48Criterion
 # Same hardening carrier as LogStrainJ2, so the J2 limit agrees bit-for-bit.
 from .LogStrainJ2 import _LinearIsotropicHardening
 from .Stress_models.HillPlasticity import hill_P_tensor_np
-from .utils.math_utils import R4, R4_rotate
-from .utils.tensor_spectral import _idx, r4_to_voigt6_minor_sym
+from .utils.elastic_tensor import VOIGT_INDICES
+from .utils.math_utils import R4_rotate
+from .utils.tensor_spectral import pk2_pullback
 
 _FINITE_STRAIN_BEHAVIOUR_NAME = "HenckyAssociativePlasticity"
 
@@ -33,9 +34,6 @@ _FINITE_STRAIN_BEHAVIOUR_NAME = "HenckyAssociativePlasticity"
 _LOCAL_MAX_ITER = 60
 _LOCAL_REL_TOL = 1.0e-12
 _LOCAL_ABS_TOL = 1.0e-12
-
-# Raw symmetric Voigt order (00, 11, 22, 01, 02, 12).
-_SYM = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 
 
 @ti.data_oriented
@@ -98,8 +96,8 @@ class LogStrainHill:
 
         # Raw 6×6 component matrix P6[a, b] = P_ijkl (no shear doubling); not used by the Taichi path.
         P6_np = np.zeros((6, 6), dtype=float)
-        for a, (i, j) in enumerate(_SYM):
-            for b, (k, l) in enumerate(_SYM):
+        for a, (i, j) in enumerate(VOIGT_INDICES):
+            for b, (k, l) in enumerate(VOIGT_INDICES):
                 P6_np[a, b] = P_glob[i, j, k, l]
         mat6 = ti.types.matrix(6, 6, self.float_ti)
         self.P6 = mat6(P6_np)
@@ -137,7 +135,7 @@ class LogStrainHill:
         F_t = np.asarray(F_t, dtype=float)
         be_t = np.asarray(be_t, dtype=float)
         ep_t = float(ep_t)
-        sym = _SYM
+        sym = VOIGT_INDICES
 
         def spec(A):
             # eigh, not eig: eig's eigenbasis is not orthonormal on repeated
@@ -310,43 +308,36 @@ class LogStrainHill:
         return self._eval_pk1_global(F, F_t, be_t, ep_t)
 
     @ti.func
+    def eval_pk1_converged(self, F, F_t, be_t, ep_t):
+        """``eval_pk1`` plus the brick's ``converged`` (1: admissible kinematics, converged local
+        return, finite result); the same values as ``eval_pk1``."""
+        R = self._R_ti
+        Rt = R.transpose()
+        (
+            P_m,
+            dPdF_m,
+            be_m,
+            ep_new,
+            _tau_m,
+            _dgamma,
+            _iterations,
+            converged,
+            _plastic,
+        ) = self._behaviour.eval_pk1_state_diagnostics(
+            self._behaviour._default_state(Rt @ F @ R, Rt @ F_t @ R, Rt @ be_t @ R, ep_t),
+            self._behaviour.criterion_params[None],
+        )
+        return R @ P_m @ Rt, R4_rotate(dPdF_m, R), R @ be_m @ Rt, ep_new, converged
+
+    @ti.func
     def eval_pk2(self, F, F_t, be_t, ep_t):
         """``(S, ∂S/∂E as 6×6 Voigt, be_new, ep_new)``, pulled back from the PK1 tangent.
 
         Inverts ``𝔸_ijkl = δ_ik S_lj + F_iM F_kQ ℂ_MjlQ`` for ``ℂ = ∂S/∂E``.
         """
         P, dPdF, be_new, ep_new = self._eval_pk1_global(F, F_t, be_t, ep_t)
-        S, Cv = self._pk2_pullback(P, dPdF, F)
+        S, Cv = pk2_pullback(P, dPdF, F)
         return S, Cv, be_new, ep_new
-
-    @ti.func
-    def _pk2_pullback(self, P, dPdF, F):
-        """``(S, ∂S/∂E as 6×6 Voigt)`` from global-frame ``(P, ∂P/∂F)``."""
-
-        Finv = F.inverse()
-        S = Finv @ P  # symmetric
-
-        G = R4(0.0)
-        for i, j, k, l in ti.ndrange(3, 3, 3, 3):
-            G[_idx(i, j, k, l)] = dPdF[_idx(i, j, k, l)] - float(i == k) * S[l, j]
-        # ℂ_MjlQ = Σ_{i,k} F⁻¹_Mi F⁻¹_Qk G_ijkl, in two stages.
-        T = R4(0.0)
-        for M, j, k, l in ti.ndrange(3, 3, 3, 3):
-            s = 0.0
-            for i in ti.static(range(3)):
-                s += Finv[M, i] * G[_idx(i, j, k, l)]
-            T[_idx(M, j, k, l)] = s
-        Cmat = R4(0.0)
-        for M, j, l, Q in ti.ndrange(3, 3, 3, 3):
-            s = 0.0
-            for k in ti.static(range(3)):
-                s += Finv[Q, k] * T[_idx(M, j, k, l)]
-            Cmat[_idx(M, j, l, Q)] = s
-        # ℂ is not minor-symmetric in (l, Q) for Hill (the spatial Hill metric is not
-        # objective; ~3e-3 at plastic steps), so the 6×6 is its symmetric projection,
-        # not a one-triangle read. see lesson L500
-        Cv = r4_to_voigt6_minor_sym(Cmat)
-        return S, Cv
 
     # Each entry below rotates exactly once, as in _eval_pk1_global; S = F⁻¹ P is
     # formed in the global frame after the push-back.
@@ -435,7 +426,7 @@ class LogStrainHill:
         P = R @ P_m @ Rt
         be_new = R @ be_m @ Rt
         dPdF = R4_rotate(dPdF_m, R)
-        S, Cv = self._pk2_pullback(P, dPdF, F)
+        S, Cv = pk2_pullback(P, dPdF, F)
         return S, Cv, be_new, ep_new, converged, plastic
 
     @ti.func

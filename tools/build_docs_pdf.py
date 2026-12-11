@@ -26,6 +26,7 @@ SECTIONS = [
     ("Library — tiConstit", DOCS / "libs" / "ticonstit"),
     ("Library — tiSolvers", DOCS / "libs" / "tisolvers"),
     ("Library — tiPRPO", DOCS / "libs" / "tiprpo"),
+    ("Library — tiDist", DOCS / "libs" / "tidist"),
     ("Library — nw-flowtrace", DOCS / "libs" / "nw-flowtrace"),
     ("Application — tiFEM", DOCS / "apps" / "tifem"),
     ("Application — tiFFT", DOCS / "apps" / "tifft"),

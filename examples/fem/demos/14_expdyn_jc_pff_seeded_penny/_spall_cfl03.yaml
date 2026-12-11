@@ -1,4 +1,6 @@
 name: sim14_spall_cfl03
+# b = 0.0005 is above the onset-convexity limit b <= 0.0001895 for l_ch = 0.0004725 (a1 = 1.203 < 3.175): damage onset is discontinuous.
+allow_pfczm_nonconvex_onset: true
 mesh:
   # 10 x 10 x 100 cubes, h = 0.5 mm. The committed impact_bar.inp has 0.5 x 0.5 x 1.0 mm
   # elements, so the penny seed (ell0 = 0.5 mm, normal z) saw node layers 1.0 mm apart

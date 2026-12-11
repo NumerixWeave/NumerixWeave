@@ -569,14 +569,14 @@ def test_accept_then_observe_uses_retained_state():
 # ---------------------------------------------------------------------------
 # 7. Recorded residual history on a contractive affine map
 # ---------------------------------------------------------------------------
-def test_recorded_convergence_on_affine_contraction():
+def _affine_residuals(backend):
     n = 8
     dtype = ti.f64
     # diagonal contraction, spectral radius 0.4; this is NOT a bound on
     # Anderson iteration count and the test does not claim a speedup.
     a_diag = np.linspace(0.05, 0.40, n)
     c = np.linspace(-0.1, 0.1, n)
-    mixer = _mixer((n,), dtype=dtype, depth=3, beta=1.0, warmup=1)
+    mixer = _mixer((n,), dtype=dtype, depth=3, beta=1.0, warmup=1, small_solve_backend=backend)
     lb = _field(np.full(n, -2.0), dtype)
     x = np.linspace(0.2, -0.2, n)
     residuals = []
@@ -593,11 +593,67 @@ def test_recorded_convergence_on_affine_contraction():
             mixer.accept()
         else:
             x = y
+    return residuals
+
+
+def test_recorded_convergence_on_affine_contraction():
+    residuals = _affine_residuals("auto")
     assert len(residuals) >= 2
     assert all(math.isfinite(r) for r in residuals)
     assert residuals[-1] < residuals[0]
     # recorded history is the deliverable; spectral radius is not an AA bound
     assert residuals[-1] < 1e-8
+
+
+def _require_device_small_solvers():
+    solvers = getattr(getattr(ti, "nw", None), "solvers", None)
+    if not all(callable(getattr(solvers, name, None)) for name in ("sym_eigvals", "sym_lstsq")):
+        pytest.skip("NW Engine small dense solvers unavailable")
+    if ti.lang.impl.current_cfg().arch not in (ti.cpu, ti.cuda):
+        pytest.skip("NW Engine small dense solvers require CPU or CUDA")
+
+
+def test_small_solve_backend_selection():
+    assert _mixer((2,), small_solve_backend="host").small_solve_backend == "host"
+    assert _mixer((2,), depth=9).small_solve_backend == "host"
+    with pytest.raises(ValueError, match="depth <= 8"):
+        _mixer((2,), depth=9, small_solve_backend="device")
+    with pytest.raises(ValueError, match="small_solve_backend"):
+        _mixer((2,), small_solve_backend="unknown")
+
+
+def test_auto_uses_host_without_small_solvers(monkeypatch):
+    monkeypatch.delattr(ti, "nw", raising=False)
+    assert _mixer((2,)).small_solve_backend == "host"
+    with pytest.raises(ValueError, match="requires NW Engine"):
+        _mixer((2,), small_solve_backend="device")
+
+
+def test_device_and_host_affine_convergence():
+    _require_device_small_solvers()
+    assert _mixer((2,)).small_solve_backend == "device"
+    host = _affine_residuals("host")
+    device = _affine_residuals("device")
+    assert abs(len(device) - len(host)) <= 1
+    assert max(device[-1], host[-1]) < 1e-12
+    assert device[-1] == pytest.approx(host[-1], abs=1e-14)
+
+
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
+@pytest.mark.parametrize("factor, expected_rank", [(0.999, 1), (1.001, 2)])
+@pytest.mark.parametrize("backend", ["host", "device"])
+def test_rank_near_relative_cutoff(dtype, factor, expected_rank, backend):
+    if backend == "device":
+        _require_device_small_solvers()
+    # Orthogonal secants give a diagonal Gram with this eigenvalue ratio.
+    small = math.sqrt(factor * default_anderson_rank_tol(dtype))
+    mixer = _mixer((2,), dtype=dtype, depth=2, regularizer=1.0, small_solve_backend=backend)
+    zero = _field([0, 0], dtype)
+    for residual in ([0, 0], [1, 0], [1, small]):
+        mixer.observe([zero], [_field(residual, dtype)])
+    proposal = mixer.propose_unbounded()
+    assert proposal.rank == expected_rank
+    assert proposal.reason == ("" if expected_rank == 2 else "rank_deficient")
 
 
 # ---------------------------------------------------------------------------
@@ -1811,3 +1867,61 @@ def test_notify_map_changed_resets_window_exactly_once():
 def test_config_validation_rejects_invalid_values(kwargs):
     with pytest.raises(ValueError):
         SafeguardedAndersonConfig(**kwargs)
+
+
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
+def test_device_counts_nonfinite_entries(dtype):
+    values = [np.nan, np.inf, -np.inf, 0.0, np.finfo(_np_dtype(dtype)).max]
+    mixer = _mixer([len(values)], dtype)
+    count = ti.field(ti.i32, shape=())
+    mixer._count_nonfinite(_field(values, dtype), count)
+    assert count[None] == 3
+
+
+@pytest.mark.parametrize("problem", ["linear", "cubic"])
+def test_safeguarded_device_matches_host(problem):
+    _require_device_small_solvers()
+    if problem == "linear":
+        n = 6
+        rng = np.random.default_rng(101)
+        K = _spd_matrix(rng, n, cond=8.0)
+        x_star = np.linspace(-1.0, 1.5, n)
+        x0 = x_star + rng.normal(size=n)
+        ops_type = LinearOps
+        args = (K, np.diag(1.0 / np.diag(K)), x_star, x0, 1e-9)
+    else:
+        n = 5
+        rng = np.random.default_rng(303)
+        k = rng.uniform(2.0, 5.0, size=n)
+        x_star = np.linspace(-0.5, 0.5, n)
+        b = rng.uniform(-0.3, 0.3, size=n)
+        x0 = x_star + rng.normal(scale=0.3, size=n)
+        ops_type = NonlinearOps
+        args = (k, 0.4, b, x_star, x0, 1e-10)
+
+    results = []
+    for backend in ("host", "device"):
+        config = SafeguardedAndersonConfig(depth=4, small_solve_backend=backend)
+        solver = SafeguardedAndersonFixedPoint((n,), 1, config=config)
+        assert solver.mixer.small_solve_backend == backend
+        results.append(solver.solve(ops_type(*args)))
+    host, device = results
+    assert host.converged and device.converged
+    assert host.anderson_accepted == device.anderson_accepted > 0
+    assert device.iterations == host.iterations
+    assert device.final["residual_norm"] == pytest.approx(host.final["residual_norm"], abs=1e-13)
+
+
+def test_safeguarded_small_solve_backend_selection(monkeypatch):
+    def backend(request, depth):
+        config = SafeguardedAndersonConfig(depth=depth, small_solve_backend=request)
+        return SafeguardedAndersonFixedPoint((2,), 1, config=config).mixer.small_solve_backend
+
+    assert backend("host", 2) == "host"
+    assert backend("auto", 9) == "host"
+    with pytest.raises(ValueError, match="depth <= 8"):
+        backend("device", 9)
+    monkeypatch.delattr(ti, "nw", raising=False)
+    assert backend("auto", 2) == "host"
+    with pytest.raises(ValueError, match="requires NW Engine"):
+        backend("device", 2)

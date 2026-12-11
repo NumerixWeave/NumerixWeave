@@ -1,0 +1,32 @@
+{
+  "id": "L20261201-9ent",
+  "date_found": "2026-11-16",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN_Uni",
+    "file": "libs/ticonstit/src/ticonstit/GTN_Uni.py",
+    "symbol": "constitutive_model._Implicit_impl, _rate_closure, _implicit_jacobian, _implicit_return_sensitivities",
+    "line_hint": "edot_est = d_eps_M / dt; sb = sigma_bar(peeq0, edot_est) with d_eps_M from the previous iterate; Newton matrix without d sigma_bar/d(dEp, dEq)"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Issue 1016: a 3x3x3 HEX8 GTN cube with a rate-dependent power-law matrix stalled the global Newton just past yield; the material-point test test_gtn_rate_factor_below_reference.py carried a strict xfail for the implicit return at dt = 1e-6 s."
+  },
+  "symptom": "The implicit (Aravas) GTN return with do_rate=1 did not converge at explicit steps: in an overstress sweep (1e-5 to 3 times yield, triaxiality 0 and 1) 150 to 380 of 480 points per law stayed unconverged in f64 for Johnson-Cook (C = 0.05 and 1e-3), power law and Voce matrices, at every dt up to 1e-4 s (1e-2 s for edot0 = 1e-3). The Rate_Tangent update did not show it because with theta = 1 it never solves a rate-dependent consistency (one linearized step at zero rate).",
+  "root_cause": "The matrix flow stress sigma_bar = R(eps_M0) H(d eps_M/dt) depends on the matrix strain increment, which the closure (1 - f0) d eps_M sigma_bar = p dEp + q dEq ties to the unknowns. The return evaluated sigma_bar at d eps_M of the previous iterate and its Newton matrix left out d sigma_bar/d(dEp, dEq), a fixed-point iteration on the rate whose contraction factor is about (d sigma_bar/d edot) q / (3 mu (1 - f0) dt sigma_bar), above 1 at explicit steps for any rate sensitivity. The consistent tangent already eliminated the closure exactly (rank-one term with gamma = beta sigma_bar/(sigma_bar + beta d eps_M), beta = R H' Q/dt), so the return and its tangent described different systems. Second, in the rate layer (width edot0 dt) exact Newton advances from the convex side with growing steps far below the error, and the absolute increment stop (tol_inc = 1e-10) fired on the first tiny step.",
+  "fix": "The closure is solved at every iterate by a bracketed scalar Newton on phi(x) = x sigma_bar(x/dt) - W/(1 - f0) (increasing; convex for the shipped rate factors, so Newton from the upper end w/sigma_bar(0) is monotone; bisection guard), and the Newton matrix is the exact Jacobian shared with the consistent tangent (_implicit_jacobian). The increment stop needs a step not larger than its predecessor. The sweep converges at every point in f64 and f32 from dt = 1e-9 to 1 s, within the stop tolerance of a 40-digit reference, in at most 16 iterations; the tangent matches central differences to 1e-10 at dt = 1e-9 s and 1 s.",
+  "prevention": "When a flow stress depends on the rate of an internal variable that the local unknowns determine, put that dependence in the residual and in the Newton matrix; a lagged rate is a fixed-point iteration whose contraction factor scales as 1/dt. Make the local Newton and the consistent tangent use one Jacobian function. Do not let an absolute increment tolerance stop an iteration whose steps can be far below the error (boundary layers, convex-side Newton). Sweep local returns over dt from 1e-9 s to 1 s against a high-precision reference, not only at quasi-static dt.",
+  "references": {
+    "commit": "cdcda6961",
+    "issue": "1016",
+    "pr": "1316",
+    "plan": "post-beta defect line F; branch fix/implicit-gtn-rate-closure"
+  },
+  "related": [
+    "L20261130-9z9j"
+  ]
+}

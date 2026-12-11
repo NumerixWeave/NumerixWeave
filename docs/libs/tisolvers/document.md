@@ -12,7 +12,7 @@ sides at runtime.
 
 Primary solver families:
 
-- `tisolvers.linear`: CG/PCG, GMRES variants, flexible GMRES, BiCGSTAB,
+- `tisolvers.linear`: CG/PCG, restarted GMRES with compatibility presets, flexible GMRES, BiCGSTAB,
   MINRES, and preconditioners.
 - `tisolvers.nonlinear`: Newton-Krylov, L-BFGS, Fletcher-Reeves nonlinear
   conjugate gradient, Type-II Anderson mixing, and arc-length path following.
@@ -96,16 +96,16 @@ operators into this callable interface.
 
 ## 4. Module Inventory
 
-The source tree has 81 Python files.
+The source tree has 89 Python files.
 
 | Area | Files | Current role |
 |---|---:|---|
-| `linear` | 33 | Krylov solvers, preconditioners, multigrid/AMG and Schwarz builders, deflation, and sparse operators. |
-| `nonlinear` | 16 | Optimization and Newton-type nonlinear solvers, Anderson mixing, arc-length path following, and the projected energy solvers. |
+| `linear` | 32 | Krylov solvers, preconditioners, multigrid/AMG and Schwarz builders, deflation, and sparse operators. |
+| `nonlinear` | 18 | Optimization and Newton-type nonlinear solvers, Anderson mixing, arc-length path following, and the projected energy solvers. |
 | `damage` | 7 | Box-constrained damage solvers and diagnostics. |
-| `eigen` | 9 | Matrix-free device-resident symmetric eigenpair solvers. |
-| `utils` | 14 | Shared `Layout` descriptor, backend reduction dtype (`utils.backend`), the SNode-tree budget guard (`utils.snode_trees`), two-phase partials, energy-block vectors, signed compensated reduction, and `utils.reductions` (device arithmetic and compensated-reduction primitives: `finite` (and `finite_f32`, `finite_as`, `isnan_as`, exponent-bit tests that hold under fast math), `opaque` (and its `f32` form `opaque_f32`, `opaque_as`, `opaque_zero`), `kahan_add` (and the dtype-generic `kahan_add_as`), the guarded serialized bank fold `kahan_fold_into`, the guarded Neumaier step `neumaier_add_as` (used by `SignedCompensatedReduction`), `lanes_add`, `lanes_total`, `fast_math_enabled`, and the scalar CSR row gather `csr_row_dot` shared by the three multigrid/AMG/A1 SpMV kernels; moved from `eigen.block_ops`, which re-exports them) and `utils.spd_contract` (`SPDContract`, `SPDQualificationError`, `qualify_spd_action`, `attach_spd_preconditioner`, `DeclaredSPDAction`, `chebyshev_coefficients`; moved from `eigen.preconditioners` and `linear.chebyshev_semi_iteration`, which re-export them, so `linear` declares its contract without importing `eigen`) and `utils.csr_rowsums` (host `csr_abs_row_sums` for the Gershgorin bounds). |
-| package root | 2 | Dependency probe, dot-call trace accessors, and the optional-SciPy import helper (`_optional.require_scipy`). |
+| `eigen` | 10 | Matrix-free device-resident symmetric eigenpair solvers. |
+| `utils` | 18 | Shared `Layout` descriptor, backend reduction dtype (`utils.backend`), the SNode-tree budget guard (`utils.snode_trees`), two-phase partials, energy-block vectors, signed compensated reduction, and `utils.reductions` (device arithmetic and compensated-reduction primitives: `finite` (and `finite_f32`, `finite_as`, `isnan_as`, exponent-bit tests that hold under fast math), `opaque` (and its `f32` form `opaque_f32`, `opaque_as`, `opaque_zero`), `kahan_add` (and the dtype-generic `kahan_add_as`), the guarded serialized bank fold `kahan_fold_into`, the guarded Neumaier step `neumaier_add_as` (used by `SignedCompensatedReduction`), `lanes_add`, `lanes_total`, `fast_math_enabled`, and the scalar CSR row gather `csr_row_dot` shared by the three multigrid/AMG/A1 SpMV kernels; moved from `eigen.block_ops`, which re-exports them) and `utils.spd_contract` (`SPDContract`, `SPDQualificationError`, `qualify_spd_action`, `attach_spd_preconditioner`, `DeclaredSPDAction`, `chebyshev_coefficients`; moved from `eigen.preconditioners` and `linear.chebyshev_semi_iteration`, which re-export them, so `linear` declares its contract without importing `eigen`) and `utils.csr_rowsums` (host `csr_abs_row_sums` for the Gershgorin bounds). |
+| package root | 4 | Dependency probe, dot-call trace accessors, and the optional-SciPy import helper (`_optional.require_scipy`). |
 
 Gershgorin row sums: the four setup-time Gershgorin bounds (multigrid V-cycle, smoothed-prolongator damping, supernode hierarchy, eigen preconditioner) share `utils.csr_rowsums.csr_abs_row_sums` but each keeps the summation method it always used (`add_at`, `add_at`, `bincount`, `reduceat`). The methods are not bitwise equal (`reduceat` sums long rows pairwise), and the V-cycle's `beta` is set from the `add_at` value, so they are deliberately not canonicalized.
 
@@ -131,13 +131,23 @@ length-n summation chain). It exposes:
 - `set_operator(A_apply)`: register matrix-free `y = A x`.
 - `set_preconditioner(precond)`: optional `PreconditionerBase`.
 - `build_field`, `place_fields`, `build_and_place`, `finalize`: workspace
-  lifecycle.
+  lifecycle. `place_fields` puts each field under its own dense node
+  (structure of arrays: a pass over one vector reads only that vector's
+  bytes), as siblings in the solver's one SNode tree (a `place_fields` call
+  after `finalize` opens a new tree). Every solver base's work vectors are
+  placed this way; the exception is `nonlinear/safeguarded_anderson.py`, which
+  keeps its own placement.
 - `solve(b, x, rtol=1e-8, atol=1e-12, maxiter=500)`: abstract in base,
   implemented by concrete solvers.
 
 `PreconditionerBase.apply(z, r)` computes `z = M^{-1} r`. `apply_metric(mz, x)`
 defaults to identity and is overridden by metric-aware preconditioners for
-MINRES-style symmetric inner products.
+MINRES-style symmetric inner products. With exactly `IdentityPreconditioner`
+(or `precond=None`) MINRES skips both copies and reads `r`, `Av` and `t`
+directly; it also rotates its Lanczos pair and direction chain by reference
+and folds the `x` update into the direction update, with the same bits on CPU
+as the copying form (the direction value is rounded to the field dtype before
+the `x` update, as a stored `w` would be).
 
 ### Nonlinear solver contract
 
@@ -175,7 +185,7 @@ no de-escalation). It is **reset** to the base value at the start of the next
 `solve()`, so a later load step starts from the configured restart. A caller
 that runs one Newton iteration per `solve()` (`max_iters=1`) therefore never carries an
 escalation into its next iteration. Only solvers
-that expose `escalate_restart` (`GMRESSolver`, `FGMRESSolver`) and have
+that expose `escalate_restart` (`GMRESSolver`, its presets, and `FGMRESSolver`) and have
 headroom (`max_restart > restart`) can escalate; NK-built solvers get
 `krylov_restart_max` as their ceiling, and an injected solver keeps its own.
 
@@ -186,6 +196,32 @@ ran with (`None` for a solver without one). The `linear_work` returned by
 `solve()` sums `restart_escalations` and keeps the latest `effective_restart`.
 Both keys are additive to the GMRES work counts below.
 See lesson L382.
+
+### Newton-Krylov residual round-off floor
+
+An assembled residual `F_i = sum_e f^e_i - f_ext_i` is resolved in floating point only to
+about `eps * a_i`, with `a_i = sum_e |f^e_i| + |f_ext_i|`: rounding in the sum and in each
+term. A tolerance below that floor cannot be met. Newton then stops `stagnated` (a step
+below the resolution of `x` that does not lower `||F||`), `failed` (a rejected line
+search) or `max_iters` (steps that move `||F||` at random at the noise level).
+
+The caller can register the scale `S = ||a||_2`, computed for the last residual over the
+same entries as `||F||`, with `set_residual_scale(callback)`. The assembly is the
+caller's, the test is the solver's. `solve()` then returns `status='converged_at_floor'`
+when both hold for an iteration:
+
+- it made no progress: its inner solve converged (`krylov_info == 0`) and
+  `||F_new|| >= 0.5 ||F_old||` (stagnation and a rejected line search included);
+- `||F|| <= C * eps * S`, with `C = residual_floor_factor` (constructor, default 64) and
+  `eps` the spacing of the solver dtype at 1 (f64 `2**-52`, f32 `2**-23`).
+
+Either test alone is not enough: a stall also happens above the floor, and `C eps S` is an
+upper bound of the round-off, not a measurement of it. The result adds `reason`,
+`residual_floor`, `residual_scale` and `residual_floor_factor`; `x` and `F` hold the last
+accepted iterate and its residual. The status is distinct from `converged` so a caller can
+count such solves. Without a registered scale (the default, or `set_residual_scale(None)`)
+nothing changes. The floor test runs after the tolerance test and before the `stagnated`
+and `failed` checks.
 
 ### Reduction workspace
 
@@ -204,7 +240,9 @@ The compensation holds under Taichi's default `fast_math=True` too. Plain
 Kahan code loses it there (LLVM folds `((t + y) - t) - y` to zero), so the
 folds run the guarded step of `utils.reductions` (`kahan_add_as`; the shared
 serialized fold `kahan_fold_into`, also used by
-`utils.energy_block_ti._fold_sum` and `linear.fgmres._finish_column`). The
+`utils.energy_block_ti._fold_sum` and `linear.fgmres._finish_column`; it runs
+on one thread with the running sum and compensation in registers and stores
+them once, like `_reduce_lanes_into`). The
 mixin reads `fast_math` per construction (`_fold_guarded`); under fast math
 the folds return the sequential Kahan result bitwise, as with fast math off,
 and `fast_math=False` builds compile the unguarded original operations. See
@@ -222,7 +260,7 @@ belongs in the slot mapping, not in the loop structure.
 
 ### GMRES residual and work contract
 
-All four GMRES implementations preserve the sign of the rotated triangular
+GMRESSolver and FGMRESSolver preserve the sign of the rotated triangular
 pivots and reject singular or nonfinite Arnoldi data before applying a Krylov
 correction. Their returned residual is the last verified unpreconditioned norm
 of the finite iterate. A nonfinite updated iterate returns failure with its
@@ -364,7 +402,7 @@ SA setup run on the host is described in
 | `Layout` | dataclass | Shared scalar/vector/matrix grid layout. |
 | `LinearSolverBase` | base class | Field lifecycle, operator/preconditioner wiring, reductions. |
 | `CGPCGSolver` | linear solver | CG/PCG for SPD systems. |
-| `GMRESSolver`, `GMRESSolverFused`, `GMRESSolverFusedV2`, `FGMRESSolver` | linear solvers | GMRES variants for nonsymmetric systems; `FGMRESSolver` is right-preconditioned flexible GMRES. |
+| `GMRESSolver`, `GMRESSolverFused`, `GMRESSolverFusedV2`, `FGMRESSolver` | linear solvers | restarted GMRES with compatibility presets for nonsymmetric systems; `FGMRESSolver` is right-preconditioned flexible GMRES. |
 | `BiCGSTABSolver` | linear solver | BiCGSTAB iterative solve. |
 | `MINRESSolver` | linear solver | MINRES with metric-aware preconditioning support. |
 | `IdentityPreconditioner`, `DiagonalPreconditioner`, `BlockJacobiPreconditioner`, `AdditiveSchwarzPreconditioner` | preconditioners | Apply inverse/metric approximations. |
@@ -483,7 +521,9 @@ Dependency invariant: `libs/tisolvers` must not import any workspace member,
 including `ticonstit`. Constitutive behavior and application operators are
 injected by callers.
 
-Runtime dependencies are `taichi` and `numpy`. SciPy is the optional extra
+The declared runtime dependency is `numpy`; the Taichi backend (NW_Engine,
+`nw-engine`) is not declared and comes from the `numerixweave-engine` bundle
+(`INV-DG-6`). SciPy is the optional extra
 `nw-tisolvers[scipy]`, needed only by `TwoLevelSchwarzPreconditioner`,
 `SparseA1Operator.assemble` and `tisolvers.nonlinear.lbfgsb_reference`; without
 it they raise `ImportError` with the install command. `import tisolvers` needs

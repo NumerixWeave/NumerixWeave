@@ -2,15 +2,66 @@
 
 Voigt order is ``(xx, yy, zz, xy, xz, yz)`` with tensorial (not engineering) shear.
 ``R4`` stores ``T_ijkl`` at index ``i*27 + j*9 + k*3 + l``.
+
+``R4_contract_R2`` chooses its path when the kernel is compiled
+(``_nw_engine.select_path``): the NW_Engine ``flat81_to_t4``/``tensor4_apply`` pair for a
+qualified (dtype, backend), else the Taichi loops below. The qualified set is empty, so
+the loops are the default; a differentiated kernel always takes them. The two paths sum
+in a different order and agree to rounding, not bitwise.
 """
 
 import taichi as ti
 import taichi.math as tm
+from taichi.lang.expr import Expr
+
+from .. import _nw_engine
+from .elastic_tensor import VOIGT_INDICES
 
 R2 = ti.types.matrix(3, 3, ti.f64)
 Voigt = ti.types.vector(6, ti.f64)
-Quat = ti.types.vector(4, ti.f64)  # Hamilton quaternion (w, x, y, z), f64
 R4 = ti.types.vector(81, ti.f64)  # T_ijkl at index i*27 + j*9 + k*3 + l
+
+CONTRACT_OPERATIONS = ("tensors.flat81_to_t4", "tensors.tensor4_apply")
+
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+CONTRACT_QUALIFIED = frozenset()
+
+# The inline tensor helpers exist from this engine capabilities version on.
+CONTRACT_MIN_CAPABILITIES_VERSION = 10
+
+
+def _contract_engine_ready() -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and nw.CAPABILITIES_VERSION >= CONTRACT_MIN_CAPABILITIES_VERSION
+
+
+def contract_selected_path(dtype) -> str:
+    """``"native"`` when both helpers of ``R4_contract_R2`` take the native path, else
+    ``"reference"``.
+
+    Call it while the kernel is compiled: the choice is fixed per compilation. An engine
+    older than ``CONTRACT_MIN_CAPABILITIES_VERSION`` takes the reference, and raises
+    ``RuntimeError`` when the native path is forced.
+    """
+    ready = _contract_engine_ready()
+    qualified = CONTRACT_QUALIFIED if ready else frozenset()
+    query = {
+        "dtype": str(dtype),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    paths = [_nw_engine.select_path(op, qualified, **query) for op in CONTRACT_OPERATIONS]
+    native = all(path == _nw_engine.NATIVE for path in paths)
+    if native and not ready:
+        raise RuntimeError(
+            f"native R4_contract_R2 was requested but needs NW_Engine capabilities version "
+            f">= {CONTRACT_MIN_CAPABILITIES_VERSION}"
+        )
+    return _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+
+
+def _use_native_contract(C):
+    return contract_selected_path(Expr(C).element_type()) == _nw_engine.NATIVE
 
 
 # The accumulator is declared inside the loop nest: called at kernel top level, the
@@ -18,18 +69,25 @@ R4 = ti.types.vector(81, ti.f64)  # T_ijkl at index i*27 + j*9 + k*3 + l
 # outside it would be one temporary shared by all iterations (wrong sums on GPU).
 @ti.func
 def R4_contract_R2(C, a):
-    # C_ijkl·a_kl. ``acc`` must start as 0.0: an int 0 makes it i32 and truncates.
-    n = 3
-    res = R2(0.0)
-    for i in ti.ndrange(3):
-        for j in ti.ndrange(3):
-            acc = 0.0
-            for k in ti.ndrange(3):
-                for l in ti.ndrange(3):
-                    index = i * n**3 + j * n**2 + k * n + l
-                    acc += C[index] * a[k, l]
-            res[i, j] = acc
-    return res
+    # C_ijkl·a_kl, no symmetry assumed. The static branch is resolved at compile time, so
+    # the reference compiles to the same loops as without it.
+    if ti.static(_use_native_contract(C)):
+        res = R2(0.0)
+        res = ti.nw.tensors.tensor4_apply(ti.nw.tensors.flat81_to_t4(C), a)
+        return res
+    else:
+        # ``acc`` must start as 0.0: an int 0 makes it i32 and truncates.
+        n = 3
+        res = R2(0.0)
+        for i in ti.ndrange(3):
+            for j in ti.ndrange(3):
+                acc = 0.0
+                for k in ti.ndrange(3):
+                    for l in ti.ndrange(3):
+                        index = i * n**3 + j * n**2 + k * n + l
+                        acc += C[index] * a[k, l]
+                res[i, j] = acc
+        return res
 
 
 @ti.func
@@ -88,11 +146,6 @@ def R4_innerT(C, a):
     return res
 
 
-# Pattern-2 projection: shear columns (k != l) are doubled so C6 acts directly on a
-# tensorial Voigt strain. Pattern-1 (no shear scaling) is a different convention.
-_VOIGT_IDX_P2 = ti.static(((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)))
-
-
 def R4_to_voigt6_direct_np(C_vec):
     """NumPy form of :func:`R4_to_voigt6_direct`: flat 81-vector to 6×6 Pattern-2 Voigt matrix.
 
@@ -102,10 +155,9 @@ def R4_to_voigt6_direct_np(C_vec):
     import numpy as _np
 
     C_vec = _np.asarray(C_vec, dtype=float)
-    _VIDX = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
     C6 = _np.zeros((6, 6), dtype=float)
-    for a, (i, j) in enumerate(_VIDX):
-        for b, (k, l) in enumerate(_VIDX):
+    for a, (i, j) in enumerate(VOIGT_INDICES):
+        for b, (k, l) in enumerate(VOIGT_INDICES):
             idx = i * 27 + j * 9 + k * 3 + l
             weight = 1.0 if k == l else 2.0
             C6[a, b] = C_vec[idx] * weight
@@ -121,11 +173,11 @@ def R4_to_voigt6_direct(C: R4) -> ti.types.matrix(6, 6, ti.f64):
     """
     M = ti.types.matrix(6, 6, ti.f64)(0.0)
     for a in ti.static(range(6)):
-        i = ti.static(_VOIGT_IDX_P2[a][0])
-        j = ti.static(_VOIGT_IDX_P2[a][1])
+        i = ti.static(VOIGT_INDICES[a][0])
+        j = ti.static(VOIGT_INDICES[a][1])
         for b in ti.static(range(6)):
-            k = ti.static(_VOIGT_IDX_P2[b][0])
-            l = ti.static(_VOIGT_IDX_P2[b][1])
+            k = ti.static(VOIGT_INDICES[b][0])
+            l = ti.static(VOIGT_INDICES[b][1])
             weight = ti.static(1.0 if k == l else 2.0)
             M[a, b] = C[i * 27 + j * 9 + k * 3 + l] * weight
     return M
@@ -153,46 +205,6 @@ def quat_to_R(q):
     R[2, 1] = 2.0 * (y * z + x * w)
     R[2, 2] = 1.0 - 2.0 * (x * x + y * y)
     return R
-
-
-@ti.func
-def R_to_quat(R):
-    """Return the Hamilton quaternion ``(w, x, y, z)`` of ``R`` with ``w ≥ 0`` (Shepperd's largest pivot)."""
-    w = 0.0
-    x = 0.0
-    y = 0.0
-    z = 0.0
-    tr = R[0, 0] + R[1, 1] + R[2, 2]
-    if tr > 0.0:
-        s = ti.sqrt(tr + 1.0) * 2.0  # s = 4w
-        w = 0.25 * s
-        x = (R[2, 1] - R[1, 2]) / s
-        y = (R[0, 2] - R[2, 0]) / s
-        z = (R[1, 0] - R[0, 1]) / s
-    elif (R[0, 0] > R[1, 1]) and (R[0, 0] > R[2, 2]):
-        s = ti.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2.0  # s = 4x
-        w = (R[2, 1] - R[1, 2]) / s
-        x = 0.25 * s
-        y = (R[0, 1] + R[1, 0]) / s
-        z = (R[0, 2] + R[2, 0]) / s
-    elif R[1, 1] > R[2, 2]:
-        s = ti.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2.0  # s = 4y
-        w = (R[0, 2] - R[2, 0]) / s
-        x = (R[0, 1] + R[1, 0]) / s
-        y = 0.25 * s
-        z = (R[1, 2] + R[2, 1]) / s
-    else:
-        s = ti.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2.0  # s = 4z
-        w = (R[1, 0] - R[0, 1]) / s
-        x = (R[0, 2] + R[2, 0]) / s
-        y = (R[1, 2] + R[2, 1]) / s
-        z = 0.25 * s
-    if w < 0.0:  # q and -q are the same rotation
-        w = -w
-        x = -x
-        y = -y
-        z = -z
-    return Quat(w, x, y, z)
 
 
 @ti.func

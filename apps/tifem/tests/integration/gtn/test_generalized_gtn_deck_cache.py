@@ -153,7 +153,15 @@ def _runner(root):
     return build_and_run
 
 
-def test_generalized_gtn_deck_card_change_reuses_compiled_kernels(tmp_path):
+def test_generalized_gtn_deck_card_change_reuses_compiled_kernels(tmp_path, monkeypatch):
+    # On CUDA the start-state guard chooses between cloning on the device and copying to the
+    # host from the free GPU memory, and the two paths compile different kernels. Report
+    # ample free memory so every run takes the device path and the cache check compares
+    # like with like. On CPU the guard never reads memory, so this has no effect.
+    monkeypatch.setattr(
+        "tifem.Sim_managers.strategies._initial_state._cuda_memory_info",
+        lambda: (1 << 40, 1 << 40),
+    )
     cache_dir = tmp_path / "ticache"
     cache_dir.mkdir()
     run = _runner(tmp_path)

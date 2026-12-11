@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 import pytest
+from _helpers.energy_oracles import surface_energy_per_area
 
 from ticonstit.PFF.aniso_ell import (
     DEFAULT_GRAD_EPS_REL,
@@ -22,7 +23,6 @@ from ticonstit.PFF.aniso_ell import (
     ell_ratio_field,
     naive_gradient_length,
     normalize_ell_axes,
-    surface_energy_per_area,
 )
 
 # --- voxel grid + AT1 constants ---------------------------------------------

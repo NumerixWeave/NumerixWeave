@@ -201,6 +201,7 @@ _GROUPED_RUNS: dict[tuple, dict[str, np.ndarray]] = {}
     _OWNER_CASES,
     ids=_OWNER_IDS,
 )
+@pytest.mark.bit_identity  # These histories also feed the exact layout comparison.
 def test_mixed_elements_match_their_owner_card(
     tmp_path, record_property, analysis, formulation, plastic, elastic_layers, reverse, layout
 ):
@@ -317,6 +318,7 @@ def _check_same_state(observed, expected, ulps=8):
     [case for case in _OWNER_CASES if case[-1] != "global"],
     ids=[name for name, case in zip(_OWNER_IDS, _OWNER_CASES, strict=True) if case[-1] != "global"],
 )
+@pytest.mark.bit_identity
 def test_partial_rows_match_the_global_layout(tmp_path, case):
     """The plastic state stored on its owners advances as the state stored on every element."""
     histories = {}
@@ -391,7 +393,8 @@ def _bar_reference(cards, owners, temperature):
         def trial(eps, state=state):
             strain = np.zeros((1, 8, 6))
             strain[..., 2] = eps
-            return advance_powerlaw(state, strain, _DT, cards, (plastic_owner,))
+            # The quasi-static strategy evaluates the constitutive rate with dt = 1 s.
+            return advance_powerlaw(state, strain, 1.0, cards, (plastic_owner,))
 
         def gap(eps, end=end, trial=trial):
             stress = trial(eps)["Stress"][0, 0, 2]
@@ -603,13 +606,14 @@ def test_tl_implicit_dynamics_carries_inertia_across_free_interfaces(
 # First explicit step with free interior levels
 # ---------------------------------------------------------------------------------------------
 # Plastic layers (101) around an Elastic layer (7). The plastic card has no thermal softening and
-# a rate exponent of 0.02 at edot0 = 1, so while the plastic strain rate stays below edot0 the
-# rate factor is exactly 1 and the return map is the scalar equation solved in
-# ``_fs_plastic_response``. The Elastic card differs in modulus, Poisson ratio and density.
+# a rate factor (1 + edot/edot0)^m with m = 0.02 at edot0 = 1, so the return map is the scalar
+# equation solved in ``_fs_plastic_response`` with edot = p / dt. The Elastic card differs in
+# modulus, Poisson ratio and density.
 _FS_OWNERS = (_PLASTIC_ID, _ELASTIC_ID, _PLASTIC_ID)
 _FS_E_ELASTIC, _FS_NU_ELASTIC, _FS_RHO_ELASTIC = 1.0e5, 0.25, 9000.0
 _FS_E_PLASTIC, _FS_NU_PLASTIC, _FS_RHO_PLASTIC = 2.0e5, 0.3, 5000.0
 _FS_SIGMA0, _FS_EPS0, _FS_HARDENING = 160.0, 1e-3, 0.3
+_FS_EDOT0, _FS_RATE_M = 1.0, 0.02
 _FS_CP, _FS_QT = 0.5, 0.9
 _FS_CFL, _FS_TRACTION = 0.8, 0.01
 _FS_RTOL, _FS_ATOL = 1e-10, 1e-12
@@ -629,8 +633,8 @@ _FS_CARDS = [
             "sigma0": _FS_SIGMA0,
             "eps0": _FS_EPS0,
             "n": _FS_HARDENING,
-            "edot0": 1.0,
-            "m": 0.02,
+            "edot0": _FS_EDOT0,
+            "m": _FS_RATE_M,
             "k": 0.0,
             "T_melt": 1800.0,
         },
@@ -650,19 +654,24 @@ def _fs_plastic_response(strain):
     """Plastic strain, axial stress and temperature rise of the plastic card at axial ``strain``.
 
     The strain is uniaxial, so the elastic trial's von Mises stress is ``2 mu strain`` and the
-    return map solves ``trial - 3 mu p - sigma0 (1 + p / eps0)^n = 0``. The axial stress loses
-    ``2 mu p`` and the adiabatic rise is ``QT p sigma_vm / (cp rho)``.
+    return map solves ``trial - 3 mu p - sigma0 (1 + p / eps0)^n (1 + p / (dt edot0))^m = 0``
+    (one explicit step of length ``dt``, so the plastic strain rate is ``p / dt``). The axial
+    stress loses ``2 mu p`` and the adiabatic rise is ``QT p sigma_vm / (cp rho)``.
     """
     shear, axial_modulus = _fs_moduli(_FS_E_PLASTIC, _FS_NU_PLASTIC)
     trial_vm = 2.0 * shear * strain
     peeq = brentq(
-        lambda p: trial_vm - 3.0 * shear * p - _FS_SIGMA0 * (1.0 + p / _FS_EPS0) ** _FS_HARDENING,
+        lambda p: (
+            trial_vm
+            - 3.0 * shear * p
+            - _FS_SIGMA0
+            * (1.0 + p / _FS_EPS0) ** _FS_HARDENING
+            * (1.0 + p / (_DT * _FS_EDOT0)) ** _FS_RATE_M
+        ),
         0.0,
         trial_vm / (3.0 * shear),
         xtol=1e-15,
     )
-    # Below edot0 the rate factor is 1, which is what the scalar equation assumes.
-    assert peeq / _DT < 1.0
     vm = trial_vm - 3.0 * shear * peeq
     rise = _FS_QT * peeq * vm / (_FS_CP * _FS_RHO_PLASTIC)
     return peeq, axial_modulus * strain - 2.0 * shear * peeq, rise

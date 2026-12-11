@@ -1,78 +1,73 @@
 version: "2.0"
 name: 05_binary_allen_cahn_mixed_bc_3d
 
-# 3D Binary (single order-parameter Allen-Cahn) demo exercising a MIXED
-# Dirichlet / Neumann boundary in schema version 2. binary_allen_cahn is
-# species-free (n_species=0), so `phis` -- one scalar order parameter -- is its
-# ONLY boundary field. The mix is on the phis face policies:
-#   * x axis  -> Dirichlet: phi pinned to 1 at x_min and 0 at x_max, so a
-#                stationary tanh front is held across the x direction;
-#   * y axis  -> homogeneous Neumann (zero normal gradient);
-#   * z axis  -> homogeneous Neumann (zero normal gradient).
-# Dirichlet values are single-component vectors in [0, 1] (phis is unit-interval
-# constrained). The x axis has 9 grid points (>= 3), the minimum a Dirichlet
-# face requires. Small 8x8x8 grid keeps construction + a shortened smoke
-# CI-affordable.
+# 3D single-order-parameter Allen-Cahn (binary_allen_cahn) with a MIXED
+# Dirichlet / Neumann boundary on its only boundary field, `phis`:
+#   * x axis -> Dirichlet: phi = 0 at x_min and phi = 1 at x_max;
+#   * y, z   -> homogeneous Neumann.
+# The model seeds phi = (1 + tanh((x - 4) / (2 delta))) / 2, which rises with x
+# like the prescribed faces. With delta = 2 dx, gamma = 1 the model sets
+# W = 3 gamma / delta = 1.5 and kappa = 6 gamma delta = 12 (lengths in units of
+# dx). The run relaxes to the steady front between the two pinned faces:
+# monotone, phi = 0.5 on the mid-plane x = 4 and phi(x) = 1 - phi(8 - x).
+# Dirichlet values are single-component vectors in [0, 1]; the x axis has
+# 9 grid points (a Dirichlet face needs at least 3).
 
 grid:
   dims: 3
   physical_domain:
-  - 8.0e-09   # 8 nm  (x -> 9 grid points, holds Dirichlet data)
+  - 8.0e-09   # 8 nm  (9 grid points)
   - 8.0e-09   # 8 nm
   - 8.0e-09   # 8 nm
   space_step: 1.0e-09
   stencil_scheme: 3
+  # Full interface width in cells: delta = 0.5 * 4 * dx = 2 dx.
   n_cells_interface: 4
 
-# Schema v2 field-keyed boundary policies. Mixed Dirichlet (x) + Neumann (y, z)
-# on the single scalar `phis` field.
 bc:
   fields:
     phis:
-      x_min: {kind: dirichlet, value: [1.0]}
-      x_max: {kind: dirichlet, value: [0.0]}
+      x_min: {kind: dirichlet, value: [0.0]}
+      x_max: {kind: dirichlet, value: [1.0]}
       y_min: {kind: neumann}
       y_max: {kind: neumann}
       z_min: {kind: neumann}
       z_max: {kind: neumann}
 
 materials:
-  # Honest binary_allen_cahn arity: n_phases=1 (one independent order
-  # parameter), n_species=0 (no species coupling). molar_volume /
-  # solvent_melting_temp are unused by this model but required by
-  # MaterialsConfig, so harmless placeholders are carried.
   n_phases: 1
   n_species: 0
+  # Required by MaterialsConfig, unused by binary_allen_cahn.
   molar_volume: 1.0e-05
   solvent_melting_temp: 1000.0
   interactions:
-    # "01" is the bookkeeping name for the single interface (NOT KKS's phase
-    # pair convention). interface_energy -> gamma, mobility -> L.
+    # "01" names the single interface: interface_energy -> gamma,
+    # mobility -> L.
     "01":
       interface_energy: 1.0
       mobility: 1.0e-12
   phase_species: {}
 
 time:
-  dt: 1.0e-09
-  n_steps: 10
+  # Forward Euler with the 19-point Laplacian (largest symbol 16/(3 dx^2)) is
+  # stable for dt <= 2 / (L (16 kappa / 3 + 2 W)) = 3.0e10. The model clamps dt
+  # to the stricter dx^2 / (4 dims L kappa) = 6.9e9. dt = 5e9 sits under both.
+  # Relaxation time 1 / (2 L W) = 3.3e11, so 1000 steps (t = 5e12) reach the
+  # steady state to round-off.
+  dt: 5.0e+09
+  n_steps: 1001
 
 physics:
   model: binary_allen_cahn
-  # binary_allen_cahn seeds its analytic tanh front (initial_condition:
-  # tanh_front is the only value); it is athermal, so physics.temperature
-  # is rejected for it.
 
 solver:
-  # Fully explicit forward-Euler; no field-level implicit solve, so the reserved
-  # Newton knobs are omitted (they default to None).
   kind: explicit_fd
 
 output:
   directory: results/
-  frequency: 10
+  # Snapshots at steps 0, 100, ..., 1000 (the final state).
+  frequency: 100
   format: npz
-  # Species-free model: only `phis` is meaningful to dump.
   fields:
   - phis
   handoff: both

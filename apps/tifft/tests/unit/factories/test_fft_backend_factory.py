@@ -7,6 +7,7 @@ resolved device. CUDA/MPS availability is mocked, so this runs on CPU-only hosts
 
 from __future__ import annotations
 
+import logging
 from contextlib import contextmanager
 from unittest import mock
 
@@ -15,16 +16,20 @@ import pytest
 import taichi as ti
 import torch
 from pydantic import ValidationError
+from tifft_reference_deck import reference_deck
 
+from nw_capabilities.experimental import experimental_options_in_use
 from tifft.domains import MaterialDomainManager
 from tifft.Math.fft import FFT3D
 from tifft.Math.fft_pytorch import FFT3D_PyTorch
 from tifft.Operators.GOps import GOps
+from tifft.Sim_managers import unified_manager
 from tifft.Sim_managers.config.schema import (
     BulkShearElasticParams,
     FFTSolverConfig,
     MaterialConfig,
     OptimizationConfig,
+    SimConfig,
     resolve_torch_device,
 )
 from tifft.Sim_managers.factories import FFTBackendFactory
@@ -164,3 +169,106 @@ class TestFFTBackendFactory:
             FFTBackendFactory.build(
                 FFTSolverConfig(), dims=_DIMS, ti_type="f64", torch_device="mps"
             )
+
+
+def _config(fft, precision="f64", opt_in=False):
+    deck = reference_deck()
+    deck["solver"]["fft"] = fft
+    deck["optimization"]["ti_type"] = precision
+    deck["allow_experimental"] = opt_in
+    return SimConfig.model_validate(deck)
+
+
+@pytest.mark.parametrize(
+    "arch,device,reason,level",
+    [
+        (ti.cpu, "cpu", "Taichi CUDA", logging.INFO),
+        (ti.cuda, "cpu", "CUDA tensor device", logging.WARNING),
+        (ti.cuda, "cuda", "missing libcufft", logging.WARNING),
+        (ti.cuda, "cuda", "missing libcuda.so.1", logging.WARNING),
+    ],
+)
+def test_unavailable_cufft_falls_back_only_for_auto(
+    monkeypatch, caplog, arch, device, reason, level
+):
+    def missing():
+        if reason == "missing libcuda.so.1":
+            raise OSError(reason)
+        raise RuntimeError("missing libcufft")
+
+    monkeypatch.setattr(unified_manager, "check_cufft_libraries", missing)
+    with caplog.at_level(logging.INFO):
+        fft, selection, detail = unified_manager._select_fft(_config({}), arch, device, False)
+    assert (fft.backend, fft.mechanical_backend, fft.phase_backend) == (
+        "pytorch",
+        "legacy",
+        "legacy",
+    )
+    assert selection == "fallback" and reason in detail
+    assert caplog.record_tuples == [
+        (unified_manager.__name__, level, f"Using PyTorch FFT: {detail}")
+    ]
+    for request in (
+        {"backend": "cufft"},
+        {"mechanical_backend": "cufft_fields"},
+        {"phase_backend": "cufft_fields"},
+    ):
+        with pytest.raises(ValueError, match=rf"solver\.fft requested cuFFT but .*{reason}"):
+            unified_manager._select_fft(_config(request), arch, device, False)
+
+
+@pytest.mark.parametrize(
+    "options,expected",
+    [
+        ({}, ("cufft", "cufft_fields", "cufft_fields", "default")),
+        (
+            {"mechanical_backend": "legacy"},
+            ("cufft", "legacy", "cufft_fields", "default"),
+        ),
+        ({"backend": "pytorch"}, ("pytorch", "legacy", "legacy", "explicit")),
+    ],
+)
+def test_cuda_defaults(monkeypatch, options, expected):
+    monkeypatch.setattr(unified_manager, "check_cufft_libraries", lambda: None)
+    cfg = _config(options)
+    fft, selection, _ = unified_manager._select_fft(cfg, ti.cuda, "cuda", False)
+    assert (fft.backend, fft.mechanical_backend, fft.phase_backend, selection) == expected
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("backend", "cufft"),
+        ("mechanical_backend", "cufft_fields"),
+        ("phase_backend", "cufft_fields"),
+    ],
+)
+def test_only_fp32_cufft_requires_opt_in(key, value):
+    assert not experimental_options_in_use(_config({key: value}))
+    with pytest.raises(ValueError, match="allow_experimental"):
+        _config({key: value}, "f32")
+    assert experimental_options_in_use(_config({key: value}, "f32", True)) == (
+        f"solver.fft.{key}='{value}'",
+    )
+
+
+@pytest.mark.parametrize(
+    "precision,overrides,reason",
+    [
+        ("f32", False, "FP32 defaults to PyTorch FFT"),
+        ("f64", True, "override callables use PyTorch FFT"),
+    ],
+)
+def test_auto_uses_legacy_storage_without_probing_cuda(monkeypatch, precision, overrides, reason):
+    def unexpected_probe():
+        pytest.fail("PyTorch selection must not probe cuFFT libraries")
+
+    monkeypatch.setattr(unified_manager, "check_cufft_libraries", unexpected_probe)
+    cfg = _config({}, precision)
+    fft, selection, detail = unified_manager._select_fft(cfg, ti.cuda, "cuda", overrides)
+    assert (fft.backend, fft.mechanical_backend, fft.phase_backend) == (
+        "pytorch",
+        "legacy",
+        "legacy",
+    )
+    assert (selection, detail) == ("default", reason)

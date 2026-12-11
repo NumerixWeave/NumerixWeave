@@ -20,6 +20,8 @@ from tifem.Sim_managers.config.schema import SimConfig
 
 _BASE: dict[str, Any] = {
     "name": "explicit_thermal_damage",
+    # the demo spall card (b = 5e-4) is above the PF-CZM onset-convexity limit for its l_ch
+    "allow_pfczm_nonconvex_onset": True,
     "mesh": {"file": "unused.inp", "element_type": "hex8"},
     "physics": {
         "mechanics": {

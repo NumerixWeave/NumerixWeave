@@ -218,7 +218,10 @@ def test_modal_amor_fails_closed_on_unsupported_carriers(builder_env):
 
     with pytest.raises(ValueError, match="requires a precomputed ModalAmorBasis"):
         _build_pf_models(
-            {"pf_type": "modal_amor", "params": {"Gc": 4.7, "ell": 0.125}},
+            {
+                "pf_type": "modal_amor",
+                "params": {"Gc": 4.7, "ell": 0.125, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+            },
             use_eos=False,
             elastic_E=20.8e3,
             elastic_K=17.3e3,
@@ -285,7 +288,10 @@ def test_builder_routes_spectral_to_single_strain_driven_model(builder_env):
     from ticonstit.PFF.decomposition_adapter import SPECTRAL
 
     models = _build_pf_models(
-        {"pf_type": "spectral", "params": {"Gc": 4.7, "ell": 0.125, "xi": 1.0}},
+        {
+            "pf_type": "spectral",
+            "params": {"Gc": 4.7, "ell": 0.125, "a1": 1.0, "a2": 0.0, "xi": 1.0},
+        },
         use_eos=False,
         elastic_E=20.8e3,
         elastic_K=17.3e3,

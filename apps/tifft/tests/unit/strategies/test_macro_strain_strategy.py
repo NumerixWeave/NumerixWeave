@@ -806,3 +806,114 @@ def test_stagger_history_carries_the_viscosity_record_only_with_the_block():
         "primary": {"visc_mu": 1.0},
         "dt": 0.1,
     }
+
+
+# ---------------------------------------------------------------------------
+# on_stagger_failure: a phase solve that stops unconverged fails the pass
+# ---------------------------------------------------------------------------
+
+_CAPPED = {
+    "solver": "fista",
+    "stop_reason": "maxiter",
+    "iterations": 300,
+    "maxiter": 300,
+    "residual": 2.5e-3,
+    "tolerance": 1e-6,
+    "test": "projected-gradient residual",
+    "bounded_solve": 1,
+}
+
+
+class _FailingPFF(_RecordingPFF):
+    """Reports a failed phase solve on the passes listed in ``fail_on`` (1-based calls)."""
+
+    def __init__(self, phi_step: float, fail_on: set[int]) -> None:
+        super().__init__(phi_step)
+        self.fail_on = fail_on
+
+    def solve(self, *, stress, strain, phi, phi_prev):
+        out = super().solve(stress=stress, strain=strain, phi=phi, phi_prev=phi_prev)
+        failed = len(self.calls) in self.fail_on
+        out["phase_solve_converged"] = not failed
+        out["phase_solve_failure"] = dict(_CAPPED) if failed else None
+        return out
+
+
+def _policy_run(policy: str | None, *, fail_on: set[int], n_steps: int = 2):
+    cfg = _cfg(max_stagger=2)
+    if policy is not None:
+        cfg = cfg.model_copy(update={"on_stagger_failure": policy})
+    phi = np.zeros(4)
+    phi_prev = np.zeros(4)
+    pff = _FailingPFF(phi_step=0.05, fail_on=fail_on)
+    transaction = _ArrayLoadTransaction(phi, phi_prev)
+    events: list[str] = []
+
+    def commit() -> None:
+        events.append("commit")
+        transaction.commit()
+
+    def rollback() -> None:
+        events.append("rollback")
+        transaction.rollback()
+
+    strategy = MacroStrainStrategy(
+        damage_model="phase_field",
+        n_steps=n_steps,
+        loading_fn=lambda i: np.diag([2e-3, 0.0, 0.0]),
+        mech_step=lambda i, eps, dt: {"converged": True},
+        mech_reequilibrate=lambda i, dt: {"converged": True},
+        pff_subsolver=pff,
+        pff_state_provider=_StateProvider(phi, phi_prev),
+        damage_solver_config=cfg,
+        begin_load_step_fn=transaction.begin,
+        rollback_load_step_fn=rollback,
+        commit_load_step_fn=commit,
+    )
+    results: list[StepResult] = []
+    return strategy, results, events, phi
+
+
+def test_default_policy_raises_names_the_step_and_rolls_the_step_back() -> None:
+    assert DamageSolverConfig().on_stagger_failure == "raise"
+    # Step 0 takes passes 1-2; the first pass of step 1 (call 3) fails.
+    strategy, results, events, phi = _policy_run(None, fail_on={3})
+    with pytest.raises(RuntimeError) as err:
+        for result in strategy.execute():
+            results.append(result)
+    message = str(err.value)
+    assert (
+        "Phase-field solve did not converge at step 1 (macro strain eps_xx=4.0000e-03)" in message
+    )
+    assert "in stagger pass 1" in message
+    assert "fista stopped after 300 iterations (maxiter 300, maxiter)" in message
+    assert "2.500e-03 against 1.000e-06" in message
+    assert "solver.damage.on_stagger_failure: raise" in message
+    assert "a1 = 2, a2 = -0.5" in message
+    assert [r.step for r in results] == [0]  # step 1 is never yielded (never written)
+    assert events == ["commit", "rollback"]
+    np.testing.assert_allclose(phi, 0.1)  # step 0's two passes; step 1's pass rolled back
+
+
+def test_accept_last_keeps_the_iterate_warns_and_records_the_failure() -> None:
+    strategy, results, events, _ = _policy_run("accept_last", fail_on={3})
+    with pytest.warns(RuntimeWarning, match="unconverged iterate is kept"):
+        results = list(strategy.execute())
+    assert events == ["commit", "commit"]
+    assert "phase_solve_failures" not in results[0].diagnostics["pff"]
+    (failure,) = results[1].diagnostics["pff"]["phase_solve_failures"]
+    assert failure["stagger_pass"] == 1 and failure["field"] == "phase field"
+    assert failure["iterations"] == 300
+
+
+def test_a_failed_fiber_channel_solve_fails_the_pass() -> None:
+    strategy, _, events, _ = _policy_run(None, fail_on=set(), n_steps=1)
+    strategy.secondary_damage_solve_fn = lambda step_idx: {
+        "max_abs": 0.0,
+        "relative_l2": 0.0,
+        "converged": False,
+        "channels": {"F1": {"converged": False, "phase_solve_failure": dict(_CAPPED)}},
+    }
+    with pytest.raises(RuntimeError, match="fiber channel F1: fista stopped after 300"):
+        list(strategy.execute())
+    assert events == ["rollback"]

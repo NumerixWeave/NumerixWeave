@@ -1,3 +1,9 @@
+# Raises ImportError unless exactly one of taichi / nw-engine is installed;
+# it must run before any import of Taichi.
+from . import _taichi_backend
+
+# isort: split
+
 import warnings
 
 # Opt-in dot call-site tracing, gated on the TISOLVERS_DOT_TRACE env var.
@@ -35,7 +41,7 @@ def reset_dot_log() -> None:
 def check_dependencies(strict=False):
     """Return True if taichi and numpy import; warn, or raise ImportError if ``strict``."""
     required = {
-        "taichi": ">=1.7.4,<1.8",
+        "taichi": "==1.7.4",
         "numpy": ">=2.2.6",
     }
 

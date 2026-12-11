@@ -204,7 +204,7 @@ class UniPF_Frac:
     """Unified phase-field fracture core: characteristic functions and phase coefficients.
 
     ``params``: Gc, ell, kappa (residual stiffness), xi, m (>= 2), a1 (> 0), a2, a3, c_alpha
-    (computed when <= 0), eta_d (viscosity, 0 = quasi-static) and dev_degradation_beta
+    (computed when <= 0), eta_d (stored, not applied by the apps' solvers) and dev_degradation_beta
     (``omega_dev = omega^beta`` for the traceless modes; 1 = off, modal-Amor only).
     """
 
@@ -557,10 +557,6 @@ class UniPF_Frac:
         return tm.pow(self.omega(d), self.Params.dev_degradation_beta)
 
     @ti.func
-    def domega_dev(self, d):
-        return self.dev_drive_ratio(d) * self.domega(d)
-
-    @ti.func
     def dev_drive_ratio(self, d):
         r"""``omega_dev'/omega' = beta omega^(beta-1)``, omega floored at ``max(kappa, DEV_OMEGA_FLOOR)``.
 
@@ -601,15 +597,6 @@ class UniPF_Frac:
     def phase_coeffs(self, d, H):
         # Bulk specialization of phase_coeffs_local.
         return self.phase_coeffs_local(d, H, 1.0, self.Params.a1, self.Params.kappa)
-
-    @ti.func
-    def phase_coeffs_viscous(self, d, d_old, H, dt):
-        a0, k0, s0 = self.phase_coeffs(d, H)
-        if self.Params.eta_d > 0.0 and dt > 0.0:
-            m0 = self.Params.eta_d / dt
-            return a0 + m0, k0, s0, m0, d_old
-        else:
-            return a0, k0, s0, 0.0, 0.0
 
     def compute_c_alpha(self, quad_pts=32):
         self.Params.c_alpha = compute_c_alpha(float(self.Params.xi), quad_pts)

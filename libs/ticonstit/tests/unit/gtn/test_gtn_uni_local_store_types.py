@@ -42,7 +42,10 @@ _DEF = re.compile(r"^\s*<([^>]*)> \$(\d+) = ")
 # into an f64 field element and a ``local store`` of a Tensor(1) into an f64 slot.
 _STORE = re.compile(r"^\s*(?:<[^>]*> )?\$\d+ : (?:local|global) store \[\$(\d+) <- \$(\d+)\]")
 
-_DEPS = np.array([0.003, -0.0006, 0.0004, 0.0008, -0.0005, 0.0003])
+# Trial von Mises stress about 280 against the 270 yield: plastic, and inside the range the
+# Rate_Tangent Picard corrector converges (twice this step it stops above tol_res and the
+# update reports converged = 0; see test_newton_sbar_converges_a_step_the_picard_cannot).
+_DEPS = np.array([0.0015, -0.0003, 0.0002, 0.0004, -0.00025, 0.00015])
 
 
 def _store_report(lines):
@@ -199,5 +202,5 @@ def test_gtn_uni_local_stores_match_slot_type(capfd, flag, kernel):
     stores, bad = _compile_and_report(capfd, kernel, model, data, out)
     assert stores > 100  # the whole return map was captured, not an empty block
     assert bad == []
-    # The step is plastic (trial far above the 270 yield) and the result is usable.
+    # The step is plastic and the result is usable.
     assert np.isfinite(out[0]) and out[1] == 1.0

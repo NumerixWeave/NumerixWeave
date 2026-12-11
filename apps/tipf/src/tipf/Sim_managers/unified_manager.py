@@ -4,6 +4,12 @@
 manager and the ``solver.kind`` strategy, then checks the precision invariant; ``run``
 steps ``cfg.time.n_steps`` times, finalizes output and writes the handoff archives.
 Models still take the legacy flat ``Case_*.yaml`` dict built by ``_build_legacy_dict``.
+
+With ``parallel.decomposition: x_slab`` (experimental) the manager is one rank of a
+distributed run: the grid is the rank's x-slab, the ghost planes are refreshed before every
+stage that reads them, every step ends with a collective status check, and output is
+rank-sharded (:mod:`tipf.parallel`). The rank comes from the ``context`` the distributed
+entry point passes (:mod:`tipf.parallel.launch`).
 """
 
 from __future__ import annotations
@@ -18,11 +24,11 @@ import taichi as ti
 from nw_capabilities.experimental import experimental_options_in_use, warn_experimental_options
 from tipf.backend import check_metal_scope
 from tipf.bcs.runtime import BoundaryPlan
-from tipf.grid import grid_2D, grid_3D
+from tipf.grid import SlabGrid, grid_2D, grid_3D
 from tipf.Sim_managers.config.schema import resolve_initial_condition, resolve_temperature
 from tipf.Sim_managers.handoff import HandoffState, dump_all_handoffs
-from tipf.Sim_managers.output_manager import TipfOutputManager, build_output_manager
-from tipf.Sim_managers.precision import assert_precision_invariant
+from tipf.Sim_managers.output_manager import build_output_manager
+from tipf.Sim_managers.precision import assert_default_fp_matches, assert_precision_invariant
 from tisolvers.utils.snode_trees import snode_tree_budget
 
 if TYPE_CHECKING:
@@ -43,6 +49,28 @@ _DEFAULT_TIME_FACTOR: float = 1.0e-5
 _DEFAULT_LENGTH_FACTOR: float = 1.0e-9
 _DEFAULT_ENERGY_FACTOR: float = 1.0e9
 
+# Failure kinds of the x-slab setup status, most specific first; "error" is the fallback.
+# Every rank raises the declared type of the lowest failing rank's exception with its
+# message, so a caller's ``except ValueError`` catches the same errors as in a serial run.
+_SETUP_FAILURES: dict[str, type[Exception]] = {
+    "error": RuntimeError,
+    "value": ValueError,
+    "type": TypeError,
+    "key": KeyError,
+    "index": IndexError,
+    "not_implemented": NotImplementedError,
+    "os": OSError,
+    "floating_point": FloatingPointError,
+}
+
+
+def _setup_failure_kind(exc: Exception) -> str:
+    """The ``_SETUP_FAILURES`` kind whose type ``exc`` is an instance of, else ``"error"``."""
+    for kind, error_type in _SETUP_FAILURES.items():
+        if kind != "error" and isinstance(exc, error_type):
+            return kind
+    return "error"
+
 
 class UnifiedSimManager:
     """User-facing entry point for the tipf phase-field workflow.
@@ -50,15 +78,38 @@ class UnifiedSimManager:
     Public surface is ``__init__`` and :meth:`run`. ``mechanical_driving_force`` is required
     exactly when ``physics.mechanical_coupling.enabled`` is true; its ``delta_f`` fields must
     match the grid shape and working dtype. Never opens a ``ti.GUI``.
+
+    ``context`` is the :class:`tidist.DistributedContext` of a distributed run. It is used
+    only with ``parallel.decomposition: x_slab``, which requires it, and must be passed before
+    anything is allocated, which is why it is a constructor argument. The manager does not
+    create one itself: the device binding and the per-rank kernel cache must be set before
+    Taichi starts, so ``python -m tipf.parallel`` (:func:`tipf.parallel.launch.run_x_slab`)
+    does that and then creates the context from ``parallel.transport``. A context passed
+    here is used as given; ``parallel.transport`` is not consulted. A context of more than
+    one rank without a decomposition is refused: every rank would hold the whole domain and
+    write the same files. ``device`` is the rank's device record from
+    :func:`tidist.device.verify_rank_devices`, written into the rank record.
+
+    With ``NW_TIPF_TIMING`` set, :meth:`run` times every step and :meth:`timings` returns the
+    step, exchange and IMEX timers (:mod:`tipf.parallel.timing`), serial runs included.
     """
 
     _QN_PREFIX: str = "tipf.Sim_managers.unified_manager.UnifiedSimManager"
+    #: The distributed context of an x-slab run; ``None`` for a serial run.
+    _context: Any = None
+    #: The rank's device record of an x-slab run started through ``python -m tipf.parallel``.
+    _device: dict[str, Any] | None = None
+    #: The step timer of the last :meth:`run` when ``NW_TIPF_TIMING`` is set.
+    _step_timer: Any = None
 
     @snode_tree_budget("tipf UnifiedSimManager")
     def __init__(
         self,
         config: SimConfig,
         mechanical_driving_force: MechanicalDrivingForce | None = None,
+        *,
+        context: Any | None = None,
+        device: dict[str, Any] | None = None,
     ) -> None:
         # Before any allocation: Metal takes f32 and explicit_fd/imex_fd only.
         check_metal_scope(
@@ -66,6 +117,32 @@ class UnifiedSimManager:
         )
         self.cfg: SimConfig = config
         self._ti_type: ti.DataType = ti.f64 if config.optimization.ti_type == "f64" else ti.f32
+        self._context = self._resolve_context(config, context, mechanical_driving_force)
+        self._device = dict(device) if device is not None else None
+        if self._context is None:
+            self._construct(config, mechanical_driving_force)
+            return
+
+        # One status gather closes setup: a rank-local failure while allocating raises the
+        # same error on every rank instead of leaving the others in the first exchange. The
+        # type is the failure's nearest _SETUP_FAILURES type, and the failing rank chains its
+        # own exception as the cause.
+        setup = self._context.status.step_status(failures=_SETUP_FAILURES)
+        try:
+            self._construct(config, mechanical_driving_force)
+        except Exception as exc:
+            setup.fail(exc, kind=_setup_failure_kind(exc))
+        setup.check()
+        self._attach_slab_runtime()
+
+    def _construct(
+        self,
+        config: SimConfig,
+        mechanical_driving_force: MechanicalDrivingForce | None,
+    ) -> None:
+        """Build grid, boundary plan, model, output and strategy (rank-local)."""
+        # Before any allocation: kernel literals take default_fp, so it must be the working dtype.
+        assert_default_fp_matches(config.optimization.ti_type)
         self._mechanical_driving_force = self._resolve_mechanical_driving_force(
             config, mechanical_driving_force
         )
@@ -89,8 +166,18 @@ class UnifiedSimManager:
             for spec in capabilities.boundary_fields
         )
 
-        if config.grid.dims == 3:
-            self._grid: Any = grid_3D(legacy_dict)
+        if self._context is not None:
+            from tipf.parallel.slab import x_periodic, x_slab_partition
+
+            # A validated config always lists phis; an unvalidated one defaults to periodic.
+            phis_policy = config.bc.fields.get("phis")
+            x_kind = "periodic" if phis_policy is None else phis_policy.x_min.kind
+            partition = x_slab_partition(
+                legacy_dict, self._context.size, periodic=x_periodic((x_kind,))
+            )
+            self._grid: Any = SlabGrid(legacy_dict, partition, self._context.rank)
+        elif config.grid.dims == 3:
+            self._grid = grid_3D(legacy_dict)
         elif config.grid.dims == 2:
             self._grid = grid_2D(legacy_dict)
         else:  # pragma: no cover — SimConfig.GridConfig.dims is Literal[2,3]
@@ -132,25 +219,172 @@ class UnifiedSimManager:
             self._legacy_model, "initial_case_function", None
         )
 
-        self._viz_output_manager: TipfOutputManager = build_output_manager(
-            cfg=config.output,
-            sim_name=config.name,
-            model=self._legacy_model,
-        )
+        if self._context is not None:
+            from tipf.parallel.output import SlabOutputContext, build_shard_writer
+
+            # Directories and recovery are collective; SlabOutputContext.prepare does them.
+            self._output = SlabOutputContext(self._context, self._grid, folder_path)
+            self._viz_output_manager: Any = build_shard_writer(
+                config.output, config.name, self._output
+            )
+        else:
+            self._viz_output_manager = build_output_manager(
+                cfg=config.output,
+                sim_name=config.name,
+                model=self._legacy_model,
+            )
 
         self._handoff_output_manager: Any = None
+        if self._context is None:
+            self._build_strategy()
+        elif config.solver.kind == "imex_fd" and callable(
+            getattr(self._legacy_model, "imex_split", None)
+        ):
+            # Allocate the IMEX state and the Dirichlet lifting state under the setup gather.
+            # The x-slab strategy is built later and starts with a collective schedule build;
+            # a rank failing before it would leave its peers waiting there. The strategy's own
+            # imex_split() call reseeds the state; its lift requests find the state allocated.
+            self._legacy_model.imex_split()
+            boundary = self._legacy_model.boundary
+            for name in self._legacy_model.boundary_state_fields():
+                if boundary.has_dirichlet(name):
+                    boundary.lift_scratch(name)
 
+    def _build_strategy(self, **distributed: Any) -> None:
+        """Create the ``solver.kind`` strategy and check the precision invariant."""
         from tipf.Sim_managers.factories import StrategyFactory
 
         self._strategy: Any = StrategyFactory.create(
-            config,
+            self.cfg,
             self._legacy_model,
             output_managers=(self._viz_output_manager, self._handoff_output_manager),
             dtype=self._ti_type,
+            **distributed,
         )
 
         self._allocated_fields: dict[str, ti.Field] = self._collect_allocated_fields()
         assert_precision_invariant(self.cfg, self._allocated_fields)
+        # Taichi checks the fields declared since its last materialize (kernel launch or first
+        # host access of a field) only at the next one, and keeps them in program-wide pending
+        # lists until then. The strategy and its solvers declare fields after the model's last
+        # kernel; materialize now, while their owners are alive, so none stays pending past
+        # this manager into a later program-wide check that would read it after it is gone.
+        # see lesson L20261128-0w09
+        ti.sync()
+
+    def _resolve_context(
+        self,
+        config: SimConfig,
+        context: Any | None,
+        mechanical_driving_force: MechanicalDrivingForce | None,
+    ) -> Any | None:
+        """Return the distributed context of an ``x_slab`` run, ``None`` for a serial run.
+
+        Admission runs here, before any allocation, on every rank together.
+
+        Raises:
+            ValueError: a multi-rank ``context`` without a decomposition, or ``x_slab``
+                without a ``context``.
+            tipf.parallel.slab.SlabRefused: (every rank) a combination x_slab cannot run, or
+                ranks holding different configurations.
+        """
+        parallel = getattr(config, "parallel", None)
+        if getattr(parallel, "decomposition", "none") != "x_slab":
+            if context is not None and context.size > 1:
+                raise ValueError(
+                    f"UnifiedSimManager got a context of {context.size} ranks but "
+                    "parallel.decomposition is 'none'; every rank would run the whole domain "
+                    "and overwrite the others' output. Set parallel.decomposition: x_slab."
+                )
+            return None
+        if context is None:
+            raise ValueError(
+                "parallel.decomposition='x_slab' needs a distributed context, and the manager "
+                "cannot create one: the GPU binding and the per-rank kernel cache must be set "
+                "before Taichi starts. Start the run with `python -m tipf.parallel "
+                "<config.yaml>` (one process per rank) or call "
+                "tipf.parallel.launch.run_x_slab(config), or pass "
+                "UnifiedSimManager(config, context=ctx)."
+            )
+        from tipf.parallel.slab import admit_x_slab
+
+        admit_x_slab(config, context, mechanical_provider=mechanical_driving_force is not None)
+        return context
+
+    def _attach_slab_runtime(self) -> None:
+        """Wire the exchange, the global dt and the step status into an x-slab run (collective).
+
+        Order: exchange schedules (one collective build per field the step plan exchanges,
+        each under the topology the plan names for it), the global step limits, the first
+        halo fill after the initial Dirichlet writeback, then the strategy with its hooks.
+
+        ``imex_fd`` reads no model field at a neighbour (its explicit rate is pointwise), so
+        it gets no model-field exchange: its Helmholtz operator builds the exchange of its own
+        operand, and its step boundary also checks the linear solve's outcome.
+        """
+        from tipf.parallel.slab import (
+            SlabHaloExchange,
+            SlabStepBoundary,
+            agree_on_timestep,
+            poison_ghost_planes,
+        )
+
+        ctx = self._context
+        model = self._legacy_model
+        check = bool(self.cfg.parallel.check_halos)
+        state = dict(model.boundary_state_fields())
+        if self.cfg.solver.kind == "imex_fd":
+            self._halo_exchange = None
+            agree_on_timestep(ctx, {"dt": model.dt})
+            if check:
+                for field in state.values():
+                    poison_ghost_planes(field, self._grid)
+            self._step_boundary = SlabStepBoundary(
+                ctx, self._grid, {"phis": model.phis}, model.dt, check=check, linear_solve=True
+            )
+            # The strategy allocates most of an IMEX run's memory (the operand, the solver
+            # vectors, MINRES's workspace), materialized at the ti.sync() that ends the build.
+            # A second setup gather closes it, so a rank that fails there raises on every
+            # rank instead of leaving the others blocked in their first exchange. Before the
+            # operator's collective schedule build the strategy only checks arguments every
+            # rank shares (the model's IMEX state and the Dirichlet lifting state were
+            # allocated under the first gather), so every rank reaches this check.
+            setup = ctx.status.step_status(failures=_SETUP_FAILURES)
+            try:
+                self._build_strategy(
+                    context=ctx, step_boundary=self._step_boundary, check_halos=check
+                )
+            except Exception as exc:
+                setup.fail(exc, kind=_setup_failure_kind(exc))
+            setup.check()
+            return
+        halo_fields = model.explicit_fd_step_plan().halo_fields or {
+            name: (field, name) for name, field in state.items()
+        }
+        fields = {name: field for name, (field, _) in halo_fields.items()}
+        self._halo_exchange = SlabHaloExchange(
+            ctx,
+            self._grid,
+            fields,
+            {name: self._boundary_plan.face_codes(topo) for name, (_, topo) in halo_fields.items()},
+            check=check,
+        )
+        timestep = getattr(model, "timestep_fields", None)
+        agree_on_timestep(ctx, timestep() if callable(timestep) else {"dt": model.dt})
+        self._halo_exchange.refresh_all()
+        if check:
+            # State fields never read at a neighbour keep NaN ghosts, so a read would show.
+            for name, field in state.items():
+                if name not in fields:
+                    poison_ghost_planes(field, self._grid)
+        watched = {"phis": model.phis, "phis_rates": model.phis_rates}
+        self._step_boundary = SlabStepBoundary(
+            ctx, self._grid, watched, model.dt, check=check, model=model
+        )
+        if callable(getattr(model, "owned_diagnostics", None)):
+            # KKS: global inventory, energy and simplex error at every dump (output cadence).
+            self._viz_output_manager.diagnostics_model = model
+        self._build_strategy(halo_exchange=self._halo_exchange, step_boundary=self._step_boundary)
 
     @snode_tree_budget("tipf UnifiedSimManager", phase="run")
     def run(self) -> None:
@@ -159,15 +393,49 @@ class UnifiedSimManager:
         Handoff ``t``/``dt`` come from the final ``StepResult`` (the model may CFL-clamp ``dt``
         below ``cfg.time.dt``), rescaled to ``cfg.time.dt`` units; ``configured_dt`` records
         the request.
+
+        On an x-slab run the serial-format handoff archives come last: rank 0 exports them
+        after every collective of the run and after the run records, while the other ranks
+        return (:func:`tipf.parallel.output.export_published_handoff`).
+
+        Raises:
+            tipf.parallel.export.HandoffExportError: (x-slab, rank 0 only) the archives could
+                not be exported; the shards and the handoff manifest are complete.
         """
+        from tipf.parallel.timing import new_step_timer
+
         self._record_experimental_options()
+        if self._context is not None:
+            self._output.prepare()
+            self._record_parallel_run()
         last_result: Any = None
-        for step in range(self.cfg.time.n_steps):
-            last_result = self._strategy.step(step)
+        timer = self._step_timer = new_step_timer()
+        if timer is None:
+            for step in range(self.cfg.time.n_steps):
+                last_result = self._strategy.step(step)
+        else:
+            # The setup's halo fill is not a step's exchange.
+            exchange_timer = getattr(getattr(self, "_halo_exchange", None), "timer", None)
+            if exchange_timer is not None:
+                exchange_timer.reset()
+            self._first_step_timings = None
+            for step in range(self.cfg.time.n_steps):
+                last_result = timer.time_step(self._strategy.step, step)
+                if step == 0:
+                    # The first step compiles the kernels; steady figures subtract it.
+                    self._first_step_timings = self._phase_timings()
 
         finalize = getattr(self._viz_output_manager, "finalize", None)
         if callable(finalize):
             finalize()
+
+        if self._context is not None:
+            from tipf.parallel.output import export_published_handoff
+
+            self._write_slab_handoff(last_result)
+            self._record_parallel_run(staging_allocated=self._output.staging_records())
+            export_published_handoff(self._output)
+            return
 
         # After the viz finalize so its I/O has completed.
         out_dir = self._output_dir
@@ -185,13 +453,46 @@ class UnifiedSimManager:
         )
         dump_all_handoffs(out_dir, state, mode=self.cfg.output.handoff)
 
-    def _record_experimental_options(self) -> None:
-        """Warn once and write ``run_metadata.json`` when the config uses experimental options.
+    def timings(self) -> dict[str, Any] | None:
+        """The timers of the last :meth:`run`, or ``None`` when ``NW_TIPF_TIMING`` is unset.
 
-        Runs without experimental options write no metadata file.
+        ``steps`` (:meth:`tipf.parallel.timing.StepTimer.summary`), and on an x-slab run
+        ``exchange`` (the model-field halo exchange, per phase) or ``imex`` (the slab solve),
+        both over every step, with ``first_step`` holding the same timers as they stood after
+        the first step, which includes the kernel compilation.
         """
-        labels = warn_experimental_options(experimental_options_in_use(self.cfg), app="tipf")
-        if not labels:
+        if self._step_timer is None:
+            return None
+        out: dict[str, Any] = {"steps": self._step_timer.summary(), **self._phase_timings()}
+        out["first_step"] = getattr(self, "_first_step_timings", None)
+        return out
+
+    def _phase_timings(self) -> dict[str, Any]:
+        """The exchange and strategy timers as they stand now (fresh dicts, safe to keep)."""
+        out: dict[str, Any] = {}
+        exchange_timer = getattr(getattr(self, "_halo_exchange", None), "timer", None)
+        if exchange_timer is not None:
+            out["exchange"] = exchange_timer.as_dict()
+        strategy_timings = getattr(self._strategy, "timings", None)
+        if callable(strategy_timings):
+            out.update(strategy_timings())
+        return out
+
+    def _record_experimental_options(self) -> None:
+        """Warn once and write ``run_metadata.json`` when the run uses experimental options.
+
+        These are the config's experimental options, plus ``parallel.transport='nccl'`` when
+        the context runs the ``nccl`` transport although the config does not name it (it says
+        ``auto`` and ``NW_TIDIST_TRANSPORT=nccl`` chose it). Runs without experimental
+        options write no metadata file.
+        """
+        in_use = list(experimental_options_in_use(self.cfg))
+        if self._context is not None and self._context.transport_name in ("nccl", "nccl_native"):
+            label = f"parallel.transport={self._context.transport_name!r}"
+            if label not in in_use:
+                in_use.append(label)
+        labels = warn_experimental_options(in_use, app="tipf")
+        if not labels or (self._context is not None and self._context.rank != 0):
             return
         self._output_dir.mkdir(parents=True, exist_ok=True)
         metadata = {
@@ -200,6 +501,151 @@ class UnifiedSimManager:
             "experimental_options": list(labels),
         }
         (self._output_dir / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
+
+    def _record_parallel_run(self, staging_allocated: list[dict[str, Any]] | None = None) -> None:
+        """Write ``parallel_rank<r:04d>.json`` on every rank and ``parallel.json`` on rank 0.
+
+        The allocation records include the planned output staging buffers. At the end of the
+        run both records are rewritten: the rank record with ``staging_allocated``, the largest
+        staging buffer actually allocated per purpose, and ``parallel.json`` with the global
+        KKS diagnostics of every dump (``kks_diagnostics``).
+        """
+        from tipf.parallel.output import (
+            allocation_records,
+            staging_records,
+            write_rank_record,
+            write_run_record,
+        )
+
+        model = self._legacy_model
+        storage = getattr(model, "storage_fields", None)
+        slab_fields = (
+            dict(storage())
+            if callable(storage)
+            else {
+                "phis": model.phis,
+                "phis_rates": model.phis_rates,
+                "energy_density": model.energy_density,
+            }
+        )
+        # Dirichlet lifting state at the storage shape, which only a lifted (IMEX) solve
+        # allocates; asking through the accessors would allocate it.
+        boundary = model.boundary
+        for name in model.boundary_state_fields():
+            if not boundary.lift_state_allocated(name):
+                continue
+            for label, value in (
+                ("dirichlet_values", boundary.prescribed_field(name)),
+                ("free_mask", boundary.free_mask(name)),
+                ("lift_scratch", boundary.lift_scratch(name)),
+            ):
+                if value is not None:
+                    slab_fields[f"{name}.{label}"] = value
+        # The scalar IMEX state and explicit rate, allocated at the storage shape.
+        if getattr(model, "_imex_ready", False):
+            slab_fields["imex_phi"] = model._imex_phi
+            slab_fields["imex_rate"] = model._imex_rate
+        check = bool(self.cfg.parallel.check_halos)
+        strategy_bytes = getattr(self._strategy, "exchange_bytes", None)
+        strategy_records = getattr(self._strategy, "allocation_records", None)
+        if self._halo_exchange is not None:
+            exchange_bytes = self._halo_exchange.bytes_per_refresh()
+        else:
+            # A strategy that builds its own exchanges reports them; one without any has none.
+            exchange_bytes = strategy_bytes() if callable(strategy_bytes) else {}
+        exchange_schedules, exchange_profile = self._exchange_records()
+        write_rank_record(
+            self._output_dir,
+            self._context,
+            self._grid,
+            check_halos=check,
+            exchange_bytes=exchange_bytes,
+            allocations=allocation_records(self._grid, slab_fields)
+            + (strategy_records() if callable(strategy_records) else [])
+            + staging_records(
+                self._output,
+                self._slab_dump_fields(),
+                self._slab_handoff_fields(),
+                dump_format=self.cfg.output.format,
+            ),
+            staging_allocated=staging_allocated,
+            device=self._device,
+            timings=self.timings() if staging_allocated is not None else None,
+            exchange_schedules=exchange_schedules,
+            exchange_profile=exchange_profile if staging_allocated is not None else None,
+        )
+        if self._context.rank == 0:
+            writer = self._viz_output_manager
+            diagnostics = (
+                writer.diagnostics_log
+                if staging_allocated is not None and writer.diagnostics_model is not None
+                else None
+            )
+            write_run_record(
+                self._output_dir,
+                self._context,
+                self._grid,
+                check_halos=check,
+                diagnostics=diagnostics,
+            )
+
+    def _exchange_records(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
+        """The context's exchange schedules and, with ``NW_TIDIST_PROFILE`` set, their profiles.
+
+        Every schedule of the run comes from the context's factory, the model-field halo
+        exchange and the IMEX operand's alike, labelled by field.
+        """
+        schedules = getattr(self._context, "schedules", None)
+        records = getattr(schedules, "records", None)
+        profiles = getattr(schedules, "profiles", None)
+        mode = getattr(schedules, "profile_mode", "off")
+        return (
+            records() if callable(records) else [],
+            profiles() if callable(profiles) and mode != "off" else None,
+        )
+
+    def _slab_dump_fields(self) -> dict[str, Any]:
+        """The model fields a dump may write: ``phis``, ``c``, ``T`` among ``output.fields``."""
+        model = self._legacy_model
+        fields = {name: getattr(model, name, None) for name in ("phis", "c", "T")}
+        return {
+            name: value
+            for name, value in fields.items()
+            if value is not None and name in self.cfg.output.fields
+        }
+
+    def _slab_handoff_fields(self) -> dict[str, Any]:
+        """The model fields the handoff reads: ``phis``, plus ``c``, ``c_i``, ``T`` when present
+        and the continuous archive is written."""
+        model = self._legacy_model
+        fields = {"phis": model.phis}
+        if self.cfg.output.handoff != "label":
+            for name in ("c", "c_i", "T"):
+                value = getattr(model, name, None)
+                if value is not None:
+                    fields[name] = value
+        return fields
+
+    def _write_slab_handoff(self, last_result: Any) -> None:
+        """Write the handoff shards, then rank 0 the manifest (collective).
+
+        :func:`tipf.parallel.output.write_slab_handoff` without the export, which
+        :meth:`run` starts last; the time metadata is the serial run's.
+        """
+        from tipf.parallel.output import write_slab_handoff
+
+        t_model, dt_model = self._effective_time(last_result)
+        time_scale = self._model_time_scale()
+        write_slab_handoff(
+            self._output,
+            self._slab_handoff_fields(),
+            step=self.cfg.time.n_steps - 1,
+            t=t_model * time_scale,
+            dt=dt_model * time_scale,
+            configured_dt=self.cfg.time.dt,
+            mode=self.cfg.output.handoff,
+            export=False,  # run() exports on rank 0 after the run records
+        )
 
     @staticmethod
     def _effective_time(last_result: Any) -> tuple[float, float]:
