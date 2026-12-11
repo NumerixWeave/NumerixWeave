@@ -564,6 +564,19 @@ def _allocate_elastic_stiffness_fields(*, sim: Any, materials: Any, element: Any
         elastic.allocate(nelm, ngp)
 
 
+def mechanical_element_tangents(sim: Any, mech_op: Any) -> Any:
+    """Dense element tangents (NELM, ndof, ndof) of the mechanical operator, as a host array.
+
+    ``Sim.Ktangent``, plus the hourglass stiffness K_h when the integrator applies it from its
+    factors (``enable_hourglass_factored_tangent``) and so keeps it out of that field.
+    """
+    ktangent = sim.Ktangent.to_numpy()
+    integrator = getattr(mech_op, "integrator", None)
+    if getattr(integrator, "_hg_factored_tangent", False) is True:
+        ktangent = ktangent + integrator.hourglass_element_stiffness()
+    return ktangent
+
+
 def _build_additive_schwarz_from_operator(
     *,
     op: Any,
@@ -782,11 +795,12 @@ def _wire_hp_multigrid_preconditioner(
         mask_np = held if mask_np is None else (mask_np != 0) | held
         mask_np = np.ascontiguousarray(mask_np.astype(np.int8))
 
+    mech_op = (fe_operators or {}).get("mechanical")
+
     def _csr_provider():
         """Live Dirichlet-constrained global tangent CSR (float64), pulled every Newton step."""
-        ktangent = sim.Ktangent.to_numpy()
         return assemble_global_tangent_csr(
-            ktangent,
+            mechanical_element_tangents(sim, mech_op),
             mesh.domain_manager,
             nnodes,
             dim,
@@ -810,7 +824,6 @@ def _wire_hp_multigrid_preconditioner(
     # dim-vector work field crashed (#534). use_bsr_fine: the fine operator is a dim x dim BSR
     # SpMV built from the same scalar CSR (coarse levels stay CSR). use_block_smoother: the
     # Chebyshev block-Jacobi fine smoother M^{-1} = R q(B) R, R = G_a^{-1/2}.
-    mech_op = (fe_operators or {}).get("mechanical")
     revision_provider = None
     if mech_op is not None and hasattr(mech_op, "tangent_revision"):
 
@@ -863,7 +876,8 @@ def _build_cohesive_element(
     """Build ``sim.cohesive_element`` when ``config.mesh.cohesive_block`` is set.
 
     Face provider from the block's ``2*nface`` columns (8 -> ``FaceQuad8``, 4 -> ``FaceQuad4``),
-    quadrature ``config.mesh.cohesive_quadrature``; connectivity is bottom face then top face.
+    quadrature ``config.mesh.cohesive_quadrature``, tangent form ``config.mesh.cohesive_tangent``;
+    connectivity is bottom face then top face.
     A configured block that cannot be resolved, or has no ``CohesiveLaw``, raises
     (see lesson L028).
     """
@@ -958,7 +972,13 @@ def _build_cohesive_element(
     from tifem.Elements.CohesiveInterface import CohesiveInterface
 
     # workspace precision, else an f32 sim gets f64 cohesive fields (#446)
-    cohesive_element = CohesiveInterface(n_elem, face=face, law=cohesive_law, dtype=ti_type)
+    tangent = getattr(mesh_cfg, "cohesive_tangent", "assembled")
+    if not isinstance(tangent, str):
+        # a mock config attribute means "not configured"
+        tangent = "assembled"
+    cohesive_element = CohesiveInterface(
+        n_elem, face=face, law=cohesive_law, dtype=ti_type, tangent=tangent
+    )
     cohesive_element.set_connectivity(connectivity)
     sim.cohesive_element = cohesive_element
     logger.info(

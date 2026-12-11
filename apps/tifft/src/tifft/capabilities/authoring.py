@@ -481,8 +481,19 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 _field(
                     "/solver/fft/backend",
                     "FFT backend",
+                    description="Direct cuFFT is stable in FP64 and experimental in FP32.",
                     exposure=ExposureLevel.ESSENTIAL,
                     catalog_id="tifft.fft.backends",
+                ),
+                _field(
+                    "/solver/fft/mechanical_backend",
+                    "Mechanical FFT storage",
+                    description="cuFFT field storage is stable in FP64 and experimental in FP32.",
+                ),
+                _field(
+                    "/solver/fft/phase_backend",
+                    "Phase-field FFT storage",
+                    description="cuFFT field storage is stable in FP64 and experimental in FP32.",
                 ),
                 _field(
                     "/solver/fft/mechanical_scheme",
@@ -695,6 +706,10 @@ def _expert_view() -> AuthoringView:
                         ("/optimization", "Optimization"),
                         ("/debug", "Diagnostics"),
                         ("/allow_experimental", "Allow experimental options"),
+                        (
+                            "/allow_pfczm_nonconvex_onset",
+                            "Allow phase-field laws non-convex at damage onset",
+                        ),
                     )
                 ),
             ),

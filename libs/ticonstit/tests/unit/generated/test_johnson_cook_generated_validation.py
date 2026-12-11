@@ -1,8 +1,9 @@
 """``JohnsonCookGenerated`` rejects parameters outside the ``constraints`` of its law spec.
 
 The constraints are read from ``laws/plasticity/johnson_cook.yaml``, so a regenerated carrier
-that drops a check fails here. The same bounds are checked by the hand-written
-``Stress_models.PlasticityModels.JohnsonCook``; the last test pins that the two agree.
+that drops a check fails here. A NaN is refused before any bound, as not finite. The
+deprecated ``Stress_models.PlasticityModels.JohnsonCook`` alias applies the same checks under
+its own key names; the last test pins that.
 """
 
 import math
@@ -81,7 +82,8 @@ def test_spec_declares_the_hand_written_bounds():
 def test_every_spec_constraint_is_enforced(constraint):
     name = _CONSTRAINT.match(constraint).group(1)
     for params in _violations(constraint):
-        with pytest.raises(ValueError, match=rf"JohnsonCookGenerated requires {name} >"):
+        expected = rf"JohnsonCookGenerated requires {name} >|'{name}' must be finite"
+        with pytest.raises(ValueError, match=expected):
             _build_generated(params)
 
 
@@ -102,10 +104,8 @@ def test_degenerate_thermal_and_rate_parameters_are_rejected(override, message):
 
 
 @pytest.mark.parametrize("constraint", _spec_constraints())
-def test_hand_written_law_rejects_the_same_finite_violations(constraint):
+def test_hand_written_law_rejects_the_same_violations(constraint):
     for params in _violations(constraint):
-        if any(isinstance(v, float) and math.isnan(v) for v in params.values()):
-            continue  # the hand-written >= 0 checks let NaN through; cards reject NaN earlier
         mapped = {_HAND_WRITTEN_KEY[k]: v for k, v in params.items()}
-        with pytest.raises(ValueError, match="JohnsonCook requires"):
+        with pytest.raises(ValueError, match=r"JohnsonCook requires|must be finite"):
             HandWrittenJohnsonCook.make_params(mapped)

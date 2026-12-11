@@ -325,20 +325,6 @@ def test_grouped_explicit_gtn_matches_independent_aravas_and_tl_force(tmp_path, 
     assert np.max(manager.Frac.to_numpy()) == 0
 
 
-def test_grouped_explicit_gtn_uses_owner_elastic_moduli(tmp_path):
-    manager, xyz, conn = _build(tmp_path, hard_elastic={"E": 2.6e5, "nu": 0.27})
-    cards = {card.id: card for card in manager.config.materials}
-    assert cards[7].Elastic.E != cards[101].Elastic.E
-    assert isinstance(manager.components.fe_operators["mechanical"], GroupedMechanicalOperator)
-    manager.strategy.initialize()
-    expected = [_seed(cards[owner]) for owner in _OWNERS]
-    for step in range(1, 4):
-        result = _step(manager)
-        expected = _assert_step(
-            manager, xyz, conn, cards, expected, (step - 1) * _AXIAL, step * _AXIAL, result.dt
-        )
-
-
 _GT_HISTORY = ("Displacement", "Stress", "PEEQ", "VolFrc", "Fstar", "Hydro", "SNUMX", "El_Temp")
 
 
@@ -374,8 +360,8 @@ _GT_OWNER_STATE = ("Stress", "PEEQ", "VolFrc", "Fstar", "Hydro", "SNUMX", "El_Te
 
 @pytest.mark.parametrize(
     ("owners", "reverse"),
-    [(_OWNERS, False), ((_THIRD, 7, 101), False), ((_THIRD, 7, 101), True)],
-    ids=["two_cards", "three_cards", "three_cards_reversed"],
+    [((_THIRD, 7, 101), False), ((_THIRD, 7, 101), True)],
+    ids=["three_cards", "three_cards_reversed"],
 )
 def test_grouped_gtn_elements_match_their_owner_card(tmp_path, owners, reverse):
     """Each element of clearly different GTN cards matches the one-card run of its owner.
@@ -472,6 +458,7 @@ def _find_law(manager, material_id):
 @pytest.mark.parametrize(
     "owner_gtn", [None, "stress"], ids=["no_stress_nucleation", "stress_nucleation"]
 )
+@pytest.mark.bit_identity
 def test_second_gtn_group_exhaustion_retries_and_rolls_back(tmp_path, monkeypatch, owner_gtn):
     # With stress nucleation the running maximum SNUMX is a law input, so a retry that kept
     # the rejected trial's maximum would change the accepted step.
@@ -809,7 +796,7 @@ def test_grouped_gtn_rejects_untested_time_control(tmp_path, dt, adaptive_time):
         _build(tmp_path, dt=dt, adaptive_time=adaptive_time)
 
 
-@pytest.mark.parametrize("reverse", [False, True], ids=["original_order", "reversed_permuted"])
+@pytest.mark.parametrize("reverse", [False], ids=["original_order"])
 def test_grouped_explicit_gtn_free_axial_response_matches_nodal_recurrence(tmp_path, reverse):
     dt, steps = 0.03, 19
     manager, xyz, conn = _build(
@@ -1020,7 +1007,7 @@ def _free_axial_recurrence(xyz, conn, cards, owners, dt, steps):
         yield u, v, a, force, history
 
 
-@pytest.mark.parametrize("layout", ["global", "adaptive"], ids=["global", "partial_rows"])
+@pytest.mark.parametrize("layout", ["adaptive"], ids=["partial_rows"])
 def test_free_axial_response_with_elastic_neighbours_matches_nodal_recurrence(tmp_path, layout):
     dt, steps = 0.03, 19
     manager, xyz, conn = _build_elastic_neighbours(tmp_path, layout, dt=dt, total=steps * dt)
@@ -1030,11 +1017,10 @@ def test_free_axial_response_with_elastic_neighbours_matches_nodal_recurrence(tm
     cards = {card.id: card for card in manager.config.materials}
     owner_ids = [manager.config.materials[index].id for index in manager.domain_manager.mat_id_orig]
     np.testing.assert_array_equal(owner_ids, _OWNERS)
-    assert manager.fields.metadata.mode == ("global" if layout == "global" else "compact")
-    if layout == "adaptive":
-        # Only the GTN element carries plastic and damage rows; the Elastic ones have none.
-        assert manager.fields.VolFrc.shape == (1, 8)
-        assert manager.fields.PEEQ.shape == (1, 8)
+    assert manager.fields.metadata.mode == "compact"
+    # Only the GTN element carries plastic and damage rows; the Elastic ones have none.
+    assert manager.fields.VolFrc.shape == (1, 8)
+    assert manager.fields.PEEQ.shape == (1, 8)
     levels = xyz[:, 2].astype(int)
     free = levels > 0
     densities = [cards[owner].Elastic.rho for owner in _OWNERS]

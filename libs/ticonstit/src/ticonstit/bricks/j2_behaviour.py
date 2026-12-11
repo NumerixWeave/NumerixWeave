@@ -20,7 +20,7 @@ from .j2_small_strain import (
     j2_consistent_tangent,
     j2_newton_return,
 )
-from .substepping import j2_substepped
+from .substepping import apply_substepped, j2_substep_fn
 
 _SOLVER_DEFAULTS: dict[str, int | float] = {
     "max_iter": 50,
@@ -73,6 +73,10 @@ class J2RadialReturnBehaviour:
         self.armijo_alpha = float(values["armijo_alpha"])
         self.max_substeps = int(values["max_substeps"])
         self.cut_factor = int(values["cut_factor"])
+        # Precision floor of the return's stop relative to the trial von Mises stress: the
+        # residual cannot fall below a few f32 epsilons of it (~5e-7), so an absolute ``tol``
+        # alone is unreachable in f32. In f64 ``tol`` (1e-4 Pa) stays the stop.
+        self.rel_floor = 1e-5 if ti_type == ti.f32 else 0.0
 
     @staticmethod
     def _validate_options(values: Mapping[str, int | float]) -> None:
@@ -132,6 +136,7 @@ class J2RadialReturnBehaviour:
             self.tol,
             self.armijo_max_iter,
             self.armijo_alpha,
+            self.rel_floor,
         )
 
     @ti.func
@@ -154,6 +159,7 @@ class J2RadialReturnBehaviour:
             self.tol,
             self.armijo_max_iter,
             self.armijo_alpha,
+            self.rel_floor,
         )
         tangent = ti.Matrix.zero(self.float_ti, 6, 6)
         if converged:
@@ -175,16 +181,17 @@ class J2RadialReturnBehaviour:
     def update_substepped(self, sigma_n, delta_eps, peeq_n, Dt, T, yield_scale, C, mu):
         """Explicit retry path; returns ``(sigma, peeq, n_used, ok)``."""
 
-        return j2_substepped(
+        return apply_substepped(
+            ti.static(j2_substep_fn(self.rel_floor)),
             sigma_n,
-            delta_eps,
             peeq_n,
+            delta_eps,
+            C,
+            mu,
             Dt,
             T,
             yield_scale,
             self.stress_model,
-            C,
-            mu,
             self.max_iter,
             self.tol,
             self.armijo_max_iter,

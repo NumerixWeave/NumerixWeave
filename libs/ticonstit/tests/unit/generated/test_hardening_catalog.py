@@ -985,7 +985,9 @@ class TestJohnsonCookDataPoint:
     def test_ofhc_copper_quasistatic_room_temp(self, skip_if_no_taichi):
         """Reproduce the JC 1983 OFHC-copper flow stress within 1% relative error."""
         model = JohnsonCook(_SMOKE_PARAMS["johnson_cook"])
-        sigma_model = jc_flow_stress(model, 0.30, 1.0, 298.0)
+        # The published value is the static strength (rate factor 1). The smooth rate factor
+        # 1 + C ln(1 + edot/edot_ref) is 1 at zero rate and C ln 2 above it at edot_ref.
+        sigma_model = jc_flow_stress(model, 0.30, 0.0, 298.0)
         sigma_published = 291.04e6  # Pa: A + B * 0.30**0.31 = 90 + 292 * 0.6885 MPa
 
         rel_err = abs(sigma_model - sigma_published) / sigma_published

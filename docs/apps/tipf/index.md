@@ -19,4 +19,4 @@ The examples live under `examples/pf/`, not under the app package.
 
 ## Backends
 
-On Apple Metal tipf is **experimental and f32 only**: `explicit_fd` and `imex_fd` run, `implicit_fd` is refused. The demo `run.py` files select f32 on `TI_BACKEND=metal`. `solver.imex.tol` defaults to `1e-8` in f64 and `1e-5` in f32. See [backend and precision support](../backend_support.md).
+On Apple Metal tipf is **experimental and f32 only**: `explicit_fd` and `imex_fd` run, `implicit_fd` is refused. The demo `run.py` files select f32 on `TI_BACKEND=metal`. `solver.imex.tol` defaults to `1e-8` in f64 and `1e-5` in f32. The beta's macOS arm64 NW_Engine wheel is CPU only, so Metal is not available with it. See [backend and precision support](../backend_support.md).

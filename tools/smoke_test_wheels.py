@@ -3,12 +3,14 @@
 
 Usage::
 
+    # Set NW_ENGINE_WHEEL to the local path of the CPython 3.12 NW_Engine release wheel.
     uv build --all-packages --out-dir /tmp/nw-dist
+    uv build bundles/numerixweave-engine --no-sources --out-dir /tmp/nw-dist
     python tools/smoke_test_wheels.py /tmp/nw-dist /tmp/nw-venv
     python tools/smoke_test_wheels.py /tmp/nw-dist /tmp/nw-venv --check-only
 
     # Install the third-party packages pinned to uv.lock instead of resolving
-    # (the tifem mesh extra brings gmsh, which the FEM quickstart needs):
+    # (the tifem mesh extra brings gmsh for the FEM quickstart):
     for p in nw-tifem nw-tifft nw-tipf; do
         extra=; [ $p = nw-tifem ] && extra="--extra mesh"
         uv export --frozen --package $p $extra --no-dev --no-hashes \
@@ -22,7 +24,7 @@ Four stages, each one stopping the run when it fails:
    in the build directory is opened and checked: no tests, ``__pycache__``,
    byte code, private top-level folders, meshes, result arrays or logs; no file
    over 1 MB; the license file is present; ``METADATA`` / ``PKG-INFO`` has the
-   expected ``Requires-Python``, ``License-Expression: MIT``, project URLs on the
+   expected ``Requires-Python``, ``License-Expression: LGPL-3.0-only``, project URLs on the
    public repository and docs site, and ``Requires-Dist`` entries that are plain
    PEP 508 names (no direct URLs or local version labels such as ``+cu124``).
    A requirement on a NumerixWeave distribution must be satisfied by an
@@ -30,12 +32,13 @@ Four stages, each one stopping the run when it fails:
    until they are published.
 2. **Install.** ``uv venv --python <version>`` creates a fresh environment and
    ``uv pip install --offline --find-links <dist>`` installs the umbrella with
-   every application. Third-party packages come from the
+   every application and the tifem mesh extra. Third-party packages come from the
    uv cache; nothing is downloaded, and the environment never sees the system
    site-packages. The offline resolver needs each candidate's cached metadata
    and gives up when the newest release it knows of was never downloaded; with
    ``--pinned`` the lock-pinned third-party list and then every built wheel are
-   installed with ``--no-deps``, and ``uv pip check`` confirms that the
+   installed with ``--no-deps``. The resolver adds the engine and any missing
+   requirements from the offline cache. Then ``uv pip check`` confirms that the
    installed set satisfies every declared requirement.
 3. **Run.** A payload script runs in that environment with ``python -I`` from
    the parent of the venv, with ``PYTHONPATH`` removed: it imports every package,
@@ -79,24 +82,23 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 EXPECTED_REQUIRES_PYTHON = ">=3.11, <3.14"
-EXPECTED_LICENSE = "MIT"
+EXPECTED_LICENSE = "LGPL-3.0-only"
 URL_PREFIXES = (
     "https://github.com/NumerixWeave/NumerixWeave",
     "https://numerixweave.github.io/NumerixWeave",
 )
-DEFAULT_PYTHON = "3.13"
+DEFAULT_PYTHON = "3.12"
 MAX_FILE_BYTES = 1_000_000
 
 # Distributions built from this repository. A requirement on one of them can
-# only be satisfied by an artifact in the build directory.
+# only be satisfied by an artifact in the build directory. nw-engine carries
+# the prefix but is NW_Engine, the Taichi fork, built and released on its own.
 FIRST_PARTY_PREFIX = "nw-"
-FIRST_PARTY_NAMES = frozenset({"numerixweave"})
+FIRST_PARTY_NAMES = frozenset({"numerixweave-engine"})
+NOT_FIRST_PARTY = frozenset({"nw-engine"})
 
-# What the install stage asks for: the umbrella pulls every library and
-# application, and the tifem mesh extra (gmsh) is what the README's FEM
-# quickstart installs to build its mesh. nw-flowtrace is built but not
-# installed: nothing depends on it.
-INSTALL_REQUIREMENTS = ("numerixweave[all]", "nw-tifem[mesh]")
+# The FEM quickstart generates its mesh with gmsh.
+INSTALL_REQUIREMENTS = ("numerixweave-engine[all]", "nw-tifem[mesh]")
 # Import name -> distribution name.
 IMPORTS = {
     "ticonstit": "nw-ticonstit",
@@ -142,6 +144,13 @@ _WHEEL_NAME = re.compile(r"^(?P<name>[^-]+)-(?P<version>[^-]+)-.+\.whl$")
 def canonical(name: str) -> str:
     """PEP 503 normalisation (``nw_tifem`` → ``nw-tifem``)."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def is_first_party(name: str) -> bool:
+    """True for a distribution built from this repository (``name`` canonical)."""
+    if name in NOT_FIRST_PARTY:
+        return False
+    return name.startswith(FIRST_PARTY_PREFIX) or name in FIRST_PARTY_NAMES
 
 
 @dataclass
@@ -276,8 +285,7 @@ def check_dist_dir(dist: Path) -> list[ArtifactReport]:
         for requirement in report.requires:
             match = _REQ_NAME.match(requirement)
             name = canonical(match.group(1)) if match else ""
-            first_party = name.startswith(FIRST_PARTY_PREFIX) or name in FIRST_PARTY_NAMES
-            if first_party and name != report.name and name not in built_names:
+            if is_first_party(name) and name != report.name and name not in built_names:
                 report.problems.append(f"requires {name!r}, which is not built in {dist}")
     for kind in ("wheel", "sdist"):
         seen = [r.name for r in reports if r.kind == kind]
@@ -490,11 +498,18 @@ def install(dist: Path, venv: Path, python: str, uv: str, pinned: Path | None) -
         print(f"error: could not create the venv with Python {python}", file=sys.stderr)
         return 2
     pip = [uv, "pip", "install", "--python", str(_venv_python(venv)), "--offline"]
-    if pinned is None:
-        steps = [[*pip, "--find-links", str(dist), *INSTALL_REQUIREMENTS]]
-    else:
-        wheels = [str(p) for p in sorted(dist.glob("*.whl"))]
-        steps = [[*pip, "--no-deps", "-r", str(pinned)], [*pip, "--no-deps", *wheels]]
+    requirements = [*INSTALL_REQUIREMENTS]
+    if wheel := env.get("NW_ENGINE_WHEEL"):
+        requirements.append(str(Path(wheel).resolve()))
+    resolve = [*pip, "--find-links", str(dist), *requirements]
+    steps = [resolve]
+    if pinned is not None:
+        wheels = [str(path) for path in sorted(dist.glob("*.whl"))]
+        steps = [
+            [*pip, "--no-deps", "-r", str(pinned)],
+            [*pip, "--no-deps", *wheels],
+            [*resolve, "--constraint", str(pinned)],
+        ]
     for cmd in steps:
         done = _run(cmd, env=env, cwd=venv.parent, capture_output=True)
         sys.stdout.write(done.stdout)

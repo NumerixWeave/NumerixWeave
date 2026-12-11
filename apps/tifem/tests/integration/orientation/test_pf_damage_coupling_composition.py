@@ -57,7 +57,7 @@ _DAMAGE_GRID = [
 
 
 @pytest.fixture()
-def sim():
+def sim(request, bit_identity_init_kwargs):
     """Fresh Taichi runtime + a real EVP_Uni coupled-PF constit.
 
     The bare ``(ws, wt)`` split is what these contracts certify, so the deviatoric spall
@@ -65,7 +65,8 @@ def sim():
     """
     gc.collect()
     ti.reset()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    kwargs = bit_identity_init_kwargs if request.node.get_closest_marker("bit_identity") else {}
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **kwargs)
     build = _load_build_mock_sim()
     mock = build()
     mock.Constit.set_deviatoric_spall_closure("none")
@@ -406,6 +407,7 @@ class TestPfDamageCouplingComposition:
     # ------------------------------------------------------------------ #
     #  Regression: existing paths preserved.                              #
     # ------------------------------------------------------------------ #
+    @pytest.mark.bit_identity
     def test_regression_existing_pf_composition_and_builder_paths(self, sim):
         """Zero-damage pass-through and tangent split preserve existing results."""
         constit = sim.Constit
@@ -434,6 +436,7 @@ class TestPfDamageCouplingComposition:
     # ------------------------------------------------------------------ #
     #  Byte-identical degradation pair (decoupled + combined).            #
     # ------------------------------------------------------------------ #
+    @pytest.mark.bit_identity
     def test_degradation_pair_byte_identical_decoupled_and_combined(self, sim):
         """``degradation_pair`` == ``_pf_degradation_pair`` bitwise, both modes."""
         constit = sim.Constit

@@ -11,9 +11,10 @@ from typing import Any
 import taichi as ti
 
 from ..utils.backend import resolve_reduce_dtype
+from ..utils.collective import ReductionProvider, resolve_reductions
 from ..utils.layout import Layout
 from ..utils.partials import TwoPhasePartialsMixin
-from ..utils.snode_trees import finalize_tree
+from ..utils.snode_trees import finalize_tree, place_each
 
 NonlinLayout = Layout
 
@@ -32,8 +33,19 @@ class NonlinearBase(TwoPhasePartialsMixin):
         dtype=ti.f64,
         reduction_mode: str = "kahan",
         name: str = "NonlinearBase",
+        *,
+        reductions: ReductionProvider | None = None,
     ):
-        """``reduction_mode``: ``"kahan"`` (two-phase, compensated) or ``"pairwise"`` (one atomic scalar)."""
+        """
+        Args:
+            reduction_mode: ``"kahan"`` (two-phase, compensated) or ``"pairwise"`` (one
+                atomic scalar).
+            reductions: a reduction provider (:mod:`tisolvers.utils.collective`); ``None``
+                is the serial identity. This solver's reductions are not routed, so a
+                provider with ``world_size() > 1`` raises ``DistributedReductionsUnsupported``
+                before anything is allocated.
+        """
+        self.reductions = resolve_reductions(reductions, solver=type(self).__name__, routed=False)
         assert reduction_mode in ("pairwise", "kahan")
         self.layout = layout
         self._kind = layout.kind
@@ -91,8 +103,13 @@ class NonlinearBase(TwoPhasePartialsMixin):
         return ti.Matrix.field(m, m, dtype=self.dtype, name=name)
 
     def place_fields(self, *fields):
+        """Place grid fields on the solver's builder, one dense node each (see ``place_each``).
+
+        Reopens a builder if the current one is finalized, so fields placed after
+        :meth:`finalize` land in a new tree.
+        """
         self._ensure_open_builder()
-        self.builder.dense(self.layout.axes(), self.layout.dims).place(*fields)
+        place_each(self.builder, self.layout.axes(), self.layout.dims, fields)
 
     def build_and_place(self, *names):
         fs = [self.build_field(n) for n in names]

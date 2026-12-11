@@ -61,10 +61,11 @@ def radial_return_residual(
 ):
     """J2 consistency residual ``g(Δλ)`` and local Newton slope ``g'``; returns ``(g, g_prime)``.
 
-    ``g = σeq_tr − 3μ·Δλ − R(p_n+Δλ)·H(Δλ/Δt)·Q(T)`` and
-    ``g' = −3μ − (dR·H + R·dH/dedot)·Q``. ``g'`` deliberately omits the ``1/Δt``
-    of ``∂edot/∂Δλ``, so it is exact only at ``Dt = 1``; the global tangent in
-    :func:`j2_consistent_tangent` keeps it.
+    ``g = σeq_tr − 3μ·Δλ − R(p_n+Δλ)·H(Δλ/Δt)·Q(T)`` and its exact derivative
+    ``g' = −3μ − (dR·H + R·(dH/dedot)/Δt)·Q``. ``Dt`` is the physical step: the rate is
+    ``edot = Δλ/Δt``. At explicit steps the rate term ``R·(dH/dedot)/Δt`` exceeds ``3μ`` by
+    orders of magnitude near ``Δλ = 0``, so a slope without the ``1/Δt`` is not the
+    derivative of ``g`` and Newton with it does not converge.
 
     Args:
         law: plasticity carrier with ``eval_components(peeq, edot, T, yield_scale)
@@ -80,8 +81,8 @@ def radial_return_residual(
     flow_stress = R * rate * thermal
     g = sigma_eq_tr - 3.0 * mu * delta_lambda - flow_stress
 
-    # No 1/Δt on drate (local-solve convention); dthermal is absent since T is fixed.
-    dflow = dR * rate * thermal + R * drate * thermal
+    # dthermal is absent since T is fixed.
+    dflow = dR * rate * thermal + R * (drate / Dt) * thermal
     g_prime = -3.0 * mu - dflow
 
     return g, g_prime
@@ -103,19 +104,30 @@ def j2_newton_return(
     tol,
     armijo_max_iter,
     armijo_alpha,
+    rel_floor=0.0,
 ):
     """Scalar Newton radial return on ``Δλ ≥ 0`` with Armijo backtracking.
 
-    Elastic when ``σeq_tr − R(p_n)·Q(T) < tol`` (no Newton iterations). Otherwise
+    Elastic exactly when ``σeq_tr ≤ R(p_n)·Q(T)`` (no Newton iterations). Otherwise
     Newton from the seed ``max(0, (σeq_tr − R₀Q₀)/(3μ + dR₀))`` with step halving
     while ``|g(Δλ+step)| > |g(Δλ)|·(1 − 0.5·armijo_alpha)``, then
     ``σ = σ_tr − Δλ·C·n̂`` with the trial normal ``n̂ = 1.5·s_tr/σeq_tr``.
-    Rate-active laws should be driven at ``Dt = 1`` (see :func:`radial_return_residual`).
+    ``Dt`` is the physical time step; the Newton slope is exact for rate-active laws
+    (see :func:`radial_return_residual`).
+
+    Newton stops at ``|g| < max(tol, rel_floor·σeq_tr)`` and then takes one more Newton
+    update with the exact slope of ``g``, so the error left is second order in the stop
+    and the returned stress does not step where the iteration count changes or at onset.
+    ``tol`` is absolute (Pa); ``rel_floor`` keeps the stop above
+    the round-off of the working precision (``g`` cannot fall below a few machine
+    epsilons of ``σeq_tr``), which an absolute ``tol`` of 1e-4 Pa is in f32.
 
     Returns:
         ``(delta_lambda, sigma_updated, peeq_updated, converged)``; ``converged`` is
-        ``False`` when ``|g| < tol`` is not reached (the substepping trigger).
+        ``False`` when the stop is not reached (the substepping trigger), and such a
+        result gets no final update.
     """
+    # see lesson L20261130-9z9j
     # The yield gate excludes the rate factor: H(edot=0) ≠ 1 for a rate-active law
     # (≈0.575 for m = 0.02), and folding it in would misclassify elastic trials.
     R0, _rate0, thermal0, dR0, _drate0, _dth0 = law.eval_components(peeq_n, 0.0, T, yield_scale)
@@ -124,8 +136,9 @@ def j2_newton_return(
     delta_lambda = 0.0
     sigma_updated = sigma_tr
     peeq_updated = peeq_n
-    # Must be False on plastic entry: only the in-loop |g| < tol check may set True.
-    converged = f_trial < tol
+    # Must be False on plastic entry: only the in-loop stop may set True.
+    converged = f_trial <= 0.0
+    stop = ti.max(tol, rel_floor * sigma_eq_tr)
 
     if not converged:
         # Zero seed when 3μ + dR0 ≈ 0 (point-level softening) instead of dividing by ~0.
@@ -160,9 +173,18 @@ def j2_newton_return(
             g_final, _gp_final = radial_return_residual(
                 delta_lambda, sigma_eq_tr, mu, peeq_n, Dt, T, yield_scale, law
             )
-            if ti.abs(g_final) < tol:
+            if ti.abs(g_final) < stop:
                 converged = True
                 break
+
+        if converged:
+            R, rate, thermal, dR, drate, _dthermal = law.eval_components(
+                peeq_n + delta_lambda, delta_lambda / Dt, T, yield_scale
+            )
+            g = sigma_eq_tr - 3.0 * mu * delta_lambda - R * rate * thermal
+            g_exact = -3.0 * mu - thermal * (dR * rate + R * drate / Dt)
+            if g_exact < 0.0:
+                delta_lambda = ti.max(0.0, delta_lambda - g / g_exact)
 
         sigma_eq_tr_safe = ti.max(sigma_eq_tr, 1e-30)
         normal = 1.5 * s_tr / sigma_eq_tr_safe
@@ -189,8 +211,8 @@ def j2_consistent_tangent(
 
     ``Cep = K·v⊗v + 2μθ·I_dev − 2μθ̄·N̂⊗N̂`` with ``θ = 1 − 3μΔλ/σeq_tr``,
     ``θ̄ = 1/(1 + dR_alg/(3μ)) − (1 − θ)`` and
-    ``dR_alg = Q·(dR·H + R·dH/dedot / Δt)`` evaluated at ``p_n + Δλ``. Unlike the
-    local Newton slope, ``dR_alg`` keeps the ``1/Δt``. ``N̂`` is unit in the
+    ``dR_alg = Q·(dR·H + R·dH/dedot / Δt)`` evaluated at ``p_n + Δλ``, the slope of the
+    return's own residual. ``N̂`` is unit in the
     metric ``G``; the result is symmetric in ``G``, not plainly. Returns ``C``
     when ``Δλ = 0``.
     """

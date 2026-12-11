@@ -43,6 +43,7 @@ def test_model_implements_the_implicit_phi_rate_protocol(model):
     assert np.isfinite(model.phis_rates.to_numpy()).all()
 
 
+@pytest.mark.usefixtures("bit_identity_cpu")
 def test_both_flags_off_reproduce_compute_phi_rate_bitwise(model):
     model.compute_phi_rate()
     live = _rates(model)
@@ -50,6 +51,7 @@ def test_both_flags_off_reproduce_compute_phi_rate_bitwise(model):
     _assert_same(live, _rates(model))
 
 
+@pytest.mark.usefixtures("bit_identity_cpu")
 def test_frozen_gate_and_lagged_prefactor_match_live_at_the_frozen_state(model):
     """With ``phis`` unchanged since ``freeze_phi_gate``, gate and prefactor are the live ones.
 

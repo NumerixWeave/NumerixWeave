@@ -257,6 +257,20 @@ def _clear_case_caches() -> None:
     _CASE_DIFFERS.clear()
 
 
+@pytest.fixture
+def _fresh_case_caches():
+    """Drop the shared case objects around a test that re-initialises Taichi.
+
+    ``ti.init`` frees every field of the previous runtime, so cached models,
+    strategies and comparators built before it hold freed memory. A later test
+    that reuses them reads that memory: depending on the heap it passes, fails
+    an assertion or segfaults (seen on Linux arm64).
+    """
+    _clear_case_caches()
+    yield
+    _clear_case_caches()
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _reclaim_module_snode_trees():
     """Return this module's ~100 SNode trees at teardown.
@@ -627,6 +641,7 @@ class TestBinaryMixedBoundaryMatrix:
 
     @pytest.mark.regression
     @pytest.mark.taichi
+    @pytest.mark.usefixtures("bit_identity_cpu", "_fresh_case_caches")
     def test_binary_2d_periodic_trajectory_bit_identical_baseline(
         self,
         minimal_config_dict,

@@ -24,7 +24,9 @@ Rate form under implicit dynamics (average acceleration), small strain and corot
 an initial eigenstrain: ``T0 = 300 K`` against a stress-free ``280 K``, so the body starts at rest
 with the eigenstress ``-3 K alpha (T0 - T_sf)`` at ``t = 0`` and the start acceleration
 ``a_0 = M^-1 (f_ext - f_int(u_0))`` carries it. The bar is held axially (symmetry planes and
-``u_x = 0`` on the far end) and laterally free, or clamped everywhere. Uniform stress on unit HEX8
+``u_x = 0`` on the far end) and laterally free. (The clamped bar has no free DOF, so the Newmark
+predictor cannot drift; its per-step stress is checked in
+``test_eigenstrain_rate_form_start_temperature.py``.) Uniform stress on unit HEX8
 cells with the lumped mass ``rho / 8`` per element node keeps the free response homogeneous,
 ``u_y = e_y y``, ``u_z = e_z z``, and every lateral face node obeys
 ``e_y'' = -(2 / rho) P_yy`` (``P_yy = sigma_yy`` on small strain, ``lambda_z sigma_yy`` on TL), so
@@ -264,28 +266,6 @@ def _dynamic_reference(formulation, dt, steps, rho=eb.RHO):
     return history
 
 
-def _record_steps(monkeypatch):
-    """Record ``(Displacement, Stress)`` after every converged mechanical step, keyed by time."""
-    from tifem.Sim_managers.strategies.sub_solvers.mechanical import MechanicalSubSolver
-
-    record = {}
-    original = MechanicalSubSolver.step
-
-    def step(self, t, dt):
-        result = original(self, t, dt)
-        if result.converged:
-            sim = self._sim
-            record[round(t / dt) if dt > 0 else t] = (
-                sim.Displacement.to_numpy().copy(),
-                sim.Stress.to_numpy().copy(),
-                sim.position.to_numpy().copy(),
-            )
-        return result
-
-    monkeypatch.setattr(MechanicalSubSolver, "step", step)
-    return record
-
-
 def _dynamic_bar(tmp_path, formulation, case, dt, steps, card=None):
     mesh = eb.write_bar(tmp_path / "bar.inp", (0, 0))
     card = _plastic_card(t_sf=T_SF_DYN) if card is None else card
@@ -314,7 +294,7 @@ def _dynamic_bar(tmp_path, formulation, case, dt, steps, card=None):
 def test_implicit_dynamic_initial_eigenstrain_laterally_free(
     tmp_path, monkeypatch, formulation, dt, steps
 ):
-    record = _record_steps(monkeypatch)
+    record = eb.record_mechanical_steps(monkeypatch)
     raw = _dynamic_bar(tmp_path, formulation, "pulled", dt, steps)
     eb.run(raw)
     reference = _dynamic_reference(formulation, dt, steps)
@@ -341,24 +321,6 @@ def test_implicit_dynamic_initial_eigenstrain_laterally_free(
     assert np.abs(reference[-1][0] - static).max() > 1e-3 * abs(static)
 
 
-@pytest.mark.parametrize("formulation", ["small_strain", "total_lagrangian"])
-def test_implicit_dynamic_initial_eigenstrain_clamped(tmp_path, monkeypatch, formulation):
-    """No free DOF: each step carries the eigenstress of the temperature it sees."""
-    steps = 3
-    record = _record_steps(monkeypatch)
-    eb.run(_dynamic_bar(tmp_path, formulation, "clamped", 1.0, steps))
-    assert sorted(record) == list(range(1, steps + 1))
-    for n in range(1, steps + 1):
-        u, stress, _X = record[n]
-        assert not np.any(u)
-        theta = ALPHA * (T_START + (T_STOP - T_START) * (n - 1) / steps - T_SF_DYN)
-        expected = np.array([-3.0 * eb.BULK * theta] * 3 + [0.0] * 3)
-        scale = 3.0 * eb.BULK * ALPHA * (T_STOP - T_SF_DYN)
-        np.testing.assert_allclose(
-            stress, np.broadcast_to(expected, stress.shape), rtol=0.0, atol=RTOL * scale
-        )
-
-
 def test_implicit_dynamic_initial_eigenstrain_elastic_route_light_body(tmp_path, monkeypatch):
     """Elastic total form (linear residual), ``rho = 1e-3``: ``a_0 = 2.4e11 m/s^2``.
 
@@ -370,7 +332,7 @@ def test_implicit_dynamic_initial_eigenstrain_elastic_route_light_body(tmp_path,
     rho, steps = 1.0e-3, 3
     card = eb.card(0, t_sf=T_SF_DYN)
     card["Elastic"]["rho"] = rho
-    record = _record_steps(monkeypatch)
+    record = eb.record_mechanical_steps(monkeypatch)
     eb.run(_dynamic_bar(tmp_path, "small_strain", "pulled", 1.0, steps, card=card))
     reference = _dynamic_reference("small_strain", 1.0, steps, rho=rho)
     assert sorted(record) == list(range(1, steps + 1))

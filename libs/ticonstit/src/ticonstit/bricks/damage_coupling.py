@@ -247,6 +247,57 @@ def degrade_tangent_full(Cep_intact, K_el, tr_sigma, ws, wt):
 
 
 @ti.data_oriented
+class PFDegradationMixin:
+    """Phase-field degradation shared by ``EVP_Uni`` and ``GTN_Uni`` constitutive models.
+
+    The model provides ``has_asb``, ``has_spall``, ``_pf_coupling_combined`` (Python bools for
+    ``ti.static``) and ``PF_ASB`` / ``PF_Spall`` with ``@ti.func degradation(d)``.
+    """
+
+    @ti.func
+    def _pf_degradation_pair(self, d_s, d_t):
+        """Resolve the (ws, wt) mechanical-degradation pair from (d_s, d_t).
+
+        ``ws`` scales the deviatoric/yield part, ``wt`` the tensile-volumetric part.
+        Decoupled: ``omega_s(d_s)``, ``omega_t(d_t)``; coupled (``_pf_coupling_combined``):
+        both at ``d_comb = 1-(1-d_t)(1-d_s)``.
+        """
+        ws = 1.0
+        wt = 1.0
+        d_comb = 1.0 - (1.0 - d_t) * (1.0 - d_s)
+        if ti.static(self.has_asb):
+            d_eff_s = d_s
+            if ti.static(self._pf_coupling_combined):
+                d_eff_s = d_comb
+            ws = self.PF_ASB.degradation(d_eff_s)
+        if ti.static(self.has_spall):
+            d_eff_t = d_t
+            if ti.static(self._pf_coupling_combined):
+                d_eff_t = d_comb
+            wt = self.PF_Spall.degradation(d_eff_t)
+        return ws, wt
+
+    @ti.func
+    def _pf_deviatoric_weight(self, ws, wt, h):
+        """Deviatoric/yield weight: ``ws`` after the spall closure at mean stress ``h``.
+
+        Stress and tangent must pass the same mean stress so both see one tension branch.
+        """
+        ws_eff = ws
+        if ti.static(
+            spall_closure_active(self.has_asb, self.has_spall, self._pf_coupling_combined)
+        ):
+            ws_eff = self._dev_spall_closure(ws, wt, h)
+        return ws_eff
+
+    def set_deviatoric_spall_closure(self, closure):
+        """Select the deviatoric spall closure (registered name or ``@ti.func``) before the first JIT."""
+        closure = canonical_deviatoric_spall_closure(closure)
+        self._dev_spall_closure = resolve_deviatoric_spall_closure(closure)
+        self._dev_spall_closure_slope = deviatoric_spall_closure_slope(closure)
+        self.deviatoric_spall_closure = closure
+
+
 class PFDamageCoupling:
     """Phase-field damage-coupling adapter around already-built PF models.
 

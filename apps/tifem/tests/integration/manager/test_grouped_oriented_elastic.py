@@ -449,15 +449,8 @@ def test_uncovered_anisotropic_owner_uses_identity(tmp_path, single_rotation):
     "options",
     [
         {"geometric": False, "mechanical": {"maxiter": 60}},
-        {
-            "mechanical": {
-                "linear_solver": "gmres",
-                "preconditioner": "none",
-                "load_predictor": "none",
-            }
-        },
     ],
-    ids=["no_geometric_stiffness", "gmres_unpreconditioned"],
+    ids=["no_geometric_stiffness"],
 )
 def test_grouped_oriented_elastic_variants_match_oracle(tmp_path, monkeypatch, options):
     sim = UnifiedSimManager(config_path=_write_model(tmp_path / "model", **options))

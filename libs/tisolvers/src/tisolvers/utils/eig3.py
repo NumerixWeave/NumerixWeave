@@ -4,9 +4,17 @@ Entry point: :func:`sym_eig3` (Eberly's closed form: best-separated extreme
 root from ``acos``, the other pair from an exact 2x2 problem). A port of
 ``ticonstit`` ``sym_eig3``, duplicated because of INV-DG-1; fix both together.
 See lesson L012.
+
+Opt-in NW_Engine adapters :func:`sym_eig3_nw` (the layout of :func:`sym_eig3`) and
+:func:`sym_invsqrt3_nw` (the floored inverse square root the block smoothers form from
+it) are built on ``ti.nw.spectral``. A caller picks them with :func:`eig3_selected_path`
+when its kernel is compiled; the qualified set is empty, so the reference stays the
+default.
 """
 
 import taichi as ti
+
+from .. import _nw_engine
 
 # 2π/3, used by the closed-form symmetric eigenvalue solver.
 _TWO_THIRDS_PI = 2.0943951023931953
@@ -218,3 +226,99 @@ def sym_eig3(A: ti.template()):
                 dt=ti.f64,
             )
     return vals, vecs
+
+
+# NW_Engine adapters on ``ti.nw.spectral``, with the engine's default ``closed_form_tight``
+# method. Differences from the reference, all at rounding level or inside its own guard:
+# - Isotropy guard: the engine resolves a deviator down to 8 eps of the largest entry; the
+#   reference treats a scaled deviator norm up to ``_ISO_RTOL`` (1e-12) as isotropic and
+#   returns the mean with the identity basis, so in that band the engine is the more
+#   accurate one (eigenvalue error up to ``2e-12`` of the scale in the reference).
+# - Non-finite input: the engine reports it in ``status`` and returns zeros; the adapters
+#   turn that into NaN, which is what the reference's arithmetic produces for an infinite
+#   entry, so a caller sees the same non-finite result on both paths.
+# The adapters compute in f64 whatever the dtype of the argument, like the reference.
+
+EIG3_OPERATIONS = (
+    "spectral.sym_eig3",
+    "spectral.sym_invsqrt",
+)
+
+# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
+EIG3_QUALIFIED = frozenset()
+
+# The decomposition-based spectral helpers exist from this engine capabilities version on.
+EIG3_MIN_CAPABILITIES_VERSION = 18
+
+_NAN = float("nan")
+
+
+def _eig3_engine_ready() -> bool:
+    nw = _nw_engine.engine()
+    return nw is not None and nw.CAPABILITIES_VERSION >= EIG3_MIN_CAPABILITIES_VERSION
+
+
+def eig3_selected_path(dtype=ti.f64) -> str:
+    """``"native"`` when every operation of ``EIG3_OPERATIONS`` takes the native path,
+    else ``"reference"``.
+
+    The choice is fixed per compilation: call it while the kernel is compiled, or when
+    choosing which compiled kernel to launch. The adapters always compute in f64, so
+    ``dtype`` is f64 unless a caller computes otherwise. An engine older than
+    ``EIG3_MIN_CAPABILITIES_VERSION`` takes the reference, and raises ``RuntimeError`` when
+    the native path is forced.
+    """
+    ready = _eig3_engine_ready()
+    qualified = EIG3_QUALIFIED if ready else frozenset()
+    query = {
+        "dtype": str(dtype),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    paths = [_nw_engine.select_path(op, qualified, **query) for op in EIG3_OPERATIONS]
+    native = all(path == _nw_engine.NATIVE for path in paths)
+    if native and not ready:
+        raise RuntimeError(
+            f"native 3x3 eigen-decompositions were requested but need NW_Engine capabilities "
+            f"version >= {EIG3_MIN_CAPABILITIES_VERSION}"
+        )
+    return _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+
+
+def use_native_eig3() -> bool:
+    """Compile-time switch for callers of the adapters (see :func:`eig3_selected_path`)."""
+    return eig3_selected_path(ti.f64) == _nw_engine.NATIVE
+
+
+@ti.func
+def sym_eig3_nw(A: ti.template()):
+    """:func:`sym_eig3` on ``ti.nw.spectral``: ascending ``vec3`` and unit ``mat3`` columns.
+
+    Column signs, and the basis inside a cluster of equal roots, may differ from the
+    reference; compare only sign-independent quantities. All NaN when the engine reports a
+    non-zero status (non-finite input).
+    """
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    vals = r.evals
+    vecs = r.evecs
+    if r.status != 0:
+        for k in ti.static(range(3)):
+            vals[k] = _NAN
+        for i, j in ti.static(ti.ndrange(3, 3)):
+            vecs[i, j] = _NAN
+    return vals, vecs
+
+
+@ti.func
+def sym_invsqrt3_nw(A: ti.template(), floor):
+    """``sum_k v_k v_k^T / sqrt(max(lambda_k, floor))`` of symmetric ``A``, one decomposition.
+
+    The function the block smoothers form from :func:`sym_eig3` (eigenvalues floored at
+    ``floor``, which must be positive). All NaN when the engine reports a non-zero status.
+    """
+    r = ti.nw.spectral.sym_eig3(ti.cast(A, ti.f64))
+    out = ti.nw.spectral.sym_invsqrt(r, ti.cast(floor, ti.f64))
+    if r.status != 0:
+        for i, j in ti.static(ti.ndrange(3, 3)):
+            out[i, j] = _NAN
+    return out

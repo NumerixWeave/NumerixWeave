@@ -79,7 +79,7 @@ def assert_precision_invariant(
     sim_data_tag = _normalise_dtype(sim_data_default_fp)
     backend_obj = getattr(fft_backend, "backend_obj", fft_backend)
     backend_name = getattr(fft_backend, "backend_name", "")
-    if "Torch" in type(backend_obj).__name__ or backend_name == "pytorch":
+    if "Torch" in type(backend_obj).__name__ or backend_name in ("pytorch", "cufft"):
         backend_tag = _resolve_pytorch_dtype(backend_obj)
     else:
         backend_tag = _normalise_dtype(getattr(backend_obj, "default_fp", "f64"))

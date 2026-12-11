@@ -71,7 +71,9 @@ def test_opt_in_with_nothing_experimental_is_accepted_silently() -> None:
 
 
 def _stub_manager(cfg: SimConfig, directory: Path):
-    from tifft.Sim_managers.unified_manager import UnifiedSimManager
+    import taichi as ti
+
+    from tifft.Sim_managers.unified_manager import UnifiedSimManager, _select_fft
 
     manager = object.__new__(UnifiedSimManager)
     step = SimpleNamespace(step=0, time=0.1, diagnostics={"mech": {"converged": True}})
@@ -81,6 +83,15 @@ def _stub_manager(cfg: SimConfig, directory: Path):
         print_solver_diagnostics=False, check_nan_inf=False, nan_inf_raise=True
     )
     manager._bridge = None
+    # This fixture bypasses __init__; mirror the legacy FFT lifecycle state set there.
+    manager._resolved_fft, manager._fft_selection, manager._fft_reason = _select_fft(
+        cfg, ti.cpu, "cpu", overrides=True
+    )
+    manager._field_fft = False
+    manager._energy_field_fft = False
+    manager._phase_field_fft = False
+    manager._jfft_field_fft = False
+    manager.jfft_subsolver = None
     manager.damage_frozen = False
     manager.fft_backend = SimpleNamespace(backend_name="pytorch")
     manager.grid = SimpleNamespace(dims=(4, 4, 4))

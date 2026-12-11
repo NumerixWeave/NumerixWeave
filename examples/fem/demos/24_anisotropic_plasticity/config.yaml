@@ -41,6 +41,10 @@ probes:
     analysis_type: explicit_dynamic
     F: [[1.004, 0.001, 0.0], [0.0, 0.999, 0.0003], [0.0, 0.0, 1.001]]
     old_damage: {shear: 0.15, tension: 0.25}
+    # The asb law below (a1 = 1 < m + a2 = 2) has a non-convex damage onset. The probe keeps
+    # its published material card; this top-level key lets the config validate, with a
+    # warning, instead of refusing it.
+    allow_pfczm_nonconvex_onset: true
     material:
       id: 0
       regions: [0]

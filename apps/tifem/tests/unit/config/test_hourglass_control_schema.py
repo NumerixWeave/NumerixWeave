@@ -417,3 +417,64 @@ def test_one_point_hex8_with_several_cards_warns_about_hourglass_modes():
 def test_no_hourglass_warning_for_one_card_or_full_integration(recwarn, cards, integration):
     SimConfig.model_validate(_unstabilised(cards, integration))
     assert not [w for w in recwarn if "hourglass control is not available" in str(w.message)]
+
+
+# --- mesh.hourglass_tangent ------------------------------------------------------------------
+
+
+def _set_factored(c):
+    c["mesh"]["hourglass_tangent"] = "factored"
+    c["allow_experimental"] = True
+
+
+def test_hourglass_tangent_defaults_to_assembled(cfg):
+    """Omitting the key keeps the assembled stabilisation tangent."""
+    assert SimConfig.model_validate(cfg).mesh.hourglass_tangent == "assembled"
+
+
+@pytest.mark.parametrize("mutate", [lambda c: None, _set_implicit_dynamic], ids=["qs", "implicit"])
+def test_factored_tangent_is_accepted_on_implicit_small_strain_elasticity(cfg, mutate):
+    _set_factored(cfg)
+    mutate(cfg)
+    assert SimConfig.model_validate(cfg).mesh.hourglass_tangent == "factored"
+
+
+def test_factored_tangent_needs_the_experimental_opt_in(cfg):
+    """The factored form is experimental: without the run-level opt-in the config is refused."""
+    _set_factored(cfg)
+    del cfg["allow_experimental"]
+    with pytest.raises(ValidationError, match="allow_experimental: true") as exc:
+        SimConfig.model_validate(cfg)
+    assert "hourglass_tangent" in str(exc.value)
+
+
+def test_factored_tangent_needs_hourglass_control():
+    """Without the stabilisation there is nothing to apply."""
+    with pytest.raises(ValidationError, match="requires hourglass_control"):
+        MeshConfig(file="m.inp", element_type="hex8", hourglass_tangent="factored")
+
+
+def _set_total_lagrangian(c):
+    c["physics"]["mechanics"]["formulation"] = "total_lagrangian"
+
+
+def _set_power_law(c):
+    c["materials"][0] = {"id": 0, "regions": [1], **copy.deepcopy(_PLASTIC)}
+
+
+FACTORED_REFUSALS = [
+    pytest.param(_set_total_lagrangian, "requires physics.mechanics.formulation", id="tl"),
+    pytest.param(_set_explicit, "applies no tangent", id="explicit_dynamic"),
+    pytest.param(_set_power_law, "type='Elastic' materials only", id="plastic"),
+]
+
+
+@pytest.mark.parametrize(("mutate", "fragment"), FACTORED_REFUSALS)
+def test_factored_tangent_refuses_routes_that_assemble_it(cfg, mutate, fragment):
+    """A route that cannot apply K_h from the factors is refused; the same config is valid assembled."""
+    mutate(cfg)
+    SimConfig.model_validate(copy.deepcopy(cfg))
+    _set_factored(cfg)
+    with pytest.raises(ValidationError, match=fragment) as exc:
+        SimConfig.model_validate(cfg)
+    assert "mesh.hourglass_tangent='factored'" in str(exc.value)

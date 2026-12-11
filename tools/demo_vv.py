@@ -246,8 +246,15 @@ LANES: dict[str, list[VVRun]] = {
         VVRun("damage_seeding/02_pf_czm_penny_crack", "numpy", est_cuda_min=1, est_arm64_min=1),
         VVRun("damage_seeding/03_pf_czm_curved_band", "numpy", est_cuda_min=1, est_arm64_min=1),
         VVRun("pf/01a_three_phase_liquid_layer_gb_2d", "pf", est_cuda_min=2, est_arm64_min=1),
+        VVRun(
+            "pf/01a_three_phase_liquid_layer_gb_2d_binary_ac",
+            "pf",
+            est_cuda_min=2,
+            est_arm64_min=1,
+        ),
         VVRun("pf/01b_three_phase_liquid_layer_gb_3d", "pf", est_cuda_min=3, est_arm64_min=2),
         VVRun("pf/02a_three_phase_grooving_dihedral_2d", "pf", est_cuda_min=3, est_arm64_min=4),
+        VVRun("pf/05_binary_allen_cahn_mixed_bc_3d", "pf", est_cuda_min=2, est_arm64_min=2),
         VVRun(
             "pf/03_three_phase_three_species_solidification_3d",
             "pf",
@@ -343,6 +350,23 @@ LANES: dict[str, list[VVRun]] = {
             for variant in ("initial_velocity", "dissipative", "initial_velocity_dissipative")
         ),
         VVRun(RMT, "explicit", timeout_s=2 * 3600, est_cuda_min=30, est_arm64_min=25),
+        # 4000 implicit steps to t = 10 s: 61 min on an A100 (job 333135), about 4 s per step
+        # on the M2 Ultra (CPU f64), so the Mac runs the first second only.
+        _w(
+            "fem/05_quench_block",
+            "implicit",
+            "config.yaml",
+            {"total": 1.0},
+            est_cuda_min=10,
+            est_arm64_min=30,
+        ),
+        _full(
+            "fem/05_quench_block",
+            "implicit",
+            timeout_s=2.5 * 3600,
+            est_cuda_min=65,
+            est_arm64_min=0,
+        ),
         # The shipped config stops at 30 us (D38): 5,214 steps, 12 min on the M2 Ultra
         # (2026-11-08), so the full run goes on both hosts and needs no window.
         VVRun(
@@ -1956,7 +1980,7 @@ def mesh_files() -> list[Path]:
 def all_demo_mesh_files() -> list[Path]:
     """Every file under examples/fem/demos/*/meshes, plus the default-set manifest meshes
     there that are not built yet: the pytest suites read meshes of demos that no lane runs
-    (retired fem/05's block_eighth.inp, for one).
+    (fem/05's coarse block_eighth.inp, for one).
 
     Paths are not resolved: a demo whose ``meshes`` is a symlink to another demo's (16 -> 13,
     17 -> 14, 18 -> 15) lists its files under its own name too, so the archive can recreate

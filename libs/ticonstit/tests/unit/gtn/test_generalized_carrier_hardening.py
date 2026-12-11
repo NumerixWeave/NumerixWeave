@@ -1,5 +1,6 @@
-"""Porous hardening adapters at component level: the carrier-contract adapter (Johnson-Cook
-with its reference-rate floor) against closed forms, and the factory's carrier dispatch."""
+"""Porous hardening adapters at component level: the carrier-contract adapter (Johnson-Cook)
+and the power-law adapter against closed forms and finite differences, and the factory's
+carrier dispatch."""
 
 import gc
 
@@ -74,29 +75,52 @@ def _run(hardening, points):
     return out
 
 
-def test_johnson_cook_adapter_uses_its_own_log_rate_with_the_reference_rate_floor():
+def test_johnson_cook_adapter_uses_its_own_smooth_rate_factor_without_a_floor():
     adapter = spatial_porous_hardening(JohnsonCook(JC))
     assert isinstance(adapter, GeneralizedCarrierHardening)
-    assert adapter.rate_floor == JC["edot0"] and adapter.static_rate_factor == 1.0
+    assert adapter.rate_floor == 0.0 and adapter.static_rate_factor == 1.0
     closed = laws.johnson_cook(**JC)
     edot0 = JC["edot0"]
     rates = (0.0, 0.3 * edot0, edot0, 7.0 * edot0, 2.5e2 * edot0)
     points = [(0.12, rate, 650.0, 0.9) for rate in rates]
     out = _run(adapter, points)
     for (a, rate, temperature, scale), row in zip(points, out, strict=True):
-        R, H, Q, Ra, Hr, Qt = closed(a, max(rate, edot0), temperature)
-        if rate < edot0:
-            Hr = 0.0
+        R, H, Q, Ra, Hr, Qt = closed(a, rate, temperature)
         expected = [scale * R, H, Q, scale * Ra, Hr, Qt]
         np.testing.assert_allclose(row[:6], expected, rtol=1e-13, atol=1e-15)
-        # Below the reference rate the factor is exactly one: no rate effect, never below.
         assert row[1] >= 1.0
-        if rate <= edot0:
-            assert row[1] == 1.0
         # The static strength is the eval_components product at zero rate, bit for bit.
         assert row[6] == out[0, 8]
-    # The right derivative at the floor, zero just below it.
-    assert out[2, 4] == pytest.approx(JC["C"] / edot0, rel=1e-14) and out[1, 4] == 0.0
+    # Zero rate: factor exactly one, slope C / edot0 (finite, no floor needed).
+    assert out[0, 1] == 1.0
+    assert out[0, 4] == pytest.approx(JC["C"] / edot0, rel=1e-14)
+
+
+@pytest.mark.parametrize("which", ["johnson_cook", "voce_power_law"])
+def test_adapter_rate_factor_and_slope_match_finite_differences(which):
+    """``H`` against its closed form and ``dH/drate`` against central differences of ``H`` at
+    ``x = rate/edot0`` in {0, 1e-3, 1, 10, 1e4} (one-sided at zero)."""
+    if which == "johnson_cook":
+        adapter, edot0 = spatial_porous_hardening(JohnsonCook(JC)), JC["edot0"]
+        closed = laws.johnson_cook(**JC)
+    else:
+        adapter, edot0 = spatial_porous_hardening(VoceHardeningModel(VOCE)), VOCE["edot0"]
+        closed = laws.voce(**VOCE)
+    xs = (0.0, 1e-3, 1.0, 10.0, 1e4)
+    hs = [max(x, 1.0) * edot0 * 1e-6 for x in xs]
+    points = []
+    for x, h in zip(xs, hs, strict=True):
+        rate = x * edot0
+        points += [(0.05, rate, 400.0, 1.0), (0.05, rate + h, 400.0, 1.0)]
+        points.append((0.05, rate - h if rate > 0.0 else rate, 400.0, 1.0))
+    out = _run(adapter, points)
+    for k, (x, h) in enumerate(zip(xs, hs, strict=True)):
+        at, hi, lo = out[3 * k], out[3 * k + 1], out[3 * k + 2]
+        rate = x * edot0
+        assert at[1] == pytest.approx(closed(0.05, rate, 400.0)[1], rel=1e-14)
+        assert at[4] == pytest.approx(closed(0.05, rate, 400.0)[4], rel=1e-13)
+        width = h + (h if rate > 0.0 else 0.0)
+        assert at[4] == pytest.approx((hi[1] - lo[1]) / width, rel=2e-6), x
 
 
 def test_generic_adapter_tracks_the_power_law_adapter_for_a_voce_carrier():
@@ -110,10 +134,21 @@ def test_generic_adapter_tracks_the_power_law_adapter_for_a_voce_carrier():
     np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-14)
 
 
+@ti.data_oriented
+class _NegativeRateFactor:
+    """A carrier whose rate factor is negative: the static strength would be negative."""
+
+    float_ti = ti.f64
+
+    @ti.func
+    def eval_components(self, alpha, rate, temperature, yield_scale):
+        one = ti.cast(1.0, ti.f64)
+        return one, -one, one, ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
+
+
 def test_generic_adapter_refuses_a_vanishing_static_rate_factor_and_bad_floors():
     with pytest.raises(ValueError, match="finite and positive"):
-        # 1 + C ln(floor/edot0) < 0: the static strength would be negative.
-        GeneralizedCarrierHardening(JohnsonCook(dict(JC, C=0.5)), 1.0e-3 * JC["edot0"])
+        GeneralizedCarrierHardening(_NegativeRateFactor(), 0.0)
     for floor in (-1.0, float("nan"), True):
         with pytest.raises(ValueError, match="finite and nonnegative"):
             GeneralizedCarrierHardening(JohnsonCook(JC), floor)
@@ -134,8 +169,7 @@ def test_factory_dispatch_keeps_power_law_carriers_and_refuses_unknown_ones():
     simp = {"sigma0": 320.0, "K": 200.0, "n": 0.5, "p0": 0.01}
     for carrier in (VoceHardeningModel(VOCE), PowerLawModel(power), PowerLawSimp(simp)):
         assert type(spatial_porous_hardening(carrier)) is GeneralizedPowerLawHardening
-    assert spatial_porous_hardening(JohnsonCook(JC), JC["edot0"]).rate_floor == JC["edot0"]
-    with pytest.raises(ValueError, match="reference rate edot0"):
-        spatial_porous_hardening(JohnsonCook(JC), 1.0e-9)
+    assert spatial_porous_hardening(JohnsonCook(JC)).rate_floor == 0.0
+    assert spatial_porous_hardening(JohnsonCook(JC), 1.0e-9).rate_floor == 1.0e-9
     with pytest.raises(TypeError, match="JohnsonCook carriers"):
         spatial_porous_hardening(PureElastic({}))

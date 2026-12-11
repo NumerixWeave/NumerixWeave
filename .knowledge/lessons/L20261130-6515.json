@@ -1,0 +1,34 @@
+{
+  "id": "L20261130-6515",
+  "date_found": "2026-11-29",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static.py",
+    "symbol": "QuasiStaticStrategy._step / QuasiStaticStrategy._newton_solve_with_nonlinear",
+    "line_hint": "the r_ref passed to _newton_solve in the stagger loop of _step; tol = max(atol, rtol * r_ref) in _newton_solve_with_nonlinear"
+  },
+  "found_by": {
+    "type": "demo verification",
+    "trigger": "Trial of FEM demo 13 (50 mm HEX20 plate, phase-field stagger, solver.mechanical.atol 1e-10 N): steps.csv had converged=False on 4 of 10 steps with the multigrid preconditioner, and Newton 'failed' with the diagonal one, at states whose residual was about 3e-6 N."
+  },
+  "symptom": "Second and later stagger passes of a load step ended 'stagnated' (multigrid) or 'failed' (diagonal) at a residual of about 1e-9 to 3e-6 N; the steps were written converged=False and the run continued without a cut-back. The cut-back and non-convergence warnings did not say why Newton stopped, and 646 of 658 Newton iterations hit the 500-iteration inner-solver cap with no warning (visible only as linear_exit_flag in the iteration CSV).",
+  "root_cause": "The load-step tolerance reference (the load predictor's plain-start norm) was passed only to the first stagger pass; later passes used their own starting residual, which is already near equilibrium. rtol * r0 then fell to about 3e-14 N, so atol governed, and atol (1e-10 N) was below the f64 round-off floor of the assembled residual on that mesh (about 1.3e-9 N): Newton could not meet it and stopped at a converged state. Separately, tifem logged neither the tisolvers status/reason of a failed Newton solve nor inner solves that stopped at nk_krylov_maxiter.",
+  "fix": "Every stagger pass of a quasi-static load step uses the load-step reference (the predictor's plain-start norm, else the first pass's starting residual); a pass that starts below the tolerance converges in zero iterations. The reference is local to one _step call, so a cut-back retry and the first step after a restart take a fresh one. tisolvers NewtonKrylov.solve returns krylov_cap_hits, krylov_maxiter and krylov_method; tifem warns on the first three Newton solves with capped inner solves and logs a run total at completion or abort. The cut-back warning, CutbackBudgetExhausted and the quasi-static non-convergence warning quote the Newton status, reason, iterations, residual and tolerance. A step whose Newton solve ends 'stagnated' is kept without a cut-back and is now archived like any kept step (accepted = not solver-failed, the predicate of the cut-back decision); a failed solve is never committed.",
+  "prevention": "A convergence reference belongs to the problem being solved (the load step), not to the solver call: when one physical step makes several solver calls (stagger passes, restarts of the nonlinear solve), pass the same reference to each. Keep atol above the round-off floor of the assembled residual (about eps times the norm of the absolute element force contributions). Regression tests: apps/tifem/tests/integration/manager/test_quasi_static_strategy.py (test_every_stagger_pass_uses_the_load_step_reference, test_unconverged_pass_reports_newton_status_reason_and_tolerance), apps/tifem/tests/unit/manager/test_step_cutback_policy.py (test_cutback_warning_and_exhausted_budget_name_the_newton_status_and_reason, test_capped_inner_solves_warn_first_then_count_and_report_on_abort), libs/tisolvers/tests/unit/nonlinear/test_newton_krylov.py (test_inner_solves_at_the_cap_are_counted), apps/tifem/tests/integration/pff/test_qs_kept_stagger_commit.py (test_stagnated_newton_step_is_committed_and_a_failed_one_is_not).",
+  "references": {
+    "commit": "581e7efa3; b81daa7b4; 409eccf18",
+    "issue": "",
+    "pr": "1268",
+    "plan": ""
+  },
+  "related": [
+    "L20261105-nb94",
+    "L20261129-865q"
+  ],
+  "notes": "The thermo-mechanical stagger (StaggeredMultiPhysicsStrategy with a mechanical sub-solver) does not share the pattern: MechanicalSubSolver._quasi_static_step passes the absolute tol = min(rtol, atol) to every pass. Found and first fixed on 2026-11-29; the archive of stagnated steps (409eccf18) followed on 2026-11-30 and extends the kept-step rule of L20261129-865q to the implicit-dynamic strategy and the transient thermo-mechanical pass."
+}

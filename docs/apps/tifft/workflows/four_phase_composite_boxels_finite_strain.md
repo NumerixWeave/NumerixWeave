@@ -37,8 +37,11 @@ Physical reports use IDs `0–3` only. Runtime IDs `4–10` are never phases.
 
 ### Three gates that refuse a wrong deck
 
-- `composite_boxel:` is rejected unless the deck is *both* a
-  `composite_boxel_bundle` *and* `finite_strain`.
+- `composite_boxel:` is rejected unless the deck is a
+  `composite_boxel_bundle`, and `composite_boxel.local_solver:` is rejected
+  unless the deck is also `finite_strain`. `composite_boxel.pf` and
+  `composite_boxel.interface` are small-strain only, so on this finite-strain
+  deck the block carries `local_solver` alone.
 - `optimization.ti_type: f32` is rejected at deck validation, at
   `MaterialFactory.create`, and again at cache allocation. The first
   finite-strain release is f64-only because the determinant margin the

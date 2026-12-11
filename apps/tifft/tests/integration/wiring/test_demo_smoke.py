@@ -16,6 +16,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 vtk = pytest.importorskip("vtk")
@@ -76,9 +77,11 @@ def _enumerate_vti_files(pvd_path: Path) -> list[Path]:
     return paths
 
 
-def _assert_vti_paraview_contract(vti_path: Path) -> tuple[float, float]:
+def _assert_vti_paraview_contract(vti_path: Path):
     """Open ``vti_path`` with ``vtkXMLImageDataReader``, require the expected
-    cell-data arrays, and return the ``(damage_min, damage_max)`` range."""
+    cell-data arrays, and return the damage array."""
+    from vtk.util.numpy_support import vtk_to_numpy
+
     reader = vtk.vtkXMLImageDataReader()
     reader.SetFileName(str(vti_path))
     reader.Update()
@@ -95,7 +98,7 @@ def _assert_vti_paraview_contract(vti_path: Path) -> tuple[float, float]:
 
     damage_arr = cell_data.GetArray("damage")
     assert damage_arr is not None, f"{vti_path.name}: damage array missing"
-    return tuple(float(v) for v in damage_arr.GetRange())  # type: ignore[return-value]
+    return vtk_to_numpy(damage_arr).copy()
 
 
 def _run_and_assert_demo(
@@ -103,7 +106,11 @@ def _run_and_assert_demo(
     output_dir: Path,
     pvd_name: str,
     config_path: Path | None = None,
+    *,
+    frozen: bool = False,
 ) -> None:
+    """Run the demo; a frozen crack must equal the seed in every frame, else damage must not
+    decrease, must stay in [0, 1] and must be above the seed floor."""
     result = _run_demo_subprocess(demo_dir, config_path)
     assert result.returncode == 0, (
         f"{demo_dir.name} exited {result.returncode}\n"
@@ -119,29 +126,37 @@ def _run_and_assert_demo(
     vti_files = _enumerate_vti_files(pvd_path)
     assert len(vti_files) > 0, f"{pvd_name} indexed no per-step VTI files"
 
-    final_damage_range: tuple[float, float] | None = None
+    frames = []
     for vti in vti_files:
         assert vti.exists(), f"{pvd_name} references missing VTI file: {vti}"
-        final_damage_range = _assert_vti_paraview_contract(vti)
+        frames.append(_assert_vti_paraview_contract(vti))
 
-    assert final_damage_range is not None
-    assert final_damage_range[1] > SEED_FLOOR_MARGIN, (
-        f"{demo_dir.name}: damage stayed flat (damage.GetRange()[1] = "
-        f"{final_damage_range[1]:e}); the FISTA seeding or the damage_full -> "
-        "SimData.damage gather-back is not reaching the output."
+    if frozen:
+        # the seeded crack is written unchanged at every step
+        assert float(frames[0].max()) > 0.1, f"{demo_dir.name}: the seeded crack is missing"
+        for i, frame in enumerate(frames[1:], start=1):
+            np.testing.assert_array_equal(frame, frames[0], err_msg=f"frame {i} moved")
+        return
+    for i in range(1, len(frames)):
+        # irreversible and inside the box [0, 1] in every written frame
+        assert np.all(frames[i] >= frames[i - 1]), f"{demo_dir.name}: damage decreased at frame {i}"
+        assert frames[i].min() >= 0.0 and frames[i].max() <= 1.0
+    assert float(frames[-1].max()) > SEED_FLOOR_MARGIN, (
+        f"{demo_dir.name}: damage stayed flat (max = {float(frames[-1].max()):e}); the FISTA "
+        "seeding or the damage_full -> SimData.damage gather-back is not reaching the output."
     )
 
 
 class TestDemo01Smoke:
-    """Demo 01 — multi-domain PFF (``Make_LHS_pf_Het``, hetero PF assembly)."""
+    """Demo 01 — a frozen seeded crack (``physics.damage.frozen``)."""
 
     @pytest.mark.slow
     def test_demo_01_smoke_with_paraview_assertions(self):
-        _run_and_assert_demo(DEMO_01, DEMO_01_OUTPUT, DEMO_01_PVD_NAME)
+        _run_and_assert_demo(DEMO_01, DEMO_01_OUTPUT, DEMO_01_PVD_NAME, frozen=True)
 
 
 class TestDemo02Smoke:
-    """Demo 02 — single-domain PFF with the constrained PDAS-CG inner solver."""
+    """Demo 02 — the seeded crack evolves under the constrained PDAS-CG phase solver."""
 
     @pytest.mark.slow
     def test_demo_02_smoke_with_paraview_assertions(self):

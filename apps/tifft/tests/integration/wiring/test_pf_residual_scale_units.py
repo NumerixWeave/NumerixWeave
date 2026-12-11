@@ -71,7 +71,7 @@ from tisolvers.utils.layout import Layout
 SPACING = (1.0, 1.0, 1.0)
 
 #: Bulk phase-field block of the four pure phases (AT1, xi=1 -> c_alpha = 8/3).
-PURE_PF = {"Gc": 1.0e-3, "ell": 0.5, "kappa": 1.0e-8}
+PURE_PF = {"Gc": 1.0e-3, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0, "kappa": 1.0e-8}
 
 #: Smeared-cohesive composite carrier: the family that owns ``gc_scale``.
 #: ``ell/h = 2.5`` at unit spacing, which is the resolved regime a production

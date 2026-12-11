@@ -49,7 +49,7 @@ def unified_sim_manager():
 
 FIXTURE = "multiphase_junction"
 RTOL = 1e-10
-INTERFACE_PF = {"Gc": 1.0e-2, "ell": 2.5}
+INTERFACE_PF = {"Gc": 1.0e-2, "ell": 2.5, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 POLICY_PF = {**INTERFACE_PF, "kappa": 1.0e-4}
 FLOOR = 0.1
 
@@ -409,6 +409,7 @@ class TestComboPFBackwardCompatibility:
                 checked += 1
         assert checked > 0
 
+    @pytest.mark.bit_identity
     def test_knob_at_phi_zero_reproduces_the_damage_free_field_exactly(self):
         """Turning the knob ON but leaving phi=0 must change nothing.
 
@@ -554,6 +555,8 @@ def combo_pf_deck(out_dir, *, spectral_ids=()):
         },
         "optimization": {"ti_type": "f64"},
         "composite_boxel": {"pf": dict(INTERFACE_PF)},
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "output": {
             "directory": str(out_dir),
             "format": "npz",

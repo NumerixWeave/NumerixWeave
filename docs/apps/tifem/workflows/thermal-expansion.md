@@ -124,7 +124,17 @@ temperature condition only rewrites its constraint value at the start of a step;
   motion enters $\lVert u\rVert$ and loosens the check in absolute terms; tighten the
   tolerance for such loading. The phase-field check stays an
   absolute L2 change (the field lies in $[0, 1]$) against `solver.damage.stagger_tol`, and
-  `solver.damage.max_stagger` caps the passes.
+  `solver.damage.max_stagger` caps the passes (10 without a `solver.damage` block). A step
+  that runs out of passes follows `solver.thermal.on_stagger_failure`: `raise` (default)
+  stops the run, naming the step, the pass count and each field change against its tolerance;
+  `accept_last` keeps the last pass, commits it like a converged step (stress, strain, plastic
+  state, eigenstrain start temperature, phase field and drive history advance), logs a warning
+  and reports the step as not converged. The displacement check is this route's mechanical
+  convergence test (one linear solve per pass), so an accepted step is not in equilibrium to
+  `solver.mechanical.stagger_tol`. The first pass compares with the step start, so with
+  `max_stagger: 1` any step in which a field moves is unconverged. A last pass whose
+  mechanical linear solve failed is never committed. Cut-back (`solver.time.cutback`) does not
+  apply to this route: no smaller step is tried before the policy acts.
 - `implicit_dynamic` (elastic and rate-form routes): one mechanical solve per step, before the
   thermal step, so the mechanics of step $n$ sees the temperature at the end of step $n-1$.
   Under a prescribed ramp the thermal stress lags the temperature by one step.
@@ -213,26 +223,26 @@ so an EOS card there takes the full eigenstrain like on the implicit routes.
 
 | Route | Status | Temperature the mechanics sees | Reference test |
 |---|---|---|---|
-| Elastic small strain, constant stiffness (single) | wired, quasi-static and implicit dynamic | $T^{(k-1)}$ / previous step | `test_eigenstrain_elastic_routes.py`, `_orthotropic_and_tangent.py`, `_elastic_variants.py` (conduction, implicit-dynamic lag) |
+| Elastic small strain, constant stiffness (single) | wired, quasi-static and implicit dynamic | $T^{(k-1)}$ / previous step | `test_eigenstrain_elastic_routes.py` (closed forms, rotated orthotropic expansion, tangent), `_elastic_variants.py` (conduction, implicit-dynamic lag) |
 | Elastic small strain, `Elastic.model: field` | wired, quasi-static | $T^{(k-1)}$ | `test_eigenstrain_elastic_variants.py` |
-| Elastic TL, St. Venant-Kirchhoff (single) | wired, quasi-static and implicit dynamic | $T^{(k-1)}$ / previous step | `test_eigenstrain_elastic_routes.py`, `_orthotropic_and_tangent.py`, `_elastic_variants.py` |
+| Elastic TL, St. Venant-Kirchhoff (single) | wired, quasi-static and implicit dynamic | $T^{(k-1)}$ / previous step | `test_eigenstrain_elastic_routes.py` (closed forms, rotated orthotropic expansion, tangent), `_elastic_variants.py` |
 | Elastic TL, anisotropic `eval_pk2` and Neo-Hookean (single) | wired, quasi-static | $T^{(k-1)}$ | `test_eigenstrain_stateless_tl.py` |
 | Grouped constant elastic (small strain, SVK) | wired, quasi-static; small strain also implicit dynamic | $T^{(k-1)}$ / previous step | `test_eigenstrain_grouped_routes.py`, `_elastic_variants.py` |
 | Grouped oriented elastic, grouped stateless hyperelastic | wired, quasi-static | $T^{(k-1)}$ | `test_eigenstrain_grouped_routes.py` |
-| Rate-form plastic, small strain and corotational TL (single and grouped) | wired, quasi-static and implicit dynamic | $T^{(k-1)}$ / previous step, from committed `EigTemp0` | `test_eigenstrain_rate_form_closed_forms.py`, `_grouped_routes.py`, `_rate_form_start_temperature.py` |
-| Rate-form with `stress_free_temperature` ≠ initial temperature | wired (initial eigenstrain on the first step, through the return map) | as the route | `test_eigenstrain_rate_form_start_temperature.py` (free, clamped, yielding against a 1-D return map, grouped) |
+| Rate-form plastic, small strain and corotational TL (single and grouped) | wired, quasi-static and implicit dynamic | $T^{(k-1)}$ / previous step, from committed `EigTemp0` | `test_eigenstrain_rate_form_closed_forms.py`, `_rate_form_start_temperature.py` |
+| Rate-form with `stress_free_temperature` ≠ initial temperature | wired (initial eigenstrain on the first step, through the return map) | as the route | `test_eigenstrain_rate_form_start_temperature.py` (free, clamped, yielding against a 1-D return map, grouped over two ramp steps with an EOS owner) |
 | Per-card initial temperatures with thermal expansion | refused (the component factory takes per-card initial temperatures on a mechanical route only on the checked grouped mechanics–Fourier step, which does not carry thermal expansion yet; the operator factory checks again) | — | `test_eigenstrain_grouped_routes.py` |
-| Orthotropic expansion on the corotational TL rate form (single and grouped) | wired, quasi-static and implicit dynamic | as the route; increment in $R_{1/2}Q_n$, frame carried as $R_{1/2}R_{1/2}Q_n$ | `test_eigenstrain_corotational_orthotropic.py` (free expansion under rigid rotation, held shape under rotation, grouped, no rotation, restart, cut-back, tangent) |
-| Card with an `EOS` block on a wired route | wired, full eigenstrain (the elastic bulk modulus carries the volume) | as the route | `test_eigenstrain_rate_form_eos_and_tangent.py` (EOS card equals the EOS-free card bit for bit, and the closed forms) |
+| Orthotropic expansion on the corotational TL rate form (single and grouped) | wired, quasi-static and implicit dynamic | as the route; increment in $R_{1/2}Q_n$, frame carried as $R_{1/2}R_{1/2}Q_n$ | `test_eigenstrain_corotational_orthotropic.py` (free expansion under rigid rotation, grouped held shape under rotation, no rotation, restart, cut-back, tangent), `_corotational_convergence.py` (single-card free and held shape against the NumPy update, second order) |
+| Card with an `EOS` block on a wired route | wired, full eigenstrain (the elastic bulk modulus carries the volume) | as the route | `test_eigenstrain_rate_form_closed_forms.py` (EOS card equals the EOS-free card bit for bit, and the closed form), `_rate_form_start_temperature.py` (grouped EOS owner) |
 | Integrator that takes the pressure from the EOS (VPF) | refused | — | `test_eigenstrain_binding_guards.py`; the VPF route is also refused by name under explicit dynamics (EOS thermal pressure would be counted twice) |
 | Degraded-elastic phase field (small strain, SVK; spall and ASB history) | wired, quasi-static | $T^{(k-1)}$; the PF drive reads `eps - eps*` (small strain) or `ln J - tr eps*` (TL) after the pass's mechanical solve, and the history commits only the accepted step's last pass | `test_eigenstrain_phase_field_drive.py` |
 | Degraded-elastic phase field under `implicit_dynamic` | refused | not checked | `test_eigenstrain_phase_field_drive.py` |
 | Rate-form plastic without the thermal PDE (adiabatic drive), single and grouped | wired, quasi-static and implicit dynamic | committed `El_Temp0` (previous step's heating) | `test_eigenstrain_adiabatic_drive.py` |
-| Rate-form plastic under `explicit_dynamic`, thermal PDE off (adiabatic drive), small strain and corotational TL, single and grouped | wired | live `El_Temp` read before the step's return map (previous step's heating), increment from committed `EigTemp0` | `test_eigenstrain_explicit_adiabatic.py` (prescribed motion against lagged NumPy return maps per step, grouped with owner swap, initial step load, orthotropic TL under rigid rotation, restart, switch off) |
+| Rate-form plastic under `explicit_dynamic`, thermal PDE off (adiabatic drive), small strain and corotational TL, single and grouped | wired | live `El_Temp` read before the step's return map (previous step's heating), increment from committed `EigTemp0` | `test_eigenstrain_explicit_adiabatic.py` (prescribed motion against lagged NumPy return maps per step, grouped with owner swap, initial step load, orthotropic TL under rigid rotation, restart, switch off on the single card) |
 | Elastic routes without the thermal PDE | config error / refused | no adiabatic temperature | `test_eigenstrain_schema.py` |
-| `explicit_dynamic` with the thermal PDE on (staggered explicit thermo-mechanics) | refused (the explicit stagger neither commits `EigTemp0` nor passes the conducted temperature to the explicit return map) | — | `test_eigenstrain_explicit_adiabatic.py`, `test_eigenstrain_route_refusals.py` |
+| `explicit_dynamic` with the thermal PDE on (staggered explicit thermo-mechanics) | refused (the explicit stagger neither commits `EigTemp0` nor passes the conducted temperature to the explicit return map) | — | `test_eigenstrain_explicit_adiabatic.py` |
 | `explicit_dynamic` VPF phase field and grouped explicit spall (EOS pressure), explicit GTN and generalized GTN, grouped phase field, elastic routes, mesh-selected mixed elements, finite-strain behaviour | refused, each with its reason | — | `test_eigenstrain_explicit_adiabatic.py` |
-| GTN and generalized GTN, degraded-plastic phase field, registered finite-strain behaviour (isothermal), mesh-selected mixed elements, grouped phase-field / partial-spall / GTN / finite-strain-state routes | refused | — | `test_eigenstrain_route_refusals.py` (PF-plastic) |
+| GTN and generalized GTN, degraded-plastic phase field, registered finite-strain behaviour (isothermal), mesh-selected mixed elements, grouped phase-field / partial-spall / GTN / finite-strain-state routes | refused | — | `test_eigenstrain_phase_field_stress.py` (PF-plastic) |
 | Partial thermal support (thermal PDE on some domains only) | refused | — | — |
 | Elastic: one-point HEX8 hourglass control, finite-strain history laws (`LogStrainHill`, `LogStrainJ2`), `Elastic.model: field` under TL | refused at binding | — | — |
 | Plastic: hourglass control | refused at binding | — | — |
@@ -252,9 +262,11 @@ routes) stiffness or law, checked per owner with an owner-swap guard; rotated or
 expansion against NumPy; the tangent finite-difference checks; a conduction-driven temperature
 field in the quasi-static stagger; the one-step lag under implicit dynamics; and the refusals.
 On the degraded-elastic phase-field route `test_eigenstrain_phase_field_drive.py` checks that a
-free bar heated, cooled, or started 100 K away from its stress-free temperature keeps a zero
-history (below $K/2\,(3\cdot10^{-9}\alpha\,|\Delta T|)^2$) on both formulations, that a clamped
-bar cooled by $\Delta T$ takes the tensile drive $K/2\,(3\alpha\Delta T)^2$ (zero when heated), that
+free bar cooled from, or started 100 K below, its stress-free temperature (the cases whose
+unsolved state is tensile) keeps a zero history (below $K/2\,(3\cdot10^{-9}\alpha\,|\Delta T|)^2$)
+on both formulations, that a clamped bar cooled by $\Delta T$ takes the tensile drive
+$K/2\,(3\alpha\Delta T)^2$ (zero when heated, checked on the heated bars of
+`test_eigenstrain_phase_field_stress.py`), that
 a principal-triple expansion matches NumPy on the spall and ASB drives, and that under
 conduction the history is the running maximum of the drive recomputed from the converged strain
 and Gauss-point temperature.
@@ -263,12 +275,13 @@ on both formulations, a rotated orthotropic card on both). `test_eigenstrain_fre
 for free lateral displacements on the corotational orthotropic route against a step-by-step NumPy
 equilibrium. `test_eigenstrain_corotational_convergence.py` refines exact rotating motions and
 checks the documented second order for both free expansion and held shape.
-`test_eigenstrain_adiabatic_restart_cutback.py` covers the adiabatic drive under restart,
+`test_eigenstrain_adiabatic_drive.py` also covers the adiabatic drive under restart,
 cut-back (quasi-static and implicit dynamic), TL implicit dynamics, grouped TL and an EOS card
 (quasi-static runs with the thermal PDE on use the stagger, which has no cut-back);
 `test_eigenstrain_compact_storage.py` the adiabatic drive under compact plastic storage;
-`test_eigenstrain_rate_form_eos_and_orthotropic.py` EOS cards and small-strain orthotropic
-expansion on the grouped and implicit-dynamic rate-form routes; `test_eigenstrain_more_refusals.py`
+`test_eigenstrain_rate_form_closed_forms.py` the rate-form closed forms, EOS cards and
+small-strain orthotropic expansion on the single, grouped and implicit-dynamic rate-form routes,
+and the tangent; `test_eigenstrain_more_refusals.py`
 the partial thermal support, hourglass control on the adiabatic rate form, and
 `Elastic.model: field` under TL.
 `apps/tifem/tests/unit/config/test_eigenstrain_schema.py` covers the configuration errors and

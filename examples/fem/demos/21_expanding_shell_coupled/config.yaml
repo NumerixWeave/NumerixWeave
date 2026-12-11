@@ -82,6 +82,8 @@
 # =============================================================================
 
 name: demo21_ss304l_coupled_explicit
+# The local energy is non-convex at damage onset: the asb driver's a1 = 0.8 is below its floor m + a2 = 2 for xi = 1.
+allow_pfczm_nonconvex_onset: true
 
 mesh:
   # CI regression test monkeypatches in a tiny 2x2x4 HEX8 plate.
@@ -162,7 +164,9 @@ materials:
           model: canonical
           Gc: 15200.0              # G_fs = 15.2 kJ/m^2 (Zhang 2023 Table 3) [J/m^2]
           ell: 10.0e-6             # b_s = 10 um (Table 3) [m]; need h_z < 5 um for resolution
+          xi: 1.0                  # AT1 crack function
           a1: 0.8                  # degradation coefficient (Table 3; softens ASB onset)
+          a2: 0.0
           # Owner decision: the elastic deviatoric drive the CI test is tuned for (the
           # plastic-work default saturates phi_shear at CI-scale Gc).
           drive: {elastic: true, plastic: false}

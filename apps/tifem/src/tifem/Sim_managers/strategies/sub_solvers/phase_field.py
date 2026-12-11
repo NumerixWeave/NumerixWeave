@@ -2,8 +2,8 @@
 
 ``solver_approach``: ``history`` (``H = max(psi_plus, H_old)``, one linear
 Newton increment, or with a box ``phi_solver.type`` the tisolvers solve on
-``[d_old, 1]`` through ``solve_phase_field``) or ``damage_solver`` (constrained
-FISTA/PDAS solve with ``d >= d_old``). ``phi >= phi_old`` is enforced after every solve. The
+``[d_old, 1]`` through ``solve_phase_field``) or ``damage_solver`` (the same constrained
+FISTA/PDAS solve with ``d >= d_old``, through ``solve_phase_field``). ``phi >= phi_old`` is enforced after every solve. The
 ``FieldTriplet`` passed as ``fields`` selects the spall or shear field group.
 """
 
@@ -18,7 +18,6 @@ from tifem.Sim_managers.strategies._pf_helper import (
     SPALL,
     FieldTriplet,
     _linear_history_pf_solve,
-    run_box_solve,
     solve_phase_field,
     update_history,
 )
@@ -30,13 +29,6 @@ if TYPE_CHECKING:
     from tifem.Sim_managers.factories.solver_factory import SolverSet
 
 logger = logging.getLogger(__name__)
-
-
-def _field_numpy_copy(field: Any) -> np.ndarray | None:
-    """Return a defensive numpy copy of a Taichi-like field, if possible."""
-    if hasattr(field, "to_numpy"):
-        return np.array(field.to_numpy(), copy=True)
-    return None
 
 
 class PFFSubSolver:
@@ -99,39 +91,39 @@ class PFFSubSolver:
         """Whether the bound ``History*`` field is read and written."""
         return self._uses_history
 
-    def initialize(self) -> None:
-        """Initialize phase-field state."""
-
     def step(self, t: float, dt: float) -> SubSolveResult:
-        """Update history, solve the phase field, enforce irreversibility."""
-        self._update_history()
+        """Update history, solve the phase field, enforce irreversibility.
 
-        if self._solver_approach == "history":
-            result = self._history_linear_step(t, dt)
-        elif self._solver_approach == "damage_solver":
-            result = self._damage_solver_step(t, dt)
-        else:
-            raise ValueError(f"Unknown solver_approach: {self._solver_approach}")
+        If any part fails, the live phase field and history go back to their values on entry
+        before the error propagates, so the owner of the step decides from an unchanged state.
+        """
+        phi_entry = self._copy_of(self._fields.phi)
+        history_entry = self._copy_of(self._fields.history) if self._uses_history else None
+        try:
+            self._update_history()
 
-        self._enforce_irreversibility()
+            if self._solver_approach == "history":
+                result = self._history_linear_step(t, dt)
+            elif self._solver_approach == "damage_solver":
+                result = self._damage_solver_step(t, dt)
+            else:
+                raise ValueError(f"Unknown solver_approach: {self._solver_approach}")
+
+            self._enforce_irreversibility()
+        except BaseException:
+            self._restore(self._fields.phi, phi_entry)
+            self._restore(self._fields.history, history_entry)
+            raise
 
         return result
 
-    def swap_state(self) -> None:
-        """Copy the bound triplet's ``phi`` into ``phi0`` (pair from the field registry)."""
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
+    def _copy_of(self, name: str) -> np.ndarray | None:
+        field = getattr(self._sim, name, None)
+        return None if field is None else np.array(field.to_numpy(), copy=True)
 
-        sim = self._sim
-        pairs = get_old_state_pairs(self._config.physics)
-        for current, old in pairs:
-            if (
-                current == self._fields.phi
-                and old == self._fields.phi0
-                and hasattr(sim, current)
-                and hasattr(sim, old)
-            ):
-                data = getattr(sim, current).to_numpy()
-                getattr(sim, old).from_numpy(data)
+    def _restore(self, name: str, data: np.ndarray | None) -> None:
+        if data is not None:
+            getattr(self._sim, name).from_numpy(data)
 
     def _update_history(self) -> None:
         """Set ``H = max(H0, drive)`` on the bound history field on device (no-op if unused)."""
@@ -151,6 +143,7 @@ class PFFSubSolver:
         op = self._operator
         damage_solver = self._solver_set.damage
         if damage_solver is not None and hasattr(damage_solver, "set_rhs"):
+            report: dict[str, Any] = {}
             change, residual_norm = solve_phase_field(
                 sim,
                 damage_solver,
@@ -160,10 +153,11 @@ class PFFSubSolver:
                 return_residual=True,
                 fields=self._fields,
                 solve_kwargs=getattr(self._solver_set, "damage_solve_kwargs", None),
+                report=report,
             )
             return SubSolveResult(
                 converged=True,
-                iterations=1,
+                iterations=int(report.get("box_iterations", 0)),
                 residual_norm=float(residual_norm),
                 field_change=float(change),
             )
@@ -172,6 +166,13 @@ class PFFSubSolver:
         rhs_field = getattr(sim, self._fields.force, None)
 
         phi_old = phi_field.to_numpy().copy() if phi_field is not None else np.zeros(0)
+
+        # Hold the prescribed dofs before assembling, as solve_phase_field does.
+        phi0_field = getattr(sim, self._fields.phi0, None)
+        prescribed = prescribed_phase_of(op)
+        if prescribed is not None and phi_field is not None and phi0_field is not None:
+            prescribed.refresh(phi0_field)
+            prescribed.hold(phi_field)
 
         r = (
             op.assemble_residual(
@@ -219,7 +220,7 @@ class PFFSubSolver:
                 apply_operator,
                 solve_kwargs=self._linear_solve_kwargs(),
                 fields=self._fields,
-                prescribed=prescribed_phase_of(op),
+                prescribed=prescribed,
             )
 
         if phi_field is not None:
@@ -238,13 +239,14 @@ class PFFSubSolver:
         )
 
     def _damage_solver_step(self, t: float, dt: float) -> SubSolveResult:
-        """Constrained approach: FISTA/PDAS solve with lower bound ``phi0``.
+        """Constrained approach: the box solve on ``[phi0, 1]`` of ``solve_phase_field``.
 
-        Requires the ``ConstrainedDamageBase`` API (``set_operator`` /
-        ``set_rhs`` / ``solve(d, d_old)``).
+        Requires the ``ConstrainedDamageBase`` API (``set_operator`` / ``set_rhs`` /
+        ``solve(d, d_old)``). The solver's load is the constrained-Newton load
+        ``b = A Phi - R(Phi)``, exact for any start field of an affine model. ``field_change``
+        is the L2 norm of the phase-field change.
         """
         sim = self._sim
-        op = self._operator
         damage_solver = self._solver_set.damage
 
         if damage_solver is None:
@@ -252,135 +254,37 @@ class PFFSubSolver:
                 "damage_solver approach requires a damage solver in SolverSet. "
                 "Check solver.damage config."
             )
-
-        phi_field = getattr(sim, self._fields.phi, None)
-        phi0_field = getattr(sim, self._fields.phi0, None)
-        dphi_field = getattr(sim, self._fields.dphi, None)
-        rhs_field = getattr(sim, self._fields.force, None)
-
-        phi_old = phi_field.to_numpy().copy() if phi_field is not None else np.zeros(0)
-
-        r = (
-            op.assemble_residual(
-                phi_field,
-                sim,
-                rhs_field,
+        if not (hasattr(damage_solver, "set_rhs") and hasattr(damage_solver, "solve")):
+            raise RuntimeError(
+                "damage_solver approach requires a box damage solver (set_operator / set_rhs / "
+                f"solve); got {type(damage_solver).__name__}."
             )
-            if hasattr(op, "assemble_residual")
-            else np.zeros_like(phi_old)
-        )
 
-        if isinstance(r, np.ndarray):
-            residual_norm = float(np.linalg.norm(r))
-        elif rhs_field is not None and hasattr(rhs_field, "to_numpy"):
-            residual_norm = float(np.linalg.norm(rhs_field.to_numpy()))
-        else:
-            residual_norm = 0.0
+        report: dict[str, Any] = {}
+        try:
+            change, residual_norm = solve_phase_field(
+                sim,
+                damage_solver,
+                self._operator,
+                logger=logger,
+                return_phi_change=True,
+                return_residual=True,
+                fields=self._fields,
+                solve_kwargs=getattr(self._solver_set, "damage_solve_kwargs", None),
+                change_norm="l2",
+                report=report,
+            )
+        except ZeroDivisionError:
+            logger.debug("PF solve skipped: damage solver spectral radius ~ 0")
+            change, residual_norm = 0.0, 0.0
 
-        converged = True
-        iterations = 0
-
-        has_constrained_api = (
-            hasattr(damage_solver, "set_operator")
-            and hasattr(damage_solver, "set_rhs")
-            and hasattr(damage_solver, "solve")
-            and rhs_field is not None
-            and phi_field is not None
-            and phi0_field is not None
-        )
-
-        if has_constrained_api:
-            assert rhs_field is not None
-            assert damage_solver is not None
-
-            def apply(out: Any, v: Any) -> None:
-                if hasattr(op, "apply_A"):
-                    op.apply_A(v, sim, out)
-                else:
-                    _copy_field(out, v)
-
-            prescribed = prescribed_phase_of(op)
-            if prescribed is not None:
-                prescribed.refresh(phi0_field)
-                damage_solver.set_operator(prescribed.constrain_operator(apply))
-            else:
-                damage_solver.set_operator(apply)
-            # assemble_residual writes dE/dd; the solver objective has grad = A d - b,
-            # so b = -R.
-            rhs_for_solver = rhs_field
-            restore_rhs = False
-            rhs_restore_np: np.ndarray | None = None
-            if dphi_field is not None:
-                dphi_field.fill(0.0)
-                if hasattr(damage_solver, "copy") and hasattr(damage_solver, "scale"):
-                    damage_solver.copy(dphi_field, rhs_field)
-                    damage_solver.scale(dphi_field, -1.0)
-                else:
-                    rhs_np = _field_numpy_copy(rhs_field)
-                    if rhs_np is None:
-                        raise RuntimeError(
-                            f"damage solver fallback requires "
-                            f"'{self._fields.force}'.to_numpy() when "
-                            "solver.copy/scale are unavailable"
-                        )
-                    dphi_field.from_numpy(-rhs_np)
-                rhs_for_solver = dphi_field
-            else:
-                rhs_restore_np = _field_numpy_copy(rhs_field)
-                if rhs_restore_np is None or not hasattr(rhs_field, "from_numpy"):
-                    raise RuntimeError(
-                        f"damage solver in-place RHS path requires "
-                        f"'{self._fields.force}' to support to_numpy()/"
-                        "from_numpy() for safe restoration"
-                    )
-                if hasattr(damage_solver, "scale"):
-                    damage_solver.scale(rhs_field, -1.0)
-                else:
-                    rhs_field.from_numpy(-rhs_restore_np)
-                restore_rhs = True
-
-            if prescribed is not None:
-                prescribed.constrain_rhs(apply, rhs_for_solver)
-            damage_solver.set_rhs(rhs_for_solver)
-            # Seed an all-zero Phi for FISTA's power iteration (avoids 0/0).
-            phi_np = phi_field.to_numpy()
-            if float(np.max(np.abs(phi_np))) < 1e-14:
-                _seed_phi_for_power_iter(phi_field)
-            try:
-                result_obj = run_box_solve(
-                    damage_solver,
-                    phi_field,
-                    phi0_field,
-                    getattr(self._solver_set, "damage_solve_kwargs", None),
-                    label=self._fields.phi,
-                    logger=logger,
-                    start=phi_old if phi_old.size else None,
-                )
-            except ZeroDivisionError:
-                result_obj = None
-                logger.debug("PF solve skipped: damage solver spectral radius ~ 0")
-            finally:
-                if restore_rhs:
-                    assert rhs_restore_np is not None
-                    rhs_field.from_numpy(rhs_restore_np)
-
-            if isinstance(result_obj, dict):
-                converged = bool(result_obj.get("converged", True))
-                iterations = int(result_obj.get("iterations", 0))
-
-            if phi_field is not None and phi_old.size:
-                phi_new = phi_field.to_numpy()
-                field_change = float(np.linalg.norm(phi_new - phi_old))
-            else:
-                field_change = 0.0
-        else:
-            field_change = 0.0
-
+        result = report.get("box_result")
+        converged = bool(result.get("converged", True)) if isinstance(result, dict) else True
         return SubSolveResult(
             converged=converged,
-            iterations=iterations,
-            residual_norm=residual_norm,
-            field_change=field_change,
+            iterations=int(report.get("box_iterations", 0)),
+            residual_norm=float(residual_norm),
+            field_change=float(change),
         )
 
     def _linear_solve_kwargs(self) -> dict[str, Any] | None:
@@ -404,14 +308,6 @@ class PFFSubSolver:
         phi_old = phi0_field.to_numpy()
         phi_enforced = np.maximum(phi, phi_old)
         phi_field.from_numpy(phi_enforced)
-
-
-_PHI_SEED_EPSILON = 1.0e-10
-
-
-def _seed_phi_for_power_iter(phi_field: Any) -> None:
-    """Fill Phi with the seed value; the literal seed call lives only in ``_pf_helper``."""
-    phi_field.fill(_PHI_SEED_EPSILON)
 
 
 def _copy_field(dst: Any, src: Any) -> None:

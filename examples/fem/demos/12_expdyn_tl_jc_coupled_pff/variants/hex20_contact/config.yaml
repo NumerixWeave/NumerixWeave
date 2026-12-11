@@ -28,6 +28,9 @@
 # =============================================================================
 
 name: sim03_expdyn_tl_jc_coupled_pff_hex20_contact
+# b = 0.0005 is above the onset-convexity limit b <= 0.0002623 for l_ch = 0.000654 (a1 = 1.665 < 3.175): damage onset is discontinuous.
+# The asb driver's local energy is non-convex at damage onset too: a1 = 1 is below its floor m + a2 = 2 for xi = 1.
+allow_pfczm_nonconvex_onset: true
 
 mesh:
   # HEX20 promotion of meshes/impact_bar.inp (make_hex20_mesh.py writes it, git-ignored).
@@ -145,6 +148,9 @@ materials:
           model: canonical
           Gc: 1.6e4                     # ASB fracture energy [J/m^2]: H_c = 3 Gc/(8 ell) = 12 MJ/m^3; band at eps_p ~ 0.31 (F-bar)
           ell: 5.0e-4                   # PF length scale [m] — matches spall b
+          xi: 1.0                       # AT1 crack function
+          a1: 1.0                       # rational degradation (not (1-d)^2: a1 = 2, a2 = -0.5); Gc is calibrated on this onset
+          a2: 0.0
         spall:
           # Spall / tensile-hydrostatic driver — unchanged from the
           # prior spall-only config, routed through the Zhang 2023

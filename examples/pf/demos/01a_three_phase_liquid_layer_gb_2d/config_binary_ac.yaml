@@ -1,43 +1,29 @@
 version: "2.0"
 name: 01a_binary_allen_cahn
 
-# Task P1-4 (tipf_graduation Phase 1): reference-sibling demo. Reuses the
-# SAME grid / bc / optimization stack as config.yaml (the
-# multiphase_kks demo in this same folder) to prove the model swap is
-# driven by the physics.model line. The blocks that DO differ from the KKS
-# sibling all differ for a physically necessary reason, documented inline
-# where each one occurs:
-#   * materials    -- honest single-order-parameter, species-free arity;
-#   * physics      -- the model-selection axis itself;
-#   * solver       -- explicit-FD needs no Newton solver knobs;
-#   * output.fields -- there is no concentration `c` field to dump.
-# grid / bc / optimization carry identical VALUES to
-# config.yaml (only explanatory comments are added).
-#
-# BinaryAllenCahn (apps/tipf/src/tipf/Models/binary_ac.py) is a single
-# order-parameter, double-well + gradient-energy, non-conserved
-# (Allen-Cahn) model with NO species coupling -- see that module's
-# docstring for the full analytic derivation (equilibrium tanh profile,
-# surface energy, sharp-interface front velocity).
+# Single-order-parameter Allen-Cahn reference on the same grid and boundary
+# policy as config.yaml (the three-phase KKS demo in this folder). The model,
+# BinaryAllenCahn (apps/tipf/src/tipf/Models/binary_ac.py), seeds the analytic
+# equilibrium front phi = (1 + tanh((x - x_c) / (2 delta))) / 2 normal to x at
+# the domain centre and relaxes it with
+#   dphi/dt = L (kappa lap(phi) - W g'(phi)),   g = phi^2 (1 - phi)^2.
+# With delta = n_cells_interface * dx / 2 = 7 dx and gamma = 1 the model sets
+# W = 3 gamma / delta = 3/7 and kappa = 6 gamma delta = 42 (lengths in units of
+# dx). The front does not move (no driving force); the run relaxes the seeded
+# continuum profile onto the discrete equilibrium of the 61 x 31 Neumann box.
 
 grid:
-  # Identical to the multiphase_kks config.yaml grid block (incl.
-  # n_cells_interface: 14) -- honors the "same grid stack" claim. For
-  # binary_allen_cahn n_cells_interface sets the interface HALF-width
-  # delta = 0.5 * n_cells_interface * dx (-> W, kappa; see binary_ac.py),
-  # rather than KKS's `eps`; both models read the same knob.
   dims: 2
   physical_domain:
   - 6.0e-08   # 60 nm
   - 3.0e-08   # 30 nm
   space_step: 1.0e-09
   stencil_scheme: 3
+  # Full interface width in cells: delta = 0.5 * 14 * dx = 7 dx.
   n_cells_interface: 14
 
-# Schema v2 field-keyed boundary policies. binary_allen_cahn is species-free, so
-# `phis` (a single order parameter) is its ONLY boundary field. Homogeneous
-# Neumann on every active 2-D face -- the same physical policy as the KKS
-# config.yaml in this folder.
+# binary_allen_cahn has one boundary field, `phis`. Homogeneous Neumann on
+# every face, the same policy as config.yaml.
 bc:
   fields:
     phis:
@@ -47,57 +33,39 @@ bc:
       y_max: {kind: neumann}
 
 materials:
-  # Honest capability declaration for "binary_allen_cahn" (see
-  # tipf.Models.__init__'s ModelCapabilities comment): n_phases=1 (one
-  # independent order parameter), n_species=0 (no species coupling).
   n_phases: 1
   n_species: 0
-  # molar_volume / solvent_melting_temp are UNUSED by binary_allen_cahn
-  # (KKS-thermodynamics-only fields); MaterialsConfig requires them
-  # regardless of physics.model, so harmless placeholders are carried
-  # over from the multiphase_kks config.yaml in this same folder.
+  # Required by MaterialsConfig, unused by binary_allen_cahn.
   molar_volume: 1.0e-05
   solvent_melting_temp: 1000.0
   interactions:
-    # "01" is a bookkeeping pair name for "the one interface" -- NOT
-    # KKS's phase-index-pair convention (see binary_ac.py's __init__
-    # docstring). interface_energy -> gamma, mobility -> L (the
-    # Allen-Cahn mobility); antitrapping_correction / mobility_correction
-    # are KKS-only flags, unused here (left at their schema defaults).
+    # "01" names the single interface: interface_energy -> gamma,
+    # mobility -> L.
     "01":
       interface_energy: 1.0
       mobility: 1.0e-12
   phase_species: {}
 
 time:
-  dt: 1.0e-09
-  n_steps: 5000
+  # Forward Euler with the 9-point Karma Laplacian (largest symbol 16/(3 dx^2))
+  # is stable for dt <= 2 / (L (16 kappa / 3 + 2 W)) = 8.9e9. The model clamps
+  # dt to the stricter dx^2 / (4 dims L kappa) = 3.0e9. dt = 2e9 sits under
+  # both. Relaxation time 1 / (2 L W) = 1.2e12, so 10 000 steps (t = 2e13)
+  # reach the discrete steady state (the last step changes phi by ~1e-11).
+  dt: 2.0e+09
+  n_steps: 10001
 
 physics:
   model: binary_allen_cahn
-  # binary_allen_cahn seeds its analytic tanh front (initial_condition:
-  # tanh_front is the only value); it is athermal, so physics.temperature
-  # is rejected for it.
 
 solver:
-  # DIFFERS from config.yaml (which carries newton_max_iter /
-  # newton_norm_tol / newton_res_tol): binary_allen_cahn is a fully
-  # EXPLICIT forward-Euler model with no field-level implicit solve, so
-  # the reserved Newton knobs (a next-cycle implicit-solver placeholder --
-  # see SolverConfig in Sim_managers/config/schema.py) have nothing to
-  # configure and are omitted. They default to None either way.
   kind: explicit_fd
 
 output:
   directory: results/
+  # Snapshots at steps 0, 1000, ..., 10000 (the final state).
   frequency: 1000
   format: npz
-  # DIFFERS from config.yaml (which lists `phis` AND `c`): binary_allen_cahn
-  # is species-free (n_species=0), so there is no meaningful concentration
-  # field to dump -- only `phis`. (The model does allocate an always-zero
-  # `c` shim field for ExplicitFDStrategy compatibility, but dumping it
-  # would just emit zeros; see binary_ac.py's "Manager-compatibility
-  # shims" docstring section.)
   fields:
   - phis
   handoff: both

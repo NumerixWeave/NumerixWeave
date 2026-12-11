@@ -51,6 +51,9 @@ from .FE_integrator_Disp_Elastic import MechanicalIntegrator as ElasticMechanica
 class CompositeBoxelIntegrator(ElasticMechanicalIntegrator):
     """Force, tangent and interface state of the composite boxels of one pair of phases."""
 
+    # Its own force kernels have no absolute-force scatter.
+    ABS_FORCE_SCATTER = False
+
     def __init__(self, Sim, binding, params):
         """Bind ``binding`` (a ``CompositePairBinding``) with Chen parameters ``params``.
 

@@ -269,27 +269,28 @@ isothermal: `T = T_n` throughout and the core returns `T_(n+1) = T_n`; the
 registered brick may then apply the adiabatic rise of [§ 4.4](#44-plastic-work),
 whose softening acts on the next step (one-step lag).
 
-`H` is floored and its derivative is the derivative of the floored law
-(as for the Nixon criterion, issue #760):
+`H` is evaluated at `max(alphadot, rate_floor)` and its derivative is the derivative
+of that law (zero below the floor, the right derivative at it):
 
 ```
-H(alphadot)          = (max(alphadot, rate_floor) / edot0)^m
-H_alphadot(alphadot) = 0                          if alphadot <  rate_floor
-                     = m H(alphadot) / alphadot   if alphadot >= rate_floor
-                                                  (right derivative at equality)
+r                    = max(alphadot, rate_floor)
+H(alphadot)          = (1 + r / edot0)^m
+H_alphadot(alphadot) = 0                                if alphadot <  rate_floor
+                     = m (1 + r / edot0)^(m-1) / edot0  if alphadot >= rate_floor
+                                                        (right derivative at equality)
 m = 0  =>  H == 1, H_alphadot == 0
 ```
 
 The power-law form above is the rate factor of the Voce, PowerLawModel and
-PowerLawSimp carriers (`GeneralizedPowerLawHardening`, default
-`rate_floor = 1e-12 edot0`). Any other separable carrier is adapted through its
-own `eval_components` (`GeneralizedCarrierHardening`): `H` and `H_alphadot` are the
-carrier's own, evaluated at `max(alphadot, rate_floor)`, with `H_alphadot = 0`
-below the floor and the right derivative at it. Johnson–Cook
-(`H = 1 + C ln(alphadot/edot0)`) uses `rate_floor = edot0`: no rate effect below
-the reference rate, so `H >= 1` and `H(0) = 1`; in a palette each Johnson–Cook
-row has its own `edot0` as floor. Construction refuses a carrier, and a palette a
-row, whose `H(rate_floor)` is not finite and positive.
+PowerLawSimp carriers (`GeneralizedPowerLawHardening`, default `rate_floor = 0`). Any
+other separable carrier is adapted through its own `eval_components`
+(`GeneralizedCarrierHardening`): `H` and `H_alphadot` are the carrier's own, evaluated
+at `max(alphadot, rate_floor)`, with `H_alphadot = 0` below the floor and the right
+derivative at it. Johnson–Cook (`H = 1 + C ln(1 + alphadot/edot0)`) uses the default
+`rate_floor = 0`. Both factors are 1 at zero rate, never below 1, and have a finite slope
+there, so with the default floor `H(0) = 1` and the static strength is `R Q`. A positive
+floor is optional (`H(0) = H(rate_floor) > 1`). Construction refuses a carrier, and a
+palette a row, whose `H(rate_floor)` is not finite and positive.
 
 ### 4.2 Plastic candidate
 
@@ -316,8 +317,8 @@ S_trial = R(alpha_n, w_s) H(0) Q(T_n) = S(alpha_n, alphadot = 0, T_n, w_s)
         = hardening.static_yield(alpha_n, T_n, w_s)[0]
 ```
 
-where `H(0) = (rate_floor / edot0)^m` is the clamped rate factor at zero
-plastic rate. Elastic success commits `alphadot_(n+1) = 0`. The next step
+where `H(0) = (1 + rate_floor / edot0)^m` is the rate factor at zero plastic rate
+(1 for the default zero floor). Elastic success commits `alphadot_(n+1) = 0`. The next step
 reconstructs the committed old strength by the mandatory rule
 
 ```
@@ -334,25 +335,23 @@ classified that step.
 rule above this holds by construction; an implementation must additionally
 keep `static_yield` and the `eval_components` product `(R H(0)) Q`
 bitwise equal (the oracle checks the two code paths against each other for
-`H(0) < 1`, `m = 0`, and `rate_floor = edot0` with `m > 0`).
+`H(0) = 1` with `m > 0`, `m = 0`, and `rate_floor = edot0` with `m > 0`, where
+`H(0) = 2^m`).
 
-Because `H` is floored, `S(alpha_n, alphadot, ...) = S_trial` for every
-`0 <= alphadot <= rate_floor`, so the gate is the `lambda -> 0+` limit of
-the plastic branch and the multiplier is continuous at first yield.
+Because `H` is constant below the floor, `S(alpha_n, alphadot, ...) = S_trial` for every
+`0 <= alphadot <= rate_floor`, and `H` is continuous at zero rate for the default zero
+floor, so the gate is the `lambda -> 0+` limit of the plastic branch and the multiplier is
+continuous at first yield.
 
 KKT meaning for the two admissible carrier classes:
 
-- `H(0) = 1` (`m = 0`, or `rate_floor = edot0` with any `m`): the gate is
-  `Phi(q, p, R Q, f) <= 0`; with `m > 0` the plastic branch is still
-  rate-dependent above the floor.
-- `H(0) < 1` (`m > 0`, `rate_floor < edot0`): consistency-viscoplastic
-  matrix; the elastic domain is the *zero-rate* surface
-  `Phi(q, p, R H(0) Q, f) <= 0`, smaller than the reference-rate surface
-  `R Q`. A trial between the two surfaces is plastic; its return finds a
-  positive rate whose overstress `H(alphadot) > H(0)` restores `Phi = 0`.
-  Using `R Q` for the gate would commit elastic states outside the
-  zero-rate surface (oracle mutation `reference_rate_gate`).
-- `H(0) > 1` (`rate_floor > edot0`) is admissible by the same rule.
+- `H(0) = 1` (`m = 0`, or the default `rate_floor = 0`): the gate is
+  `Phi(q, p, R Q, f) <= 0`; with `m > 0` the plastic branch is rate-dependent for every
+  positive rate.
+- `H(0) > 1` (`m > 0`, `rate_floor > 0`): the elastic domain is the *zero-rate* surface
+  `Phi(q, p, R H(0) Q, f) <= 0`, larger than `R Q`. A trial between the two surfaces is
+  elastic. Using `R Q` for the gate would return such a trial as plastic (oracle
+  mutation `reference_rate_gate`).
 
 ### 4.4 Plastic work
 
@@ -565,21 +564,15 @@ checks above. The oracle uses:
   `t = 1, 1/2, ..., 2^-30`, accepting the first admissible candidate with
   `M(z + t dz) <= (1 - 2e-4 t) M(z)`.
 
-*Note (oracle finding):* this reference converges on every reference case
-(at most 8 iterations) but **fails** on the card `m = 0.05`,
-`rate_floor/edot0 = 1e-4`, `dt edot0 = 1e-3`, about 10 % overstress over
-`S_trial`; the oracle pins it as a strict `xfail`
-(`test_strong_rate_sensitivity_large_overstress_converges`), and the production
-return converges on the same card with a second seed
-(`test_strong_rate_card_converges_with_second_seed` in
-`test_generalized_stress_return.py`).
-The residual is very steep near the floor, not singular: `H_alphadot = 0`
-below the floor, so the first Newton step (from `Delta_alpha = 0`) ignores
-rate sensitivity and overshoots; just above the floor the slope
-`m H / alphadot` is huge, the next step overshoots back, and the iteration
-cycles. A log-rate unknown or a seed at `Delta_alpha = rate_floor dt` are
-candidate remedies. The same trial converges with `dt edot0 = 1` or
-`m = 0.02`.
+*Note:* this reference converges on every reference case, including the card `m = 0.05`,
+`dt edot0 = 1e-3` with about 10 % overstress over `S_trial`
+(`test_strong_rate_sensitivity_large_overstress_converges`); the production return
+converges there from the first seed (`test_strong_rate_card_converges_from_the_zero_seed`
+in `test_generalized_stress_return.py`). With the earlier floored factor
+`(max(alphadot, rate_floor)/edot0)^m` that card cycled: `H_alphadot = 0` below the floor,
+so the first step from `Delta_alpha = 0` ignored rate sensitivity and overshot, and just
+above the floor the slope `m H / alphadot` was huge. `(1 + x)^m` has the finite slope
+`m / edot0` at zero rate.
 
 ## 6. Exact Jacobian
 
@@ -716,7 +709,7 @@ otherwise bound by every residual, bound and failure clause.
 |---|---|
 | `f = fc` | Branch fixed by strict `f > fc`; derivative of the active (left) branch. `tangent_ok = 1`. |
 | Criterion coefficient knot | Segment of the forward ceiling ([§ 8](#8-coefficient-knot-splitting-nixon-policy)); derivative on that frozen segment. A skipped crossing sets `tangent_ok = 0`. |
-| Rate floor `alphadot = rate_floor` | Right derivative (`H_alphadot = m H / alphadot`). |
+| Rate floor `alphadot = rate_floor` (positive floor only) | Right derivative (`H_alphadot = m (1 + r/edot0)^(m-1)/edot0`). |
 | Stress-nucleation loading gate | `isnuc_n` is history, held fixed; no derivative of the gate. |
 | PF `p = 0` | Tension branch (`p >= 0`, `damage_coupling.tension_weight`) and its one-sided derivative. |
 | `q_VM <= 32 eps S`, `k_w > 0` | Shear term zero; `tangent_ok = 0`. (`k_w = 0`: term absent, tangent unaffected.) |
@@ -775,7 +768,7 @@ A trial gate that is discontinuous with the plastic branch can make the
 landing equation discontinuous: if the target knot increment is below the
 finite plastic jump, no fraction has a root. (*Note:* with the
 zero-increment gate of [§ 4.3](#43-elastic-trial-strength-defect-a-resolution)
-and a floored `H`, `Delta alpha(w)` is continuous at first yield, so this
+and a continuous `H`, `Delta alpha(w)` is continuous at first yield, so this
 case is not expected for Nixon; the detector is retained for any carrier or
 criterion that still produces a jump.) Detect that no-root case before
 commit using the frozen bounded diagnostics: either
@@ -1072,8 +1065,8 @@ but the oracle does not exercise the search itself on a full return.
 
 Covered clauses: KKT selection, work identity and dissipation sign,
 term-by-term porosity balance, hardening/rate/work closure, the defect-A
-invariant (`H(0) < 1`, `m = 0`, `rate_floor = edot0` with `m > 0`, two code
-paths), the defect-B forward march (nonmonotone `g`, geometric partition,
+invariant (`H(0) = 1` with `m > 0`, `m = 0`, `rate_floor = edot0` with `m > 0`, two
+code paths), the defect-B forward march (nonmonotone `g`, geometric partition,
 no probe beyond the selected cell, bounded-by-`K` limitation, non-converged
 probe, a real GTN probe with the § 10.5 commit clause at `tol_R`-converged
 probes and default tolerances, a non-converged full step that still

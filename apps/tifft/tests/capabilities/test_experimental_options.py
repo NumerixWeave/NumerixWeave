@@ -40,10 +40,13 @@ CATALOG_POINTERS = {
     "tifft.pf.mechanical-degradations": "/materials/0/PF_model/mechanical_degradation",
     "tifft.pf.material-families": "/materials/0/PF_model/params/model",
     "tifft.composite.pf-families": "/composite_boxel/pf/model",
+    "tifft.fft.backends": "/solver/fft/backend",
 }
 
 #: Every experimental marker the TiFFT schema carries. A new marker must be added here and
 #: to the Experimental tier of docs/apps/tifft/api/stability.md.
+# FP32 cuFFT is a cross-field exception. SimConfig validates the tensor and both field
+# choices against FP32-specific markers after resolving precision.
 MARKED_POINTERS = {
     "/materials/0/PF_model/pf_type",
     "/materials/0/PF_model/mechanical_degradation",
@@ -62,6 +65,7 @@ MARKED_POINTERS = {
     "/composite_boxel/bulk_pf",
     "/solver/route",
     "/solver/variational_energy",
+    "/optimization/cache_cohesive_jump_inverses",
 }
 
 
@@ -158,8 +162,8 @@ def _modal_document(*, opt_in: bool) -> DocumentEnvelope:
     pf = copy.deepcopy(authored["materials"][0]["PF_model"])
     pf.update(pf_type="modal_amor", mechanical_degradation="modal_amor")
     authored["materials"][0]["PF_model"] = pf
-    if opt_in:
-        authored["allow_experimental"] = True
+    # the demo itself opts in (its frozen damage is experimental)
+    authored["allow_experimental"] = opt_in
     return DocumentEnvelope(
         app_id="tifft",
         schema_id=SCHEMA_ID,

@@ -99,6 +99,24 @@ class LinearElasticJFFTSubSolver:
         self._transaction_snapshot: tuple[np.ndarray, np.ndarray] | None = None
         self.last_diagnostics: dict[str, Any] = {}
 
+    def enable_field_path(self):
+        self.operator.enable_field_stencil()
+        if self.green is not None:
+            self.green.enable_field_fft()
+        if isinstance(self.preconditioner, DamageAwareJFFTPreconditioner):
+            self.preconditioner.enable_field_path()
+
+    def close_field_path(self):
+        try:
+            if isinstance(self.preconditioner, DamageAwareJFFTPreconditioner):
+                self.preconditioner.close_field_path()
+        finally:
+            try:
+                if self.green is not None:
+                    self.green.close_field_fft()
+            finally:
+                self.operator.close_field_stencil()
+
     def _snapshot_owned_state(self) -> tuple[np.ndarray, np.ndarray]:
         return self.total_macro_strain.copy(), np.asarray(self.u.to_numpy()).copy()
 

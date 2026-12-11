@@ -186,3 +186,5 @@ def test_conduction_in_the_quasi_static_stagger(tmp_path):
                 np.sort(stress[e, :, k]), ref, rtol=RTOL, atol=RTOL * np.abs(ref).max()
             )
         np.testing.assert_allclose(stress[e, :, 3:], 0.0, atol=RTOL * np.abs(ref).max())
+    # Every node is clamped, so the total strain is exactly zero.
+    np.testing.assert_allclose(mgr.fields.to_original_numpy("Strain"), 0.0, atol=1e-14)

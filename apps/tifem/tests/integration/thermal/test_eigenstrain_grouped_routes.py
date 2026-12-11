@@ -8,8 +8,8 @@ so the test cannot pass with the cards swapped or one card bound everywhere.
 - constant elastic, small strain: ``sigma = -3 K_c alpha_c (T0 - T_sf,c) I``;
 - constant elastic, Total Lagrangian (SVK): the law's Cauchy stress at
   ``F_mech = exp(-alpha_c (T0 - T_sf,c)) I``;
-- rate-form plastic (elastic regime), temperature ramp ``300 -> 400 K`` prescribed on every node,
-  both cards stress-free at the initial 300 K: ``sigma = -3 K_c alpha_c dT I``.
+- rate-form plastic: per-card initial temperatures are refused (the grouped rate-form owner
+  check is in ``test_eigenstrain_rate_form_start_temperature.py``).
 """
 
 from __future__ import annotations
@@ -133,17 +133,6 @@ def _rate_form_raw(tmp_path):
         steps=2,
         temperature_ramp=(t_start, t_end),
     )
-
-
-def test_grouped_rate_form_reads_each_owner(tmp_path):
-    mgr = eb.run(_rate_form_raw(tmp_path))
-    op = mgr.components.fe_operators["mechanical"]
-    assert isinstance(op, GroupedMechanicalOperator)
-
-    def pressure(c):
-        return -3.0 * _bulk(c) * c["alpha"] * (T_END - T_START)
-
-    _check_owners(mgr.fields.to_original_numpy("Stress"), pressure)
 
 
 def test_grouped_rate_form_with_different_initial_temperatures_is_refused(tmp_path):

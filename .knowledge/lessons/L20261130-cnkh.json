@@ -1,0 +1,34 @@
+{
+  "id": "L20261130-cnkh",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.staggered",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/staggered.py",
+    "symbol": "StaggeredMultiPhysicsStrategy._solve_mechanical",
+    "line_hint": "update_operator call after the residual assembly, policy resolved once in initialize (_tangent_policy); shared policy tifem.Sim_managers.config.predicates.mechanical_tangent_policy"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "After the quasi-static thermo-mechanical stagger was made to raise on exhaustion, test_switch_off_is_bitwise_the_zero_coefficient_run[small_strain-quasi_static-owners0] stopped at step 1 after 20 passes; a per-pass trace showed linear contraction and no tangent reassembly after pass 1."
+  },
+  "symptom": "Pulled small-strain power-law bar with plastic heating: the displacement change between passes fell by about 0.567 per pass (step 1 needed 39 passes to reach the 1e-10 tolerance), and step 2 diverged after pass 5 to a relative change of about 0.42. Every linear solve converged; the round-off floor was orders of magnitude below the residual. Same staleness with phase-field damage and no plastic card: a clamped small-strain spall bar cooled from one end assembled the tangent once for 4 stagger passes, and with phi = 0.5 the action K v of the reused tangent differed from a fresh assembly by 2.0 in relative norm.",
+  "root_cause": "Each stagger pass is one Newton correction (one linear solve with the tangent), but _solve_mechanical called mech_op.update_operator(state=None) without a policy. MechanicalOperatorPartial skips reassembly for small-strain operators unless forced, so every pass reused the first pass's tangent: a fixed-point iteration with a stale plastic tangent. MechanicalSubSolver and QuasiStaticStrategy already forced the rebuild for small strain with plasticity, each with its own copy of the condition. The condition was also too narrow: the degraded-elastic small-strain stiffness reads the current phase field, so it is state-dependent without any plastic card, and MechanicalSubSolver counted such a run as having a constant tangent.",
+  "fix": "PR #1260. d301421c7: mechanical_tangent_policy(config) in tifem.Sim_managers.config.predicates returns {'force': True} for small strain with a plastic card; the stagger and both MechanicalSubSolver call sites use it. One stiffness assembly per pass on that combination only. Step 1 of the measured bar converges in 6 passes, step 2 in 2. 16651068c: the policy also forces the rebuild for small strain with phase-field damage (physics.damage enabled, model phase_field); MechanicalSubSolver no longer treats such a run as constant-tangent, and QuasiStaticStrategy._newton_callbacks uses the shared policy when there is no plastic card. 05f5b47c4: the stagger resolves the policy once in initialize (_tangent_policy).",
+  "prevention": "Every caller that treats a solve as a Newton correction must request the current-state tangent through the shared policy, not a local copy of the condition, and the policy must name every state the small-strain stiffness reads (plastic state, phase field), not only plasticity. Regression tests in apps/tifem/tests/integration/thermal/test_stagger_displacement_convergence.py: test_every_pass_rebuilds_the_tangent_and_both_steps_converge (one assembly per pass, both steps converge within the default ten passes) and test_every_pass_rebuilds_a_phase_field_degraded_small_strain_tangent (one assembly per pass on the clamped spall bar).",
+  "references": {
+    "commit": "d301421c7; 16651068c; 05f5b47c4",
+    "issue": "",
+    "pr": "1260",
+    "plan": ""
+  },
+  "related": [
+    "L491",
+    "L20261130-cd50"
+  ],
+  "notes": "Hidden while the stagger silently kept unconverged steps; surfaced by the exhaustion policy (solver.thermal.on_stagger_failure). QuasiStaticStrategy._newton_callbacks still forces the rebuild itself for any plastic card (also finite strain, where the operator rebuilds anyway) and falls back to the shared policy otherwise. The phase-field case was found by checking the stagger for the same staleness after the plastic fix."
+}

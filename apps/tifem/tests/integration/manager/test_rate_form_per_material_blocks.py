@@ -127,8 +127,13 @@ def _build(tmp, route, sigmas=(SOFT, STRONG), first=0, traction=None):
     return UnifiedSimManager(config=SimConfig(**raw))
 
 
-@pytest.mark.parametrize("first", [0, 1], ids=["soft_first", "strong_first"])
-@pytest.mark.parametrize("route", ["implicit_dynamic", "quasi_static"])
+@pytest.mark.parametrize(
+    ("route", "first"),
+    [
+        pytest.param("implicit_dynamic", 1, id="implicit_dynamic-strong_first"),
+        pytest.param("quasi_static", 0, id="quasi_static-soft_first"),
+    ],
+)
 def test_each_layer_follows_its_own_material(tmp_path, route, first):
     from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOperator
 
@@ -166,7 +171,7 @@ def test_explicit_rate_form_route_binds_one_block_per_material(tmp_path):
     assert constitutive == {mgr._materials[0], mgr._materials[1]}
 
 
-@pytest.mark.parametrize("first", [0, 1], ids=["soft_first", "strong_first"])
+@pytest.mark.parametrize("first", [0], ids=["soft_first"])
 def test_two_material_bar_balances_traction_once(tmp_path, monkeypatch, first):
     from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOperator
 

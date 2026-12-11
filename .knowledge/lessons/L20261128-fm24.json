@@ -1,0 +1,30 @@
+{
+  "id": "L20261128-fm24",
+  "date_found": "2026-11-26",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-26",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._start_acceleration",
+    "line_hint": "force.to_numpy() between StartStateGuard.take() and the try block"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Diff review of the start-acceleration code during the multi-GPU side work."
+  },
+  "symptom": "If the host read of the force field raised after StartStateGuard.take() (for example out of memory for the temporary), the clone tree of the guard kept its SNode tree slot and its device memory until ti.reset().",
+  "root_cause": "force_before = force.to_numpy() was placed between guard.take() and the try/finally that restores and releases the guard. take() acquires a resource (an SNode tree and device memory), so every statement after it that can raise has to be inside the protected block.",
+  "fix": "The snapshot read moved inside the try, so any failure restores the guard and frees the clone tree. The order of operations is unchanged, so serial results are unchanged. New test test_the_clone_tree_is_freed_when_the_force_snapshot_after_the_take_raises counts SNode trees before, during and after a failing snapshot.",
+  "prevention": "Put the try/finally immediately after the call that acquires a guard or tree slot, with nothing between them. For a resource that holds an SNode tree, add a test that injects a failure at each step after the acquire and asserts the tree count returns to its start.",
+  "references": {
+    "commit": "3081171bb",
+    "issue": "",
+    "pr": "1266",
+    "plan": "multi-GPU plan, Phase 6 side batch"
+  },
+  "related": []
+}

@@ -7,28 +7,25 @@ name = "nw-flowtrace"
 version = "0.1.0"
 description = "Evidence-aware static and runtime execution-flow tracing for NumerixWeave"
 readme = "README.md"
-requires-python = ">=3.11, <3.14"
-license = "MIT"
+requires-python = ">=3.12, <3.13"
+license = "LGPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [
     { name = "Shmuel Osovski" },
 ]
 maintainers = [
-    { name = "Shmuel Osovski", email = "shmuliko@technion.ac.il" },
+    { name = "Shmuel Osovski" },
 ]
 keywords = ["call-graph", "execution-flow", "static-analysis", "taichi"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Software Development :: Debuggers",
 ]
 dependencies = [
     "PyYAML>=6.0",
-    "taichi>=1.7.4,<1.8",
 ]
 
 [project.urls]

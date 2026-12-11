@@ -752,7 +752,7 @@ class TestGtnImplicitSmp:
             1.0 - math.exp(-_VOCE_PARAMS["b"] * eps_probe)
         )
         m_rate, alpha_th = 0.02, 5.0e-4
-        H_rate = (edot_probe / _VOCE_PARAMS["edot0"]) ** m_rate  # > 1: rate hardening
+        H_rate = (1.0 + edot_probe / _VOCE_PARAMS["edot0"]) ** m_rate  # > 1: rate hardening
         Q_th = math.exp(-alpha_th * (T_hot - _VOCE_PARAMS["T_ref"]))  # < 1: thermal softening
         probe = gtn_env["probe_out"]
         rate_model = VoceHardeningModel(dict(_VOCE_PARAMS, m=m_rate), ti_type=ti.f64)

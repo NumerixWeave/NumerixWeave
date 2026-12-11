@@ -225,6 +225,28 @@ def test_prescribed_phase_matches_the_discrete_column(tmp_path, approach):
     _assert_degraded_stress(sim, expected)
 
 
+@pytest.mark.parametrize("approach", ["history", "damage_solver"])
+def test_first_tangent_is_assembled_at_the_held_values(tmp_path, approach):
+    """The phase solve holds the prescribed level before it assembles its operator, so the
+    first tangent and residual are formed at the values the solve keeps there."""
+    sim = _single_card_model(tmp_path / "model", approach, 0.6)
+    strategy = sim.strategy
+    strategy.initialize()
+    held = _levels(sim) == 0
+    op = strategy._pf_op
+    assembled_at = []
+    update_operator = op.update_operator
+
+    def spy(*args, **kwargs):
+        assembled_at.append(sim.Phi.to_numpy()[held].copy())
+        return update_operator(*args, **kwargs)
+
+    op.update_operator = spy
+    strategy._advance()
+    assert assembled_at, "the phase operator was never assembled"
+    np.testing.assert_array_equal(assembled_at[0], 0.6)
+
+
 def test_released_phase_condition_frees_the_end(tmp_path):
     """after_ramp: release frees the prescribed level after the ramp: at t = 1 the bottom is held
     at 0.1, below the far field; at t = 2 the whole column relaxes to the uniform solution

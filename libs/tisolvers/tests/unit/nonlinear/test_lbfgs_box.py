@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import taichi as ti
+from _helpers.lbfgs import require_device_history
 
 from tisolvers.nonlinear.lbfgsb_reference import minimize_referenced_lbfgsb
 
@@ -42,11 +43,15 @@ def _quadratic_problem(seed: int = 3):
 
 @ti.data_oriented
 class _Quadratic:
-    def __init__(self, a, b, lb):
+    def __init__(self, a, b, lb, history_backend="auto"):
         from tisolvers.nonlinear import LBFGSBoxAdapter
         from tisolvers.utils.layout import Layout
 
-        self.solver = LBFGSBoxAdapter(Layout(ndim=1, dims=(N,), kind="scalar"), history_size=8)
+        self.solver = LBFGSBoxAdapter(
+            Layout(ndim=1, dims=(N,), kind="scalar"),
+            history_size=8,
+            history_backend=history_backend,
+        )
         self.x = self.solver.build_field("x")
         self.g = self.solver.build_field("g")
         self.solver.place_fields(self.x, self.g)
@@ -388,12 +393,15 @@ def metal_init():
 class _Quadratic32:
     """``E = 1/2 x^T A x - b^T x`` with ``A = diag(a) + Laplacian`` (SPD), f32 fields."""
 
-    def __init__(self, a, b, lb):
+    def __init__(self, a, b, lb, history_backend="auto"):
         from tisolvers.nonlinear import LBFGSBoxAdapter
         from tisolvers.utils.layout import Layout
 
         self.solver = LBFGSBoxAdapter(
-            Layout(ndim=1, dims=(N,), kind="scalar"), dtype=ti.f32, history_size=8
+            Layout(ndim=1, dims=(N,), kind="scalar"),
+            dtype=ti.f32,
+            history_size=8,
+            history_backend=history_backend,
         )
         self.x = self.solver.build_field("x")
         self.g = self.solver.build_field("g")
@@ -537,3 +545,167 @@ def test_callback_budget_includes_every_reference_and_reserved_certificate():
     assert calls == result.nfev
     assert calls + 2 * count <= 6
     assert not result.success
+
+
+class _Poisoned:
+    """``E = sum (x - 0.2)^2`` on ``[0, 1]``, whose energy or gradient turns NaN once every
+    component has moved below 0.99 (after the first accepted step from ``x = 1``)."""
+
+    def __init__(self, n, *, nan_energy=False, nan_gradient=False):
+        from tisolvers.nonlinear import LBFGSBoxAdapter
+        from tisolvers.utils.layout import Layout
+
+        self.solver = LBFGSBoxAdapter(Layout(ndim=1, dims=(n,), kind="scalar"))
+        self.x = self.solver.build_field("x")
+        self.g = self.solver.build_field("g")
+        self.solver.place_fields(self.x, self.g)
+        self.loss = ti.field(ti.f64, shape=())
+        self.lb = ti.field(ti.f64, shape=n)
+        self.solver.finalize()
+        self.nan_energy, self.nan_gradient = nan_energy, nan_gradient
+
+        def energy():
+            x = self.x.to_numpy()
+            moved = x.max() < 0.99
+            self.loss[None] = float("nan") if self.nan_energy and moved else ((x - 0.2) ** 2).sum()
+
+        def gradient():
+            x = self.x.to_numpy()
+            g = 2.0 * (x - 0.2)
+            if self.nan_gradient and x.max() < 0.99:
+                g[:] = np.nan
+            self.g.from_numpy(g)
+
+        self.solver.set_objective(energy, gradient)
+
+
+def test_nan_gradient_after_the_last_iteration_is_nonfinite_not_budget():
+    prob = _Poisoned(8, nan_gradient=True)
+    prob.lb.from_numpy(np.zeros(8))
+    prob.x.from_numpy(np.ones(8))
+    out = prob.solver.solve(prob.x, prob.g, prob.loss, prob.lb, max_iters=1, kkt_tol=1e-8)
+    assert out["iterations"] == 1
+    assert out["status"] == "nonfinite" and not out["converged"]
+
+
+def test_nan_trial_energy_is_nonfinite_when_asked():
+    """``stop_on_nonfinite_trial``: a NaN energy at a trial point ends the solve ``nonfinite``
+    instead of being backtracked through (the default)."""
+    prob = _Poisoned(8, nan_energy=True)
+    prob.lb.from_numpy(np.zeros(8))
+    prob.x.from_numpy(np.ones(8))
+    out = prob.solver.solve(
+        prob.x, prob.g, prob.loss, prob.lb, max_iters=20, stop_on_nonfinite_trial=True
+    )
+    assert out["status"] == "nonfinite" and not out["converged"]
+    assert out["iterations"] == 1
+
+
+@pytest.mark.parametrize("dtype", [ti.f64, ti.f32])
+def test_box_history_device_matches_host(dtype, taichi_suite_init):
+    taichi_suite_init(default_fp=dtype)
+    require_device_history()
+    data = _quadratic_problem()
+    problem_type = _Quadratic32 if dtype == ti.f32 else _Quadratic
+    host, device = [problem_type(*data, backend) for backend in ("host", "device")]
+
+    def solve(problem):
+        return problem.solver.solve(
+            problem.x,
+            problem.g,
+            problem.loss,
+            problem.lb,
+            ub=1.0,
+            residual_scale=float(max(data[0]) + 2),
+            kkt_tol=2e-5 if dtype == ti.f32 else 1e-7,
+        )
+
+    expected = solve(host)
+    actual = solve(device)
+    assert expected["iterations"] > 10
+    assert abs(expected["iterations"] - actual["iterations"]) <= (3 if dtype == ti.f32 else 1)
+    rtol, atol = (1e-4, 1e-5) if dtype == ti.f32 else (1e-10, 1e-12)
+    assert actual["status"] == expected["status"]
+    np.testing.assert_allclose(actual["kkt_over_a0"], expected["kkt_over_a0"], rtol=rtol, atol=atol)
+    np.testing.assert_allclose(device.x.to_numpy(), host.x.to_numpy(), rtol=rtol, atol=atol)
+    np.testing.assert_array_equal(host.solver.mask.to_numpy(), device.solver.mask.to_numpy())
+
+
+@pytest.mark.parametrize("fast_math", [False, True])
+def test_box_device_breakdowns_and_transfers(taichi_suite_init, fast_math):
+    from tisolvers.utils.transfer_guard import TransferGuard
+
+    taichi_suite_init(fast_math=fast_math)
+    require_device_history()
+    problem = _Separable(8, _e_scaled, _g_scaled)
+    problem.x.fill(0.9)
+    records = []
+    with TransferGuard(on_record=records.append):
+        result = problem.solver.solve(
+            problem.x,
+            problem.g,
+            problem.loss,
+            problem.lb,
+            ub=1.0,
+            residual_scale=1e-10,
+            max_iters=100,
+            kkt_tol=1e-8,
+        )
+    assert result["status"] == "converged" and result["skipped_pairs"] == 0
+    assert problem.solver.m_size[None] > 0
+    rows = [r for r in records if r["type"] == "iteration"]
+    assert len(rows) == result["iterations"] > 1
+    for row in rows:
+        assert row["sections"]["history_update"]["kernel_arg_upload"]["count"] > 0
+        assert row["kinds"]["to_numpy"]["count"] == 1
+        if row["iteration"] > 1:
+            assert row["sections"]["two_loop"]["kernel_arg_upload"]["count"] > 0
+        for name in ("two_loop", "history_update"):
+            assert all(
+                row["sections"][name][kind]["count"] == 0
+                for kind in ("scalar_read", "indexed_read", "to_numpy", "kernel_return")
+            )
+    for energy, gradient, status in [(True, False, "nonfinite"), (False, True, "nonfinite")]:
+        poisoned = _Poisoned(8, nan_energy=energy, nan_gradient=gradient)
+        poisoned.x.fill(1)
+        result = poisoned.solver.solve(
+            poisoned.x,
+            poisoned.g,
+            poisoned.loss,
+            poisoned.lb,
+            max_iters=1,
+            stop_on_nonfinite_trial=True,
+        )
+        assert result["status"] == status
+        assert result["skipped_pairs"] == int(gradient)
+        assert poisoned.solver.m_size[None] == 0
+
+    problem.solver.max_ls_evals = 0
+    problem.x.fill(0.5)
+    for value, expected_sd in [(0.0, True), (1.0, False)]:
+        problem.solver.reset()
+        problem.g.fill(value)
+        failed = problem.solver._box_step(problem.lb, 1.0, 0.0, 1.0)
+        assert not failed["accepted"] and failed["used_steepest_descent"] == expected_sd
+
+
+def test_box_natural_map_detects_overflow_of_the_poison_sum():
+    problem = _Separable(8, _e_exp, _g_exp)
+    problem.g.fill(1e308)
+    assert np.isnan(problem.solver.natural_map_residual(problem.x, problem.g, problem.lb, 1.0))
+
+
+def test_device_natural_map_hook_observes_accepted_iterates(monkeypatch):
+    require_device_history()
+    problem = _Quadratic(*_quadratic_problem(), history_backend="device")
+    natural_map = problem.solver._natural_map
+    observed = []
+
+    def record(x, g, lb, inv_a0, out):
+        natural_map(x, g, lb, inv_a0, out)
+        observed.append(float(out[0]))
+
+    monkeypatch.setattr(problem.solver, "_natural_map", record)
+    result = problem.solver.solve(problem.x, problem.g, problem.loss, problem.lb, max_iters=3)
+    assert len(observed) == result["iterations"] + 1 == 4
+    np.testing.assert_allclose(observed, result["kkt_history"], rtol=1e-12, atol=0)

@@ -28,6 +28,8 @@ def _base_config(output_dir: Path, *, damage: bool = False) -> dict:
     cfg: dict[str, Any] = {
         "version": "1.0",
         "name": "manager_run_smoke",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "grid": {"dims": (4, 4, 4), "spacing": 0.25, "periodic": True},
         "physics": {
             "mechanics": {"enabled": True, "analysis_type": "quasi_static"},
@@ -102,6 +104,9 @@ def test_two_step_run_writes_manifest_and_step_files(tmp_path: Path) -> None:
     assert manifest["config_name"] == cfg.name
     assert manifest["n_steps"] == cfg.solver.time.n_steps
     assert manifest["fft_backend"] == "pytorch"
+    assert manifest["fft_backend_selection"] == "explicit"
+    assert manifest["fft_backend_reason"] == "configured FFT backend"
+    assert manifest["mechanical_backend"] == manifest["phase_backend"] == "legacy"
     assert manifest["grid_dims"] == [4, 4, 4]
     assert manifest["damage_model"] == "none"
     assert len(list(out_dir.glob(f"{cfg.name}_t*.npz"))) == cfg.solver.time.n_steps
@@ -109,6 +114,7 @@ def test_two_step_run_writes_manifest_and_step_files(tmp_path: Path) -> None:
 
 def test_displacement_jfft_runs_through_unified_manager(tmp_path: Path) -> None:
     cfg_dict = _base_config(tmp_path / "out_jfft")
+    del cfg_dict["solver"]["fft"]
     cfg_dict["solver"]["time"] = {"total": 1.0, "n_steps": 1, "dt": 1.0}
     cfg_dict["solver"]["mechanical"] = {
         "formulation": "displacement_jfft",
@@ -123,6 +129,14 @@ def test_displacement_jfft_runs_through_unified_manager(tmp_path: Path) -> None:
 
     assert manager.jfft_subsolver is not None
     assert manager.jfft_subsolver.layout.kind == "vector"
+    manifest = json.loads((tmp_path / "out_jfft" / "manifest.json").read_text())
+    if manifest["fft_backend"] == "pytorch":
+        assert manifest["fft_backend_selection"] == "fallback"
+        assert manifest["fft_backend_reason"]
+    else:
+        assert manifest["fft_backend"] == "cufft"
+        assert manifest["fft_backend_selection"] == "default"
+        assert manifest["mechanical_backend"] == "cufft_fields"
     diagnostics = results[0].diagnostics["mech"]
     assert diagnostics["converged"] is True
     assert diagnostics["true_residual"] <= diagnostics["residual_threshold"]
@@ -147,7 +161,10 @@ def test_displacement_jfft_runs_inside_pff_transaction(tmp_path: Path) -> None:
     }
     cfg_dict["physics"]["damage"].update({"coupling": "staggered"})
     for material in cfg_dict["materials"]:
-        material["PF_model"] = {"pf_type": "spall", "params": {"Gc": 4.0, "ell": 0.25}}
+        material["PF_model"] = {
+            "pf_type": "spall",
+            "params": {"Gc": 4.0, "ell": 0.25, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+        }
     cfg_dict["loading"]["components"][0] = {"field": "eps_xx", "value": 1.0e-4}
     manager = UnifiedSimManager(config=SimConfig.model_validate(cfg_dict))
     results = manager.run()
@@ -206,9 +223,21 @@ def test_energy_diagnostics_provider_is_opt_in(tmp_path: Path) -> None:
     assert callable(manager_on.strategy.energy_diagnostics_provider)
 
 
+def _evolving(raw: dict, phi_solver: str) -> dict:
+    """Demo 01's deck with its frozen crack released: the phase field is solved again."""
+    raw["physics"]["damage"]["frozen"] = False
+    raw["solver"]["damage"] = {
+        "type": "staggered_iteration",
+        "max_stagger": 1,
+        "stagger_tol": 1.0e-4,
+        "phi_solver": {"type": phi_solver, "rtol": 1.0e-3, "maxiter": 50, "preconditioner": "none"},
+    }
+    return raw
+
+
 def test_manager_preserves_the_declared_max_stagger(tmp_path: Path) -> None:
     """Issue #259: the manager must not clone the damage config with max_stagger=1."""
-    raw = yaml.safe_load(DEMO01.read_text(encoding="utf-8"))
+    raw = _evolving(yaml.safe_load(DEMO01.read_text(encoding="utf-8")), "fista")
     raw["output"]["directory"] = str(tmp_path / raw["name"])
     raw["solver"]["damage"]["max_stagger"] = 3  # >1 so a clamp to 1 is detectable
     cfg = SimConfig(**raw)

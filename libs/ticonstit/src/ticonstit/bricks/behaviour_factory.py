@@ -18,6 +18,7 @@ from .behaviour_contracts import (
     EVP_BEHAVIOUR_CONTRACT,
     FINITE_STRAIN_BEHAVIOUR_CONTRACT,
     BehaviourCompatibility,
+    component_name,
 )
 from .substepping import SubstepPolicy
 
@@ -65,20 +66,6 @@ def _config_block(material: Mapping[str, Any], name: str) -> Mapping[str, Any]:
 def _criterion_name_from_material(material: Mapping[str, Any]) -> str:
     criterion = _config_block(material, "Criterion")
     return str(criterion.get("model", "j2")).lower()
-
-
-def _component_name(component: object, *, role: str) -> str:
-    if isinstance(component, str):
-        return component.lower()
-    if isinstance(component, Mapping):
-        value = component.get("model", component.get("name"))
-        if value is not None:
-            return str(value).lower()
-    for attribute in ("model", "name"):
-        value = getattr(component, attribute, None)
-        if value is not None:
-            return str(value).lower()
-    raise ValueError(f"Normalized {role} component must expose a model or name.")
 
 
 def _normalize_evp_behaviour_options(
@@ -230,7 +217,7 @@ def build_evp_behaviour(
     if criterion is None:
         raise ValueError(f"Brick {behaviour_name!r} requires a criterion component.")
     # Compatibility follows the component the brick will use; see lesson L105
-    criterion_name = _component_name(criterion, role="criterion")
+    criterion_name = component_name(criterion, role="criterion")
     _validate_compatibility(
         behaviour_name=behaviour_name,
         behaviour_cls=spec.cls,
@@ -273,7 +260,7 @@ def build_finite_strain_behaviour(
         raise ValueError("Finite-strain behaviour configuration requires model.")
 
     behaviour_name = str(model_config["model"])
-    criterion_name = _component_name(criterion, role="criterion")
+    criterion_name = component_name(criterion, role="criterion")
     if criterion_name == "nixon_j2j3":
         raise NotImplementedError(
             "Finite-strain criterion 'nixon_j2j3' is not ready; knot splitting, "
@@ -342,29 +329,25 @@ def spatial_porous_options(material):
 
 
 def spatial_porous_hardening(carrier, rate_floor=None):
-    """Wrap a plastic carrier for the porous core, with the rate floor its law requires.
+    """Wrap a plastic carrier for the porous core.
 
     Voce, PowerLawModel and PowerLawSimp keep the power-law adapter (rate factor
-    ``(max(rate, floor)/edot0)^m``, default floor ``1e-12 edot0``). Johnson-Cook uses its own
-    logarithmic rate factor with the floor at the reference rate ``edot0``: no rate effect
-    below it, so the factor never drops below one. Any other carrier is refused.
+    ``(1 + max(rate, floor)/edot0)^m``); Johnson-Cook (``JohnsonCookGenerated`` or its
+    ``JohnsonCook`` alias) uses its own rate factor
+    ``1 + C ln(1 + rate/edot0)``. Both are 1 at zero rate, so the floor defaults to zero
+    and the static strength is ``R Q``. Any other carrier is refused.
     """
+    from ticonstit.generated.plasticity.johnson_cook import JohnsonCook
     from ticonstit.GTN.generalized_palette import (
         GeneralizedCarrierHardening,
         GeneralizedPowerLawHardening,
     )
-    from ticonstit.Stress_models.PlasticityModels import JohnsonCook
 
     if type(carrier) in GeneralizedPowerLawHardening.CARRIERS:
         return GeneralizedPowerLawHardening(carrier, rate_floor=rate_floor)
-    if type(carrier) is JohnsonCook:
-        if rate_floor is not None and rate_floor != carrier.edot0:
-            raise ValueError(
-                "Johnson-Cook porous hardening floors the rate at its reference rate edot0; "
-                f"Behaviour.options.rate_floor={rate_floor!r} differs from edot0={carrier.edot0!r}"
-            )
+    if isinstance(carrier, JohnsonCook):
         return GeneralizedCarrierHardening(
-            carrier, rate_floor=carrier.edot0, floor_at_reference_rate=True
+            carrier, rate_floor=0.0 if rate_floor is None else rate_floor
         )
     raise TypeError(
         "Spatial porous hardening supports VoceHardening, PowerLawModel, PowerLawSimp and "
@@ -407,7 +390,7 @@ def build_spatial_porous_behaviour(material, *, stress_model, criterion, params,
     _validate_compatibility(
         behaviour_name=str(name),
         behaviour_cls=spec.cls,
-        criterion_name=_component_name(criterion, role="criterion"),
+        criterion_name=component_name(criterion, role="criterion"),
         criterion=criterion,
         stress_model=stress_model,
         hardening=hardening,

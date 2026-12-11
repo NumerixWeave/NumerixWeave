@@ -192,6 +192,7 @@ def _both(dev):
     )
 
 
+@pytest.mark.bit_identity
 def test_zero_derivative_reproduces_the_frozen_assembly_exactly(dev):
     _fill(dev, 0.4, 7.5, 0.0)
     m, r, m2, r2 = _both(dev)
@@ -403,6 +404,7 @@ def _host_natural_map(residual, d, lower, upper, scale):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.bit_identity
 def test_zero_viscosity_is_bit_identical_to_the_absent_construction(visc_env):
     """``DeviceBulkPFClosure(c)`` vs ``DeviceBulkPFClosure(c, viscosity=0.0)``
     on every exit -- ``array_equal``, not ``allclose``."""

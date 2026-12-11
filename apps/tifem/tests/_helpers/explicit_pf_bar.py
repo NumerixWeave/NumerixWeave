@@ -46,7 +46,14 @@ def config(closure: str = "none", opt_in: bool | None = None) -> dict[str, Any]:
                 },
                 "PF_model": {
                     "pf_type": "spall",
-                    "params": {"model": "canonical", "Gc": 1.0, "ell": 5.0e-4},
+                    "params": {
+                        "model": "canonical",
+                        "Gc": 1.0,
+                        "ell": 5.0e-4,
+                        "xi": 1.0,
+                        "a1": 1.0,
+                        "a2": 0.0,
+                    },
                     "deviatoric_spall_closure": closure,
                 },
             }
@@ -73,6 +80,8 @@ def config(closure: str = "none", opt_in: bool | None = None) -> dict[str, Any]:
         },
         "output": {"directory": "unused", "mode": "step_count", "frequency": 1000},
         "optimization": {"ti_type": "f64"},
+        # the canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
     }
     if opt_in is not None:
         raw["allow_experimental"] = opt_in

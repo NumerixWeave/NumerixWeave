@@ -6,8 +6,6 @@ hybrid deflation cuts the GMRES iteration count.
 # NOTE: no ``from __future__ import annotations`` -- Taichi kernels in the
 # module under test take ``ti.template()`` arguments.
 
-import gc
-
 import numpy as np
 import pytest
 import taichi as ti
@@ -23,15 +21,6 @@ from tisolvers.linear.deflation import (
 N = 32
 SMALL = (1.0e-6, 2.0e-6, 3.0e-6)  # the "band": four decades below the rest
 SHIFT = 1.0e-2  # the base preconditioner's regularisation
-
-
-@pytest.fixture(autouse=True)
-def _ti():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, log_level=ti.WARN)
-    yield
-    gc.collect()
-    ti.reset()
 
 
 def _make_field():

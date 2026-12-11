@@ -1,4 +1,9 @@
-"""tipf handoff -> tiprpo readers -> tifft microstructure factory."""
+"""tipf handoff -> tiprpo readers -> tifft microstructure factory.
+
+Every reader test runs twice: on a serial run, and on the same config run as an x_slab
+decomposition on two loopback ranks, whose rank 0 streams the handoff shards into the same
+single-file archives. The distributed archives must equal the serial ones exactly.
+"""
 
 from __future__ import annotations
 
@@ -40,8 +45,11 @@ class HandoffResult:
     n_phases: int
 
 
-def _legacy_tiny_01a_config(tmp_path: Path) -> SimConfig:
-    """Build a tiny 2-D three-phase KKS config with both handoff channels."""
+def _legacy_tiny_01a_config(tmp_path: Path, *, x_slab: bool = False) -> SimConfig:
+    """Build a tiny 2-D three-phase KKS config with both handoff channels.
+
+    ``x_slab`` adds the experimental x-slab decomposition (cut along x, one slab per rank).
+    """
     legacy: dict[str, Any] = {
         "time_step": 1.0e-9,
         "number_of_steps": 200,
@@ -89,7 +97,27 @@ def _legacy_tiny_01a_config(tmp_path: Path) -> SimConfig:
     nested.setdefault("output", {})
     nested["output"]["directory"] = str(tmp_path)
     nested["output"]["handoff"] = "both"
+    if x_slab:
+        nested["parallel"] = {"decomposition": "x_slab"}
+        nested["allow_experimental"] = True
     return SimConfig.model_validate(nested)
+
+
+def _rank_x_slab_run(ctx: Any, directory: str) -> None:
+    """One rank of the x-slab run (a :func:`tidist.testing.run_ranks` program)."""
+    from tipf.parallel.launch import run_x_slab
+
+    run_x_slab(_legacy_tiny_01a_config(Path(directory), x_slab=True), context=ctx)
+
+
+def _x_slab_refusals() -> tuple[str, ...]:
+    from tipf.parallel.admission import x_slab_refusals
+
+    try:
+        cfg = _legacy_tiny_01a_config(Path("/nonexistent"), x_slab=True)
+    except ValueError as exc:  # the schema refuses an unsupported x_slab config
+        return (str(exc),)
+    return x_slab_refusals(cfg)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -107,16 +135,7 @@ def taichi_initialized():
     ti.reset()
 
 
-@pytest.fixture(scope="module")
-def handoff_result(tmp_path_factory, taichi_initialized) -> HandoffResult:
-    if taichi_initialized is None:
-        pytest.skip("taichi not installed")
-
-    tmp_path = tmp_path_factory.mktemp("tipf_handoff")
-    cfg = _legacy_tiny_01a_config(tmp_path)
-    manager = UnifiedSimManager(cfg)
-    manager.run()
-
+def _result(tmp_path: Path, cfg: SimConfig) -> HandoffResult:
     out_dir = tmp_path / cfg.name
     label_path = out_dir / LABEL_FILENAME
     continuous_path = out_dir / CONTINUOUS_FILENAME
@@ -125,6 +144,59 @@ def handoff_result(tmp_path_factory, taichi_initialized) -> HandoffResult:
     assert continuous_path.exists(), f"missing continuous handoff: {continuous_path}"
     assert pvd_path.exists(), f"missing VTI manifest: {pvd_path}"
     return HandoffResult(out_dir, label_path, continuous_path, pvd_path, cfg.materials.n_phases)
+
+
+@pytest.fixture(scope="module")
+def serial_result(tmp_path_factory, taichi_initialized) -> HandoffResult:
+    if taichi_initialized is None:
+        pytest.skip("taichi not installed")
+
+    tmp_path = tmp_path_factory.mktemp("tipf_handoff")
+    cfg = _legacy_tiny_01a_config(tmp_path)
+    manager = UnifiedSimManager(cfg)
+    manager.run()
+    return _result(tmp_path, cfg)
+
+
+@pytest.fixture(scope="module")
+def x_slab_result(tmp_path_factory, taichi_initialized) -> HandoffResult:
+    if taichi_initialized is None:
+        pytest.skip("taichi not installed")
+    refusals = _x_slab_refusals()
+    if refusals:
+        pytest.skip(f"x_slab does not run this config here: {refusals}")
+    from tidist.testing import run_ranks
+
+    tmp_path = tmp_path_factory.mktemp("tipf_handoff_x_slab")
+    # The ranks initialise Taichi as the serial run does (taichi_initialized).
+    run_ranks(
+        2,
+        _rank_x_slab_run,
+        str(tmp_path),
+        ti_init_kwargs={"default_fp": taichi_initialized.f64},
+        timeout=900,
+    )
+    return _result(tmp_path, _legacy_tiny_01a_config(tmp_path, x_slab=True))
+
+
+@pytest.fixture(params=["serial", "x_slab"])
+def handoff_result(request) -> HandoffResult:
+    return request.getfixturevalue(f"{request.param}_result")
+
+
+@pytest.mark.integration
+def test_x_slab_handoff_archives_equal_the_serial_ones(
+    serial_result: HandoffResult, x_slab_result: HandoffResult
+) -> None:
+    for name in (LABEL_FILENAME, CONTINUOUS_FILENAME):
+        with (
+            np.load(serial_result.output_dir / name) as serial,
+            np.load(x_slab_result.output_dir / name) as distributed,
+        ):
+            assert sorted(distributed.files) == sorted(serial.files)
+            for key in serial.files:
+                assert distributed[key].dtype == serial[key].dtype, key
+                np.testing.assert_array_equal(distributed[key], serial[key], err_msg=key)
 
 
 @pytest.mark.integration
@@ -185,8 +257,14 @@ def test_vti_manifest_artifact_references_existing_output(
     assert datasets, f"manifest has no DataSet entries: {handoff_result.pvd_path}"
 
     referenced = [entry.attrib["file"] for entry in datasets]
-    assert any(path.endswith(".vti") for path in referenced)
+    assert any(path.endswith((".vti", ".pvti")) for path in referenced)
     for rel_path in referenced:
         assert (handoff_result.output_dir / rel_path).exists(), (
             f"manifest references missing output file: {rel_path}"
         )
+        if rel_path.endswith(".pvti"):
+            # An x-slab step: the index names one piece per rank.
+            pieces = ET.parse(handoff_result.output_dir / rel_path).findall(".//Piece")
+            assert pieces
+            for piece in pieces:
+                assert (handoff_result.output_dir / piece.attrib["Source"]).exists()

@@ -1,12 +1,17 @@
 # Backend and precision support
 
-NumerixWeave runs on Taichi's CPU backends (x64, arm64) and on CUDA in f64; those are
-the qualified configurations. Apple Metal is **partially supported, experimental and
-f32 only** for the public beta. Metal has no f64, so every Metal run uses
-`default_fp=ti.f32` and f32 fields.
+The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
+arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 
-All results are qualified with Taichi 1.7.4. The packages require `taichi>=1.7.4,<1.8`;
-the bound is widened after a new Taichi minor release passes the test suites.
+```bash
+pip install numerixweave-engine
+```
+
+## Historical precision results on stock Taichi
+
+The following measurements used upstream Taichi 1.7.4. Engine wheel availability
+does not establish numerical qualification on either Linux architecture.
 
 | Member | CPU f64 | CUDA f64 | CUDA f32 | Metal f32 (experimental) |
 |---|---|---|---|---|
@@ -21,7 +26,7 @@ the bound is widened after a new Taichi minor release passes the test suites.
 (see [f32 production profile](performance/f32_production_profile.md)); no CUDA f32 run is
 part of any lane.
 
-On macOS, run tifem and tifft on CPU (`TI_BACKEND=cpu`).
+The historical macOS runs used CPU for tifem and tifft.
 
 ## Precision on Metal
 
@@ -36,6 +41,10 @@ On macOS, run tifem and tifft on CPU (`TI_BACKEND=cpu`).
   not claimed on Metal until that is understood.
 
 ## Running on Metal
+
+The beta's macOS arm64 NW_Engine wheel is CPU only, so `TI_BACKEND=metal` is not
+available in an install from that wheel; use `TI_BACKEND=cpu` there. The Metal results on
+this page come from upstream Taichi 1.7.4.
 
 The tipf demos choose the precision from `TI_BACKEND`: Metal runs in f32, CPU and CUDA in
 the configured f64.

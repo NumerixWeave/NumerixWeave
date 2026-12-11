@@ -5,8 +5,6 @@ fixed linear map, reading its base and weight at application time.
 # NOTE: no ``from __future__ import annotations`` -- Taichi kernels in the
 # module under test.
 
-import gc
-
 import numpy as np
 import pytest
 import taichi as ti
@@ -17,15 +15,6 @@ from tisolvers.linear.scaled_preconditioner import SymmetricallyScaledPreconditi
 N = 6  # sites
 M = 2  # components per site, as a matrix field
 NX = N * M * M
-
-
-@pytest.fixture(autouse=True)
-def _ti():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, log_level=ti.WARN)
-    yield
-    gc.collect()
-    ti.reset()
 
 
 def _scalar(n):

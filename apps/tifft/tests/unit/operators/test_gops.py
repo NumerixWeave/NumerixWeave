@@ -260,3 +260,49 @@ def test_phase_symbol_is_selected_independently_of_the_mechanical_one(lap_freq, 
     assert gops.Freq.phase_frequency.__name__ == phase_symbol
     assert gops.phase_frequency.__name__ == phase_symbol
     assert gops.phase_gradient_frequency.__name__ == phase_symbol
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("scheme", "nyquist"),
+    [(s, "component") for s in SCHEMES]
+    + [(s, "plane") for s in SCHEMES]
+    + [("FD", "native"), ("Rotated", "native")],
+)
+@pytest.mark.parametrize("finite", [False, True])
+def test_cufft_packed_projector_matches_full_spectrum(require_cufft, scheme, nyquist, finite):
+    """Compare the packed Hermitian projector with the full-spectrum reference."""
+    from types import SimpleNamespace
+
+    from tifft.Math.cufft_fields import MechanicalFieldProjector
+
+    ti.reset()
+    ti.init(arch=ti.cuda, default_fp=ti.f64, enable_fallback=False, fast_math=False)
+    dims = (5, 6, 4)
+    gops = GOps(
+        dims,
+        1,
+        RECT,
+        freq=scheme,
+        ndim=3,
+        default_fp=ti.f64,
+        nyquist=nyquist,
+        formulation="finite_strain" if finite else "small_strain",
+    )
+    xr, xi = _xi_fields(gops)
+    oracle = _projector(gops, finite=finite)
+    physical = np.random.default_rng(130).normal(size=(*dims, 3, 3))
+    if not finite:
+        physical = 0.5 * (physical + physical.swapaxes(-1, -2))
+    full = np.fft.ifftn(oracle(np.fft.fftn(physical, axes=(0, 1, 2))), axes=(0, 1, 2))
+    np.testing.assert_allclose(full.imag, 0, atol=2e-12)
+
+    sd = SimpleNamespace(dims=dims, Xis=xr, Xis_imag=xi, GOps=gops, xi_flag=False)
+    result = ti.Matrix.field(3, 3, ti.f64, shape=dims)
+    p = MechanicalFieldProjector(sd)
+    try:
+        p.stress.from_numpy(physical)
+        p.apply(result)
+        np.testing.assert_allclose(result.to_numpy(), full.real, rtol=2e-12, atol=2e-12)
+    finally:
+        p.close()

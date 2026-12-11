@@ -8,10 +8,11 @@ abstract: >-
   frameworks, and a phase-field simulator.
 type: software
 authors:
-  - alias: "SOSOVSKI"
-    given-names: "Shmuel"
+  - given-names: "Shmuel"
     family-names: "Osovski"
     email: "shmuliko@technion.ac.il"
+    affiliation: "CEµM² Lab (Computational and Experimental Micromechanics of Materials), Faculty of Mechanical Engineering, Technion - Israel Institute of Technology"
+    orcid: "https://orcid.org/0000-0001-8699-7486"
   - alias: "SteliosTsop"
     given-names: "Stylianos"
     family-names: "Tsopanidis"
@@ -22,7 +23,7 @@ authors:
     family-names: "Misiuk"
 repository-code: "https://github.com/NumerixWeave/NumerixWeave"
 url: "https://numerixweave.github.io/NumerixWeave/"
-license: MIT
+license: LGPL-3.0-only
 keywords:
   - computational mechanics
   - taichi
@@ -32,9 +33,9 @@ keywords:
   - phase-field
   - constitutive models
   - solvers
-# The release step fills these two fields. The repository-level release tag has
-# the form public-beta-2026.MM (for example public-beta-2026.11).
+# The repository-level release tag has the form public-beta-YYYY.MM; the release
+# step fills version with it.
 # version:
-# date-released:
+date-released: 2026-12-09
 # After the first release, add the Zenodo DOI here:
 # doi: 10.5281/zenodo.XXXXXXX

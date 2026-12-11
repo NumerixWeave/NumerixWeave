@@ -9,8 +9,8 @@ surface; ``runtime_checkable`` checks names, never ``@ti.func`` numerics.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -19,11 +19,71 @@ class ExplicitFDStepPlan:
 
     The strategy owns synchronization and boundary write-back. Strategies fetch the plan
     once at construction and reuse it, so a model must not vary it over time.
+
+    Besides the three stage fields, the plan carries the neighbour-read metadata a distributed strategy follows; a
+    serial strategy ignores them. Each ``*_halos`` and ``*_sends`` tuple is empty or has one
+    entry per stage; the advance stage is pointwise and declares nothing.
+
+    - ``pre_advance_halos`` / ``post_advance_halos`` name, per stage, the fields that stage
+      reads at a neighbouring cell. Their ghost planes are current when the stage starts:
+      the strategy completes an exchange started earlier, or runs one now.
+    - ``pre_advance_sends`` / ``post_advance_sends`` name, per stage, fields the stage
+      produces that a later stage of the same step reads at a neighbour. The strategy posts
+      their exchange right after the stage, so it can overlap the stages in between; every
+      sent name must appear in the halos of a later stage, which completes it.
+    - ``halo_fields`` maps every exchanged name to ``(field, topology)``: the field, and the
+      boundary field (a ``boundary_state_fields`` key) whose face policy its ghost planes
+      follow. Empty means the exchanged names are boundary fields under their own topology.
+
+    Empty halos mean the model declares nothing, which a distributed run refuses.
     """
 
     pre_advance: tuple[Callable[[], None], ...]
     advance: Callable[[], None]
     post_advance: tuple[Callable[[], None], ...] = ()
+    pre_advance_halos: tuple[tuple[str, ...], ...] = ()
+    post_advance_halos: tuple[tuple[str, ...], ...] = ()
+    pre_advance_sends: tuple[tuple[str, ...], ...] = ()
+    post_advance_sends: tuple[tuple[str, ...], ...] = ()
+    halo_fields: Mapping[str, tuple[Any, str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for stages, entries, name in (
+            (self.pre_advance, self.pre_advance_halos, "pre_advance_halos"),
+            (self.post_advance, self.post_advance_halos, "post_advance_halos"),
+            (self.pre_advance, self.pre_advance_sends, "pre_advance_sends"),
+            (self.post_advance, self.post_advance_sends, "post_advance_sends"),
+        ):
+            if entries and len(entries) != len(stages):
+                raise ValueError(f"{name} has {len(entries)} entries for {len(stages)} stages.")
+        halos = (
+            *(self.pre_advance_halos or ((),) * len(self.pre_advance)),
+            *(self.post_advance_halos or ((),) * len(self.post_advance)),
+        )
+        sends = (
+            *(self.pre_advance_sends or ((),) * len(self.pre_advance)),
+            *(self.post_advance_sends or ((),) * len(self.post_advance)),
+        )
+        for index, names in enumerate(sends):
+            later = {n for entry in halos[index + 1 :] for n in entry}
+            unread = [n for n in names if n not in later]
+            if unread:
+                raise ValueError(
+                    f"fields {unread} are sent after stage {index} but no later stage reads "
+                    "them; every sent field must be completed by a later stage's halos."
+                )
+        if self.halo_fields:
+            declared = {n for entry in (*halos, *sends) for n in entry}
+            missing = sorted(declared - set(self.halo_fields))
+            if missing:
+                raise ValueError(f"halo_fields does not describe the exchanged fields {missing}.")
+
+    @property
+    def declares_halos(self) -> bool:
+        """Whether every stage's neighbour reads are declared (a distributed run needs it)."""
+        return len(self.pre_advance_halos) == len(self.pre_advance) and len(
+            self.post_advance_halos
+        ) == len(self.post_advance)
 
 
 @runtime_checkable
@@ -54,9 +114,11 @@ class ExplicitFDStepModel(PFModelBase, Protocol):
 class ExplicitConcentrationModel(Protocol):
     """Models whose concentration update stays explicit inside an implicit-φ step.
 
-    ``dt_c`` is the forward-Euler stability limit of that update; the FD strategies refuse
-    ``model.dt > dt_c`` and call ``nonfinite_state_fields()`` after every step, raising on a
-    non-empty result (names in the order the step computes them). See issue #977.
+    ``dt_c`` is a sufficient forward-Euler stability limit of that update; the FD strategies
+    refuse ``model.dt > dt_c`` (unless the concentration update is sub-cycled or linearly
+    implicit) and call ``nonfinite_state_fields()`` after every step, raising on a non-empty
+    result: the names of the failed state checks (a non-finite field, or a concentration
+    outside its admissible range) in the order the step computes them. See issue #977.
     """
 
     @property

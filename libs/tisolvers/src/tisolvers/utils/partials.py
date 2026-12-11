@@ -12,7 +12,13 @@ Error is ``O((n/P + P) eps)``; atomic order within a slot is nondeterministic.
 import taichi as ti
 
 from .backend import is_cpu_arch
-from .reductions import fast_math_enabled, kahan_add_as, kahan_fold_into, opaque_zero
+from .reductions import (
+    fast_math_enabled,
+    fold_block_count,
+    kahan_add_as,
+    kahan_fold_into,
+    opaque_zero,
+)
 
 #: Target number of elements absorbed by one partial accumulator. Sets P.
 _TARGET_CHUNK = 1024
@@ -89,6 +95,9 @@ class TwoPhasePartialsMixin:
             self.acc_partials
         )
 
+        self._fold_blocks = ti.field(dtype=self._reduce_dtype, name=f"{self.name}_fold_blocks")
+        builder.dense(ti.ij, (2, fold_block_count(p))).place(self._fold_blocks)
+
     @ti.func
     def _lin_index(self, I) -> ti.i32:
         """Row-major linear index of a grouped grid index (compile-time ndim)."""
@@ -146,12 +155,20 @@ class TwoPhasePartialsMixin:
         self._dot_partials(x, y)
         self._reduce_lane(out, self.dot_comp, 0)
 
-    @ti.kernel
-    def _reduce_lanes_into(self, out: ti.template(), n: ti.i32):
+    def _reduce_lanes_into(self, out, n: int) -> None:
         """Fold lanes ``[0, n)`` into ``out[i]`` in one launch, lanes in parallel."""
+        self._reduce_lanes_kernel(out, n, 0)
+
+    @ti.kernel
+    def _reduce_lanes_kernel(self, out: ti.template(), n: ti.i32, guard_source: ti.i32):
+        """:meth:`_reduce_lanes_into`; ``guard_source`` is always 0 and feeds only the guard.
+
+        The guard's zero must not come from ``n``: inside ``for lane in range(n)``
+        the compiler may prove ``n > 0`` and fold the zero to a constant, which
+        removes the guard (see :func:`~tisolvers.utils.reductions.opaque_zero`).
+        """
         for lane in range(n):
-            # ``n`` is a runtime argument, so LLVM cannot prove the guard's zero.
-            zero = opaque_zero(n)
+            zero = opaque_zero(guard_source)
             acc = 0.0
             comp = 0.0
             for i in range(ti.static(self._num_partials)):
@@ -194,9 +211,10 @@ class TwoPhasePartialsMixin:
             nonnegative,
             ti.static(self._fold_guarded),
             self._reduce_dtype,
+            self._fold_blocks,
         )
 
     @ti.kernel
     def _reduce_lane(self, out: ti.template(), comp: ti.template(), lane: ti.i32):
-        """Phase 2: Kahan-compensated serialized on-device fold of one lane into ``out``."""
+        """Phase 2: Kahan-compensated on-device fold of one lane into ``out``."""
         self._fold_lane_into(out, comp, lane, lane)

@@ -28,8 +28,10 @@ class FISTASolver(ConstrainedDamageBase):
         dtype=ti.f32,
         reduction_mode: str = "kahan",
         name: str = "FISTA",
+        *,
+        reductions=None,
     ):
-        super().__init__(layout, dtype, reduction_mode, name)
+        super().__init__(layout, dtype, reduction_mode, name, reductions=reductions)
 
     def allocate_workspace(self):
         """Allocate FISTA fields: ``d_prev``, extrapolated ``y``, gradient ``g`` at ``y``."""

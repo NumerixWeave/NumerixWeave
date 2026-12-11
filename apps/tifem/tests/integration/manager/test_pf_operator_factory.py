@@ -351,6 +351,7 @@ _HISTORY_HIGH = 100.0
 _PF_PARAMS = {
     "Gc": 1.0,
     "ell": 0.1,
+    "a2": 0.0,
     "kappa": 1e-6,
     "xi": 1.0,
     "m": 2.0,

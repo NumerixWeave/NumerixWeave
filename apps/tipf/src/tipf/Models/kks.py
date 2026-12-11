@@ -1,12 +1,21 @@
 """KKSModel: N-phase KKS Allen-Cahn phase field with species diffusion (``multiphase_kks``).
 
-Four explicit-FD kernels (``compute_primary_terms`` -> ``compute_phi_rate`` -> ``advance_phi``
+Four explicit-FD stages (``compute_primary_terms`` -> ``compute_phi_rate`` -> ``advance_phi``
 -> ``compute_c``) run by ``ExplicitFDStrategy``, plus single-cell protocol wrappers over
 ticonstit's ``KKSCouplingPhysics``. The anti-trapping current is stored in
 ``antitrapping_current``; ``antitrapping`` is the protocol method.
+
+Every grid kernel loops over the owned cells, whose x storage range is a runtime kernel
+argument: the whole grid on a serial grid, the owned planes on an x-slab
+(:class:`~tipf.grid.slab_grid.SlabGrid`). Fields have the grid's storage shape; physics and
+the initial condition use global indices.
 """
 
+# No `from __future__ import annotations`: the owned-range kernels take typed runtime
+# arguments, which Taichi 1.7.4 reads as live annotations.
+
 import functools
+import math
 import os
 
 import numpy as np
@@ -15,6 +24,7 @@ import taichi as ti
 from ticonstit.Microstructure.anisotropy import AnisotropyKernel, IsotropicAnisotropy
 from ticonstit.Microstructure.multiphase.kks_coupling import KKSCouplingPhysics
 from tipf.bcs.runtime import BoundaryPlan
+from tipf.grid.slab_grid import is_slab_grid
 from tipf.initialization.cases import InitialConditionRegistry
 from tipf.Models.contracts import ExplicitFDStepPlan, MechanicalDrivingForce
 from tipf.stencils.divergence import (
@@ -125,16 +135,33 @@ class KKSModel:
         # Explicit c-diffusion limit, written by ``initialize`` in the dt field's dtype so
         # a clamped dt compares equal to it.
         self._dt_c = ti.field(dtype, shape=())
-        # Bit k set: the k-th entry of _STATE_FIELDS holds a non-finite value.
+        # Numerator of the driving-force limit, ``0.025 dx``, in the working dtype: a 0-D field
+        # rather than a kernel argument, since Metal compiles no f64 argument (tipf.backend).
+        self._reaction_scale = ti.field(dtype, shape=())
+        # Bit k set: the k-th entry of _STATE_FIELDS holds an inadmissible value.
         self._nonfinite_mask = ti.field(ti.i32, shape=())
         self.dx = dictionary["space_step"] / self.x_f  # dimensionless
-        self.grid_size = tuple(
-            round(domain / dictionary["space_step"] + 1) for domain in dictionary["physical_domain"]
-        )
         self.dims = dictionary["dimensions"]
+        if self.dims != len(grid.d_size):
+            raise ValueError(
+                f"KKSModel dimensions={self.dims} does not match the "
+                f"{len(grid.d_size)}-D grid passed to the constructor."
+            )
         self.grid = grid
-
-        self.grid_points = ti.Vector.field(self.dims, dtype=int, shape=self.grid_size)
+        # Storage shape of every grid field: the whole grid serially, the padded slab on a
+        # SlabGrid. ``global_size`` is the whole grid either way; the initial condition reads it.
+        self.grid_size = tuple(grid.d_size)
+        self._slab = grid if is_slab_grid(grid) else None
+        if self._slab is None:
+            self.global_size = self.grid_size
+            # Owned storage x range [lo, hi) and the global x of storage plane 0.
+            self._owned = (0, self.grid_size[0])
+            self._x_shift = 0
+        else:
+            self.global_size = tuple(grid.global_size)
+            self._owned = tuple(grid.owned_storage)
+            self._x_shift = grid.owned_start - grid.halo
+        self._transverse = self.grid_size[1:]
         # Activity gate and phis snapshot frozen at the start of an implicit step (#977 item 6).
         self._phi_gate = ti.field(ti.i32, shape=self.grid_size)
         self._phi_ref = ti.Vector.field(self.phases, dtype, shape=self.grid_size)
@@ -264,7 +291,7 @@ class KKSModel:
             multiphase_fun=self.multiphase_fun,
         )
 
-        initialize_case = InitialConditionRegistry(self.eps, self.grid_size)
+        initialize_case = InitialConditionRegistry(self.eps, self.global_size)
         self.initial_case_function = getattr(
             initialize_case, dictionary["Initialization_case"], None
         )
@@ -340,18 +367,55 @@ class KKSModel:
             div = divergence_3pt_3d_row(input_var, I, self._phis_map, self.dx, i)
         return div
 
-    @ti.kernel
     def initialize(self):
-        self.dt[None] = self.dictionary["time_step"] / self.t_f
+        """Seed the initial state on the owned cells and set ``dt`` and ``dt_c``.
 
-        for I in ti.grouped(self.T):
-            self.grid_points[I] = I
+        ``dt`` is the MIN of ``time_step / t_f`` and the enabled limits (``clamp_dt``) over the
+        owned cells. On a slab the cells are those of one rank only, so the distributed
+        manager takes the MIN over the ranks afterwards (``timestep_fields``). Ghost and
+        padding planes keep zero until the first halo exchange.
+
+        The limits that depend on constants only (``time_step / t_f``, the gradient limit
+        ``dx**2 / (16 max g M)`` and ``dt_c = dx**2 / (2 dims D_max)``) are evaluated here in
+        Python f64 and stored in the working dtype; the driving-force limit
+        ``0.025 dx / max(M |df|)`` is reduced per cell in the working dtype, with ``0.025 dx``
+        likewise computed in Python f64 and stored in a 0-D field of the working dtype. A
+        Python float inside a kernel is a literal of Taichi's ``default_fp``, so evaluating
+        them in the kernel would round them to f32 under ``default_fp=f32`` whatever the
+        working dtype; an f64 kernel argument would not compile on Metal.
+        """
+        dx = float(self.dx)
+        pairs = [(a, b) for a in range(self.phases) for b in range(a + 1, self.phases)]
+        g_times_m_max = max(
+            (float(self.g_ij[a, b]) * float(self.M_ij[a, b]) for a, b in pairs), default=0.0
+        )
+        d_max = float(np.max(self.D_alpha_ij.to_numpy()))
+        dt_c = dx**2 / (2 * self.dims * d_max)
+        dt = float(self.dictionary["time_step"]) / float(self.t_f)
+        if self._clamp_phi and g_times_m_max > 0.0:
+            dt = min(dt, dx**2 / (16 * g_times_m_max))
+        if self._clamp_c:
+            dt = min(dt, dt_c)
+        self.dt[None] = dt
+        self._dt_c[None] = dt_c
+        self._reaction_scale[None] = 0.025 * dx
+        self._initialize(*self._owned, self._x_shift)
+
+    @ti.kernel
+    def _initialize(self, x_lo: ti.i32, x_hi: ti.i32, x_shift: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
+            # The initial case is evaluated at the cell's global index.
+            gI = I
+            if ti.static(self.dims == 2):
+                gI = ti.Vector([I[0] + x_shift, I[1]])
+            else:
+                gI = ti.Vector([I[0] + x_shift, I[1], I[2]])
 
             self.T[I] = self.T0
             c_i_eq = self.multiphase_fun.Equilibrium_concentration(self.T[I])
 
             self.phis[I][0], self.phis[I][1], self.phis[I][2], self.c[I][0] = (
-                self.initial_case_function(self.phis[I], self.c[I], c_i_eq, I)
+                self.initial_case_function(self.phis[I], self.c[I], c_i_eq, gI)
             )
             # A case's closure phase ``1 - (phi_0 + phi_1)`` comes out -ulp where the tanh
             # profiles saturate and the backend reassociates the sum (CUDA, CASE_5), and the
@@ -368,9 +432,8 @@ class KKSModel:
             for i in ti.static(range(self.phases)):
                 self.phis_rates[I][i] = 0.0
 
-            D_max = self.D_alpha_ij.max()
-            M_times_D_max = 0.0
-            g_times_M_max = 0.0
+            # Typed seed: a bare 0.0 is default_fp-typed.
+            M_times_D_max = ti.cast(0.0, self.dtype)
             for alpha in ti.static(range(self.phases)):
                 for beta in ti.static(range(alpha + 1, self.phases)):
                     driving_force = self.Driving_force(self.T[I], self.c_i[I], c_i_eq, alpha, beta)
@@ -382,26 +445,9 @@ class KKSModel:
                     cond = M_times_D > M_times_D_max
                     M_times_D_max = ti.select(cond, M_times_D, M_times_D_max)
 
-                    g_times_M = self.g_ij[alpha, beta] * self.M_ij[alpha, beta]
-                    cond = g_times_M > g_times_M_max
-                    g_times_M_max = ti.select(cond, g_times_M, g_times_M_max)
-
-            time_step_phi_1 = ti.pow(self.dx, 2) / (16 * g_times_M_max)
-            time_step_phi_2 = 0.025 * self.dx / (M_times_D_max)
-            time_step_c = 0.0
-            if ti.static(self.dims == 2):
-                time_step_c = ti.pow(self.dx, 2) / (4 * D_max)
-            elif ti.static(self.dims == 3):
-                time_step_c = ti.pow(self.dx, 2) / (6 * D_max)
-
-            # Every cell stores the same value.
-            self._dt_c[None] = time_step_c
             # Parallel loop: a plain read-compare-write on the 0-D dt would race.
             if ti.static(self._clamp_phi):
-                ti.atomic_min(self.dt[None], time_step_phi_1)
-                ti.atomic_min(self.dt[None], time_step_phi_2)
-            if ti.static(self._clamp_c):
-                ti.atomic_min(self.dt[None], time_step_c)
+                ti.atomic_min(self.dt[None], self._reaction_scale[None] / M_times_D_max)
 
     @ti.func
     def _partition_cell(self, I):
@@ -416,7 +462,6 @@ class KKSModel:
             for i in range(self.phases):
                 self.c_i[I][i, j] = newton_concentrations[i]
 
-    @ti.kernel
     def repartition(self):
         """Refresh ``D_alpha phi_alpha`` and re-solve the per-cell partition at the current state.
 
@@ -424,18 +469,28 @@ class KKSModel:
         coefficient and ``c_i`` stay consistent with the same ``phis``; no ``T`` cooling, no
         anisotropy precompute.
         """
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        self._repartition(*self._owned)
+
+    @ti.kernel
+    def _repartition(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             for alpha, row, col in ti.static(ti.ndrange(self.phases, self.species, self.species)):
                 self.D_phi_i[I, alpha][row, col] = (
                     self.D_alpha_ij[row, alpha * self.species + col] * self.phis[I][alpha]
                 )
             self._partition_cell(I)
 
-    @ti.kernel
     def compute_primary_terms(self):
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        """Stage 1: ``D_phi_i = D_alpha phi_alpha`` and the per-cell partition Newton for ``c_i``.
+
+        Pointwise for isotropic models (the partition Newton runs on owned cells only); a
+        cubic anisotropy kernel also reads phase gradients here.
+        """
+        self._compute_primary_terms(*self._owned)
+
+    @ti.kernel
+    def _compute_primary_terms(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             for alpha, row, col in ti.static(ti.ndrange(self.phases, self.species, self.species)):
                 self.D_phi_i[I, alpha][row, col] = (
                     self.D_alpha_ij[row, alpha * self.species + col] * self.phis[I][alpha]
@@ -571,20 +626,28 @@ class KKSModel:
                 self.phis_rates[I][alpha] = 0.0
             self.antitrapping_current[I] = 0
 
-    @ti.kernel
     def compute_phi_rate(self):
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
-            self._phi_rate_cell(I, -1, self.phis)
+        """Stage 2: phase rates, energy density, mobility and antitrapping current.
+
+        Reads ``phis`` at neighbouring cells (phis topology); ``T`` and ``c_i`` locally.
+        """
+        self._compute_phi_rate(*self._owned)
 
     @ti.kernel
+    def _compute_phi_rate(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
+            self._phi_rate_cell(I, -1, self.phis)
+
     def freeze_phi_gate(self):
         """Store the activity gate and a copy of ``phis`` for :meth:`compute_phi_rate_implicit`.
 
         ``ImplicitFDStrategy`` calls it at step start, on ``phi^n``.
         """
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        self._freeze_phi_gate(*self._owned)
+
+    @ti.kernel
+    def _freeze_phi_gate(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             lap_i = self.vector_type_phases(0.0)
             for i in ti.static(range(self.phases)):
                 if ti.static(self.dims == 2):
@@ -594,10 +657,7 @@ class KKSModel:
             self._phi_gate[I] = self._gate_count(I, lap_i)
             self._phi_ref[I] = self.phis[I]
 
-    @ti.kernel
-    def compute_phi_rate_implicit(
-        self, frozen_gate: ti.template(), lagged_prefactor: ti.template()
-    ):
+    def compute_phi_rate_implicit(self, frozen_gate: bool, lagged_prefactor: bool):
         """``compute_phi_rate`` for the backward-Euler residual (issue #977 item 6).
 
         ``frozen_gate``: use the gate stored by :meth:`freeze_phi_gate` instead of re-evaluating
@@ -608,8 +668,17 @@ class KKSModel:
         backward-Euler Jacobian singular inside a large step. Both flags off reproduce
         ``compute_phi_rate`` exactly.
         """
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        self._compute_phi_rate_implicit(bool(frozen_gate), bool(lagged_prefactor), *self._owned)
+
+    @ti.kernel
+    def _compute_phi_rate_implicit(
+        self,
+        frozen_gate: ti.template(),
+        lagged_prefactor: ti.template(),
+        x_lo: ti.i32,
+        x_hi: ti.i32,
+    ):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             active = -1
             if ti.static(frozen_gate):
                 active = self._phi_gate[I]
@@ -624,10 +693,13 @@ class KKSModel:
             self.compute_phi_rate_implicit, bool(frozen_gate), bool(lagged_prefactor)
         )
 
-    @ti.kernel
     def advance_phi(self):
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        """Stage 3: forward Euler and the mobility-weighted Gibbs-simplex projection (pointwise)."""
+        self._advance_phi(*self._owned)
+
+    @ti.kernel
+    def _advance_phi(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             for i in range(self.phases):
                 # apply_inline is inlined at compile time; see lesson L026.
                 self.phis[I][i] = self._integrator.apply_inline(
@@ -685,50 +757,70 @@ class KKSModel:
                 )
         return rate
 
-    @ti.kernel
     def compute_c(self):
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        """Stage 4: forward-Euler species update from the stage-1 and stage-2 intermediates.
+
+        Reads ``D_phi_i`` and ``c_i`` on the 9- or 19-point pattern and the antitrapping current
+        on the axial faces, all under the c topology, at their pre-advance values.
+        """
+        self._compute_c(*self._owned)
+
+    @ti.kernel
+    def _compute_c(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             # Update a local copy and store the element once, not `self.c[I][i] +=`:
-            # see lesson L502. grid_points is the identity map.
+            # see lesson L502.
             c_I = self.c[I]
             rate = self._c_rate_cell(I)
             for i in ti.static(range(self.species)):
                 c_I[i] += self.dt[None] * rate[i]
             self.c[I] = c_I
 
-    @ti.kernel
     def compute_c_rate(self):
         """Store the explicit species rate in ``c_rate`` (the bracket of :meth:`compute_c` without ``dt``)."""
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
-            self.c_rate[I] = self._c_rate_cell(I)
+        self._compute_c_rate(*self._owned)
 
     @ti.kernel
+    def _compute_c_rate(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
+            self.c_rate[I] = self._c_rate_cell(I)
+
     def compute_effective_diffusivity(self):
         """``D_eff = sum_alpha phis[alpha] D_alpha k_alpha`` of species 0 from the current partition.
 
         ``k_alpha`` is ``KKSCouplingPhysics.partition_slope``; ``sum_alpha phis[alpha] k_alpha = 1``
         bounds ``D_eff`` by ``max D_alpha``. Species 0 only (the built-in thermodynamics).
         """
-        for I_d in ti.grouped(self.grid_points):
-            I = self.grid_points[I_d]
+        self._compute_effective_diffusivity(*self._owned)
+
+    @ti.kernel
+    def _compute_effective_diffusivity(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             k = self.multiphase_fun.partition_slope(self.phis[I], self.c_i[I])
             d_eff = ti.cast(0.0, self.dtype)
             for alpha in ti.static(range(self.phases)):
                 d_eff += self.phis[I][alpha] * self.D_alpha_ij[0, alpha * self.species] * k[alpha]
             self.D_eff[I] = ti.max(d_eff, 0.0)
 
-    # State fields scanned by ``nonfinite_state_fields``, in the order a step computes them:
-    # c_i (partition Newton), antitrapping_current (phi rate), c (compute_c).
-    _STATE_FIELDS = ("c_i", "antitrapping_current", "c")
+    # State checks of ``nonfinite_state_fields``, in the order a step computes them: c_i
+    # (partition Newton), antitrapping_current (phi rate) and c (compute_c) holding inf or NaN,
+    # then ``c_range``: a finite c outside [0, 1]. Every phase concentration of the built-in
+    # thermodynamics lies in (0, 1) and c = sum_alpha phi_alpha c_alpha, so such a c has no
+    # partition root; the bounded partition Newton then returns clamped, unconverged c_alpha
+    # and the run would go on with finite but meaningless values.
+    _STATE_FIELDS = ("c_i", "antitrapping_current", "c", "c_range")
 
     @property
     def dt_c(self) -> float:
-        """Forward-Euler limit of the explicit c update, ``dx**2 / (2 * dims * D_max)``.
+        """Step limit of the explicit c update, ``dx**2 / (2 * dims * D_max)``.
 
-        Every strategy runs ``compute_c`` explicitly, so ``dt`` above it is unsupported
-        (issue #977); config runs clamp ``dt`` to it at init.
+        It is a sufficient forward-Euler bound: ``sum_alpha phi_alpha k_alpha = 1`` bounds the
+        effective diffusivity by ``D_max``, and the five/seven-point spectral radius
+        ``4 dims / dx**2`` bounds that of the stencils used. The compact 2-D and 19-point 3-D
+        stencils of ``compute_c`` have spectral radius ``16 / (3 dx**2)``, so in a pure phase
+        with ``D_max`` they are stable up to ``1.5 dt_c`` (2-D) and ``2.25 dt_c`` (3-D).
+        ``ExplicitFDStrategy`` and ``ImplicitFDStrategy`` with an explicit concentration update
+        refuse ``dt`` above it (issue #977); config runs clamp ``dt`` to it at init.
         """
         return float(self._dt_c[None])
 
@@ -747,9 +839,9 @@ class KKSModel:
         return bad
 
     @ti.kernel
-    def _scan_nonfinite(self):
+    def _scan_nonfinite(self, x_lo: ti.i32, x_hi: ti.i32):
         self._nonfinite_mask[None] = 0
-        for I in ti.grouped(self.c):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
             mask = 0
             for a, k in ti.static(ti.ndrange(self.phases, self.species)):
                 if self._nonfinite(self.c_i[I][a, k]):
@@ -760,24 +852,160 @@ class KKSModel:
             for k in ti.static(range(self.species)):
                 if self._nonfinite(self.c[I][k]):
                     mask |= 4
+                elif self.c[I][k] < 0.0 or self.c[I][k] > 1.0:
+                    mask |= 8
             if mask != 0:
                 ti.atomic_or(self._nonfinite_mask[None], mask)
 
-    def nonfinite_state_fields(self) -> tuple[str, ...]:
-        """Names of the c_i / antitrapping_current / c fields holding inf or NaN, in step order.
+    def nonfinite_state_mask(self) -> int:
+        """Bit k set: the k-th check of ``_STATE_FIELDS`` fails on an owned cell.
 
-        One reduction kernel and one scalar read.
+        Bits 0-2: c_i, antitrapping_current, c hold inf or NaN (exponent bits, so the test
+        holds under fast math). Bit 3 (``c_range``): a finite c lies outside [0, 1]. One
+        reduction kernel and one scalar read.
         """
-        self._scan_nonfinite()
-        mask = int(self._nonfinite_mask[None])
-        return tuple(name for bit, name in enumerate(self._STATE_FIELDS) if mask & (1 << bit))
+        self._scan_nonfinite(*self._owned)
+        return int(self._nonfinite_mask[None])
+
+    def nonfinite_state_fields(self) -> tuple[str, ...]:
+        """Names of the failed state checks, in step order (empty for an admissible state).
+
+        ``c_i``, ``antitrapping_current``, ``c``: that field holds inf or NaN; ``c_range``: a
+        finite c lies outside [0, 1].
+        """
+        return self.state_fields_of_mask(self.nonfinite_state_mask())
+
+    @classmethod
+    def state_fields_of_mask(cls, mask: int) -> tuple[str, ...]:
+        """The ``_STATE_FIELDS`` names whose bit is set in ``mask``, in step order."""
+        return tuple(name for bit, name in enumerate(cls._STATE_FIELDS) if mask & (1 << bit))
+
+    def timestep_fields(self) -> dict[str, object]:
+        """The 0-D fields of the step limits: ``dt`` and the explicit c limit ``dt_c``.
+
+        A distributed run replaces each by its MIN over the ranks before the first step.
+        """
+        return {"dt": self.dt, "dt_c": self._dt_c}
+
+    @ti.kernel
+    def _owned_line_sums(
+        self, x_lo: ti.i32, x_hi: ti.i32, partials: ti.types.ndarray(dtype=ti.f64, ndim=2)
+    ):
+        # One row of ``partials`` per owned line along the last axis, summed in order by one
+        # thread, in f64 whatever the working dtype. Columns: the species inventories (sum of
+        # c), the energy (sum of energy_density) and the line's largest |sum phis - 1|. No
+        # shared accumulator, so the result does not depend on the thread count or schedule.
+        for R in ti.grouped(ti.ndrange((x_lo, x_hi), *ti.static(self._transverse[:-1]))):
+            row = R[0] - x_lo
+            if ti.static(self.dims == 3):
+                row = row * self._transverse[0] + R[1]
+            acc = ti.Vector.zero(ti.f64, self.species + 1)
+            simplex = ti.cast(0.0, ti.f64)
+            for t in range(self._transverse[-1]):
+                I = ti.Vector([R[d] for d in ti.static(range(self.dims - 1))] + [t])
+                for k in ti.static(range(self.species)):
+                    acc[k] += ti.cast(self.c[I][k], ti.f64)
+                acc[self.species] += ti.cast(self.energy_density[I], ti.f64)
+                total = ti.cast(0.0, ti.f64)
+                for a in ti.static(range(self.phases)):
+                    total += ti.cast(self.phis[I][a], ti.f64)
+                simplex = ti.max(simplex, ti.abs(total - 1.0))
+            for k in ti.static(range(self.species + 1)):
+                partials[row, k] = acc[k]
+            partials[row, self.species + 1] = simplex
+
+    def _owned_sums(self) -> tuple[list[float], float]:
+        """``([inventory per species..., energy sum], simplex error)`` over the owned cells.
+
+        The kernel sums each owned line along the last axis; the line sums are added on the
+        host with :func:`math.fsum`, which rounds once. Rounding is left only inside the lines
+        (at most one axis long), with no systematic bias, and the value is the same on every
+        call and for any thread count. Do not fold this into one shared ``ti.Vector``
+        accumulator: Taichi's thread-local reduction does not apply to vector accumulators,
+        so every cell would add atomically into one f64, with a bias that grows with the
+        cell count and a value that depends on the thread schedule. see lesson L20261128-604q
+        """
+        x_lo, x_hi = self._owned
+        lines = (x_hi - x_lo) * math.prod(self._transverse[:-1])
+        partials = np.zeros((lines, self.species + 2), dtype=np.float64)
+        self._owned_line_sums(x_lo, x_hi, partials)
+        sums = [math.fsum(partials[:, k].tolist()) for k in range(self.species + 1)]
+        return sums, float(partials[:, self.species + 1].max(initial=0.0))
+
+    def owned_diagnostics(self) -> dict[str, object]:
+        """Species inventory, energy and simplex error over the owned cells.
+
+        ``inventory`` is the sum of ``c`` per species (cell values, no volume factor, as the
+        serial conservation checks use), ``energy`` the sum of ``energy_density`` times the
+        cell volume ``dx**dims`` (the pre-advance state of the last rate evaluation) and
+        ``simplex_error`` the largest ``|sum_alpha phi_alpha - 1|``. A distributed run sums
+        the first two and takes the MAX of the third over the ranks
+        (:func:`tipf.parallel.slab.global_kks_diagnostics`).
+        """
+        sums, simplex_error = self._owned_sums()
+        return {
+            "inventory": tuple(sums[: self.species]),
+            "energy": sums[self.species] * float(self.dx) ** self.dims,
+            "simplex_error": simplex_error,
+        }
+
+    def storage_fields(self) -> dict[str, object]:
+        """Every field allocated at the grid's storage shape, by attribute name.
+
+        ``D_phi_i`` carries one more axis (the phase) after the grid axes.
+        """
+        names = (
+            "phis",
+            "phis_rates",
+            "c",
+            "c_i",
+            "antitrapping_current",
+            "T",
+            "c_rate",
+            "D_eff",
+            "D_phi_i",
+            "energy_density",
+            "M_field",
+            "_phi_gate",
+            "_phi_ref",
+        )
+        return {name: getattr(self, name) for name in names if hasattr(self, name)}
 
     def explicit_fd_step_plan(self) -> ExplicitFDStepPlan:
-        """Return the KKS kernel order for one explicit step."""
+        """Return the KKS stage order for one explicit step, with its neighbour reads.
+
+        Isotropic stage schedule (the halo metadata a distributed strategy follows):
+
+        1. ``compute_primary_terms`` is pointwise; afterwards ``D_phi_i`` and ``c_i`` are sent
+           under the c topology.
+        2. ``compute_phi_rate`` reads the old ``phis`` at neighbours (phis topology);
+           afterwards the antitrapping current is sent under the c topology.
+        3. ``advance_phi`` is pointwise.
+        4. ``compute_c`` waits for the three intermediates, received at their pre-advance
+           values; they are never recomputed from the projected phase. ``T``, ``c``,
+           ``M_field`` and the rates are never read at a neighbour.
+
+        A cubic anisotropy kernel reads phase gradients in stage 1 and its own intermediates
+        in stage 2, which this schedule does not cover, so its plan declares no halos and a
+        distributed strategy refuses it.
+        """
+        stages = {
+            "pre_advance": (self.compute_primary_terms, self.compute_phi_rate),
+            "advance": self.advance_phi,
+            "post_advance": (self.compute_c,),
+        }
+        if not isinstance(self.anisotropy, IsotropicAnisotropy):
+            return ExplicitFDStepPlan(**stages)
+        intermediates = ("D_phi_i", "c_i", "antitrapping_current")
         return ExplicitFDStepPlan(
-            pre_advance=(self.compute_primary_terms, self.compute_phi_rate),
-            advance=self.advance_phi,
-            post_advance=(self.compute_c,),
+            **stages,
+            pre_advance_halos=((), ("phis",)),
+            pre_advance_sends=(("D_phi_i", "c_i"), ("antitrapping_current",)),
+            post_advance_halos=(intermediates,),
+            halo_fields={
+                "phis": (self.phis, "phis"),
+                **{name: (getattr(self, name), "c") for name in intermediates},
+            },
         )
 
     def boundary_state_fields(self) -> dict[str, object]:

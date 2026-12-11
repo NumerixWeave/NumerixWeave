@@ -125,10 +125,20 @@ def _phase_damage(raw, pf_type="spall"):
         "solver_approach": "history",
         "pf_type": pf_type,
     }
-    params = {"Gc": 1.0, "ell": 1.0e-3, "kappa": 1.0e-8, "xi": 1, "eta_d": 1.0e-6}
+    params = {
+        "Gc": 1.0,
+        "ell": 1.0e-3,
+        "a1": 1.0,
+        "a2": 0.0,
+        "kappa": 1.0e-8,
+        "xi": 1,
+        "eta_d": 1.0e-6,
+    }
     if pf_type == "coupled":
         params = {"asb": params, "spall": params}
     raw["materials"][0]["PF_model"] = {"pf_type": pf_type, "params": params}
+    # the canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+    raw["allow_pfczm_nonconvex_onset"] = True
     return raw
 
 

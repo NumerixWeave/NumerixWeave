@@ -204,9 +204,10 @@ its first tangent).
 
 **Total-Lagrangian plasticity is refused.** The corotational (Hughes-Winget) and
 finite-strain TL plastic routes assemble their tangent through `_tl_store_cmat_kernel` /
-`_tl_contract_kernel`, whose midpoint tangent is itself not the derivative of the force
-(issue #929). Adding the objective stabilisation there would hide that gap rather than
-verify against it, so `SimConfig` and the integrator both refuse the combination.
+`_tl_contract_kernel`, whose midpoint tangent is itself not the derivative of the force.
+The stabilisation is not wired into these corotational TL plastic passes, and plastic
+dynamics is not qualified with it, so `SimConfig` and the integrator both refuse the
+combination.
 
 ## Explicit TL Johnson-Cook with phase field (state-scaled stabilisation)
 
@@ -372,6 +373,55 @@ all carry the same operator. `Sim.Stress` / `Sim.Strain` hold the mean-point val
 apply) separately; on the plastic route the base column is NaN (the stored energy is path
 dependent and not tracked there). They are not yet written by the output pipeline.
 
+### Factored stabilisation tangent (experimental)
+
+```yaml
+allow_experimental: true
+mesh:
+  element_type: hex8
+  hourglass_control: deviatoric_fluctuation
+  hourglass_tangent: factored   # default: assembled
+```
+
+With `assembled` (the default) `K_h` is folded into the element tangent `Sim.Ktangent`. With
+`factored` it stays out of that field and is applied matrix-free as `H (A (H^T u))` on top of
+the bulk product. The operator equals the assembled one to round-off, not bit for bit. Every
+consumer of the tangent takes its `K_h` part from the factors:
+
+| Consumer | How it receives `K_h` |
+|---|---|
+| Operator application (`Mat_Vec_Ku`) | factored product added to the bulk product |
+| `preconditioner: diagonal` (`Sim.GlobalDiag`) | diagonal of `K_h` added at each assembly |
+| `preconditioner: block_jacobi` | nodal 3x3 blocks of `K_h` added to the scatter |
+| `preconditioner: hp_multigrid` (global CSR matrix) | dense `K_h` formed on the host and added to the element matrices |
+
+Code that reads `Sim.Ktangent` directly sees the bulk part only; the integrator's
+`hourglass_element_stiffness()` returns the missing `K_h`.
+
+`factored` is an experimental option (`../api/stability.md`). `SimConfig` accepts it only with
+the top-level `allow_experimental: true`, `hourglass_control` set, `formulation: small_strain`,
+a `type: Elastic` material and a quasi-static or implicit dynamic analysis. The
+total-Lagrangian tangent depends on the element rotation and stays assembled, the plastic
+integrator assembles `K_h`, and explicit dynamics applies no tangent; these are refused.
+
+**Status: not qualified as a default.** Measured on a GB10 in f64 for one tangent assembly
+followed by K applications, as the time of the factored form over the assembled form:
+
+| Backend | Elements | K = 1 | K = 10 | K = 50 |
+|---|---|---|---|---|
+| CUDA | 4,096 | 0.25 | 0.41 | 0.77 |
+| CUDA | 262,144 | 0.54 | 0.78 | 1.04 |
+| CPU | 4,096 | 0.23 | 0.72 | 1.26 |
+| CPU | 262,144 | 0.23 | 0.68 | 1.17 |
+
+It is faster when a tangent is applied a few times and slower when it is applied many times.
+The first launch is slower (1.87 s against 1.51 s on CUDA). The small-strain operator
+assembles its tangent once and reuses it until the stiffness changes, so the number of
+applications per assembly is large and the factored form is expected to be slower on this
+route. Before it can become a default it needs the measured
+number of Krylov applications per tangent assembly on real decks, and the total-Lagrangian
+route.
+
 ### Storage and cost
 
 Per element, in doubles, on top of the element tangent `Sim.Ktangent` (24 x 24) that every
@@ -446,9 +496,9 @@ These items from the decision record are open:
 - **GPU and f32.** The kernels are backend-agnostic but uncertified off CPU/f64; `f32`
   configurations are refused.
 - **Plasticity beyond the explicit PF route.** The state-scaled stabilisation exists on the
-  explicit TL phase-field route only; TL plasticity without phase field (blocked on #929),
-  implicit plastic dynamics and the grouped / EOS plastic routes remain refused. On the
-  explicit phase-field route the EOS is open.
+  explicit TL phase-field route only; TL plasticity without phase field,
+  implicit plastic dynamics and the grouped plastic routes remain refused, as does an EOS
+  outside the explicit phase-field route, where an EOS is supported.
 - **Other materials.** Anisotropy, GTN damage and FE² need the extension contracts of the
   decision record (frame handling, state-dependent derivatives, failure semantics).
 - **Remaining accuracy and performance gates.** Torsion, systematic distortion sweeps,

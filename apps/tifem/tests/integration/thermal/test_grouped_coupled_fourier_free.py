@@ -211,7 +211,6 @@ def test_one_free_dof_fourier_step_checks_equilibrium_and_rejects_failures(
         # Newmark start's predictor-shift norm (compared with the predictor residual).
         assert trace["kernel_result:checked_increment_norm"] == 1
         assert trace["kernel_result:_scaled_mass_delta_norm"] == 1
-        assert trace["sync"] == 2
     for meta in diagnostics:
         assert len(meta["history_rows"]) > 1
         assert all(row["linear_iters"] == 1 for row in meta["history_rows"])

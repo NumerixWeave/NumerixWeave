@@ -15,11 +15,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install codegen deps
-        # The regenerator itself remains taichi-free. The companion test also
-        # imports the generated module through ticonstit, so install the
-        # workspace package and its declared runtime dependencies.
-        run: pip install sympy pytest -e libs/ticonstit
+      - name: Install codegen deps and the workspace development backend
+        run: |
+          python -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"], sep="\n")' > "$RUNNER_TEMP/backend.txt"
+          pip install -r "$RUNNER_TEMP/backend.txt" pytest -e libs/ticonstit
       - name: Run thermodynamics drift checker
         run: python tools/check_thermodynamics_generated.py
       - name: Run checker companion tests

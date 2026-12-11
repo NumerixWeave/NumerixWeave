@@ -244,8 +244,7 @@ def test_hardening_law_card_multistep_against_independent_oracle(name):
     heat = QT / (RHO * CP)
     assert built.heat_factor == pytest.approx(heat, rel=1e-15)
     floor = built.hardening.rate_floor
-    if card["type"] == "JohnsonCook":
-        assert floor == card["Plastic"]["edot0"]
+    assert floor == 0.0
     mat = _oracle_material(card, floor, heat)
     cold_mat = dict(mat, heat=0.0)
     s0 = orc.static_yield(0.0, dict(mat, T=T0))

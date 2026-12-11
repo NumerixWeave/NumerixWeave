@@ -122,8 +122,11 @@ materials:
         Gc: 2.7e3
         ell: 1.0e-3                       # resolved: ell/h = 2.56 on cube_n64
         kappa: 1.0e-8
-        xi: 1.0
+        xi: 1.0                           # AT1 with the quadratic degradation omega = (1-d)^2
         m: 2.0
+        a1: 2.0
+        a2: -0.5
+        a3: 0.0
         eta_d: 0.0
 
 boundary_conditions:

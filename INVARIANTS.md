@@ -36,6 +36,7 @@ pulled in through an extra is still a violation.
 | `INV-DG-3` | A bundle (`bundles/*`) must not depend on another bundle. It may depend on any library or application. | checker (R3) |
 | `INV-DG-4` | When an application or a bundle depends on a workspace member, the requirement uses the distribution name with a `>=` lower bound the member's current version satisfies and a `<` upper bound at its next minor version for 0.x, or next major version from 1.0 (`nw-ticonstit>=0.18.0,<0.19`). A minor bump of a member moves the bound in every consumer in the same commit. | checker (R5) |
 | `INV-DG-5` | A bundle carries no code. Its directory holds only `pyproject.toml`, `README.md` and `LICENSE`, and its `[tool.uv.build-backend]` sets `module-name = []`, so `uv_build` builds a wheel that holds only metadata. | checker (R6) |
+| `INV-DG-6` | Libraries and applications declare neither backend in base dependencies or extras and have no Taichi extra. The sole bundle, `numerixweave-engine`, requires `nw-engine` in base dependencies. The workspace root selects one development backend. | checker (R7) |
 
 Consequence of `INV-DG-1`: `tisolvers` never imports `ticonstit`. A solver
 that needs constitutive behavior receives it at run time as a callable or
@@ -44,7 +45,10 @@ physics.
 
 The `full = ["<pkg>[mesh,viz,...]"]` idiom, where a package's `full` extra
 lists the package's own other extras, is allowed and is not a
-self-dependency.
+self-dependency. `full` is the union of the feature extras.
+
+NW_Engine and stock Taichi provide the same import package. Members that use
+Taichi check that exactly one providing distribution is installed.
 
 ## `pyproject.toml` shape (`INV-PP`)
 
@@ -54,8 +58,8 @@ member's `pyproject.toml` describes only that member.
 | Tag | Rule | Enforced by |
 |---|---|---|
 | `INV-PP-1` | A member's `pyproject.toml` contains only `[build-system]`, `[project]`, `[project.optional-dependencies]`, `[project.scripts]` (console commands), `[project.entry-points."numerixweave.capability_providers"]` (capability provider registration), `[project.urls]`, `[tool.uv.build-backend]`, `[tool.ruff]` and `[tool.ruff.lint.per-file-ignores]`. Its `[tool.ruff]` table holds only `extend` plus member-local `extend-exclude` / `force-exclude`. A member that declares any `[tool.ruff*]` table must set `extend = "../../pyproject.toml"` in `[tool.ruff]`. | review |
-| `INV-PP-2` | Workspace-wide configuration lives only in the root `pyproject.toml`: `[tool.uv.workspace]`, `[tool.uv.sources]`, `[[tool.uv.index]]`, `[dependency-groups]`, the base `[tool.pytest.ini_options]`, and the base ruff ruleset (`select`, `ignore`, `line-length`, `target-version`, isort `known-first-party`). Members never restate the ruleset; they inherit it through the `extend` that `INV-PP-1` requires. | review |
-| `INV-PP-3` | The runtime dependencies of `libs/ticonstit` and `libs/tisolvers` are limited to `taichi`, `numpy`, `scipy` and `sympy`, plus `pandas` and `pyyaml` for `ticonstit`. Documentation tools, notebook kernels, `torch` and `pyvista` belong in root dependency groups or in application extras, never in these runtime dependencies. | review |
+| `INV-PP-2` | Workspace-wide configuration lives only in the root `pyproject.toml`: `[tool.uv.workspace]`, `[tool.uv.sources]`, `[[tool.uv.index]]`, `[dependency-groups]`, the root `[project].dependencies` (only the Taichi backend of the development environment, `INV-DG-6`), the base `[tool.pytest.ini_options]`, and the base ruff ruleset (`select`, `ignore`, `line-length`, `target-version`, isort `known-first-party`). Members never restate the ruleset; they inherit it through the `extend` that `INV-PP-1` requires. | review |
+| `INV-PP-3` | The runtime dependencies of `libs/ticonstit` and `libs/tisolvers` are limited to `numpy`, `scipy` and `sympy`, plus `pandas` and `pyyaml` for `ticonstit`. Documentation tools, notebook kernels, `torch` and `pyvista` belong in root dependency groups or in application extras, never in these runtime dependencies. | review |
 | `INV-PP-4` | The extras of `apps/tifem` and `apps/tifft` are exactly `mesh`, `viz`, `ml`, `notebooks` and `full`. Neither has a `gui` extra. Other members choose their own extras. | review |
 | `INV-PP-5` | Members do not redeclare the PyTorch `[tool.uv.sources]` routing or any `[[tool.uv.index]]` block; these exist once, at the root. | review |
 

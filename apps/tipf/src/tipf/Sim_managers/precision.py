@@ -4,6 +4,10 @@ Exemptions are listed by qualified name in :data:`ALLOWED_DIVERGENT_FIELDS`, e.g
 ``"tipf.Sim_managers.unified_manager.UnifiedSimManager.phis"`` (the attribute path on
 the owner object). Only allocated fields are checked; ``ti.func`` dtypes resolve per
 call. Call :func:`assert_precision_invariant` after allocation, before stepping.
+
+:func:`assert_default_fp_matches` checks the other half before anything is allocated: Taichi's
+``default_fp`` must be the working dtype, because every untyped float literal and local in a
+kernel takes ``default_fp``.
 """
 
 from __future__ import annotations
@@ -49,6 +53,36 @@ def _ti_type_from_literal(ti_type: str) -> ti.DataType:
         raise KeyError(f"Unknown ti_type literal {ti_type!r}. Valid values: {valid}.") from None
 
 
+def assert_default_fp_matches(ti_type: str) -> None:
+    """Refuse a working dtype that differs from Taichi's ``default_fp``.
+
+    An untyped float literal or local inside a kernel has the type of ``default_fp``, not of
+    the fields it meets. Under ``default_fp=f32`` an f64 model therefore rounds such values
+    (initial conditions, equilibrium offsets, step limits) to f32; under ``default_fp=f64`` an
+    f32 model computes them in f64 and rounds on store. Either way a run's results depend on
+    how Taichi was initialised, not only on ``optimization.ti_type``.
+
+    Raises:
+        ValueError: ``default_fp`` of the active Taichi config is not ``ti_type``.
+    """
+    expected = _ti_type_from_literal(ti_type)
+    try:
+        default_fp = ti.lang.impl.current_cfg().default_fp
+    except AttributeError:
+        # Taichi is not initialised yet (no program): it initialises itself on the first
+        # allocation from the TI_* environment, so there is nothing to compare against here.
+        return
+    if default_fp != expected:
+        raise ValueError(
+            f"optimization.ti_type={ti_type!r} needs Taichi's default_fp={expected}, but Taichi "
+            f"was initialised with default_fp={default_fp}. Untyped float literals in the "
+            "kernels take default_fp, so the run would mix precisions. Initialise Taichi with "
+            "tipf.backend.init_taichi_from_env(requested=ti_type) (and pass the ti_type it "
+            "returns to the config), or call ti.init(default_fp=ti.f32 / ti.f64) to match "
+            "optimization.ti_type."
+        )
+
+
 def assert_precision_invariant(
     cfg: SimConfig,
     allocated_fields: dict[str, ti.Field],
@@ -84,5 +118,6 @@ def assert_precision_invariant(
 __all__ = [
     "ALLOWED_DIVERGENT_FIELDS",
     "PrecisionInvariantError",
+    "assert_default_fp_matches",
     "assert_precision_invariant",
 ]

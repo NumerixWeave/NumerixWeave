@@ -1,4 +1,4 @@
-"""tools/check_dependency_graph.py: workspace DAG rules, INV-IMP-4 scan, CLI exit codes."""
+"""tools/check_dependency_graph.py: workspace DAG rules, Taichi backend, INV-IMP-4, CLI exit codes."""
 
 from __future__ import annotations
 
@@ -59,27 +59,34 @@ def _write_member(
 @pytest.fixture
 def compliant_workspace(tmp_path: Path) -> Path:
     """A minimal NumerixWeave-shaped workspace that passes every rule."""
-    (tmp_path / "pyproject.toml").write_text("[project]\nname='ws'\nversion='0'\n")
-    _write_member(tmp_path, "libs", "ticonstit", deps=["taichi>=1.7.3", "numpy"])
-    _write_member(tmp_path, "libs", "tisolvers", deps=["taichi>=1.7.3", "numpy"])
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname='ws'\nversion='0'\ndependencies=['taichi']\n"
+    )
+    _write_member(tmp_path, "libs", "ticonstit", deps=["numpy"])
+    _write_member(tmp_path, "libs", "tisolvers", deps=["numpy"])
     _write_member(
         tmp_path,
         "apps",
         "tifem",
-        deps=["taichi>=1.7.3", "ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1"],
+        deps=["ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1"],
         extras={"viz": ["pyvista>=0.45"], "ml": ["torch>=2.6.0"]},
     )
     _write_member(
         tmp_path,
         "apps",
         "tifft",
-        deps=["taichi>=1.7.3", "ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1", "torch>=2.6.0"],
+        deps=["ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1", "torch>=2.6.0"],
     )
     _write_member(
         tmp_path,
         "bundles",
-        "numerixweave-fem",
-        deps=["tifem[viz,notebooks]>=0.0.0,<0.1", "ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1"],
+        "numerixweave-engine",
+        deps=[
+            "nw-engine",
+            "tifem[viz,notebooks]>=0.0.0,<0.1",
+            "ticonstit>=0.0.0,<0.1",
+            "tisolvers>=0.0.0,<0.1",
+        ],
     )
     return tmp_path
 
@@ -112,8 +119,8 @@ class TestDepSpecParsing:
             ("ticonstit", "ticonstit"),
             ("TiConstit", "ticonstit"),
             ("NW_TiConstit", "nw-ticonstit"),
-            ("numerixweave_fem", "numerixweave-fem"),
-            ("numerixweave.fem", "numerixweave-fem"),
+            ("numerixweave_engine", "numerixweave-engine"),
+            ("numerixweave.engine", "numerixweave-engine"),
             ("TORCH__GEOMETRIC..", "torch-geometric-"),  # trailing marker preserved as PEP 503
         ],
     )
@@ -195,23 +202,20 @@ class TestR1LibraryLeafRule:
 
 
 class TestSelfReferenceIdiom:
-    def test_full_extra_referencing_self_is_allowed(self, tmp_path: Path) -> None:
-        """A PEP 621 ``full = ["<pkg>[a,b]"]`` self-reference is not an app→app dep."""
-        (tmp_path / "pyproject.toml").write_text("[project]\nname='ws'\nversion='0'\n")
-        _write_member(tmp_path, "libs", "ticonstit")
-        _write_member(tmp_path, "libs", "tisolvers")
+    def test_full_extra_referencing_self_is_allowed(self, compliant_workspace: Path) -> None:
+        """A full extra may select other extras on the same package."""
         _write_member(
-            tmp_path,
+            compliant_workspace,
             "apps",
             "tifem",
-            deps=["taichi", "ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1"],
+            deps=["ticonstit>=0.0.0,<0.1", "tisolvers>=0.0.0,<0.1"],
             extras={
                 "viz": ["pyvista"],
                 "mesh": ["pygmsh"],
                 "full": ["tifem[viz,mesh]"],
             },
         )
-        result = cdg.check_workspace(tmp_path)
+        result = cdg.check_workspace(compliant_workspace)
         assert result.ok, [v.format_human() for v in result.violations]
 
 
@@ -243,7 +247,7 @@ class TestR3BundleRule:
         _write_member(
             compliant_workspace,
             "bundles",
-            "numerixweave-fem",
+            "numerixweave-engine",
             deps=["tifem[viz]", "numerixweave-fft"],  # ← forbidden
         )
         result = cdg.check_workspace(compliant_workspace)
@@ -302,16 +306,16 @@ class TestR5WorkspaceBounds:
         assert cdg.main(["--root", str(compliant_workspace)]) == 1
 
     def test_bundle_requirements_are_checked(self, compliant_workspace: Path) -> None:
-        _write_member(compliant_workspace, "bundles", "numerixweave-fem", deps=["tifem[viz]"])
+        _write_member(compliant_workspace, "bundles", "numerixweave-engine", deps=["tifem[viz]"])
         result = cdg.check_workspace(compliant_workspace)
-        assert [v.source for v in result.bound_violations] == ["numerixweave-fem"]
+        assert [v.source for v in result.bound_violations] == ["numerixweave-engine"]
 
     def test_external_and_self_requirements_are_ignored(self, compliant_workspace: Path) -> None:
         _write_member(
             compliant_workspace,
             "apps",
             "tifem",
-            deps=["taichi", "ticonstit>=0.0.0,<0.1"],
+            deps=["ticonstit>=0.0.0,<0.1"],
             extras={"viz": ["pyvista"], "full": ["tifem[viz]"]},
         )
         assert cdg.check_workspace(compliant_workspace).ok
@@ -319,20 +323,20 @@ class TestR5WorkspaceBounds:
 
 class TestR6BundlesCarryNoCode:
     def test_python_file_in_a_bundle_is_a_violation(self, compliant_workspace: Path) -> None:
-        bundle = compliant_workspace / "bundles" / "numerixweave-fem"
+        bundle = compliant_workspace / "bundles" / "numerixweave-engine"
         (bundle / "src" / "numerixweave_fem").mkdir(parents=True)
         (bundle / "src" / "numerixweave_fem" / "__init__.py").write_text('__version__ = "0"\n')
         (bundle / "README.md").write_text("# fem\n")
         (bundle / "LICENSE").write_text("MIT\n")
         result = cdg.check_workspace(compliant_workspace)
-        assert [v.bundle for v in result.bundle_violations] == ["bundles/numerixweave-fem"]
+        assert [v.bundle for v in result.bundle_violations] == ["bundles/numerixweave-engine"]
         assert "src/numerixweave_fem/__init__.py" in result.bundle_violations[0].reason
         assert cdg.main(["--root", str(compliant_workspace)]) == 1
 
     def test_bundle_without_empty_module_name_is_a_violation(
         self, compliant_workspace: Path
     ) -> None:
-        pp = compliant_workspace / "bundles" / "numerixweave-fem" / "pyproject.toml"
+        pp = compliant_workspace / "bundles" / "numerixweave-engine" / "pyproject.toml"
         pp.write_text(pp.read_text().replace("module-name = []", 'module-name = "fem"'))
         result = cdg.check_workspace(compliant_workspace)
         assert [v.reason for v in result.bundle_violations] == [
@@ -340,11 +344,50 @@ class TestR6BundlesCarryNoCode:
         ]
 
     def test_cache_litter_is_ignored(self, compliant_workspace: Path) -> None:
-        bundle = compliant_workspace / "bundles" / "numerixweave-fem"
+        bundle = compliant_workspace / "bundles" / "numerixweave-engine"
         (bundle / "__pycache__").mkdir()
         (bundle / "__pycache__" / "x.cpython-313.pyc").write_bytes(b"")
         (bundle / ".DS_Store").write_bytes(b"")
         assert cdg.check_workspace(compliant_workspace).ok
+
+
+class TestR7TaichiBackend:
+    @pytest.mark.parametrize("backend", ["taichi", "nw-engine"])
+    @pytest.mark.parametrize("extra", [None, "full", "taichi"])
+    def test_backend_in_member(self, compliant_workspace, backend, extra):
+        deps = [] if extra else [backend]
+        _write_member(
+            compliant_workspace, "libs", "tisolvers", deps, {extra: [backend]} if extra else {}
+        )
+        assert cdg.check_workspace(compliant_workspace).backend_violations
+
+    def test_obsolete_extra_requested_by_another_member(self, compliant_workspace):
+        _write_member(compliant_workspace, "apps", "tifem", ["ticonstit[viz,taichi]>=0.0.0,<0.1"])
+        assert cdg.check_workspace(compliant_workspace).backend_violations
+
+    def test_second_bundle_is_rejected(self, compliant_workspace):
+        _write_member(compliant_workspace, "bundles", "another-bundle", ["nw-engine"])
+        assert cdg.check_workspace(compliant_workspace).backend_violations
+
+    @pytest.mark.parametrize("deps", [[], ["taichi"], ["taichi", "nw-engine"]])
+    def test_bundle_requires_engine(self, compliant_workspace, deps):
+        _write_member(compliant_workspace, "bundles", "numerixweave-engine", deps)
+        assert cdg.check_workspace(compliant_workspace).backend_violations
+
+    def test_bundle_backend_extra(self, compliant_workspace):
+        _write_member(
+            compliant_workspace,
+            "bundles",
+            "numerixweave-engine",
+            ["nw-engine"],
+            {"full": ["nw-engine"]},
+        )
+        assert cdg.check_workspace(compliant_workspace).backend_violations
+
+    @pytest.mark.parametrize("deps", [[], ["taichi", "nw-engine"], ["nw-engine"]])
+    def test_development_backend(self, compliant_workspace, deps):
+        (compliant_workspace / "pyproject.toml").write_text(f"[project]\ndependencies={deps!r}\n")
+        assert cdg.check_workspace(compliant_workspace).ok == (len(deps) == 1)
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +436,7 @@ class TestExitCodes:
         assert payload["violations"] == []
         assert payload["bound_violations"] == []
         assert payload["bundle_violations"] == []
+        assert payload["backend_violations"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +482,9 @@ def test_real_workspace_is_compliant() -> None:
             + "\n".join(v.format_human() for v in [*result.violations, *result.imp4_violations])
         )
     tiers = {m.name: m.tier for m in result.members}
-    for lib in ("nw-ticonstit", "nw-tisolvers", "nw-tiprpo"):
+    for lib in ("nw-ticonstit", "nw-tisolvers", "nw-tiprpo", "nw-tidist"):
         assert tiers.get(lib) == "libs", tiers
     for app in ("nw-tifem", "nw-tifft", "nw-tipf"):
         assert tiers.get(app) == "apps", tiers
+    assert tiers.get("numerixweave-engine") == "bundles", tiers
+    assert result.backend_violations == [], [v.format_human() for v in result.backend_violations]

@@ -394,7 +394,7 @@ class Sim_EVP_PFF:
 
 ## License
 
-MIT (same as TiFEM)
+LGPL-3.0-only (same as TiFEM)
 
 ---
 

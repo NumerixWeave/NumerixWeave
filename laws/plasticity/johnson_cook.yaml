@@ -11,18 +11,17 @@
 # ----------------------------
 # Flow stress factorises cleanly into R (strain) * H (rate) * Q (thermal):
 #
-#     sigma_y = [A + B*p**n_JC] * [1 + C_JC*ln(edot/edot_ref)] * [1 - T_star**m_JC]
+#     sigma_y = [A + B*p**n_JC] * [1 + C_JC*ln(1 + edot/edot_ref)] * [1 - T_star**m_JC]
 #
 # so it maps directly onto the isotropic R/H/Q surface (the SwiftVoce shape):
 #   R(p)     = A + B*p**n_JC                     isotropic hardening
-#   H(edot)  = 1 + C_JC*ln(edot/edot_ref)        strain-rate factor (log form)
+#   H(edot)  = 1 + C_JC*ln(1 + edot/edot_ref)    strain-rate factor (smooth log form)
 #   Q(T)     = 1 - T_star**m_JC                  thermal-softening factor
 # where the homologous temperature is
 #   T_star   = (T - T_ref) / (T_melt - T_ref).
 #
 # Carrier guards (documented; applied in the P2-2 .py, not in the math here):
-#   * H uses `1 + C_JC*log(max(edot/edot_ref, 1e-12))` (JohnsonCook.get_H idiom)
-#     to keep ln() finite as edot -> 0.
+#   * H clamps a round-off negative edot to 0 before the log.
 #   * Q clamps T_star to [0, 1] before the power (JohnsonCook.get_Q idiom), so the
 #     factor stays in [0, 1] below T_ref and above T_melt.
 # The expression strings below are the clean mathematical forms; the guards are
@@ -57,7 +56,10 @@ constraints:
 expressions:
   # Isotropic hardening: initial yield A plus power-law strain hardening.
   R: "A + B*p**n_JC"
-  # Strain-rate factor (logarithmic Johnson-Cook form).
-  H: "1 + C_JC*log(edot/edot_ref)"
+  # Strain-rate factor: 1 at edot = 0, never below 1, smooth for edot >= 0, and equal to
+  # the classical 1 + C_JC*log(edot/edot_ref) for edot >> edot_ref (C_JC*ln 2 above it at
+  # the reference rate). The classical form floored at 1 has a kink at edot_ref that stalls
+  # the radial return at explicit time steps.
+  H: "1 + C_JC*log(1 + edot/edot_ref)"
   # Thermal-softening factor; T_star = (T - T_ref)/(T_melt - T_ref).
   Q: "1 - ((T - T_ref)/(T_melt - T_ref))**m_JC"

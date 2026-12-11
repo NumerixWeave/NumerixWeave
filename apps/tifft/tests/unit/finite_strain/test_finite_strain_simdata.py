@@ -173,7 +173,9 @@ def _spall_material_cfg():
         phase="matrix",
         type="Elastic",
         Elastic=BulkShearElasticParams(K=_K_STVK, G=_MU_STVK),
-        PF_model=PFModelParams(pf_type="spall", params=PFParams(Gc=1.0, ell=0.5)),
+        PF_model=PFModelParams(
+            pf_type="spall", params=PFParams(Gc=1.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0)
+        ),
     )
 
 
@@ -234,6 +236,7 @@ def _scalar_projection(got: np.ndarray, ref: np.ndarray) -> float:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("bit_identity_env")
 def test_damage_free_finite_strain_is_bit_identical_under_damage():
     sd, cm, _dm = _build_finite_strain_spall_simdata()
     # ``==`` not ``is``: a bound @ti.func is a fresh wrapper per attribute access.

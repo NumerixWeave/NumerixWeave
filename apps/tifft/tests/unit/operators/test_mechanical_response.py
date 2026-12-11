@@ -107,6 +107,7 @@ def _materials() -> list[MaterialConfig]:
                 PFParams(
                     Gc=1.4,
                     ell=0.14,
+                    xi=1.0,
                     model="canonical",
                     m=2.3,
                     a1=2.7,

@@ -54,6 +54,7 @@ class HomogeneousElasticGreenPreconditioner(PreconditionerBase):
         self.operator = operator
         self.dims = tuple(operator.dims)
         self.device = operator.device
+        self.default_fp = operator.dtype
         self.real_dtype = operator.torch_dtype
         self.complex_dtype = _complex_dtype(self.real_dtype)
         self.fft = operator.fft
@@ -71,6 +72,9 @@ class HomogeneousElasticGreenPreconditioner(PreconditionerBase):
         self.reference_p2 = np.zeros((6, 6), dtype=np.float64)
 
         self.apply_calls = 0
+        self.field_apply_calls = 0
+        self._field_fft_projector = None
+        self._field_symbol_tree = None
         self.rebuilds = 0
         self.setup_seconds = 0.0
         self.active_modes = 0
@@ -185,8 +189,60 @@ class HomogeneousElasticGreenPreconditioner(PreconditionerBase):
             raise RuntimeError("reference Green symbol contains NaN/Inf")
 
         _torch_sync(self.green_hat.real)
+        if self._field_symbol_tree is not None:
+            self._upload_field_symbol()
         self.rebuilds += 1
         self.setup_seconds += time.perf_counter() - t0
+
+    @ti.kernel
+    def _copy_packed_symbol(
+        self,
+        real: ti.types.ndarray(element_dim=2),
+        imag: ti.types.ndarray(element_dim=2),
+    ):
+        for I in ti.grouped(self._field_symbol_real):
+            self._field_symbol_real[I] = real[I]
+            self._field_symbol_imag[I] = imag[I]
+
+    def _upload_field_symbol(self):
+        real, imag = self.green_hat.real.contiguous(), self.green_hat.imag.contiguous()
+        _torch_sync(real)
+        self._copy_packed_symbol(real, imag)
+        ti.sync()
+
+    def enable_field_fft(self):
+        """Keep symbol assembly and legacy tensor API; use fields for solver applications."""
+        from tifft.Math.cufft_fields import MechanicalFieldProjector
+
+        if (
+            self.device.type != "cuda"
+            or self.real_dtype not in (torch.float32, torch.float64)
+            or ti.lang.impl.current_cfg().arch != ti.cuda
+        ):
+            raise ValueError("Field-native JFFT Green requires CUDA with FP32 or FP64")
+        if self._field_fft_projector is not None:
+            return
+        self._field_symbol_real = ti.Matrix.field(3, 3, self.default_fp)
+        self._field_symbol_imag = ti.Matrix.field(3, 3, self.default_fp)
+        builder = ti.FieldsBuilder()
+        builder.dense(ti.ijk, (*self.dims[:2], self.dims[2] // 2 + 1)).place(
+            self._field_symbol_real, self._field_symbol_imag
+        )
+        self._field_symbol_tree = builder.finalize()
+        try:
+            self._upload_field_symbol()
+            self._field_fft_projector = MechanicalFieldProjector(self, vector_green=True)
+        except BaseException:
+            self.close_field_fft()
+            raise
+
+    def close_field_fft(self):
+        if self._field_fft_projector is not None:
+            self._field_fft_projector.close()
+            self._field_fft_projector = None
+        if self._field_symbol_tree is not None:
+            self._field_symbol_tree.destroy()
+            self._field_symbol_tree = None
 
     @torch.no_grad()
     def apply_tensor(self, out: torch.Tensor, rhs: torch.Tensor) -> None:
@@ -209,6 +265,13 @@ class HomogeneousElasticGreenPreconditioner(PreconditionerBase):
 
     def apply(self, z, r) -> None:
         """PreconditionerBase surface: ``z = K_0^+ r``."""
+        if self._field_fft_projector is not None:
+            self._field_fft_projector.apply_vector_green(
+                z, r, self._field_symbol_real, self._field_symbol_imag
+            )
+            self.apply_calls += 1
+            self.field_apply_calls += 1
+            return
         _copy_vector_field_to_ndarray(self._in, r)
         ti.sync()
         with torch.no_grad():

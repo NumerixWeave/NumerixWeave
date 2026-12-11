@@ -1,9 +1,8 @@
 """The tipf config carries the run-level ``allow_experimental`` opt-in.
 
-tipf has no experimental option today, so the wiring is checked on a ``SimConfig`` subclass that
-adds one marked field; the subclass inherits the root validator unchanged. The run warning and
-``run_metadata.json`` are checked on a manager whose strategy is stubbed, so no Taichi kernel is
-compiled.
+The wiring is checked on a ``SimConfig`` subclass that adds one marked field; the subclass
+inherits the root validator unchanged. The run warning and ``run_metadata.json`` are checked on
+a manager whose strategy is stubbed, so no Taichi kernel is compiled.
 """
 
 from __future__ import annotations
@@ -95,3 +94,28 @@ def test_run_with_experimental_options_warns_once_and_writes_metadata(tmp_path: 
 def test_run_without_experimental_options_neither_warns_nor_writes(tmp_path: Path) -> None:
     assert _run(SimConfig.model_validate(_raw()), tmp_path) == []
     assert not (tmp_path / "run_metadata.json").exists()
+
+
+def _implicit(concentration_update: str, **extra: Any) -> dict[str, Any]:
+    return _raw(
+        solver={"kind": "implicit_fd", "implicit": {"concentration_update": concentration_update}},
+        **extra,
+    )
+
+
+def test_linearly_implicit_concentration_update_needs_the_opt_in() -> None:
+    with pytest.raises(ValidationError) as caught:
+        SimConfig.model_validate(_implicit("linearly_implicit"))
+    message = str(caught.value)
+    assert "solver.implicit.concentration_update='linearly_implicit'" in message
+    assert "allow_experimental: true" in message
+    cfg = SimConfig.model_validate(_implicit("linearly_implicit", allow_experimental=True))
+    assert experimental_options_in_use(cfg) == (
+        "solver.implicit.concentration_update='linearly_implicit'",
+    )
+
+
+@pytest.mark.parametrize("value", ["explicit", "subcycled"])
+def test_stable_concentration_updates_need_no_opt_in(value: str) -> None:
+    cfg = SimConfig.model_validate(_implicit(value))
+    assert experimental_options_in_use(cfg) == ()

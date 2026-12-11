@@ -175,6 +175,7 @@ def _project(matrix, order_value, **options):
     list(_projected_cases()),
     ids=lambda v: v if isinstance(v, str) else "",
 )
+@pytest.mark.bit_identity
 def test_projected_local_and_field_storage_agree_bitwise(name, matrix, order_value):
     local = _project(matrix, order_value)
     fields = _project(matrix, order_value, local=False)
@@ -194,6 +195,7 @@ def test_projected_local_and_field_storage_agree_bitwise(name, matrix, order_val
     assert local["status"] == expected
 
 
+@pytest.mark.bit_identity
 def test_projected_sweep_exit_matches_the_fixed_sweep_schedule():
     rng = np.random.default_rng(5)
     a = rng.normal(size=(12, 12))

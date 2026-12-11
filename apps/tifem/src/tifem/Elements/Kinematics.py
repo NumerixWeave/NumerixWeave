@@ -9,6 +9,8 @@ from math import sqrt
 import taichi as ti
 import taichi.math as tm
 
+from ticonstit.utils import native_tensor
+
 #: (row, column) of each tensorial-Voigt slot [xx, yy, zz, xy, xz, yz].
 _VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 
@@ -152,6 +154,45 @@ class TLCorotated:
         T_M = self.T_from_Q_mandel(Q)
         C_Mr = T_M @ C_M @ T_M.transpose()
         return self.C_mandel_to_voigt_tensorial(C_Mr)
+
+    @ti.func
+    def transform_tangent_voigt_tensorial(
+        self,
+        C_V,
+        A,
+        factor=1.0,
+        symmetrise: ti.template() = False,
+        opt_in: ti.template() = False,
+    ):
+        """Transform all four legs and apply any major symmetrisation in Mandel coordinates.
+
+        ``opt_in`` is the user opt-in of ``native_tensor.selected_path``."""
+        C_M = ti.cast(self.C_voigt_tensorial_to_mandel(C_V), C_V.element_type())
+        result = factor * native_tensor.tensor4_transform_mandel(C_M, A, opt_in)
+        if ti.static(symmetrise):
+            result = 0.5 * (result + result.transpose())
+        return self.C_mandel_to_voigt_tensorial(result)
+
+    @ti.func
+    def rotate_tangent_selected_path(self, C_V, Q, opt_in: ti.template() = False):
+        """Rotate a raw Voigt tangent; the engine Mandel transform when it is selected.
+
+        ``opt_in`` selects the engine transform on any backend that provides it (see
+        ``native_tensor.selected_path``)."""
+        if ti.static(native_tensor.selected_path(C_V.element_type(), "mandel", opt_in) == "native"):
+            return self.transform_tangent_voigt_tensorial(C_V, Q, 1.0, False, opt_in)
+        return self.rotate_tangent_voigt_tensorial(C_V, Q)
+
+    @ti.func
+    def push_spatial_c_to_material_C_selected_path(self, C_V, F, opt_in: ti.template() = False):
+        """Pull a spatial tangent back to the material frame; ``opt_in`` as in
+        :meth:`rotate_tangent_selected_path`."""
+        if ti.static(native_tensor.selected_path(C_V.element_type(), "mandel", opt_in) == "native"):
+            return self.transform_tangent_voigt_tensorial(
+                C_V, F.inverse(), F.determinant(), True, opt_in
+            )
+        # The reference applies J before T C Tᵀ. Calling it directly keeps bit-identical results.
+        return self.push_spatial_c_to_material_C(C_V, F)
 
     @ti.func
     def C_voigt_tensorial_to_mandel(self, CV):

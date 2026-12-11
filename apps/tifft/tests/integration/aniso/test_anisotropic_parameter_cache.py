@@ -121,7 +121,9 @@ def _runner(root, route, criterion):
         data = manager._bridge.sim_data
         if route == "finite_strain":
             plastic = data.ep_t.to_numpy()
-            fields = (data.strain.to_numpy(), plastic)
+            # Bulk modulus changes PK1 under prescribed F without necessarily
+            # changing the deformation gradient or equivalent plastic strain.
+            fields = (data.strain.to_numpy(), plastic, manager._bridge._P.to_numpy())
         else:
             plastic = data.peeq_t.to_numpy()
             fields = (data.stress_t.to_numpy(), plastic)

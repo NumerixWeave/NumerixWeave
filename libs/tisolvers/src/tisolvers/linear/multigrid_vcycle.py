@@ -17,6 +17,7 @@ import taichi as ti
 from ..utils.backend import resolve_reduce_dtype
 from ..utils.csr_rowsums import csr_abs_row_sums
 from ..utils.eig3 import sym_eig3 as _sym_eig3
+from ..utils.eig3 import sym_invsqrt3_nw, use_native_eig3
 from ..utils.layout import Layout
 from ..utils.reductions import csr_row_dot
 from ..utils.snode_trees import OwnedFields
@@ -142,7 +143,10 @@ def _block_gershgorin_lambda_max(A_csr, block_size: int, *, bsr=None, dtype=None
 
 def _bg_launch(A, bsr, B: int, dt, nb: int) -> float:
     """Stage work buffers (and, without ``bsr``, the operator) and run the kernels."""
-    kern_fields, kern_nd = _bg_kernels(B, dt)
+    # The eigen path is part of the kernel cache key: a cached kernel keeps the path it was
+    # compiled with, so the choice is made here, before a kernel pair is picked.
+    native_eig3 = B == 3 and dt == ti.f64 and use_native_eig3()
+    kern_fields, kern_nd = _bg_kernels(B, dt, native_eig3)
     if bsr is not None:
         if int(bsr.n_blocknnz) == 0:
             return 0.0
@@ -179,14 +183,17 @@ _BG_JACOBI_SWEEPS = 12
 
 
 @functools.cache
-def _bg_kernels(B: int, dt):
+def _bg_kernels(B: int, dt, native_eig3: bool = False):
     """``(kern_fields, kern_nd)`` block-Gershgorin kernels for ``(B, dt)``, operator in fields or ndarrays.
 
     Passes: ``R_a`` per block row; ``rs[a] = sum_b |R_a S_ab R_b|`` with
     ``S_ab = (A_ab + A_ba^T) / 2`` (no atomics); mirrored blocks for a
     structurally unsymmetric ``A`` (atomic); ``out = max rs`` (atomic max).
+    ``native_eig3`` (only with ``B == 3`` and f64) forms ``R_a`` from one NW_Engine
+    decomposition (``utils/eig3.sym_invsqrt3_nw``) instead of ``sym_eig3``, with the same floor.
     """
     use_eig3 = B == 3 and dt == ti.f64  # sym_eig3 hard-codes f64 (utils/eig3.py)
+    use_native = use_eig3 and native_eig3
     mat_t = ti.types.matrix(B, B, dt)
     vec_t = ti.types.vector(B, dt)
 
@@ -266,17 +273,21 @@ def _bg_kernels(B: int, dt):
         # ti.func (Taichi 1.7.4).
         for i in ti.static(range(B)):
             G[i, i] += eps
-        w, V = _sym_eig(G)
-        s = ti.Vector.zero(dt, B)
-        for k in ti.static(range(B)):
-            s[k] = 1.0 / ti.sqrt(ti.max(w[k], eps))
         Ra = ti.Matrix.zero(dt, B, B)
-        for i in ti.static(range(B)):
-            for j in ti.static(range(B)):
-                acc = ti.cast(0.0, dt)
-                for k in ti.static(range(B)):
-                    acc += V[i, k] * s[k] * V[j, k]
-                Ra[i, j] = acc
+        if ti.static(use_native):
+            # NaN for non-finite G, as the reference's arithmetic gives.
+            Ra = sym_invsqrt3_nw(G, eps)
+        else:
+            w, V = _sym_eig(G)
+            s = ti.Vector.zero(dt, B)
+            for k in ti.static(range(B)):
+                s[k] = 1.0 / ti.sqrt(ti.max(w[k], eps))
+            for i in ti.static(range(B)):
+                for j in ti.static(range(B)):
+                    acc = ti.cast(0.0, dt)
+                    for k in ti.static(range(B)):
+                        acc += V[i, k] * s[k] * V[j, k]
+                    Ra[i, j] = acc
         return Ra
 
     @ti.func

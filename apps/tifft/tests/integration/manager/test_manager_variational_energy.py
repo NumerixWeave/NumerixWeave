@@ -48,6 +48,8 @@ def _deck(out: Path, *, eps_xx: float, n_steps: int, energy: dict | None) -> dic
     ramp = {"type": "ramp", "start": 0.0, "end": eps_xx, "t_start": 0.0, "t_end": float(n_steps)}
     deck: dict[str, Any] = {
         "name": "variational_energy",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "allow_experimental": True,
         "grid": {"dims": [3, 2, 2], "spacing": 1.0},
         "physics": {
@@ -61,7 +63,16 @@ def _deck(out: Path, *, eps_xx: float, n_steps: int, energy: dict | None) -> dic
                 "Elastic": {"E": E_NU[i][0], "nu": E_NU[i][1], "rho": 1.0},
                 "PF_model": {
                     "pf_type": "spall",
-                    "params": {"model": "canonical", "Gc": GC[i], "ell": 1.0, "kappa": 1e-4},
+                    "params": {
+                        "model": "canonical",
+                        "Gc": GC[i],
+                        "ell": 1.0,
+                        # the quadratic AT1 law the constituent closure requires
+                        "xi": 1.0,
+                        "a1": 2.0,
+                        "a2": -0.5,
+                        "kappa": 1e-4,
+                    },
                 },
             }
             for i in range(4)
@@ -183,3 +194,113 @@ def test_route_refuses_fast_math(tmp_path: Path) -> None:
     deck = _deck(tmp_path / "f", eps_xx=1e-3, n_steps=1, energy={"profile": "V0_bulk_variational"})
     with pytest.raises(ValueError, match="fast_math=False"):
         UnifiedSimManager(config=SimConfig.model_validate(deck))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dims", [(3, 2, 2), (5, 4, 7)])
+def test_field_compatible_projector_matches_full_complex(
+    require_cufft, tmp_path, monkeypatch, dims
+):
+    from tifft.Sim_managers.wiring.energy_mechanical_projector import SymmetricCompatibleProjector
+
+    ti.reset()
+    ti.init(arch=ti.cuda, default_fp=ti.f64, enable_fallback=False, fast_math=False)
+    deck = _deck(tmp_path / "oracle", eps_xx=1e-3, n_steps=1, energy=None)
+    deck["grid"]["dims"] = dims
+    deck["physics"]["damage"] = {"enabled": False, "model": "none"}
+    deck["solver"].pop("damage")
+    for mat in deck["materials"]:
+        mat.pop("PF_model")
+    # The macroscopic geometry fixture is fixed to (3, 2, 2); use a simple cell for
+    # the second test, which exercises mixed odd/even Fourier dimensions.
+    if dims != (3, 2, 2):
+        deck["materials"] = deck["materials"][:2]
+        deck["microstructure"] = {
+            "type": "random_spheres",
+            "params": {
+                "nphases": 2,
+                "volume_fraction": 0.2,
+                "r_min": 1.0,
+                "r_max": 1.5,
+                "seed": 11,
+            },
+        }
+    manager = UnifiedSimManager(config=SimConfig.model_validate(deck))
+    sd = manager._bridge.sim_data
+    projector = SymmetricCompatibleProjector(sd)
+    x, y, yy = (ti.Matrix.field(3, 3, ti.f64, shape=dims) for _ in range(3))
+    input_values = np.random.default_rng(622).normal(size=(*dims, 3, 3)) + np.eye(3)
+    x.from_numpy(input_values)
+    projector.project(y, x)
+    expected = y.to_numpy()
+    assert np.max(np.abs(expected - input_values)) > 1e-2
+
+    def refuse(*args, **kwargs):
+        pytest.fail("field-native compatible projector used a staged FFT")
+
+    monkeypatch.setattr(sd.fft, "fft_tensor", refuse)
+    monkeypatch.setattr(sd.fft, "ifft_tensor", refuse)
+    sd.enable_mechanical_field_fft()
+    sd._energy_field_fft_enabled = True
+    sd.energy_cufft_calls = 0
+    try:
+        projector.project(y, x)
+        got = y.to_numpy()
+        np.testing.assert_allclose(got, expected, rtol=2e-12, atol=2e-12)
+        np.testing.assert_allclose(got.mean(axis=(0, 1, 2)), 0.0, atol=2e-12)
+        projector.project(yy, y)
+        np.testing.assert_allclose(yy.to_numpy(), got, rtol=2e-12, atol=2e-12)
+        assert sd.energy_cufft_calls == 4
+    finally:
+        sd.close_mechanical_field_fft()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("case", "expected_runs"),
+    [
+        (test_v0_below_onset_matches_the_residual_route_elastic_solution, 1),
+        (test_v1_interface_route_certifies_and_commits_each_step, 2),
+        (test_v0_damage_grows_irreversibly_past_onset_and_both_optimizers_agree, 2),
+    ],
+    ids=["v0", "v1", "v0-damage"],
+)
+def test_variational_certificate_with_field_cufft(
+    require_cufft, tmp_path, monkeypatch, case, expected_runs
+):
+    from tifft.SimManager.SimData import SimData
+
+    ti.reset()
+    ti.init(arch=ti.cuda, default_fp=ti.f64, enable_fallback=False, fast_math=False)
+    baseline_validate = SimConfig.model_validate
+    initialize = UnifiedSimManager.__init__
+    field_sim_data = []
+
+    def refuse(*args, **kwargs):
+        pytest.fail("variational field path used a staged FFT")
+
+    def validate(cls, deck, *a, **kw):
+        if deck["solver"].get("route") == "variational_energy":
+            deck["solver"]["fft"].pop("backend", None)
+        return baseline_validate(deck, *a, **kw)
+
+    def checked_initialize(manager, *a, **kw):
+        initialize(manager, *a, **kw)
+        if manager.config.solver.route != "variational_energy":
+            return
+        sd: SimData = manager._bridge.sim_data
+        field_sim_data.append(sd)
+        for name in ("fft_tensor", "ifft_tensor", "fft3d", "ifft3d", "transform_complex"):
+            monkeypatch.setattr(sd.fft, name, refuse)
+
+    monkeypatch.setattr(SimConfig, "model_validate", classmethod(validate))
+    monkeypatch.setattr(UnifiedSimManager, "__init__", checked_initialize)
+    try:
+        case(tmp_path)
+        assert len(field_sim_data) == expected_runs
+        assert all(sd.energy_cufft_calls > 0 for sd in field_sim_data)
+        assert all(sd.phase_cufft_calls > 0 for sd in field_sim_data)
+    finally:
+        for sd in field_sim_data:
+            sd.close_phase_field_fft()
+            sd.close_mechanical_field_fft()

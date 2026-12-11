@@ -13,6 +13,7 @@ import pytest
 import taichi as ti
 from _helpers import fold_reduction_child as child
 
+from tisolvers.utils import reductions
 from tisolvers.utils.reductions import (
     finite_as,
     isnan_as,
@@ -72,7 +73,7 @@ def kahan_emulation(terms, np_dtype):
         update = np_dtype(total + y)
         correction = np_dtype(np_dtype(update - total) - y)
         total = update
-    return total
+    return total, correction
 
 
 def naive(terms, np_dtype):
@@ -103,23 +104,25 @@ def fast_math_on():
 @pytest.mark.parametrize(("dtype", "np_dtype"), [(ti.f32, np.float32), (ti.f64, np.float64)])
 def test_guarded_kahan_step_survives_fast_math(fast_math_on, dtype, np_dtype):
     terms = tail_terms(np_dtype)
-    assert naive(terms, np_dtype) != kahan_emulation(terms, np_dtype)  # discriminating input
+    assert naive(terms, np_dtype) != kahan_emulation(terms, np_dtype)[0]  # discriminating input
     bank = ti.field(dtype, shape=COUNT)
     bank.from_numpy(terms)
     out = ti.field(dtype, shape=())
 
+    # The guard's source is its own argument: inside ``range(count)`` the compiler
+    # may prove ``count > 0``, fold the zero and drop the guard (see opaque_zero).
     @ti.kernel
-    def fold(count: ti.i32):
+    def fold(count: ti.i32, guard_source: ti.i32):
         total = ti.cast(0.0, dtype)
         correction = ti.cast(0.0, dtype)
         ti.loop_config(serialize=True)
         for i in range(count):
-            zero = opaque_zero(count)
+            zero = opaque_zero(guard_source)
             total, correction = kahan_add_as(total, correction, bank[i], zero, True, dtype)
         out[None] = total
 
-    fold(COUNT)
-    assert out[None] == kahan_emulation(terms, np_dtype)
+    fold(COUNT, 0)
+    assert out[None] == kahan_emulation(terms, np_dtype)[0]
 
 
 @pytest.mark.parametrize(("dtype", "np_dtype"), [(ti.f32, np.float32), (ti.f64, np.float64)])
@@ -138,7 +141,66 @@ def test_guarded_bank_fold_survives_fast_math(fast_math_on, dtype, np_dtype, str
         kahan_fold_into(out, comp, bank, lane, COUNT, stride, lane, True, dtype)
 
     fold(1)
-    assert out[None] == kahan_emulation(terms, np_dtype)
+    assert out[None] == kahan_emulation(terms, np_dtype)[0]
+
+
+@pytest.mark.parametrize(("dtype", "np_dtype"), [(ti.f32, np.float32), (ti.f64, np.float64)])
+@pytest.mark.parametrize("count", [63, 64, 65, pytest.param(81, id="cancelling-blocks"), 117])
+def test_fold_dispatch_and_accuracy(fast_math, monkeypatch, dtype, np_dtype, count):
+    # Alternating block signs cause cancellation; quarter-ulp terms exercise the guard.
+    eps = np.finfo(np_dtype).eps
+    terms = np.full(count, eps / 4, dtype=np_dtype)
+    terms[::64] = 1
+    terms[32] = -1
+    terms[-1] += eps / 4
+    if count == 81:
+        # The second block rounds -1 + eps/8 to -1. Only its correction holds the tail.
+        terms.fill(0)
+        terms[0], terms[9], terms[17] = 1, -1, eps / 8
+    host = np.full((2, count * 2), np.nan, dtype=np_dtype)
+    host[1, ::2] = terms
+    bank = ti.field(dtype, shape=host.shape)
+    bank.from_numpy(host)
+    out = ti.field(dtype, shape=())
+    comp = ti.field(dtype, shape=())
+    blocks = ti.field(dtype, shape=(2, reductions.fold_block_count(count)))
+    blocks.fill(np.nan)
+
+    def run_fold(scratch):
+        @ti.kernel
+        def fold(lane: ti.i32):
+            kahan_fold_into(out, comp, bank, lane, count, 2, lane, fast_math, dtype, scratch)
+
+        fold(1)
+        return np.array([out[None], comp[None]], dtype=np_dtype)
+
+    cpu = reductions.is_cpu_arch()
+    serial = run_fold(blocks if cpu else None)
+    assert serial.tobytes() == np.asarray(kahan_emulation(terms, np_dtype)).tobytes()
+    assert np.isnan(blocks.to_numpy()).all()
+
+    if cpu:
+        monkeypatch.setattr(reductions, "is_cpu_arch", lambda: False)
+    result = run_fold(blocks)
+    exact = math.fsum(terms)
+    eps = float(eps)
+    magnitude = math.fsum(abs(x) for x in terms)
+    if count <= 64:
+        assert np.isnan(blocks.to_numpy()).all()
+        assert result.tobytes() == serial.tobytes()
+        assert abs(float(result[0]) - exact) <= 2 * eps * magnitude
+    else:
+        bound = 2 * eps * abs(exact) + count * eps**2 * magnitude
+        assert abs(float(result[0]) - exact) <= bound
+        assert abs(float(result[0]) - float(serial[0])) <= 2 * bound
+
+        size = math.isqrt(count)
+        pairs = np.array(
+            [kahan_emulation(terms[i : i + size], np_dtype) for i in range(0, count, size)]
+        )
+        np.testing.assert_array_equal(blocks.to_numpy(), pairs.T)
+        pairs[:, 1] *= -1
+        assert result.tobytes() == np.asarray(kahan_emulation(pairs.ravel(), np_dtype)).tobytes()
 
 
 @pytest.mark.parametrize("length", [125, 2049])

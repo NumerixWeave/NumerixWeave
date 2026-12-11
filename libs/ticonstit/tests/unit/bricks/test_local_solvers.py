@@ -741,6 +741,7 @@ class TestImplicitLocalBrick:
 class TestLocalSolveDispatch:
     """``local_solve`` routes each algorithm flag to a distinct, correct solver."""
 
+    @pytest.mark.usefixtures("bit_identity_cpu")
     def test_newton_analytic_matches_newton_system(self, skip_if_no_taichi):
         """NEWTON_ANALYTIC equals ``newton_system`` bit-for-bit under three knob regimes.
 

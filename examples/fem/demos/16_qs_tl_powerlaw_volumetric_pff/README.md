@@ -1,6 +1,6 @@
 # Demo 16: True Total-Lagrangian Power-Law Plasticity + Volumetric-Driven PFF
 
-> **Retired from the current release.** This demo is not validated: crack onset threshold is ~100x the loading, so it never cracks. `tools/run_all_demos.py` skips it unless `--include-retired` is passed; see `examples/retired_demos.toml`.
+> **Retired from the current release.** This demo is not validated: crack onset threshold is ~50x the loading, so it never cracks. `tools/run_all_demos.py` skips it unless `--include-retired` is passed; see `examples/retired_demos.toml`.
 
 The **true Total-Lagrangian** counterpart of demo 13. Same mesh, material,
 boundary conditions, and PFF driver — the only physics change is that

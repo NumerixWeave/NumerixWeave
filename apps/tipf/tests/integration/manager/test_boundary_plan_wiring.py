@@ -737,3 +737,32 @@ class TestConcentrationUpdateClamp:
         model_exp = UnifiedSimManager(cfg_exp)._legacy_model
         assert model_exp.clamp_dt == ("phi", "c")
         assert float(model_exp.dt[None]) <= model_exp.dt_c
+
+
+class TestNoFieldsPendingAcrossManagers:
+    """A manager leaves no field in Taichi's pending lists, so later builds are unaffected.
+
+    Taichi checks the fields declared since its last materialize only at the next one. A KKS
+    model now writes its step limits from Python, so the first host access no longer happens
+    after the implicit strategy declares its solver fields; those once stayed pending into the
+    next test, whose first kernel then read them after their owner was gone ("Members of the
+    following field have different shapes", or a segfault).
+    """
+
+    def test_kks_implicit_then_imex_binary_in_one_session(
+        self, tmp_path: Path, minimal_config_dict: dict[str, Any], skip_if_no_taichi: Any
+    ) -> None:
+        import gc
+
+        from taichi.lang import impl
+
+        kks = _kks_manager(minimal_config_dict, tmp_path / "kks", "implicit_fd")
+        runtime = impl.get_runtime()
+        assert runtime.matrix_fields == [] and runtime.global_vars == []
+        del kks
+        gc.collect()
+
+        imex = _binary_imex_manager(minimal_config_dict, tmp_path / "imex")
+        assert runtime.matrix_fields == [] and runtime.global_vars == []
+        imex._strategy.step(0)
+        assert np.all(np.isfinite(imex._legacy_model.phis.to_numpy()))

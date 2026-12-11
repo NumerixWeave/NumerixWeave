@@ -75,6 +75,30 @@ def has_plasticity(config: SimConfig) -> bool:
     return any(getattr(mat, "Plastic", None) is not None for mat in materials)
 
 
+def mechanical_tangent_policy(config: SimConfig) -> dict[str, bool] | None:
+    """The ``update_operator`` policy that keeps the mechanical tangent at the current state.
+
+    A small-strain operator assembles its tangent once and reuses it unless the call passes
+    ``{"force": True}``. With a plastic card the tangent follows the plastic state, and with
+    phase-field damage the stiffness is degraded by the current phase field, so every solve
+    must rebuild it, one assembly per call; reusing the first one turns Newton into a
+    fixed-point iteration that can stall or diverge. An elastic small-strain run without
+    damage keeps its constant tangent, and other formulations rebuild on every call anyway:
+    both get ``None``. see lesson L491
+    """
+    physics = getattr(config, "physics", None)
+    mechanics = getattr(physics, "mechanics", None)
+    if getattr(mechanics, "formulation", None) != "small_strain":
+        return None
+    damage = getattr(physics, "damage", None)
+    phase_field = bool(getattr(damage, "enabled", False)) and (
+        getattr(damage, "model", None) == "phase_field"
+    )
+    if has_plasticity(config) or phase_field:
+        return {"force": True}
+    return None
+
+
 def uses_rate_form_eigenstrain_rotation(config: SimConfig) -> bool:
     """True iff the corotational rate form carries a per-point material rotation (``EigRot``).
 

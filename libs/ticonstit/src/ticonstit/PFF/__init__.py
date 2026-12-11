@@ -6,7 +6,6 @@ from .aniso_ell import (
     ell_of_direction,
     ell_ratio_field,
     normalize_ell_axes,
-    surface_energy_per_area,
 )
 from .decomposition_adapter import ASB, COUPLED, SPALL
 from .normalize_pf_params import normalize_pf_params
@@ -25,5 +24,4 @@ __all__ = [
     "ell_ratio_field",
     "normalize_ell_axes",
     "normalize_pf_params",
-    "surface_energy_per_area",
 ]

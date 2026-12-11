@@ -81,6 +81,9 @@ class DamageAwareJFFTPreconditioner(PreconditionerBase):
 
         self.assemblies = 0
         self.apply_calls = 0
+        self.field_apply_calls = 0
+        self._field_tree = None
+        self._tensor_diag_stale = False
         self.operator_actions_for_setup = 0
         self.setup_seconds = 0.0
         self.diag_min = float("nan")
@@ -89,9 +92,121 @@ class DamageAwareJFFTPreconditioner(PreconditionerBase):
         self.floored_entries = 0
         self.nonpositive_entries = 0
 
+    def enable_field_path(self):
+        if self._field_tree is not None:
+            return
+        self._field_diagonal, self._field_sqrt, self._field_comb, self._field_response = (
+            ti.Vector.field(3, self.operator.dtype) for _ in range(4)
+        )
+        self._field_mean = ti.Vector.field(3, ti.f64)
+        self._field_bounds = ti.Vector.field(2, ti.f64)
+        self._field_checks = ti.Vector.field(3, ti.i32)
+        builder = ti.FieldsBuilder()
+        builder.dense(ti.ijk, self.dims).place(
+            self._field_diagonal, self._field_sqrt, self._field_comb, self._field_response
+        )
+        builder.place(self._field_mean, self._field_bounds, self._field_checks)
+        self._field_tree = builder.finalize()
+        self._field_ready = False
+
+    @ti.kernel
+    def _field_fill_comb(self, a: ti.i32, b: ti.i32, c: ti.i32, comp: ti.i32):
+        for i, j, k in self._field_comb:
+            v = ti.Vector.zero(self.operator.dtype, 3)
+            if i % 2 == a and j % 2 == b and k % 2 == c:
+                v[comp] = 1.0
+            self._field_comb[i, j, k] = v
+
+    @ti.kernel
+    def _field_capture_diag(self, a: ti.i32, b: ti.i32, c: ti.i32, comp: ti.i32):
+        for i, j, k in self._field_comb:
+            if i % 2 == a and j % 2 == b and k % 2 == c:
+                self._field_diagonal[i, j, k][comp] = self._field_response[i, j, k][comp]
+
+    @ti.kernel
+    def _field_collect_bounds(self):
+        self._field_bounds[None] = ti.Vector([1.7976931348623157e308, -1.7976931348623157e308])
+        self._field_checks[None] = ti.Vector.zero(ti.i32, 3)
+        for I in ti.grouped(self._field_diagonal):
+            for a in ti.static(range(3)):
+                v = self._field_diagonal[I][a]
+                if ti.math.isnan(v) or ti.math.isinf(v):
+                    ti.atomic_add(self._field_checks[None][0], 1)
+                else:
+                    ti.atomic_min(self._field_bounds[None][0], v)
+                    ti.atomic_max(self._field_bounds[None][1], v)
+                    if v <= 0.0:
+                        ti.atomic_add(self._field_checks[None][1], 1)
+
+    @ti.kernel
+    def _field_make_sqrt(self, floor: ti.f64):
+        for I in ti.grouped(self._field_diagonal):
+            for a in ti.static(range(3)):
+                v = self._field_diagonal[I][a]
+                if v < floor:
+                    ti.atomic_add(self._field_checks[None][2], 1)
+                self._field_sqrt[I][a] = ti.rsqrt(ti.max(v, floor))
+
+    def _assemble_fields(self):
+        t0 = time.perf_counter()
+        for comp in range(3):
+            for a, b, c in itertools.product((0, 1), repeat=3):
+                self._field_fill_comb(a, b, c, comp)
+                self.operator.apply(self._field_response, self._field_comb)
+                self._field_capture_diag(a, b, c, comp)
+        self._field_collect_bounds()
+        invalid, nonpositive, _ = map(int, self._field_checks[None])
+        lo, hi = map(float, self._field_bounds[None])
+        if invalid:
+            raise RuntimeError("assembled J-FFT diagonal contains NaN/Inf")
+        if (self.strict_positive and nonpositive) or hi <= 0.0:
+            raise RuntimeError(f"J-FFT diagonal is not positive: min={lo:.6e}, max={hi:.6e}")
+        floor = max(self.diag_floor_absolute, self.diag_floor_relative * hi)
+        if floor <= 0.0:
+            floor = torch.finfo(self.dtype).tiny
+        self._field_make_sqrt(floor)
+        self.diag_min, self.diag_max, self.floor_value = lo, hi, floor
+        self.nonpositive_entries = nonpositive
+        self.floored_entries = int(self._field_checks[None][2])
+        self.assemblies += 1
+        self.operator_actions_for_setup += 24
+        self.setup_seconds += time.perf_counter() - t0
+        self._tensor_diag_stale = True
+        self._field_ready = True
+
+    @ti.kernel
+    def _scale_field(self, out: ti.template(), source: ti.template()):
+        for I in ti.grouped(out):
+            out[I] = self._field_sqrt[I] * source[I]
+
+    @ti.kernel
+    def _remove_field_mean(self, out: ti.template(), count: ti.f64):
+        self._field_mean[None] = ti.Vector.zero(ti.f64, 3)
+        for I in ti.grouped(out):
+            self._field_mean[None] += out[I] / count
+        for I in ti.grouped(out):
+            out[I] -= self._field_mean[None]
+
+    def _sync_tensor_diagonal(self):
+        if self._tensor_diag_stale:
+            _copy_vector_field_to_ndarray(self.diagonal, self._field_diagonal)
+            _copy_vector_field_to_ndarray(self.jacobi_sqrt, self._field_sqrt)
+            ti.sync()
+            self._tensor_diag_stale = False
+
+    def close_field_path(self):
+        if self._field_tree is not None:
+            self._sync_tensor_diagonal()
+            ti.sync()
+            self._field_tree.destroy()
+            self._field_tree = None
+
     @torch.no_grad()
     def assemble(self) -> None:
         """Rebuild the exact diagonal (24 actions); refresh the operator's damage first."""
+        if self._field_tree is not None:
+            self._assemble_fields()
+            return
         t0 = time.perf_counter()
         self.diagonal.zero_()
         actions = 0
@@ -163,6 +278,7 @@ class DamageAwareJFFTPreconditioner(PreconditionerBase):
         expected = (*self.dims, 3)
         if tuple(rhs.shape) != expected or tuple(out.shape) != expected:
             raise ValueError(f"expected torch tensors with shape {expected}")
+        self._sync_tensor_diagonal()
         torch.mul(self.jacobi_sqrt, rhs, out=self._scaled)
         self.green.apply_tensor(self._green_out, self._scaled)
         torch.mul(self.jacobi_sqrt, self._green_out, out=out)
@@ -170,6 +286,16 @@ class DamageAwareJFFTPreconditioner(PreconditionerBase):
         self.apply_calls += 1
 
     def apply(self, z, r) -> None:
+        if self._field_tree is not None:
+            if not self._field_ready:
+                raise RuntimeError("assemble the field-native JFFT diagonal before PCG")
+            self._scale_field(self._field_comb, r)
+            self.green.apply(self._field_response, self._field_comb)
+            self._scale_field(z, self._field_response)
+            self._remove_field_mean(z, float(math.prod(self.dims)))
+            self.field_apply_calls += 1
+            self.apply_calls += 1
+            return
         _copy_vector_field_to_ndarray(self._in, r)
         ti.sync()
         with torch.no_grad():

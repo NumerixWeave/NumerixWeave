@@ -339,7 +339,15 @@ def test_per_axis_ell_is_declared_available_and_experimental() -> None:
 
 
 def test_per_axis_ell_needs_one_grid_wide_ratio() -> None:
-    params = {"Gc": 4.7, "ell": 0.125, "kappa": 1.0e-3, "ell_axes": [0.125, 0.125, 0.25]}
+    params = {
+        "Gc": 4.7,
+        "ell": 0.125,
+        "xi": 1.0,
+        "a1": 1.0,
+        "a2": 0.0,
+        "kappa": 1.0e-3,
+        "ell_axes": [0.125, 0.125, 0.25],
+    }
 
     message = _diagnostic_text(_pff_document(params=params))
 

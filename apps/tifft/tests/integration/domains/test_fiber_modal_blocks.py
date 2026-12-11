@@ -259,20 +259,41 @@ def test_C_d_on_the_fiber_pure_voxels_matches_dR_d_dx(fenv):
     assert min(errors) < 1.0e-6, errors
 
 
+def _assert_cross_damage_unchanged(base, repeat, perturbed, *, channel):
+    """Bound both repeated evaluation and the perturbation by FP64 roundoff."""
+    for result in (base, repeat, perturbed):
+        assert np.all(np.isfinite(result)), f"{channel}: nonfinite residual"
+    for left, right, comparison in (
+        (base, repeat, "identical-input repeat"),
+        (base, perturbed, "perturbation vs baseline"),
+        (repeat, perturbed, "perturbation vs repeat"),
+    ):
+        # Spark/ARM can differ by one ULP even with unchanged inputs. Use a
+        # pointwise ULP bound, not a norm tolerance that could mask local coupling.
+        try:
+            np.testing.assert_array_max_ulp(left, right, maxulp=4, dtype=np.float64)
+        except AssertionError as exc:
+            raise AssertionError(f"{channel}: {comparison}: {exc}") from exc
+
+
 def test_the_cross_damage_blocks_are_exactly_zero(fenv):
-    """``D_dF = dR_d/dphi_F``, ``D_Fd = dR_F/dd`` and ``D_m2m3`` vanish on this scope."""
+    """The D_dF, D_Fd and D_m2m3 blocks vanish up to residual evaluation roundoff."""
     fe, e = fenv, fenv.e
     _rng, _eps, phis = _base(fe, 91005)
     base_d = e.R_d()
+    repeat_d = e.R_d()
     fe.install_phi({n: np.clip(p + 0.3, 0.0, 0.999) for n, p in phis.items()})
-    moved_d = e.R_d()
-    assert np.array_equal(base_d, moved_d), "R_d moved with phi_F (D_dF != 0)"
+    _assert_cross_damage_unchanged(base_d, repeat_d, e.R_d(), channel="R_d vs phi_F")
     fe.install_phi(phis)
     base_F = {n: fe.R_F(n) for n in fe.fam}
+    repeat_F = {n: fe.R_F(n) for n in fe.fam}
     e.install_damage(np.full(e.dims, 0.6))
-    assert all(np.array_equal(base_F[n], fe.R_F(n)) for n in fe.fam), "R_F moved with d"
+    for n in fe.fam:
+        _assert_cross_damage_unchanged(base_F[n], repeat_F[n], fe.R_F(n), channel=f"R_F({n}) vs d")
+    base_m2 = fe.R_F("m2")
+    repeat_m2 = fe.R_F("m2")
     fe.install_phi({**phis, "m3": np.clip(phis["m3"] + 0.3, 0.0, 0.999)})
-    assert np.array_equal(base_F["m2"], fe.R_F("m2")), "R_F(m2) moved with phi_m3"
+    _assert_cross_damage_unchanged(base_m2, repeat_m2, fe.R_F("m2"), channel="R_F(m2) vs phi_m3")
 
 
 def test_apply_C_deps_is_the_derivative_of_calc_stress_on_the_new_kernels(fenv):

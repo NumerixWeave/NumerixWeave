@@ -77,9 +77,9 @@ def _build(with_pf):
 
 
 @pytest.fixture(scope="module")
-def models():
+def models(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
     out = {"asb": _build(True), "plain": _build(False)}
     yield out
     out.clear()

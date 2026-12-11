@@ -185,6 +185,7 @@ def _assert_same_run(tmp_path, **case):
     return dts
 
 
+@pytest.mark.bit_identity
 def test_compression_cuts_dt_and_runs_to_the_end_time_like_plain_explicit(tmp_path):
     total = 1.0e-5
     dts = _assert_same_run(
@@ -201,6 +202,7 @@ def test_compression_cuts_dt_and_runs_to_the_end_time_like_plain_explicit(tmp_pa
     assert len(dts) > round(total / DT_CFL)
 
 
+@pytest.mark.bit_identity
 def test_short_velocity_ramp_lands_on_its_end_like_plain_explicit(tmp_path):
     ramp_end = 6.0e-8
     ramp = {"type": "ramp", "start": 0.0, "end": 20.0, "t_start": 0.0, "t_end": ramp_end}

@@ -36,7 +36,7 @@ def explicit_thermal(demo_meshes):
     gc.collect()
     ti.reset()
     ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN)
-    raw = yaml.safe_load((DEMO05 / "config.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((DEMO05 / "coarse_config.yaml").read_text(encoding="utf-8"))
     raw["mesh"]["file"] = str(DEMO05 / "meshes" / "block_eighth.inp")
     raw["physics"]["thermal"]["coupling"] = "sequential"
     raw["physics"]["thermal"]["initial_temperature"] = 300.0

@@ -213,14 +213,20 @@ class KnottedHillSDCriterion:
 
 @ti.data_oriented
 class LinearRateCarrier:
-    """The oracle carrier ``R = w_s (S0 + h alpha)``, floored ``H``, ``Q = 1``."""
+    """The oracle carrier ``R = w_s (S0 + h alpha)``, ``H = (1 + max(rate, floor)/edot0)^m``,
+    ``Q = 1``."""
 
-    def __init__(self, ti_type=ti.f64, floor=1.0e-7):
+    def __init__(self, ti_type=ti.f64, floor=0.0):
         self.float_ti = ti_type
         self.peeq_rate_floor = floor
         self._prm = ti.field(ti_type, shape=9)
         self._prm[4] = floor
         self._prm[5] = 1.0
+
+    def set_floor(self, floor):
+        """Change the rate floor (a test that needs a one-sided floor boundary)."""
+        self.peeq_rate_floor = floor
+        self._prm[4] = floor
 
     def configure(self, mat, gate_factor=1.0, thermal=0.0, poison=(0.0, 0.0)):
         """Test-only knobs (all inert by default).
@@ -250,9 +256,10 @@ class LinearRateCarrier:
         h = ti.cast(1.0, self.float_ti)
         dh = ti.cast(0.0, self.float_ti)
         if m != ti.cast(0.0, self.float_ti):
-            h = ti.pow(ti.max(edot, floor) / self._prm[3], m)
+            base = ti.cast(1.0, self.float_ti) + ti.max(edot, floor) / self._prm[3]
+            h = ti.pow(base, m)
             if edot >= floor:
-                dh = m * h / edot
+                dh = m * h / (base * self._prm[3])
         return h, dh
 
     @ti.func
@@ -277,6 +284,7 @@ class LinearRateCarrier:
 # Runtime and objects
 # ---------------------------------------------------------------------------
 _OBJ: dict = {}
+_OBJ_FLOOR: dict = {}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -333,12 +341,38 @@ def state_of(hist):
     return {k: hist[k] for k in STATE_FIELDS}
 
 
-def run(mat, hist, deps, dt, *, knots=None, gate_factor=1.0, thermal=0.0, poison=(0.0, 0.0), **kw):
+def objects_with_floor(floor):
+    """A second return whose carrier and rate floor are ``floor`` (default objects: zero)."""
+    if floor not in _OBJ_FLOOR:
+        crit = KnottedHillSDCriterion(ti.f64)
+        crit.configure(orc.CRIT_HILL)
+        car = LinearRateCarrier(ti.f64, floor=floor)
+        car.configure(orc.base_material(floor=floor))
+        pot = GeneralizedAnisotropicGTNPotential(crit, card(orc.base_material()), ti.f64)
+        ret = GeneralizedGTNReturn(pot, car, orc.C_RAW, max_iter=60)
+        _OBJ_FLOOR[floor] = {"crit": crit, "car": car, "ret": ret}
+    return _OBJ_FLOOR[floor]
+
+
+def run(
+    mat,
+    hist,
+    deps,
+    dt,
+    *,
+    knots=None,
+    gate_factor=1.0,
+    thermal=0.0,
+    poison=(0.0, 0.0),
+    floor=None,
+    **kw,
+):
     """One device step for oracle inputs (criterion/carrier fields configured per call).
 
-    ``knots = ((K1, K2), (s0, s1, s2))`` selects the knotted coefficient path.
+    ``knots = ((K1, K2), (s0, s1, s2))`` selects the knotted coefficient path; ``floor`` a
+    return built with that rate floor.
     """
-    obj = objects()
+    obj = objects() if floor is None else objects_with_floor(floor)
     if knots is None:
         obj["crit"].configure(mat["crit"])
     else:
@@ -774,7 +808,8 @@ def _strong_card(overstress=1.1):
 
 
 def _numpy_floor_seed_root(mat, piece, tol):
-    """Independent NumPy root: oracle residual/Jacobian, Newton from Delta_alpha = floor dt."""
+    """Independent NumPy root: oracle residual/Jacobian, Newton from Delta_alpha = floor dt
+    (zero for the default floor)."""
     z = np.r_[piece["sig_trial"], 0.0, mat["floor"] * piece["dt"], piece["f0"]]
     for _ in range(60):
         res, jac, _ = orc.gtn_eval(z, mat, piece)
@@ -784,15 +819,17 @@ def _numpy_floor_seed_root(mat, piece, tol):
     raise AssertionError("NumPy floor-seed Newton did not converge")
 
 
-def test_strong_rate_card_converges_with_second_seed():
+def test_strong_rate_card_converges_from_the_zero_seed():
+    """The rate factor (1 + x)^m has a finite slope at zero rate, so the strong-rate card
+    converges from Delta_alpha = 0, in the reference globalization and in production."""
     mat, hist, deps = _strong_card()
     _, ref = orc.integrate_step(mat, hist, deps, 1.0)
-    assert ref["converged"] == 0  # the spec's reference globalization cycles (strict xfail)
+    assert ref["converged"] == 1
     for tol in (None, TOL_TIGHT):
         kw = {} if tol is None else {"tol": tol}
         res = run(mat, hist, deps, 1.0, **kw)
         assert res["status"] == STATUS_PLASTIC and res["converged"] == 1
-        assert res["last.attempt"] == 1  # accepted on the rate-floor seed
+        assert res["last.attempt"] == 0  # accepted on the first seed
         _report(f"strong-rate card: Newton iterations (tol={tol})", res["iterations"])
         _report(f"strong-rate card: total evaluations (tol={tol})", res["newton_evaluations"])
         assert res["iterations"] <= 12
@@ -848,21 +885,39 @@ def test_kkt_over_random_directions_against_oracle():
 
 
 def test_reference_rate_gate_mutation_is_red():
-    mat = orc.base_material(m=0.05, fNe=0.0, fNs=0.0, kw=0.0)
+    """The gate uses the zero-rate strength ``R H(0) Q``. With a rate floor at ``edot0``,
+    ``H(0) = 2^m > 1``, so a trial between the reference-rate surface ``R Q`` and the zero-rate
+    surface is elastic; the mutated gate ``R Q`` would yield it."""
+    floor = orc.base_material()["edot0"]
+    mat = orc.base_material(m=0.05, floor=floor, fNe=0.0, fNs=0.0, kw=0.0)
     hist = orc.make_hist(alpha=0.1, f=0.02)
     s_zero = orc.static_yield(hist["alpha"], mat)
-    q_dir = orc.criterion(orc.C_RAW @ DEPS, hist["alpha"], orc.CRIT_HILL)[0]
-    deps = DEPS * 1.02 * s_zero / q_dir  # between the zero-rate and reference-rate surfaces
-    new, _out = orc.integrate_step(mat, hist, deps, 1.0)
-    res = run(mat, hist, deps, 1.0, tol=TOL_TIGHT)
-    assert res["status"] == STATUS_PLASTIC and res["lam"] > 0.0
-    assert_matches_oracle(res, new, "2% overstress")
-    new_m, out_m = orc.integrate_step(mat, hist, deps, 1.0, mut=frozenset({"reference_rate_gate"}))
-    assert out_m["status"] == "elastic"
-    q_m = orc.criterion(new_m["sig"], hist["alpha"], orc.CRIT_HILL)[0]
-    phi_m = orc.phi_partials(q_m, float(orc.M_VEC @ new_m["sig"]), s_zero, hist["f"], mat)["Phi"]
-    assert phi_m > 1e-2  # an elastic commit outside the zero-rate surface: red
-    assert res["phi_trial"] == pytest.approx(phi_m, rel=1e-9)  # the device saw the same trial
+    s_ref = orc.static_yield(hist["alpha"], mat, reference_rate=True)
+    assert s_zero > 1.03 * s_ref
+    sig_dir = orc.C_RAW @ DEPS
+
+    def phi(scale, strength):
+        sig = hist["sig"] + scale * sig_dir
+        q = orc.criterion(sig, hist["alpha"], orc.CRIT_HILL)[0]
+        return orc.phi_partials(q, float(orc.M_VEC @ sig), strength, hist["f"], mat)["Phi"]
+
+    lo, hi = 0.0, 1.0
+    while phi(hi, s_ref) < 0.0:
+        hi *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if phi(mid, s_ref) < 0.0 else (lo, mid)
+    # Phi is a function of sigma / S along this direction, so 1.5 % above the reference-rate
+    # surface is inside the zero-rate one (3.5 % above it).
+    deps = DEPS * 1.015 * hi
+    assert phi(1.015 * hi, s_ref) > 0.0 > phi(1.015 * hi, s_zero)
+    new, out = orc.integrate_step(mat, hist, deps, 1.0)
+    assert out["status"] == "elastic"
+    res = run(mat, hist, deps, 1.0, floor=floor, tol=TOL_TIGHT)
+    assert res["status"] == STATUS_ELASTIC
+    np.testing.assert_allclose(res["sigma"], new["sig"], rtol=1e-14)
+    _new_m, out_m = orc.integrate_step(mat, hist, deps, 1.0, mut=frozenset({"reference_rate_gate"}))
+    assert out_m["status"] != "elastic"  # the mutated gate yields inside the zero-rate surface
 
 
 # ===========================================================================
@@ -1029,7 +1084,7 @@ def test_constructor_contract():
     assert ret.tol_R == residual_tolerance(ti.f64) == 1e-10
     assert residual_tolerance(ti.f32) == 1e-5
     assert residual_tolerance(ti.f64, 1e-20) == pytest.approx(64 * np.finfo(np.float64).eps)
-    assert ret.piecewise and ret.rate_floor == 1e-7 and ret.failure_K == 8
+    assert ret.piecewise and ret.rate_floor == 0.0 and ret.failure_K == 8
     assert ret.failure_residual_tol == pytest.approx(10 * ret.tol_R)
     np.testing.assert_array_equal(ret.C_raw_host, orc.C_RAW)
     with pytest.raises(TypeError, match="GeneralizedAnisotropicGTNPotential"):
@@ -1558,3 +1613,58 @@ def test_last_cell_crossing_reuses_the_full_step_result():
     assert 7 / 8 < res["beta"] < 1.0
     assert res["localization_probes"] == 7 + res["localization_bisections"]
     _report("last-cell localization probes (K-1 + bisections)", res["localization_probes"])
+
+
+@pytest.mark.parametrize("dtype,np_dtype", [(ti.f32, np.float32), (ti.f64, np.float64)])
+def test_device_finite_classification(dtype, np_dtype):
+    ret = _hill48_return(dtype, LinearRateCarrier(dtype))
+
+    @ti.kernel
+    def classify(x: dtype) -> ti.i32:
+        return ret._finite(x)
+
+    values = (np.nan, np.inf, -np.inf, 0.0, np.finfo(np_dtype).max)
+    assert [bool(classify(x)) for x in values] == [False, False, False, True, True]
+
+
+def test_nan_trial_potential_skips_newton(monkeypatch):
+    ret = objects()["ret"]
+    trial = ti.field(ti.f64, shape=())
+
+    @ti.func
+    def trial_potential(q, p, S, f, q1, q2, fc, xk):
+        return trial[None]
+
+    monkeypatch.setattr(ret.potential, "phi_p", trial_potential)
+
+    @ti.kernel
+    def solve_piece() -> ti.types.vector(3, ti.i32):
+        zeros = ti.Vector.zero(ti.f64, 6)
+        piece = ret._piece_solve(
+            zeros,
+            0.0,
+            0.01,
+            0.0,
+            0,
+            zeros,
+            1.0,
+            1.0,
+            0.0,
+            293.0,
+            1.0,
+            0.0,
+            ret.baked_row(),
+            1,
+            1e-9,
+            1e-9,
+            False,
+            False,
+            zeros,
+            1.0,
+        )
+        return ti.Vector([piece.valid, piece.converged, piece.evaluations])
+
+    trial[None] = np.nan
+    np.testing.assert_array_equal(np.array(solve_piece()), [1, 0, 0])
+    trial[None] = np.inf
+    assert solve_piece()[2] > 0

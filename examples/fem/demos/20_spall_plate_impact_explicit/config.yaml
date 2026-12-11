@@ -55,6 +55,8 @@
 # =============================================================================
 
 name: demo20_ofhc_spall_explicit
+# b = 0.0005 is above the onset-convexity limit b <= 0.0002507 for l_ch = 0.000625 (a1 = 1.592 < 3.175): damage onset is discontinuous.
+allow_pfczm_nonconvex_onset: true
 
 mesh:
   # Generated on first run by run.py (reproduction/gen_mesh.py, SI metres).

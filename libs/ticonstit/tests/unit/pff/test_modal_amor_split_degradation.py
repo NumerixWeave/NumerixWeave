@@ -68,7 +68,7 @@ MIXED_STRAIN = np.array(
     ]
 )
 
-PF_BASE = {"Gc": 2.7e3, "ell": 1.0e-5, "kappa": 1.0e-6}
+PF_BASE = {"Gc": 2.7e3, "ell": 1.0e-5, "xi": 1.0, "a1": 1.0, "a2": 0.0, "kappa": 1.0e-6}
 
 
 def _pf_params(beta: float) -> dict:
@@ -112,10 +112,10 @@ def _traceful_clearance(basis, eps: np.ndarray) -> float:
 
 
 @pytest.fixture(scope="module")
-def split_env():
+def split_env(taichi_initialized, bit_identity_init_kwargs):
     """Module-scoped Taichi program plus a ``(C4, beta) -> probe`` factory; fields are placed once."""
     gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64)
+    ti.init(arch=ti.cpu, default_fp=ti.f64, **bit_identity_init_kwargs)
 
     eps_field = ti.Matrix.field(3, 3, dtype=ti.f64, shape=())
     deps_field = ti.Matrix.field(3, 3, dtype=ti.f64, shape=())

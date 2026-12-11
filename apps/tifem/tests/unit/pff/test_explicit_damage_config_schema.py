@@ -16,6 +16,8 @@ def base_config():
     """Minimal quasi-static elastic SimConfig dict without damage."""
     return {
         "name": "test_sim",
+        # the spall card some tests add is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "mesh.inp", "element_type": "hex8"},
         "physics": {"mechanics": {"analysis_type": "quasi_static"}},
         "materials": [

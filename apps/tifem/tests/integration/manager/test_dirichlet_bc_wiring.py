@@ -424,7 +424,7 @@ def test_staggered_mechanical_applies_prescribed_displacement_state(tmp_path):
 
     mech_op = MagicMock()
     mech_op.sim = sim
-    mech_op.update_operator.side_effect = lambda state=None: None
+    mech_op.update_operator.side_effect = lambda state=None, policy=None: None
     mech_op.assemble_residual.side_effect = lambda x, state, out_r: sim.Force.fill(0.0)
     mech_op.apply_A.side_effect = lambda v, state, out_y: out_y.from_numpy(v.to_numpy())
 

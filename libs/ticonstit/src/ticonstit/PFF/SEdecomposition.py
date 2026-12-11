@@ -10,7 +10,7 @@ import taichi as ti
 
 from ..MechBase import MechBase
 from ..utils.math_utils import Voigt, mult_voigt
-from ..utils.tensor_spectral import sym_eig3
+from ..utils.tensor_spectral import principal_values_nw, sym_eig3, use_native_spectral_damage
 
 
 def volumetric_strain_host(strain_voigt):
@@ -206,11 +206,23 @@ class StrainEnergyDecomposition(MechBase):
         )
 
     @ti.func
+    def _principal_strains(self, strain_tensor):
+        """Ascending principal strains: the ``tensor_spectral`` reference by default,
+        ``principal_values_nw`` when ``use_native_spectral_damage`` selects it when the
+        kernel is compiled (isotropy guard 8 eps instead of 1e-12; NaN for non-finite input)."""
+        if ti.static(use_native_spectral_damage()):
+            return principal_values_nw(strain_tensor)
+        else:
+            values, _ = sym_eig3(strain_tensor)
+            return values
+
+    @ti.func
     def _spectral_energy_parts(self, K, mu, strain_voigt):
         """Return the Miehe spectral ``(psi_plus, psi_minus)`` [Pa].
 
         A zero principal strain goes to zero in the Macaulay bracket (no deadband); the
-        eigensolver treats relative deviatoric norm <= 1e-12 as an isotropic spectrum.
+        reference eigensolver treats relative deviatoric norm <= 1e-12 as an isotropic
+        spectrum (see :meth:`_principal_strains` for the engine path).
         """
         strain_tensor = self.mat3type(0)
         strain_tensor[0, 0] = strain_voigt[0]
@@ -223,7 +235,7 @@ class StrainEnergyDecomposition(MechBase):
         strain_tensor[1, 2] = strain_voigt[5]
         strain_tensor[2, 1] = strain_voigt[5]
         # Scale-aware eigensolver needed for near-zero/repeated roots; see lesson L018.
-        principal_strains, _ = sym_eig3(strain_tensor)
+        principal_strains = self._principal_strains(strain_tensor)
         lam = K - 2.0 * mu / 3.0
 
         tr_eps = self.volumetric_strain(strain_voigt)
@@ -257,7 +269,7 @@ class StrainEnergyDecomposition(MechBase):
     @ti.func
     def spectral_decomposition_all_components(self, mu, K, strain_voigt):
         """Return ``(psi_vol+, psi_vol-, psi_dev+, psi_dev-, psi_total+, psi_total-)`` (spectral)."""
-        PS, _ = self.calculate_principal_strains(strain_voigt)
+        PS = self.calculate_principal_strain_values(strain_voigt)
 
         lam = K - 2.0 * mu / 3.0
 

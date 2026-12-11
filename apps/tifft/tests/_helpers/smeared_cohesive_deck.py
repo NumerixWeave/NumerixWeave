@@ -36,7 +36,7 @@ from tisolvers.utils.layout import Layout
 FIXTURE = "multiphase_junction"
 SPACING = (1.0, 1.0, 1.0)
 
-PURE_PF = {"Gc": 1.0e-3, "ell": 0.5, "kappa": 1.0e-8}
+PURE_PF = {"Gc": 1.0e-3, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0, "kappa": 1.0e-8}
 COMBO_SMEARED = {
     "model": "smeared_cohesive",
     "Gc": 1.0e-2,
@@ -53,7 +53,14 @@ COMBO_WU = {
     "E": COMBO_SMEARED["E"],
     "kappa": COMBO_SMEARED["kappa"],
 }
-COMBO_AT1 = {"Gc": COMBO_SMEARED["Gc"], "ell": COMBO_SMEARED["ell"], "kappa": 1.0e-8}
+COMBO_AT1 = {
+    "Gc": COMBO_SMEARED["Gc"],
+    "ell": COMBO_SMEARED["ell"],
+    "xi": 1.0,
+    "a1": 1.0,
+    "a2": 0.0,
+    "kappa": 1.0e-8,
+}
 COMBO_CAMPAIGN = {
     **COMBO_SMEARED,
     "Gc": 0.019,

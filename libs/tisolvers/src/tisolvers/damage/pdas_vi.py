@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 import taichi as ti
 
+from ..utils.collective import refuse_distributed_inner_solver
 from .base import (
     LANE_PG_COUNT,
     LANE_PG_MAX,
@@ -31,8 +32,12 @@ class PDASVISolver(ConstrainedDamageBase):
         reduction_mode: str = "kahan",
         inner_method: Literal["cg", "minres", "gmres"] = "cg",
         inner_solver=None,
+        *,
+        reductions=None,
     ):
-        super().__init__(layout, dtype, reduction_mode)
+        if inner_solver is not None:
+            refuse_distributed_inner_solver(type(self).__name__, inner_solver)
+        super().__init__(layout, dtype, reduction_mode, reductions=reductions)
         self.inner_method = inner_method
         self._inner_solver = inner_solver
         self._inner_solver_finalized = False
@@ -647,8 +652,10 @@ class PDASVISolver(ConstrainedDamageBase):
 
         Returns:
             Dict with ``status`` (``"converged"``, ``"max_iters"``, ``"infeasible"``,
-            ``"inner_failed"``), iteration counts, ``pg_norm``/``pg_metric``,
-            ``violations``, ``free_dofs_history`` and ``active_set_flips``.
+            ``"inner_failed"``), iteration counts, ``pg_norm``/``pg_metric`` and the
+            threshold ``pg_thresh`` it is tested against, ``violations``,
+            ``free_dofs_history`` and ``active_set_flips``. ``"max_iters"`` means the
+            iterate left by the last of ``max_pdas_iter`` solves failed the test as well.
         """
         self.finalize()
 
@@ -687,8 +694,11 @@ class PDASVISolver(ConstrainedDamageBase):
         pg_n_active = -1
         pg_inf = float("nan")
         violations = -1
+        pg_thresh = tol_pdas if atol_state is None else atol_state
 
-        for pdas_iter in range(max_pdas_iter):
+        # One test more than solves: the iterate left by the last solve is tested too, so a
+        # solve that meets the tolerance on its last iteration reports "converged".
+        for pdas_iter in range(max_pdas_iter + 1):
             self.compute_gradient(self.g, d)
 
             self._copy_mask(self.mask_free_prev, self.mask_free)
@@ -747,13 +757,14 @@ class PDASVISolver(ConstrainedDamageBase):
 
                 return {
                     "status": "converged",
-                    "pdas_iters": pdas_iter + 1,
+                    "pdas_iters": min(pdas_iter + 1, max_pdas_iter),
                     "total_inner_iters": total_inner_iters,
                     "pg_norm": pg_norm,
                     "pg_metric": pg_metric,
                     "pg_n_active": pg_n_active,
                     "pg_inf_norm": pg_inf,
                     "atol_state": atol_state,
+                    "pg_thresh": pg_thresh,
                     "violations": violations,
                     "free_dofs_history": free_dofs_history,
                     "active_set_flips": active_set_flips,
@@ -766,17 +777,21 @@ class PDASVISolver(ConstrainedDamageBase):
                 status = "converged" if violations == 0 else "infeasible"
                 return {
                     "status": status,
-                    "pdas_iters": pdas_iter + 1,
+                    "pdas_iters": min(pdas_iter + 1, max_pdas_iter),
                     "total_inner_iters": total_inner_iters,
                     "pg_norm": pg_norm,
                     "pg_metric": pg_metric,
                     "pg_n_active": pg_n_active,
                     "pg_inf_norm": pg_inf,
                     "atol_state": atol_state,
+                    "pg_thresh": pg_thresh,
                     "violations": violations,
                     "free_dofs_history": free_dofs_history,
                     "active_set_flips": active_set_flips,
                 }
+
+            if pdas_iter == max_pdas_iter:
+                break
 
             self._build_reduced_rhs(d, d_old)
 
@@ -806,13 +821,14 @@ class PDASVISolver(ConstrainedDamageBase):
 
                 return {
                     "status": "inner_failed",
-                    "pdas_iters": pdas_iter + 1,
+                    "pdas_iters": min(pdas_iter + 1, max_pdas_iter),
                     "total_inner_iters": total_inner_iters,
                     "pg_norm": pg_norm,
                     "pg_metric": pg_metric,
                     "pg_n_active": pg_n_active,
                     "pg_inf_norm": pg_inf,
                     "atol_state": atol_state,
+                    "pg_thresh": pg_thresh,
                     "violations": violations,
                     "free_dofs_history": free_dofs_history,
                     "active_set_flips": active_set_flips,
@@ -837,6 +853,7 @@ class PDASVISolver(ConstrainedDamageBase):
             "pg_n_active": pg_n_active,
             "pg_inf_norm": pg_inf,
             "atol_state": atol_state,
+            "pg_thresh": pg_thresh,
             "violations": violations,
             "free_dofs_history": free_dofs_history,
             "active_set_flips": active_set_flips,

@@ -14,10 +14,10 @@ manual for contracts and examples.
 | `BlockJacobiPreconditioner` | Block Jacobi preconditioner |
 | `AdditiveSchwarzPreconditioner` | Additive Schwarz preconditioner |
 | `CGPCGSolver` | CG/PCG solver |
-| `GMRESSolver`, `GMRESSolverFused`, `GMRESSolverFusedV2` | GMRES variants |
+| `GMRESSolver`, `GMRESSolverFused`, `GMRESSolverFusedV2` | Restarted left-preconditioned GMRES. With `reorth=True`, `reorth_policy` selects selective (`dgks`) or unconditional (`always`) reorthogonalization. Both aliases default to unconditional reorthogonalization and restart 30. Fused defaults to `small_solve_backend="host"`, FusedV2 to `"auto"` (device where supported). |
 | `FGMRESSolver` | Right-preconditioned flexible GMRES with device-resident iteration state; see [FGMRES](../fgmres.md) |
 | `BiCGSTABSolver` | BiCGSTAB solver |
-| `MINRESSolver` | MINRES solver |
+| `MINRESSolver` | MINRES solver; after each `solve`, `last_rhs_norm` holds the `‖b‖` of its stopping rule (global on a distributed solve) |
 | `SmoothedAggregationAMGPreconditioner` | Symmetric AMG V-cycle preconditioner |
 | `MultigridVCyclePreconditioner` | Multigrid V-cycle over an AMG hierarchy |
 | `build_vcycle_preconditioner` | V-cycle factory |
@@ -111,6 +111,9 @@ Matrix-free, device-resident symmetric eigenpair solvers; see
 ## Utilities
 
 - `tisolvers.utils.layout.Layout`
+- `tisolvers.utils.collective`: `ReductionProvider`, `SERIAL_REDUCTIONS`,
+  `DistributedReductionsUnsupported` (experimental; see
+  [Distributed reductions](../reduction-provider.md))
 - `tisolvers.utils.eig3.sym_eig3`
 - `tisolvers.check_dependencies(strict=False)`
 - `tisolvers.utils.snode_trees`: `snode_trees_in_use()` (SNode trees of the current Taichi

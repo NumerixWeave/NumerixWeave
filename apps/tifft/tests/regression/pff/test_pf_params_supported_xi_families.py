@@ -18,13 +18,13 @@ from tifft.Sim_managers.config.schema import (
 
 
 class TestSupportedXiFamilies:
-    def test_default_xi_is_at1(self):
-        pf = PFParams(Gc=1.0, ell=1.0)
-        assert pf.xi == 1.0
+    def test_canonical_states_its_xi(self):
+        with pytest.raises(ValidationError, match="does not state xi"):
+            PFParams(Gc=1.0, ell=1.0, a1=1.0, a2=0.0)
 
     @pytest.mark.parametrize("xi", [0.0, 1.0, 2.0])
     def test_supported_xi_accepted(self, xi):
-        pf = PFParams(Gc=1.0, ell=1.0, xi=xi)
+        pf = PFParams(Gc=1.0, ell=1.0, xi=xi, a1=1.0, a2=0.0)
         assert pf.xi == xi
 
     @pytest.mark.parametrize("bad_xi", [0.5, 1.999, 2.1])
@@ -55,7 +55,11 @@ class TestSupportedXiFamilies:
 
 
 _FAMILIES = {
-    "canonical": (PFParams, {"Gc": 1.0, "ell": 1.0, "m": 3.0, "c_alpha": 2.5, "a1": 4.0}, {}),
+    "canonical": (
+        PFParams,
+        {"Gc": 1.0, "ell": 1.0, "xi": 1.0, "m": 3.0, "c_alpha": 2.5, "a1": 4.0, "a2": 0.0},
+        {},
+    ),
     "at2_miehe": (PFParams, {"model": "at2_miehe", "Gc": 1.0, "ell": 1.0}, {}),
     "wu_pfczm": (
         PFParams,

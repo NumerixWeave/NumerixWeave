@@ -1,0 +1,31 @@
+{
+  "id": "L20261201-t9d5",
+  "date_found": "2026-12-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft reduced-Schur block test fixture",
+    "file": "apps/tifft/tests/_helpers/schur_block_env.py",
+    "symbol": "BULK_PF (read by resolve_constituent_bulk_pf_profile in Env.__init__ and test_apply_drive_coupling_refuses_a_missing_delta_H)",
+    "line_hint": "BULK_PF tuples stated a1=1.0, a2=0.0 after e0ee22ac2; the bulk closure needs a1=2.0, a2=-0.5"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "apps/tifft/tests/integration/domains/test_bulk_pf_schur_blocks.py and test_fiber_modal_blocks.py red on main: 1 failed, 24 errors; every case raised ValueError 'canonical bulk AT1 (xi=1) requires the quadratic degradation profile (xi,m,a1,a2,a3,c_alpha)=(1,2,2,-0.5,0,8/3); mismatched ['a1', 'a2']' at fixture setup. First bad commit e0ee22ac2."
+  },
+  "symptom": "All Schur-block and fiber-modal-block tests error in setup (one host-only test fails in its body) with the quadratic-AT1 refusal of resolve_constituent_bulk_pf_profile; no numerics run.",
+  "root_cause": "e0ee22ac2 made canonical phase-field cards state xi, a1 and a2 and, to keep test numerics, wrote the old schema default (1, 1, 0) into every test helper that had omitted them. Two different defaults had been hidden behind the omission: material and composite_boxel.pf cards defaulted to (1, 1, 0) through the schema, but raw dicts fed to resolve_constituent_bulk_pf_profile were filled with QUADRATIC_AT1_PROFILE (a1=2, a2=-0.5) by the resolver itself, which then refuses anything else for canonical xi=1. Writing (1, 1, 0) into BULK_PF therefore changed the bulk profile and hit the refusal. bulk_pf_closure_fixtures.py in the same commit was given the quadratic values correctly. The two files are compile-bound (about 11 minutes together) and were not in the local run of the change.",
+  "fix": "BULK_PF in schur_block_env.py states a1=2.0, a2=-0.5, the values the resolver supplied before; the resolved ConstituentBulkPFProfile is identical (checked field by field). Material cards and CARRIER_PF keep (1, 1, 0), their former schema default.",
+  "prevention": "When an implicit default becomes an explicit required key, find what each consumer actually filled in for the omission, not just the schema default: a resolver or factory can pre-fill its own defaults (here QUADRATIC_AT1_PROFILE in resolve_constituent_bulk_pf_profile). Before landing, rg for every caller that receives the edited dicts (resolve_constituent_bulk_pf_profile, schur_block_env, bulk_pf_closure_fixtures) and run those test files, including the compile-bound integration/domains files.",
+  "references": {
+    "commit": "ec9f9a066",
+    "issue": "",
+    "pr": "1314",
+    "plan": "branch fix/red-tifft-domain-block-tests"
+  },
+  "related": [],
+  "notes": "First bad commit e0ee22ac2."
+}

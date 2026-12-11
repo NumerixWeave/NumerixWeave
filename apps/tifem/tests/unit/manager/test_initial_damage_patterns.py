@@ -315,7 +315,7 @@ class TestAdmission:
         from tifem.Sim_managers.config.schema import PFParams
 
         if not params:
-            params = (PFParams(Gc=2.7e3, ell=1.0e-3, xi=1.0),)
+            params = (PFParams(Gc=2.7e3, ell=1.0e-3, a1=1.0, a2=0.0, xi=1.0),)
         return SimpleNamespace(
             position=_Field(_grid_nodes(n)),
             ICON=_Field(_grid_hex8(n)),
@@ -374,9 +374,11 @@ class TestAdmission:
     @pytest.mark.parametrize(
         ("params", "family"),
         [
-            pytest.param({"Gc": 1.0, "ell": 1.0, "xi": 0.0}, "at2", id="xi0"),
-            pytest.param({"Gc": 1.0, "ell": 1.0, "xi": 1.0}, "at1", id="xi1"),
-            pytest.param({"Gc": 1.0, "ell": 1.0, "xi": 2.0}, "pfczm", id="xi2"),
+            pytest.param({"Gc": 1.0, "ell": 1.0, "a1": 1.0, "a2": 0.0, "xi": 0.0}, "at2", id="xi0"),
+            pytest.param({"Gc": 1.0, "ell": 1.0, "a1": 1.0, "a2": 0.0, "xi": 1.0}, "at1", id="xi1"),
+            pytest.param(
+                {"Gc": 1.0, "ell": 1.0, "a1": 1.0, "a2": 0.0, "xi": 2.0}, "pfczm", id="xi2"
+            ),
             pytest.param({"model": "at2_miehe", "Gc": 1.0, "ell": 1.0}, "at2", id="at2_miehe"),
             pytest.param(
                 {"model": "wu_pfczm", "Gc": 1.0, "ell": 1.0, "ft": 1.0}, "pfczm", id="wu_pfczm"
@@ -399,7 +401,7 @@ class TestAdmission:
         from tifem.Sim_managers.initial_damage import _material_pf_family
 
         coupled = CoupledPFParams(
-            asb=PFParams(Gc=1.0, ell=1.0, xi=0.0),
+            asb=PFParams(Gc=1.0, ell=1.0, a1=1.0, a2=0.0, xi=0.0),
             spall=PFParams(model="zhang_spall_pfczm", Gf=1.0, ft=1.0, b=1.0),
         )
         assert _material_pf_family(_pf_config(coupled, pf_type="coupled")) == "pfczm"
@@ -408,8 +410,8 @@ class TestAdmission:
         from tifem.Sim_managers.config.schema import PFParams
         from tifem.Sim_managers.initial_damage import _material_pf_family
 
-        a = PFParams(Gc=1.0, ell=1.0, xi=0.0)
-        b = PFParams(Gc=1.0, ell=1.0, xi=1.0)
+        a = PFParams(Gc=1.0, ell=1.0, a1=1.0, a2=0.0, xi=0.0)
+        b = PFParams(Gc=1.0, ell=1.0, a1=1.0, a2=0.0, xi=1.0)
         assert _material_pf_family(_pf_config(a, b)) is None
 
     def test_apply_initial_damage_refuses_before_seeding(self):

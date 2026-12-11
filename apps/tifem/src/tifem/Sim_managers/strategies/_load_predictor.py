@@ -114,8 +114,10 @@ class TangentLoadPredictor:
 
         # linearise at u_n: rhs = -P (R(u_n) + K du_d)
         u.copy_from(self._u_old)
-        assemble_tangent()
+        # Residual first: the TL plastic tangents read the stress of the last residual.
+        # see lesson L20261129-7mrx
         eval_residual()
+        assemble_tangent()
         self.mech_op.apply_A(self._du, sim, self._rhs)
         constraints.project_free(self._rhs, self._rhs)
         axpby_field(self._rhs, -1.0, self._rhs, -1.0, force)

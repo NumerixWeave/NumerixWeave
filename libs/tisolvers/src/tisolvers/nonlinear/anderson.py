@@ -3,7 +3,7 @@
 Entry point: :class:`AndersonMixer`. With pairs ``(d_j, r_j = d_P - d_j)``:
 ``gamma = argmin ||W^1/2 (r_k - DeltaR gamma)||^2 + lambda ||gamma||^2`` and
 ``x = clip(d_k + beta r_k - (DeltaD + beta DeltaR) gamma)``, ``W_c = 1/n_c``.
-The Gram is assembled on device; the ``m x m`` solve runs on the host in f64.
+The Gram is assembled on device. The small solve uses NW Engine or host NumPy.
 See lesson L274.
 """
 
@@ -18,9 +18,43 @@ import taichi as ti
 
 from ..utils.backend import resolve_reduce_dtype
 from ..utils.layout import Layout
+from ..utils.reductions import finite_as
 
 _F32_RANK_TOL = 1.0e-5
 _F64_RANK_TOL = 1.0e-12
+
+
+_SOLVED, _ZERO_WINDOW, _RANK_DEFICIENT, _NONFINITE = range(4)
+_WINDOW_REASONS = ("", "zero_window", "rank_deficient", "nonfinite")
+_DeviceReport = ti.types.struct(
+    state=ti.i32,
+    depth=ti.i32,
+    rank=ti.i32,
+    conditioning=ti.f64,
+    coefficient_norm=ti.f64,
+    correction_sq=ti.f64,
+    clipping_sq=ti.f64,
+)
+
+
+def _small_solve_backend(request, depth):
+    if request not in ("auto", "host", "device"):
+        raise ValueError("small_solve_backend must be 'auto', 'host', or 'device'")
+    if request == "host":
+        return "host"
+    if depth > 8:
+        if request == "device":
+            raise ValueError("device Anderson small solve requires depth <= 8")
+        return "host"
+    solvers = getattr(getattr(ti, "nw", None), "solvers", None)
+    available = all(callable(getattr(solvers, name, None)) for name in ("sym_eigvals", "sym_lstsq"))
+    if available and ti.lang.impl.current_cfg().arch in (ti.cpu, ti.cuda):
+        return "device"
+    if request == "device":
+        raise ValueError(
+            "device Anderson small solve requires NW Engine small solvers on CPU or CUDA"
+        )
+    return "host"
 
 
 def _is_f32(dtype) -> bool:
@@ -68,8 +102,7 @@ def check_anderson_window(buf, m: int, lda: int, dtype, rank_tol: float) -> dict
         return {"ok": False, "reason": "nonfinite", "rank": 0}
     energy_offset = lda * lda + lda
     residual_scale_sq = float(np.max(buf[energy_offset : energy_offset + m + 1]))
-    zero_relative = 8.0 * float(np.finfo(np.float32 if _is_f32(dtype) else np.float64).eps)
-    zero_cutoff = zero_relative * zero_relative * residual_scale_sq
+    zero_cutoff = _zero_window_relative_sq(dtype) * residual_scale_sq
     if not math.isfinite(residual_scale_sq) or not math.isfinite(zero_cutoff):
         return {"ok": False, "reason": "nonfinite", "rank": 0}
     if gram_scale <= zero_cutoff:
@@ -105,6 +138,73 @@ def solve_anderson_coefficients(check: dict, m: int, regularizer: float):
     return gamma if np.isfinite(gamma).all() else None
 
 
+def _zero_window_relative_sq(dtype):
+    eps = np.finfo(np.float32 if _is_f32(dtype) else np.float64).eps
+    return float((8.0 * eps) ** 2)
+
+
+@ti.func
+def _solve_device_window(mixer: ti.template(), full):
+    n = ti.static(mixer.depth)
+    energy_offset = n * n + n
+    mixer._report[None] = _DeviceReport(state=_NONFINITE, depth=full)
+    bad = mixer._bad[None]
+    ti.loop_config(serialize=True)
+    for i in range((mixer.depth + 1) ** 2):
+        if not finite_as(mixer._pack[i], mixer._reduce_dtype):
+            bad = 1
+    m = full
+    while m > 0 and bad == 0:
+        # Dropping the oldest secant selects the trailing principal block.
+        start = full - m
+        gram = ti.Matrix.zero(mixer._reduce_dtype, n, n)
+        rhs = ti.Vector.zero(mixer._reduce_dtype, n)
+        scale = ti.cast(0, mixer._reduce_dtype)
+        energy = mixer._pack[energy_offset + full]
+        for i in range(m):
+            p = start + i
+            rhs[i] = mixer._pack[n * n + p]
+            energy = ti.max(energy, mixer._pack[energy_offset + p])
+            for j in range(m):
+                q = start + j
+                gram[i, j] = 0.5 * (mixer._pack[p * n + q] + mixer._pack[q * n + p])
+                scale = ti.max(scale, ti.abs(gram[i, j]))
+        state = _ZERO_WINDOW
+        rank = 0
+        if not finite_as(scale, mixer._reduce_dtype):
+            state = _NONFINITE
+        elif scale > mixer._reduce_dtype(mixer._zero_relative_sq) * energy:
+            # Use the Gram reduction precision. NumPy always promotes to f64.
+            eig, status = ti.nw.solvers.sym_eigvals(gram / scale, active_n=m)
+            state = _NONFINITE
+            if status == 0:
+                for i in range(m):
+                    rank += ti.cast(
+                        eig[i] > mixer._reduce_dtype(mixer.rank_tol) * eig[m - 1], ti.i32
+                    )
+                state = _RANK_DEFICIENT
+                if rank == m:
+                    for i in range(m):
+                        gram[i, i] += mixer._reduce_dtype(mixer.regularizer)
+                    x, _, solve_status = ti.nw.solvers.sym_lstsq(gram, rhs, active_n=m)
+                    state = _NONFINITE
+                    if solve_status == 0:
+                        state = _SOLVED
+                        norm_sq = ti.cast(0, mixer._reduce_dtype)
+                        for i in range(m):
+                            # Index coefficients by distance from the newest secant.
+                            mixer._gamma[m - 1 - i] = x[i]
+                            norm_sq += x[i] * x[i]
+                        mixer._report[None].conditioning = eig[m - 1] / eig[0]
+                        mixer._report[None].coefficient_norm = ti.sqrt(norm_sq)
+        mixer._report[None].state = state
+        mixer._report[None].rank = rank
+        mixer._report[None].depth = m
+        if state != _RANK_DEFICIENT or not ti.static(mixer.reduce_rank_window):
+            break
+        m -= 1
+
+
 @dataclass(frozen=True)
 class AndersonProposal:
     """Diagnostics for one :meth:`AndersonMixer.propose`; the candidate lives in mixer-owned buffers."""
@@ -132,6 +232,9 @@ class AndersonMixer:
         rank_tol: Gram eigenvalue cutoff; ``None`` uses :func:`default_anderson_rank_tol`.
         regularizer: Tikhonov ``lambda``; does not rescue a zero or rank-deficient window.
         channel_sizes: ``n_c`` in ``W_c = 1/n_c``; must match the layouts.
+        small_solve_backend: "auto" uses NW Engine on CPU or CUDA for depths up to 8
+            when the small solvers are available. "host" selects NumPy and "device"
+            requires the NW Engine path.
         reduce_rank_window: on ``"rank_deficient"`` retry at depths ``m-1 .. 1``.
     """
 
@@ -149,6 +252,7 @@ class AndersonMixer:
         name: str = "AndersonMixer",
         disabled: bool = False,
         reduce_rank_window: bool = False,
+        small_solve_backend: str = "auto",
     ):
         layouts = tuple(layouts)
         if not layouts:
@@ -184,6 +288,7 @@ class AndersonMixer:
         self.layouts = layouts
         self.dtype = dtype
         self.depth = int(depth)
+        self.small_solve_backend = _small_solve_backend(small_solve_backend, self.depth)
         self.beta = float(beta)
         self.warmup = int(warmup)
         self.regularizer = float(regularizer)
@@ -198,34 +303,45 @@ class AndersonMixer:
         self._reduce_dtype = resolve_reduce_dtype(self.dtype)
         self._n_slots = self.depth + 1 if self.depth > 0 else 0
 
-        self._d_hist: list[list] = []
-        self._r_hist: list[list] = []
+        self._d_hist = []
+        self._r_hist = []
         self._candidate: list = []
         self._scratch: list = []
         for c, layout in enumerate(layouts):
-            d_slots = []
-            r_slots = []
-            for s in range(self._n_slots):
-                d_slots.append(
-                    ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_d_c{c}_s{s}")
-                )
-                r_slots.append(
-                    ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_r_c{c}_s{s}")
-                )
-            self._d_hist.append(d_slots)
-            self._r_hist.append(r_slots)
+            if self.small_solve_backend == "device" and self.depth:
+                shape = (self._n_slots, *layout.dims)
+                self._d_hist.append(ti.field(self.dtype, shape=shape))
+                self._r_hist.append(ti.field(self.dtype, shape=shape))
+            else:
+                d_slots = []
+                r_slots = []
+                for s in range(self._n_slots):
+                    d_slots.append(
+                        ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_d_c{c}_s{s}")
+                    )
+                    r_slots.append(
+                        ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_r_c{c}_s{s}")
+                    )
+                self._d_hist.append(d_slots)
+                self._r_hist.append(r_slots)
             self._candidate.append(
                 ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_cand_c{c}")
             )
-            self._scratch.append(
-                ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_scr_c{c}")
-            )
+            if self.small_solve_backend == "host":
+                self._scratch.append(
+                    ti.field(dtype=self.dtype, shape=layout.dims, name=f"{name}_scr_c{c}")
+                )
 
-        # Gram + RHS + retained-residual energies packed for a single device-to-host transfer.
+        # Gram, RHS and retained-residual energies share one packed bank.
         pack_n = (self.depth + 1) ** 2 if self.depth > 0 else 1
         self._pack = ti.field(dtype=self._reduce_dtype, shape=(pack_n,), name=f"{name}_pack")
         self._red = ti.field(dtype=self._reduce_dtype, shape=(), name=f"{name}_red")
         self._bad = ti.field(dtype=ti.i32, shape=(), name=f"{name}_bad")
+
+        if self.small_solve_backend == "device" and self.depth:
+            self._gamma = ti.field(self._reduce_dtype, shape=self.depth)
+            self._report = _DeviceReport.field(shape=())
+            self._zero_relative_sq = _zero_window_relative_sq(dtype)
 
         self._count = 0
         self._oldest = 0
@@ -242,8 +358,11 @@ class AndersonMixer:
             return
         slot = self._write_index()
         for c in range(self._n_channels):
-            self._copy_field(self._d_hist[c][slot], d_k[c])
-            self._residual_field(self._r_hist[c][slot], d_P[c], d_k[c])
+            if self.small_solve_backend == "device":
+                self._store_device(c, d_k[c], d_P[c], slot)
+            else:
+                self._copy_field(self._d_hist[c][slot], d_k[c])
+                self._residual_field(self._r_hist[c][slot], d_P[c], d_k[c])
         if self._count < self._n_slots:
             self._count += 1
         else:
@@ -277,7 +396,10 @@ class AndersonMixer:
             return self._unusable("empty_window")
 
         m_start = min(self.depth, self._count - 1)
-        if self._window_nonfinite():
+        if self.small_solve_backend == "device":
+            return self._device_proposal(m_start, lower, upper_fields, upper_scalar)
+        self._flag_nonfinite_history()
+        if self._bad[None]:
             return self._unusable("nonfinite", depth_used=m_start)
 
         depths = [m_start]
@@ -362,13 +484,18 @@ class AndersonMixer:
         self._proposal_open = False
 
     def memory_bytes(self) -> int:
-        """Bytes of mixer buffers: ``m+1`` pairs, candidate and scratch per channel, packed bank."""
+        """Bytes of mixer buffers: ``m+1`` pairs, candidates, host-path scratch and reductions."""
         n_sum = int(sum(self._channel_sizes))
         item = _itemsize(self.dtype)
-        n_vec = (self._n_slots * 2 + 2) * n_sum
+        n_vec = (self._n_slots * 2 + 1 + bool(self._scratch)) * n_sum
         packed = int(self._pack.shape[0]) if self.depth > 0 else 0
         red_item = _itemsize(self._reduce_dtype)
-        return n_vec * item + packed * red_item + red_item + 4
+        device_bytes = (
+            self.depth * red_item + 3 * 4 + 4 * 8
+            if self.small_solve_backend == "device" and self.depth
+            else 0
+        )
+        return device_bytes + n_vec * item + packed * red_item + red_item + 4
 
     def _unusable(
         self,
@@ -423,14 +550,13 @@ class AndersonMixer:
     def _slot(self, chron: int) -> int:
         return (self._oldest + chron) % self._n_slots
 
-    def _window_nonfinite(self) -> bool:
-        self._bad[None] = 0
+    def _flag_nonfinite_history(self):
+        self._bad.fill(0)
         for c in range(self._n_channels):
             for k in range(self._count):
                 slot = self._slot(k)
                 self._count_nonfinite(self._d_hist[c][slot], self._bad)
                 self._count_nonfinite(self._r_hist[c][slot], self._bad)
-        return int(self._bad[None]) > 0
 
     def _candidate_nonfinite(self) -> bool:
         self._bad[None] = 0
@@ -474,6 +600,118 @@ class AndersonMixer:
                         p * lda + q,
                     )
 
+    def _device_proposal(self, m, lower, upper_fields, upper_scalar):
+        report = self._device_candidate(
+            m, self._oldest, lower or (), upper_fields or (), upper_scalar or 0.0
+        )
+        if report.state != _SOLVED:
+            return self._unusable(
+                _WINDOW_REASONS[report.state], depth_used=report.depth, rank=report.rank
+            )
+        self._proposal_open = True
+        return AndersonProposal(
+            True,
+            "",
+            report.rank,
+            report.conditioning,
+            self.regularizer,
+            report.coefficient_norm,
+            math.sqrt(report.correction_sq),
+            report.depth,
+            math.sqrt(report.clipping_sq) if math.isfinite(report.clipping_sq) else _nan(),
+        )
+
+    @ti.kernel
+    def _store_device(self, c: ti.template(), x: ti.template(), fx: ti.template(), slot: int):
+        for I in ti.grouped(x):
+            idx = ti.Vector([slot] + [I[j] for j in ti.static(range(I.n))])
+            self._d_hist[c][idx] = x[I]
+            self._r_hist[c][idx] = fx[I] - x[I]
+
+    @ti.func
+    def _history_index(self, oldest, chron, I):
+        return ti.Vector([(oldest + chron) % self._n_slots] + [I[j] for j in ti.static(range(I.n))])
+
+    @ti.kernel
+    def _device_candidate(
+        self, m: int, oldest: int, lower: ti.template(), upper: ti.template(), cap: ti.f64
+    ) -> _DeviceReport:
+        self._bad[None] = 0
+        for k in self._pack:
+            self._pack[k] = 0
+        for c in ti.static(range(self._n_channels)):
+            w = ti.static(1.0 / self._channel_sizes[c])
+            for I in ti.grouped(self._candidate[c]):
+                residual = ti.Vector.zero(self.dtype, self._n_slots)
+                for j in range(m + 1):
+                    idx = self._history_index(oldest, j, I)
+                    residual[j] = self._r_hist[c][idx]
+                    if not finite_as(residual[j], self.dtype) or not finite_as(
+                        self._d_hist[c][idx], self.dtype
+                    ):
+                        ti.atomic_or(self._bad[None], 1)
+                    ti.atomic_add(
+                        self._pack[self.depth**2 + self.depth + j], w * residual[j] * residual[j]
+                    )
+                for p in range(m):
+                    dr = residual[p + 1] - residual[p]
+                    ti.atomic_add(self._pack[self.depth**2 + p], w * dr * residual[m])
+                    for q in range(m):
+                        ti.atomic_add(
+                            self._pack[p * self.depth + q], w * dr * (residual[q + 1] - residual[q])
+                        )
+        _solve_device_window(self, m)
+        for c in ti.static(range(self._n_channels)):
+            for I in ti.grouped(self._candidate[c]):
+                if self._report[None].state == _SOLVED:
+                    idx = self._history_index(oldest, m, I)
+                    base = self.dtype(self._d_hist[c][idx] + self.beta * self._r_hist[c][idx])
+                    correction = ti.cast(0, self.dtype)
+                    for p in range(self._report[None].depth):
+                        age = self._report[None].depth - 1 - p
+                        new = self._history_index(oldest, m - age, I)
+                        old = self._history_index(oldest, m - age - 1, I)
+                        dx = self._d_hist[c][new] - self._d_hist[c][old]
+                        dr = self._r_hist[c][new] - self._r_hist[c][old]
+                        correction += self._gamma[age] * (dx + self.beta * dr)
+                    value = base - correction
+                    clipped = value
+                    if ti.static(len(lower) > 0):
+                        limit = self.dtype(cap)
+                        if ti.static(len(upper) > 0):
+                            limit = upper[c][I]
+                        clipped = ti.max(lower[c][I], ti.min(limit, value))
+                    self._candidate[c][I] = clipped
+                    if not finite_as(clipped, self.dtype):
+                        ti.atomic_or(self._bad[None], 1)
+                    ti.atomic_add(
+                        self._report[None].correction_sq,
+                        self._reduce_dtype(correction**2) / self._channel_sizes[c],
+                    )
+                    ti.atomic_add(
+                        self._report[None].clipping_sq,
+                        self._reduce_dtype((clipped - value) ** 2) / self._channel_sizes[c],
+                    )
+        report = self._report[None]
+        if self._bad[None] or not finite_as(report.correction_sq, ti.f64):
+            report.state = _NONFINITE
+        return report
+
+    def _accumulate_correction(self, c, m, gamma):
+        self._zero_field(self._scratch[c])
+        for p in range(m):
+            old_s = self._slot(self._count - m + p - 1)
+            new_s = self._slot(self._count - m + p)
+            self._accum_secant(
+                self._scratch[c],
+                self._d_hist[c][new_s],
+                self._d_hist[c][old_s],
+                self._r_hist[c][new_s],
+                self._r_hist[c][old_s],
+                float(gamma[p]),
+                self.beta,
+            )
+
     def _write_candidate(
         self,
         m: int,
@@ -488,19 +726,7 @@ class AndersonMixer:
         newest = self._slot(self._count - 1)
         clip_sq = 0.0
         for c in range(self._n_channels):
-            self._zero_field(self._scratch[c])
-            for p in range(m):
-                old_s = self._slot(self._count - m + p - 1)
-                new_s = self._slot(self._count - m + p)
-                self._accum_secant(
-                    self._scratch[c],
-                    self._d_hist[c][new_s],
-                    self._d_hist[c][old_s],
-                    self._r_hist[c][new_s],
-                    self._r_hist[c][old_s],
-                    float(gamma[p]),
-                    self.beta,
-                )
+            self._accumulate_correction(c, m, gamma)
             self._combine_picard(
                 self._candidate[c],
                 self._d_hist[c][newest],
@@ -550,8 +776,7 @@ class AndersonMixer:
     @ti.kernel
     def _count_nonfinite(self, x: ti.template(), out: ti.template()):
         for I in ti.grouped(x):
-            v = x[I]
-            if ti.math.isnan(v) or ti.math.isinf(v):
+            if not finite_as(x[I], self.dtype):
                 ti.atomic_add(out[None], 1)
 
     @ti.kernel

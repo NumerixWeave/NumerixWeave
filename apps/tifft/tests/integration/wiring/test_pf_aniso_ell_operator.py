@@ -111,6 +111,7 @@ def _enable_z_widened(sd) -> None:
 # ---------------------------------------------------------------------------
 # Test 2 — isotropic-limit regression
 # ---------------------------------------------------------------------------
+@pytest.mark.bit_identity
 def test_all_equal_axes_leave_the_scalar_path_bit_identical(make_two_pff_material_bridge):
     """``ell_axes = (ell, ell, ell)`` must not even allocate the ratio field.
 

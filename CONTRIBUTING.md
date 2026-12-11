@@ -31,15 +31,17 @@ Pull requests from outside therefore work like this:
 
 A closed pull request is the normal outcome of an accepted contribution. It does
 not mean the change was rejected. There is no contributor license agreement and
-no sign-off requirement: the project is under the MIT license, and by
-contributing you license your work under the same terms (inbound = outbound).
+no sign-off requirement: the project is under the GNU Lesser General Public
+License, version 3 only (LGPL-3.0-only), and by contributing you license your
+work under the same terms (inbound = outbound).
 
 For anything larger than a small fix, open an issue or a discussion first so
 that the maintainers can say whether it fits.
 
 ## Set up a checkout
 
-You need Python 3.11 to 3.13 and [uv](https://docs.astral.sh/uv/).
+You need Python 3.12 and [uv](https://docs.astral.sh/uv/). NW_Engine, the Taichi backend, has wheels
+only for CPython 3.12 on Linux x86_64, Linux aarch64 and macOS arm64.
 
 ```bash
 git clone https://github.com/NumerixWeave/NumerixWeave.git
@@ -209,4 +211,6 @@ Before you open a pull request against `dev`:
 
 ## License
 
-NumerixWeave is released under the [MIT license](LICENSE).
+NumerixWeave is released under the [GNU Lesser General Public License, version 3
+only](LICENSE) (LGPL-3.0-only). The LICENSE file holds the LGPL text followed by
+the GNU General Public License version 3, on which the LGPL builds.

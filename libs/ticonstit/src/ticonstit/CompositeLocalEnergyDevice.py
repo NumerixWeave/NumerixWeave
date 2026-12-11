@@ -9,8 +9,10 @@ import math
 import numpy as np
 import taichi as ti
 
+from . import _nw_engine
 from .CohesiveVariational import VariationalInterfaceInput, VariationalInterfaceLaw
 from .CompositeLocalCZM import interface_frame
+from .utils.finiteness import finite_as, isnan_as
 from .VariationalBulkEnergyDevice import DeviceVariationalConstituentEnergy
 
 LOCAL_VALID = 0
@@ -20,6 +22,27 @@ LOCAL_REDUCED_NONSMOOTH = 3
 LOCAL_NONFINITE = 4
 LOCAL_ASYMMETRIC_HESSIAN = 5
 LOCAL_INVALID_DAMAGE = 6
+
+CHOLESKY_FACTOR = "solvers.cholesky_factor"
+CHOLESKY_SOLVE = "solvers.cholesky_solve"
+
+# (operation, dtype, backend) triples; one is added only with measured qualification evidence.
+QUALIFIED = frozenset()
+
+
+def selected_cholesky_path(operation: str) -> str:
+    """``"native"`` or ``"reference"`` for ``operation`` on f64 in the kernel being compiled."""
+    return _nw_engine.select_path(
+        operation,
+        QUALIFIED,
+        dtype=str(ti.f64),
+        arch=_nw_engine.current_arch_name(),
+        differentiated=_nw_engine.compiling_differentiated_kernel(),
+    )
+
+
+def _use_native(operation: str) -> bool:
+    return selected_cholesky_path(operation) == _nw_engine.NATIVE
 
 
 class DeviceLocalEnergySnapshot:
@@ -305,6 +328,19 @@ class DeviceLocalLaminateEnergy:
 
     @ti.func
     def _cholesky(self, H):
+        """Lower factor of ``H`` (lower triangle read), validity flag and smallest pivot.
+
+        A diagonal value ``d <= 1e-12 * max(1, max |H|)`` or NaN marks ``H`` not positive
+        definite; the smallest pivot is the minimum of ``d`` over the diagonal. On the
+        native path (``ti.nw.solvers.cholesky_factor``, same threshold) it is recomputed as
+        the minimum of ``L[i, i]**2``. After a failure the native factor is all zeros, so the
+        native path returns a zero factor and a smallest pivot of exactly 0, where the
+        reference returns its partial factor and the smallest ``d`` it computed (which says
+        how indefinite ``H`` is). Recovering that ``d`` would mean redoing the elimination, so
+        on the native path only "not positive definite" survives in the pivot that
+        ``_settle`` stores and ``failure_context`` exports. No solve reads the factor after a
+        failure.
+        """
         L = ti.Matrix.zero(ti.f64, 6, 6)
         valid = 1
         minimum = 1e100
@@ -312,38 +348,57 @@ class DeviceLocalLaminateEnergy:
         for i in ti.static(range(6)):
             for j in ti.static(range(6)):
                 scale = ti.max(scale, ti.abs(H[i, j]))
-        for i in ti.static(range(6)):
-            for j in ti.static(range(i + 1)):
-                value = H[i, j]
-                for k in ti.static(range(j)):
-                    value -= L[i, k] * L[j, k]
-                if ti.static(i == j):
-                    minimum = ti.min(minimum, value)
-                    if value <= 1e-12 * scale or ti.math.isnan(value):
-                        valid = 0
+        if ti.static(_use_native(CHOLESKY_FACTOR)):
+            factor = ti.nw.solvers.cholesky_factor(H, diag_tol=ti.cast(1e-12 * scale, ti.f64))
+            L = factor.l
+            if factor.status != ti.nw.solvers.STATUS_OK:
+                valid = 0
+            for i in ti.static(range(6)):
+                minimum = ti.min(minimum, L[i, i] * L[i, i])
+        else:
+            for i in ti.static(range(6)):
+                for j in ti.static(range(i + 1)):
+                    value = H[i, j]
+                    for k in ti.static(range(j)):
+                        value -= L[i, k] * L[j, k]
+                    if ti.static(i == j):
+                        minimum = ti.min(minimum, value)
+                        if value <= 1e-12 * scale or isnan_as(value, ti.f64):
+                            valid = 0
+                        else:
+                            L[i, j] = ti.sqrt(value)
                     else:
-                        L[i, j] = ti.sqrt(value)
-                else:
-                    if L[j, j] <= 0.0:
-                        valid = 0
-                    else:
-                        L[i, j] = value / L[j, j]
+                        if L[j, j] <= 0.0:
+                            valid = 0
+                        else:
+                            L[i, j] = value / L[j, j]
         return L, valid, minimum
 
     @ti.func
     def _solve_cholesky(self, L, rhs):
+        """Solve ``L L^T x = rhs`` for a lower factor from a successful ``_cholesky``.
+
+        The native path (``ti.nw.solvers.cholesky_solve``) wraps ``L`` as a factor with
+        status OK, so like the reference it checks nothing: callers pass only valid factors.
+        """
         y = ti.Vector.zero(ti.f64, 6)
         x = ti.Vector.zero(ti.f64, 6)
-        for i in ti.static(range(6)):
-            value = rhs[i]
-            for j in ti.static(range(i)):
-                value -= L[i, j] * y[j]
-            y[i] = value / L[i, i]
-        for i in ti.static(range(5, -1, -1)):
-            value = y[i]
-            for j in ti.static(range(i + 1, 6)):
-                value -= L[j, i] * x[j]
-            x[i] = value / L[i, i]
+        if ti.static(_use_native(CHOLESKY_SOLVE)):
+            factor = ti.nw.solvers.CholeskyFactor.from_tuple(
+                (L, ti.nw.solvers.STATUS_OK), 6, ti.f64
+            )
+            x = ti.nw.solvers.cholesky_solve(factor, rhs)
+        else:
+            for i in ti.static(range(6)):
+                value = rhs[i]
+                for j in ti.static(range(i)):
+                    value -= L[i, j] * y[j]
+                y[i] = value / L[i, i]
+            for i in ti.static(range(5, -1, -1)):
+                value = y[i]
+                for j in ti.static(range(i + 1, 6)):
+                    value -= L[j, i] * x[j]
+                x[i] = value / L[i, i]
         return x
 
     @ti.func
@@ -360,7 +415,7 @@ class DeviceLocalLaminateEnergy:
         for _ in range(32):
             next_direction = shift * direction - H @ direction
             norm = next_direction.norm()
-            if norm > 0.0 and not ti.math.isnan(norm):
+            if norm > 0.0 and not isnan_as(norm, ti.f64):
                 direction = next_direction / norm
         return direction, direction.dot(H @ direction)
 
@@ -376,7 +431,8 @@ class DeviceLocalLaminateEnergy:
                     q[a] = 0.0
             E = 0.5 * (strain[I] + strain[I].transpose())
             d = damage[I]
-            invalid_damage = ti.math.isnan(d) or ti.math.isinf(d) or d < 0.0 or d > 1.0
+            finite_damage = finite_as(d, ti.f64)
+            invalid_damage = not finite_damage or d < 0.0 or d > 1.0
             if invalid_damage:
                 self.q[I] = q
                 self.strain_base[I] = E
@@ -386,11 +442,7 @@ class DeviceLocalLaminateEnergy:
                 self.envelope_drive[I] = 0.0
                 self.local_hessian[I] = ti.Matrix.zero(ti.f64, 6, 6)
                 self.factor[I] = ti.Matrix.zero(ti.f64, 6, 6)
-                self.status[I] = (
-                    LOCAL_NONFINITE
-                    if ti.math.isnan(d) or ti.math.isinf(d)
-                    else LOCAL_INVALID_DAMAGE
-                )
+                self.status[I] = LOCAL_NONFINITE if not finite_damage else LOCAL_INVALID_DAMAGE
                 self.iterations[I] = 0
                 self.branch_code[I] = 0
                 self.z_trial[I] = self.z_accepted[I]
@@ -435,7 +487,7 @@ class DeviceLocalLaminateEnergy:
                 p = ti.Vector.zero(ti.f64, 6)
                 if positive == 0:
                     mode, curvature = self._negative_mode(Hs)
-                    if curvature >= -1e-10 or ti.math.isnan(curvature):
+                    if curvature >= -1e-10 or isnan_as(curvature, ti.f64):
                         local_status = LOCAL_NONPOSITIVE_CURVATURE
                         break
                     p = radius * mode
@@ -450,7 +502,7 @@ class DeviceLocalLaminateEnergy:
                 accepted_this_step = 0
                 for _trial in range(8):
                     predicted = -gs.dot(p) - 0.5 * p.dot(Hs @ p)
-                    if predicted > 0.0 and not ti.math.isnan(predicted):
+                    if predicted > 0.0 and not isnan_as(predicted, ti.f64):
                         dq = scales * p
                         actual = -self._local_energy_increment(I, q, dq, grad, d)
                         if actual > 0.1 * predicted:
@@ -478,12 +530,7 @@ class DeviceLocalLaminateEnergy:
                 symmetry_defect = ti.max(symmetry_defect, ti.abs(H[a, b] - H[b, a]))
                 curvature_scale = ti.max(curvature_scale, ti.abs(H[a, b]))
             factor, positive, pivot = self._cholesky(H)
-            if (
-                ti.math.isnan(value)
-                or ti.math.isinf(value)
-                or ti.math.isnan(kkt)
-                or ti.math.isinf(kkt)
-            ):
+            if not finite_as(value, ti.f64) or not finite_as(kkt, ti.f64):
                 local_status = LOCAL_NONFINITE
             elif local_status == LOCAL_VALID and margin <= 1e-10:
                 local_status = LOCAL_REDUCED_NONSMOOTH
@@ -525,7 +572,12 @@ class DeviceLocalLaminateEnergy:
         return failures
 
     def failure_context(self):
-        """Export only the first failed voxel for an explicit bounded replay."""
+        """Export only the first failed voxel for an explicit bounded replay.
+
+        ``min_cholesky_pivot`` is the smallest diagonal value of the final local Cholesky. On
+        the native Cholesky path it is exactly 0 after a failed factor, so it says only that
+        the Hessian was not positive definite, not by how much (see ``_cholesky``).
+        """
         ordinal = int(self._first_failure[None])
         if ordinal >= math.prod(self.dims):
             return None
@@ -711,10 +763,10 @@ class DeviceLocalLaminateEnergy:
         self._invalid_accepted[None] = 0
         for I in ti.grouped(accepted_z):
             z = accepted_z[I]
-            invalid = ti.math.isnan(z) or ti.math.isinf(z) or z < 0.0 or z > 1.0
+            invalid = not finite_as(z, ti.f64) or z < 0.0 or z > 1.0
             for a in ti.static(range(6)):
                 value = seed[I][a]
-                invalid = invalid or ti.math.isnan(value) or ti.math.isinf(value)
+                invalid = invalid or not finite_as(value, ti.f64)
             if invalid:
                 ti.atomic_add(self._invalid_accepted[None], 1)
 

@@ -18,8 +18,8 @@ import taichi as ti
 
 from ..utils.exact_zero import exact_zero_like
 from .base import CRITERION_DEVICE_CONTRACT, validate_parameter_mapping
-from .numerical import stress_scale
 from .yld_common import (
+    YldDeviceGuards,
     default_eigenvalue_gap_tolerance,
     make_stress_transformation,
     stress_transformation_from_coefficients,
@@ -131,7 +131,7 @@ def _params_from_row(row):
     return Yld2004Params(values[0], tuple(values[1:]))
 
 
-class Yld2004Criterion:
+class Yld2004Criterion(YldDeviceGuards):
     """Material-frame Yld2004-18p criterion.
 
     See lesson L374 (the f32-narrowed exponent must stay > 1).
@@ -220,40 +220,6 @@ class Yld2004Criterion:
         return ti.types.vector(1 + _COEFFICIENT_COUNT, ti_type)
 
     @ti.func
-    def _scalar_is_finite(self, value):
-        """Return whether a device scalar is neither NaN nor infinite."""
-
-        return not ti.math.isnan(value) and not ti.math.isinf(value)
-
-    @ti.func
-    def _stress_is_finite(self, sigma):
-        """Return whether every raw stress coordinate is finite."""
-
-        finite = True
-        for coordinate in ti.static(range(6)):
-            finite = finite and self._scalar_is_finite(sigma[coordinate])
-        return finite
-
-    @ti.func
-    def _vector_is_finite(self, vector):
-        """Return whether every coordinate of a six-vector is finite."""
-
-        finite = True
-        for coordinate in ti.static(range(6)):
-            finite = finite and self._scalar_is_finite(vector[coordinate])
-        return finite
-
-    @ti.func
-    def _stress_poison(self, sigma):
-        """Return zero for finite stress and NaN otherwise, without branching."""
-
-        return ti.select(
-            self._stress_is_finite(sigma),
-            ti.cast(0.0, self.float_ti),
-            ti.cast(ti.math.nan, self.float_ti),
-        )
-
-    @ti.func
     def _equivalent_stress(self, sigma, params):
         """Return the power sum for a stress prevalidated as finite."""
 
@@ -289,15 +255,6 @@ class Yld2004Criterion:
         """Return q, or NaN when any raw stress coordinate is non-finite."""
 
         return self._equivalent_stress(sigma, params) + self._stress_poison(sigma)
-
-    @ti.func
-    def _stress_step(self, sigma, q, coordinate):
-        """Return the dtype-aware source-central stress perturbation."""
-
-        scale = stress_scale(sigma, q, ti.cast(self.sigma_ref, self.float_ti))
-        relative = ti.cast(self.stress_relative_step, self.float_ti)
-        absolute = ti.cast(self.stress_absolute_step, self.float_ti)
-        return relative * ti.max(scale, ti.abs(sigma[coordinate])) + absolute
 
     @ti.func
     def _source_tensor_gradient(self, sigma, params):

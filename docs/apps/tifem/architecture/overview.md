@@ -326,13 +326,16 @@ would be lost.
 
 Every explicit route starts from the consistent acceleration
 `a_0 = M^-1 (f_ext(0) - f_int(u_0))` (`ExplicitDynamicStrategy._start_acceleration`, called at
-the end of `initialize`, or by `MechanicalSubSolver.start_explicit` once the stagger or
-`SinglePhysicsStrategy` has written the start velocity). The step is velocity Verlet, so a body
+the end of `initialize`, or by `MechanicalSubSolver.start_explicit` once the stagger
+has written the start velocity). The step is velocity Verlet, so a body
 loaded at `t = 0` that started from rest in acceleration would carry a velocity error of
 `dt a_0 / 2` for the whole run. `f_int(u_0) - f_ext(0)` is evaluated by the step's own stress
 update and force assembly; that evaluation runs under a `StartStateGuard`, which writes back,
 bitwise, every Taichi field of the state and of the mechanical operator that it changed, so no
-plastic strain, porosity, damage drive, history, erosion or hourglass state is committed. On
+plastic strain, porosity, damage drive, history, erosion or hourglass state is committed. Its
+copies are device clones in one SNode tree freed after the restore, or host copies when no tree
+slot is free or, on CUDA, when the clones would leave less free device memory than the larger
+of 10 % of the device and 1 GiB. On
 displacement-prescribed DOFs `a_0` is the boundary value's start acceleration (as for implicit
 dynamics), on velocity-prescribed DOFs zero. The start reads the failure status the step reads
 (grouped material flags, the stateless-TL kinematic status, a nonfinite force) before the guard
@@ -734,8 +737,8 @@ The bounded two-active-owner non-EOS route accepts
 `materials[].PF_model.explicit_time_viscosity` in seconds. Omitted or null
 values inherit `physics.damage.pf_viscosity`. This changes that owner's
 capacity and the conservative diffusion bound, which uses the largest
-owner `b²/eta`. The library's `PF_model.params.eta_d` is a separate
-constitutive parameter. Owner time-viscosity overrides require two active
+owner `b²/eta`. `PF_model.params.eta_d` is a separate parameter that no
+solver applies as a viscosity (see the phase-field families page). Owner time-viscosity overrides require two active
 non-EOS Johnson–Cook spall owners. The viscosity is not part of a card's
 parameter row, so two cards that differ only in it run as one material and are
 refused. Checkpoints bind the authored viscosities
@@ -836,8 +839,8 @@ committed copy `History0` (`History0_shear`) holds the value of the last accepte
   displacement before the PF update; with a thermal eigenstrain the drive is the mechanical
   part (`eps - eps*`, or `ln J - tr eps*` under TL) at the temperature that solve used.
 - **Commit and rollback.** Step acceptance copies `History` into `History0` with the other
-  old-state pairs. A rejected step (cutback, failed trial, the grouped device snapshot) restores
-  both. The forward-Euler sweep (`solver_approach: explicit` with `initial_damage`) evaluates the
+  old-state pairs. A rejected step (cutback, failed trial, the grouped device snapshot) restores both, and
+  a phase-field solve that fails restores the live `Phi` and `History` it started from. The forward-Euler sweep (`solver_approach: explicit` with `initial_damage`) evaluates the
   drive once per accepted step and has no step archives: `History0` is the live field there, and
   the update is the running maximum.
 - **Seeding and erosion.** `initial_damage` writes the seeded floor into both fields; erosion

@@ -6,7 +6,7 @@ field starts from a non-uniform seed between 0.1 and 0.5, so every mechanical so
 a degraded, heterogeneous body; the staggered phase-field solve is on and moves the field
 in the last step, which adds mechanical solves at the updated field. With the same GMRES
 settings the consistent tangent converges quadratically and the default tangent of this
-integrator linearly, with a contraction of 0.1 to 0.3 per iteration.
+integrator linearly, with a contraction of about 0.01 per iteration.
 """
 
 import gc
@@ -96,12 +96,12 @@ def _run(tmp_path, monkeypatch, tl_tangent):
 def test_consistent_tangent_converges_quadratically_at_a_heterogeneous_phase_field(
     tmp_path, monkeypatch
 ):
-    """Measured 2026-11-15, residual norms of the five mechanical solves.
+    """Measured 2026-11-29, residual norms of the five mechanical solves.
 
-    consistent: [1.5e3, 4.1, 2.2e-4, 3.3e-10], [9.4e1, 1.9e-2, 2.4e-9], [2.0e1, 1.2e-3,
-    7.4e-10], then two stagger passes of the last step, [1.2e-1, 6.2e-8, 6.1e-10] and
-    [1.0e-5, 3.3e-10]. default: 10, 15, 18, 21 and 18 iterates, each reducing the residual
-    by a factor of 3 to 10.
+    consistent: [1.5e3, 4.1, 2.2e-4, 3.6e-10], [9.4e1, 1.9e-2, 2.5e-9], [2.0e1, 1.2e-3,
+    7.4e-10], then two stagger passes of the last step, [1.2e-1, 6.2e-8, 5.8e-10] and
+    [1.0e-5, 4.8e-10]. default: 5, 5, 5, 6 and 5 iterates, each reducing the residual by a
+    factor of about 100.
     """
     consistent, state = _run(tmp_path, monkeypatch, "consistent")
     default, state_default = _run(tmp_path, monkeypatch, "symmetric")

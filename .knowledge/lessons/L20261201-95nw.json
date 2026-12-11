@@ -1,0 +1,30 @@
+{
+  "id": "L20261201-95nw",
+  "date_found": "2026-12-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tests.integration.parallel.test_x_slab_storage_bytes",
+    "file": "apps/tipf/tests/integration/parallel/test_x_slab_storage_bytes.py",
+    "symbol": "test_lifted_imex_run_allocates_and_records_the_lifting_state; tisolvers.utils.partials (_CPU_STRIDE, _partial_stride)",
+    "line_hint": "floor = IMEX_SLAB_BYTES_PER_POINT * run[\"points\"] with IMEX_SLAB_BYTES_PER_POINT = 220; partials.py: self._partial_stride = _CPU_STRIDE if cpu else 1"
+  },
+  "found_by": {
+    "type": "CUDA release gate",
+    "trigger": "Shake-out release gate job 333580 (CUDA, tree 7e0ce2686): 'x_slab rank 0' held 248728 bytes (207.3 per point) against the floor of 264000 (220 per point); the test had only run on CPU before."
+  },
+  "symptom": "The storage-byte floor of the lifted IMEX x-slab run failed on CUDA and passed on CPU with the same fields and the same grid: the device run allocated 12.7 B per point less than the floor.",
+  "root_cause": "The floor of 220 B per point was a total measured on CPU and written as if it were a per-point property of the dense fields. It contained the solvers' partial-sum bank (2 lanes x 64 slots of f64 plus two reduction scalars), whose size does not scale with the grid and depends on the backend: tisolvers.utils.partials pads every slot to 16 f64 (one 128 B line, _CPU_STRIDE) on CPU to avoid false sharing and uses one f64 per slot elsewhere. On the 15 x 12 x 10 case at 2 ranks the padded bank is 16400 B (13.7 B per point) and the device bank 1040 B; the dense fields are 206.4 B per point.",
+  "fix": "Test only. The budget is split into the dense fields (206 B per point, each counted by name in the comment) plus the bank computed from lanes, slots and the stride of the running backend (the helper program reports is_cpu_arch()); the ceiling adds the half byte per point of the solver extent and the scalar slack.",
+  "prevention": "Derive a memory budget from the allocation list (fields times element size times extent, plus fixed-size banks), not from one measured total. Before pinning a byte count, look for allocations whose layout depends on the backend (padding against false sharing, alignment, chunked versus modulo reduction maps) or does not scale with the grid, and budget them separately per backend. A storage test calibrated on CPU needs one device run before it gates a CUDA lane.",
+  "references": {
+    "commit": "f0bbfe9cc",
+    "issue": "",
+    "pr": "1326",
+    "plan": ""
+  },
+  "related": []
+}

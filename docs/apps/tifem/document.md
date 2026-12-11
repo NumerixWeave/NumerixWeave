@@ -201,7 +201,9 @@ Key constraints visible in source:
 - `MeshConfig.volumetric` is `standard` (default) or `fbar`: F-bar for the fully
   integrated HEX8 (`F_bar = (J_bar / J)^(1/3) F`, consistent internal force), with
   `MeshConfig.fbar_jbar` `centroid` (default) or `volume_average`. Explicit
-  total-Lagrangian phase-field route in f64 only; see `workflows/fbar-hex8.md`.
+  total-Lagrangian phase-field route in f64 only; `centroid` is patch-test exact only on
+  parallelepiped cells, so prefer `volume_average` on distorted meshes. See
+  `workflows/fbar-hex8.md` ("Known limitation").
 - `DamageConfig.erosion` (off by default): phase-field element erosion on the explicit
   total-Lagrangian phase-field route (every volumetric mode and HEX20); criterion
   `phi_threshold` on the spall, shear, larger or combined damage (`all_gp` or
@@ -218,7 +220,15 @@ Key constraints visible in source:
   integral refuses `full`; see `workflows/eos-energy.md`.
 - `PFParams.model` is `canonical`, `at2_miehe`, `wu_pfczm` or `zhang_spall_pfczm`; a preset
   fixes `xi` (one of {0, 1, 2}) and derives `m`, `a1`-`a3`, `c_alpha`, which it refuses when
-  set. `wu_pfczm` needs an isotropic `Elastic` block; see `workflows/phase-field-families.md`.
+  set. `canonical` (also the default when `model` is absent) selects no law and requires `xi`,
+  `a1` and `a2` (`m = 2`, `a3 = 0` when absent); AT1 is `xi: 1, m: 2, a1: 2, a2: -0.5, a3: 0`. `wu_pfczm` needs an isotropic `Elastic` block. A phase-field block whose local energy is
+  non-convex at damage onset fails validation unless the top-level
+  `allow_pfczm_nonconvex_onset: true` is set (for every law, `canonical` cards included): `a1`
+  below `m + a2` for `xi = 1`, below `m + a2 + 1/2` for `xi = 2` (for a PF-CZM preset, a length
+  scale too large for its `l_ch`); `xi = 0` has no floor. A `canonical` card with `a1 = 1`,
+  `a2 = 0`, `m = 2` is below the AT1 floor. An `xi = 0` path that jumps, `b > l_ch/4` and a
+  finest element above `b/5` warn (`PFCZMLengthScaleWarning`); see
+  `workflows/phase-field-families.md`.
 - `PFModelParams.pf_type` / `mechanical_degradation` `spectral` and `modal_amor` are
   experimental (`allow_experimental: true`), quasi-static small-strain degraded-elastic only.
 - `MeshConfig.scale_factor` must be positive.
@@ -240,10 +250,74 @@ Key constraints visible in source:
   and step counting keep the uncut time grid (`n_T_skip` / `n_phi_skip` count
   configured steps). A failure that needs more than `max_cuts` cuts (default 6,
   dt / 64) or a dt below `dt_min` stops the run with `CutbackBudgetExhausted`,
-  leaving the last accepted state. `enabled: false` restores the old behaviour
-  (log and continue from the unconverged iterate). An exhausted phase-field
+  leaving the last accepted state. With `enabled: false` a failed Newton
+  solve stops the run with a `RuntimeError` that names the step, its time and the Newton
+  status and reason; the step is not committed (quasi-static, implicit-dynamic and the
+  transient thermo-mechanical pass with implicit-dynamic mechanics). An exhausted phase-field
   stagger is not a Newton failure and keeps following
-  `solver.damage.on_stagger_failure`.
+  `solver.damage.on_stagger_failure`. The cut-back warning and the
+  `CutbackBudgetExhausted` message quote the Newton status and reason reported by
+  tisolvers (for example `Newton status 'failed' (line search failed to reduce ||F||)
+  after 12 iterations, ||R|| = ..., tol = ...`).
+- `MechanicalSolverConfig.rtol` / `atol`: a quasi-static Newton solve converges when
+  `||R|| < max(atol, rtol * r_ref)`. `r_ref` is the load-step reference: `||R||` at the
+  plain start of the step (new boundary values, old interior), the same for every
+  phase-field stagger pass of that step, so a later pass that starts below the
+  tolerance is converged in zero iterations. A cut-back retry and the first step after a
+  restart take their own reference. `atol` is absolute, in force units; set it above the
+  round-off floor of the assembled residual, or the `rtol` term carries the test. A
+  `stagnated` Newton solve (the residual at its round-off floor above the tolerance) is not
+  cut back: on the quasi-static, implicit-dynamic and transient thermo-mechanical routes the
+  step is kept and committed like any kept step (phase field, histories, plastic state and
+  displacement advance) and reported `converged=False` with the Newton status and reason. A
+  `failed` solve is never committed.
+- `MechanicalSolverConfig.residual_floor_factor` (**experimental**, needs
+  `allow_experimental: true`; default `None`, off): set to `C` (64 is a typical value), the mechanical operator also assembles `a_i = sum_e |f^e_i| + |f_ext_i|`
+  during the residual and the quasi-static Newton solve passes `||a||_2` over the free DOFs
+  to tisolvers `NewtonKrylov.set_residual_scale`. A solve whose last iteration (converged
+  inner solve) does not halve `||R||` while `||R|| <= C * eps * ||a||_2` ends
+  `converged_at_floor`: the step is converged, committed, and carries
+  `StepResult.metadata['newton']` with that status, the reason and `residual_floor`, and the
+  per-iteration diagnostics CSV shows it in `nk_exit_flag`; each such solve is logged at INFO.
+  The scale is assembled by the elastic, J2/EVP plastic and phase-field mechanical
+  integrators (single or grouped, small strain or TL, every element type). A route with GTN,
+  composite boxels, cohesive elements or erosion logs a warning and keeps the plain test.
+  The implicit-dynamic and transient thermo-mechanical routes do not pass the scale yet; they
+  count a `converged_at_floor` status as converged. The estimate leaves out the resolution of
+  the displacement itself, so it can only underestimate the floor, which is safe.
+
+  Choosing `C`: a residual row sums the forces of the `k` elements around a node (8 at an
+  interior HEX8 node, up to about 20 for tetrahedra), each a quadrature sum over 1 to 27
+  Gauss points of a stress from the constitutive update. The worst-case rounding of such a
+  sum is about `k_terms * eps` times `a_i`, the typical one `sqrt(k_terms) * eps`. `C = 64`
+  covers the worst case for up to 64 summands per row. On a stiff HEX8 column the residual
+  at which Newton stagnated was 0.7 to 0.8 of `eps * ||a||` (f64 and f32), so 64 leaves a
+  margin of about 50. A large `C` cannot end a solve that still converges (the floor is
+  accepted only after an iteration that failed to halve `||R||`); it only stops the
+  iterations that wander at the noise level sooner. Start from 64. If steps still end
+  `stagnated` with `||R||` above the reported floor, the residual has a round-off source the
+  scale does not see (for example a large rigid translation, or forces added outside the
+  integrators); raise `C` only after checking that. A `C` below about 2 is below the measured
+  floor and leaves the plain test in place.
+- `MechanicalSolverConfig.nk_krylov_maxiter` caps each inner Krylov solve of
+  Newton-Krylov. An inner solve that stops at the cap is used as an inexact Newton
+  direction; the quasi-static and implicit-dynamic routes warn for the first three Newton
+  solves that have one, count the rest and log the run total at the end of the run (also
+  when it aborts).
+- A local return that does not converge (the `EVP_Uni` radial return out of iterations or
+  with a stalled line search) fails the step on the implicit routes, grouped or
+  single-material: the law's flag is read with each residual norm (no extra device read), and
+  the step is cut back like an unconverged Newton solve. Without cut-back the run stops,
+  grouped or single-material: the single-material step raises the same `RuntimeError` as a
+  failed Newton solve (above), naming the local return failure, and is not committed. On the
+  single-material route the warning, the
+  `CutbackBudgetExhausted` message and the step's `material_failure` metadata give the number of failed local returns of the rejected
+  residual evaluation and their largest relative residual `|g| / flow`. The staggered
+  strategy with quasi-static mechanics reads the flag after each mechanical pass and reports
+  the step unconverged without archiving it; an ungrouped explicit step reads it once after
+  its stress update and stops the run (for `GTN_Uni`, its rate-tangent corrector flag).
+  Only `EVP_Uni` laws are read on the implicit single-material routes: the `GTN_Uni` flag also
+  marks coalesced points.
 - `TimeConfig.damage_subcycling` (off by default; forward-Euler phase-field route only):
   `enabled`, `max_substeps` (default 32) and `max_damage_increment` (default 0.05). With it
   on the explicit step follows the mechanical limits, capped by `max_substeps` times the
@@ -447,7 +521,7 @@ exact answer).
 | `SimManagerBase` | Shared Taichi gather/mapping helpers used by manager paths. | Base of `UnifiedSimManager` and of `ElementBlock` (one block per element type on the `mesh` route). |
 | `ComponentFactory` / `ComponentSet` | Assemble mesh, materials, operators, solvers, BCs, output. | Factory output is passed into strategies. |
 | `SolveStrategyBase` | Strategy lifecycle and shared time/output state. | Concrete subclasses implement execution behavior. |
-| `SinglePhysicsStrategy`, `StaggeredMultiPhysicsStrategy`, `QuasiStaticStrategy`, `ExplicitDynamicStrategy`, `ImplicitDynamicStrategy` | Time-stepping policy variants. | Algorithm details are only documented where source is explicit. `SinglePhysicsStrategy` is never selected by `SolveStrategyOrchestrator`; only direct construction reaches it. |
+| `StaggeredMultiPhysicsStrategy`, `QuasiStaticStrategy`, `ExplicitDynamicStrategy`, `ImplicitDynamicStrategy` | Time-stepping policy variants. | Algorithm details are only documented where source is explicit. |
 | `MechanicalSubSolver`, `PFFSubSolver`, `ThermalSubSolver` | Per-physics solve arms used by strategies. | Used by unified multiphysics paths. |
 | `FEOperatorBase`, `BlockOperator`, `SwitchableFEOperator` | Matrix-free/assembled operator interfaces. | Bridge FE integrators to solvers. |
 | `ConstraintPolicyBase`, `ExternalLoadBase`, `BCContext` | Boundary-condition and external-load contract. | Scalar/vector Dirichlet and nodal/surface/radiation loads are implemented. |
@@ -546,7 +620,7 @@ in configuration rather than inferred from element type.
 
 | Validation target | Test sources |
 |---|---|
-| Unified manager construction and strategy wiring | `apps/tifem/tests/integration/manager/test_unified_sim_manager_wiring.py`, `test_strategy_base.py`, `test_strategy_orchestrator.py`, `test_single_physics_strategy.py`, `test_staggered_multiphysics_strategy.py`. |
+| Unified manager construction and strategy wiring | `apps/tifem/tests/integration/manager/test_unified_sim_manager_wiring.py`, `test_strategy_base.py`, `test_strategy_orchestrator.py`, `test_staggered_multiphysics_strategy.py`. |
 | Legacy wrapper compatibility | `apps/tifem/tests/regression/manager/test_legacy_wrappers.py`, unified regression tests. |
 | Factories | `apps/tifem/tests/unit/manager/test_solver_factory.py`, `test_operator_factory.py`, `test_material_factory.py`, `test_component_factory.py`. |
 | Solver contract integration | `apps/tifem/tests/integration/solvers/test_solver_contracts.py`. |

@@ -68,6 +68,8 @@ def full_config_dict():
     return {
         "version": "1.0",
         "name": "evp_pff_tensile_test",
+        # canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "meshes/tensile_specimen.inp", "element_type": "hex8"},
         "physics": {
             "mechanics": {
@@ -113,6 +115,8 @@ def full_config_dict():
                     "params": {
                         "Gc": 0.05,
                         "ell": 0.05,
+                        "a1": 1.0,
+                        "a2": 0.0,
                         "kappa": 1e-8,
                         "xi": 1,
                         "m": 2.0,

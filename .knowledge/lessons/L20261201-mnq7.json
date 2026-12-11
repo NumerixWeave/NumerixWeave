@@ -1,0 +1,33 @@
+{
+  "id": "L20261201-mnq7",
+  "date_found": "2026-12-01",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-01",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.fe_operators.test_consistent_tl_tangent_gtn",
+    "file": "apps/tifem/tests/integration/fe_operators/test_consistent_tl_tangent_gtn.py",
+    "symbol": "test_stress_nucleation_tangent_matches_central_differences, _stress_nucleation_margin, test_default_tangent_is_unchanged_and_is_not_the_derivative",
+    "line_hint": "GTN_Uni._Implicit_impl: chi_eff = max(chi_n, sigbar(peeq0, edot=0) + p_n); _stress_nuc_increment: df = B max(u - chi_eff, 0)"
+  },
+  "found_by": {
+    "type": "local test run",
+    "trigger": "Owner run of the held slow file on origin/main (3 failed, 8 passed in 558 s) after the smooth rate factors landed (pull request 1300); bisected to ef703d5fb."
+  },
+  "symptom": "The consistent-tangent central-difference check of the stress-nucleation card failed its second-order test (errors 9.1e-3, 2.8e-3, 9.7e-5 at h = 1e-5..1e-7 m, ratio 3.2 instead of ~100) while the best error stayed at 5.7e-10, and the pinned default-tangent norms moved by 0.2 % (strain nucleation) and 9 % (stress nucleation).",
+  "root_cause": "The hand-set state passed only because of an accidental margin. The stress-nucleation threshold uses the start-of-step sigma_bar at zero rate; the floored power law gave H(0) = (1e-12)^0.02 = 0.575, the smooth law gives 1, so the threshold rose by about 250 MPa and 6 of 64 points ended on the cut side, one within 2.2e5 Pa of the kink max(u - chi_eff, 0). The largest perturbation (a strain of 1e-3) moves u by 1.7e8 Pa, so the central differences spanned the kink. The tangent itself was correct.",
+  "fix": "Test-only: a 1 us step puts every point at least 2.6e7 Pa above its threshold, the differencing starts at 1e-6 m (largest move of u 1.6e7 Pa), and the test asserts per point that no perturbation reaches the cut. The default-tangent references were re-pinned as a direct consequence of the approved rate-factor change.",
+  "prevention": "A finite-difference derivative check across a law with an active set (max, cut, yield onset) must assert that every point's distance from the switch exceeds the change the largest perturbation causes, not rely on a hand-set state that happens to sit far from it; a law change that moves the switch then fails the guard with a clear message instead of a first-order convergence ratio.",
+  "references": {
+    "commit": "f4e09591c",
+    "issue": "",
+    "pr": "1310",
+    "plan": "branch fix/red-gtn-consistent-tangent-tests"
+  },
+  "related": [
+    "L20261130-2dsv"
+  ],
+  "notes": "First bad commit ef703d5fb for all three tests; ef703d5fb^ reproduces the old pinned values exactly."
+}

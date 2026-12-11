@@ -683,6 +683,13 @@ class TestLipschitz:
 class TestFailClosed:
     def test_homogeneous_pf_assembly_is_rejected(self):
         # same (Gc, ell) on the pure phases -> MDM tags the PFF set 'hom'
-        same = {"Gc": COMBO_SMEARED["Gc"], "ell": COMBO_SMEARED["ell"], "kappa": 1.0e-8}
+        same = {
+            "Gc": COMBO_SMEARED["Gc"],
+            "ell": COMBO_SMEARED["ell"],
+            "xi": 1.0,
+            "a1": 1.0,
+            "a2": 0.0,
+            "kappa": 1.0e-8,
+        }
         with pytest.raises(ValueError, match="heterogeneous PF assembly"):
             build_bridge(COMBO_SMEARED, pure_pf=same)

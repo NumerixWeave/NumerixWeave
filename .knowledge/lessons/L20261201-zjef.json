@@ -1,0 +1,30 @@
+{
+  "id": "L20261201-zjef",
+  "date_found": "2026-11-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tifft.Sim_managers.strategies.macro_strain; tifft.SimManager.SimManager; ticonstit.PFF.UniPF_Frac",
+    "file": "apps/tifft/src/tifft/SimManager/SimManager.py",
+    "symbol": "SimManager._solve_linear_equilibrium; UniPF_Frac.phase_tangent_coeffs_local (K_mass floor)",
+    "line_hint": "converged = int(info) in (0, 1) and final_residual <= threshold; K_mass = ti.max(K_raw, self.k_mass_floor)"
+  },
+  "found_by": {
+    "type": "test",
+    "trigger": "Anderson fixed-point mechanics reference deck run with AT1 coefficients (issue 1029)"
+  },
+  "symptom": "An 8^3 two-phase AT1 deck on the default staggered route (CG, krylov_maxiter 4000) stopped with 'mechanical step 2 did not converge during stagger 2' at eps_xx 8.5e-3 (and 8.0e-3), while 9e-3 and 1e-2 converged. That looked like a non-monotone load dependence.",
+  "root_cause": "The deck used canonical AT1 without a1/a2. These then defaulted to a1 = 1, a2 = 0, which is below the AT1 onset-convexity floor m + a2 = 2, so omega''(0) = -2. In the first stagger pass past H_c the phase tangent mass is negative and is clipped to 1e-10. FISTA then stops at maxiter (KKT residual 22.6) with about half of the cell at d = 1, where the stiffness is kappa = 1e-8 times the intact one. The next CG re-equilibration needed 1970 / 2777 / about 16000 / more than 4000 iterations at 1e-2 / 9e-3 / 8.5e-3 / 8e-3. The count depends on the shape of the snapped patch, not on the load. Later passes take the patch back to peak damage 0.003 to 0.04. The stopping rule was correct: the final residual was 3e5 times the threshold, and the threshold came from the current stress norm. The PR 1267 acceptance rule does not apply here.",
+  "fix": "Validation since commit e0ee22ac2 (2026-11-29) refuses a canonical card without xi/a1/a2 and a law below the onset floor unless allow_pfczm_nonconvex_onset is set. Since 2026-11-30 an unconverged phase-field solve fails its stagger pass (solver.damage.on_stagger_failure, default raise): the issue deck now stops at step 2, pass 1, with the FISTA cap named, instead of at the later mechanical solve. PDASVISolver tests the iterate its last solve leaves, and PDASCGSolver reports its last outer test. Tests: test_manager_mechanical_fixed_point.py, test_phase_field_solver_paths.py, test_macro_strain_strategy.py, test_damage_stopping.py.",
+  "prevention": "A stagger must not hand the mechanics an iterate from a phase solve that stopped at its cap: check the phase solve's own convergence every pass. When a Krylov solve fails during a stagger, first read the phase solve of the pass before it (stop_reason, iterations, voxels at d = 1).",
+  "references": {
+    "commit": "e0ee22ac2 (validation); fe0106cc8 (PDAS reporting); 950228a38 (stagger pass)",
+    "issue": "1029",
+    "pr": "1318",
+    "plan": "post-beta line E"
+  },
+  "related": []
+}

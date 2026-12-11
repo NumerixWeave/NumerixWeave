@@ -33,7 +33,10 @@ _FIELDS = ("Displacement", "Velocity", "Stress", "Mass", "Phi", "Phi_shear")
 # Re-recorded when the corotational TL route started handing the return map the unrotated
 # midpoint rate (lesson L20261114-0qf7): over the 140 steps Stress moves by 1.1e-4 (hourglass)
 # to 5.7e-4 (hex20) of its maximum, Velocity by 9e-5 to 2.3e-3, Displacement by 7e-6 to 1.3e-3,
-# Phi by round-off (<= 6e-15); Mass and Phi_shear are unchanged.
+# Phi by round-off (<= 6e-15); Mass and Phi_shear are unchanged. The hex20 entry was re-recorded
+# when HEX20 started evaluating the phase-field reaction at the nodes (the residual became the
+# gradient of one lumped energy): Phi moves by 3.2e-4, Stress by 5.9e-6 of its maximum, Velocity
+# by 4.1e-6, Displacement by 3.8e-7; Phi stays in [0, 1], Mass and Phi_shear are unchanged.
 _DIGESTS: dict[tuple[str, str, str], dict[str, dict[str, str]]] = {
     ("Darwin", "arm64", "1.7.4"): {
         "standard": {
@@ -61,11 +64,11 @@ _DIGESTS: dict[tuple[str, str, str], dict[str, dict[str, str]]] = {
             "Phi_shear": "be1af9884fa3b2ce",
         },
         "hex20": {
-            "Displacement": "e5328beef4dfc734",
-            "Velocity": "7fea8fb9a0d6188e",
-            "Stress": "7a3e02911f2c8c82",
+            "Displacement": "8896eddf6e587e38",
+            "Velocity": "3fb2a6873c1b18e9",
+            "Stress": "be55d9dbf9f3c041",
             "Mass": "843b88ffda1cb88c",
-            "Phi": "46adf522b2856f9c",
+            "Phi": "f4dab8fc5b3839d9",
             "Phi_shear": "4a54b51cb445ec89",
         },
     },

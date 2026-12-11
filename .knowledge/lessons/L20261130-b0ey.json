@@ -1,0 +1,34 @@
+{
+  "id": "L20261130-b0ey",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies (_material_trial, base, staggered, explicit_dynamic); tifem.fe_operators.adapters; ticonstit.EVP_Uni; ticonstit.GTN_Uni; ticonstit.LogStrainJ2; ticonstit.LogStrainHill; tifft.SimManager.SimData",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/_material_trial.py and apps/tifem/src/tifem/Sim_managers/strategies/base.py and apps/tifem/src/tifem/Sim_managers/strategies/staggered.py and apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py and apps/tifem/src/tifem/fe_operators/adapters.py and libs/ticonstit/src/ticonstit/EVP_Uni.py and libs/ticonstit/src/ticonstit/GTN_Uni.py and libs/ticonstit/src/ticonstit/LogStrainJ2.py and libs/ticonstit/src/ticonstit/LogStrainHill.py and apps/tifft/src/tifft/SimManager/SimData.py",
+    "symbol": "grouped_failure_flags; SolveStrategyBase._run_material_trial / _step_with_cutback / _material_trial_failure / _reset_material_flags / _read_material_failure; MechanicalOperatorPartial.trial_state_fields / explicit_local_failure_fields; constitutive_model._radial_return_multiplier; LogStrainJ2.eval_pk1_converged; LogStrainHill.eval_pk1_converged",
+    "line_hint": "grouped_failure_flags returns () for an operator type it does not name; before the fix that included the single-material MechanicalOperatorPartial"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Follow-up of the return-map stop fix (lesson L20261130-9z9j): reading who consumes simulation_failed_flag showed that only grouped implicit runs and grouped explicit routes do. Reproduced on a one-element HEX8 cube with a test law whose radial return always stalls: implicit dynamics (TL) and quasi-static (small strain) accepted every step as converged with the flag set and PEEQ = 0 at all 8 Gauss points. The remaining routes were found by listing every caller of a constitutive update that has a failure flag."
+  },
+  "symptom": "A run reports converged steps while Gauss points failed their local return; the failed points keep the stress of the last accepted line-search step (the elastic trial stress when the search never moved) and no warning is logged. Five routes: single-material implicit (quasi-static and implicit dynamics), the staggered strategy with quasi-static mechanics, ungrouped explicit steps, the GTN_Uni rate-tangent corrector (ended above tol_res but reported converged), and the tifft finite-strain cache with LogStrainJ2 / LogStrainHill (kept the trial stress).",
+  "root_cause": "The residual-rejection wiring (NewtonKrylov.set_residual_failure_flags, norm2_checked, InvalidResidual, the cut-back rollback) was built for GroupedMechanicalOperator only: grouped_failure_flags returned an empty tuple for the single-material MechanicalOperatorPartial, so its law's simulation_failed_flag was neither reset per attempt nor read. The same flag had no reader on the staggered quasi-static pass and on ungrouped explicit steps; the GTN_Uni rate-tangent corrector did not report a residual above tol_res as converged = 0; and the log-strain laws had no entry point that returns a convergence status, so tifft could not see a failed point.",
+  "fix": "b3c9d97cc: MechanicalOperatorPartial exposes its EVP_Uni law's flag (plus EVP_Uni's new failed_point_count and failed_point_residual) as trial_state_fields, and grouped_failure_flags returns them. The flag is reset per attempt and folded into the residual-norm read (no extra transfer). A failed trial cuts back like an unconverged Newton solve; without cut-back the single-material step is reported unconverged from the restored start state (the route's Newton-failure contract) instead of raising as the grouped route does. Messages and step metadata give the failed-return count and the largest |g|/flow, read before the rollback restores the counters. 5748e4361: the staggered strategy with quasi-static mechanics resets the material flags at the start of each step and reads them after each mechanical pass; a failed return ends the stagger and the step is reported unconverged and not archived. Ungrouped explicit steps reset the law's flag before the stress update and read it once after it; a failure stops the run (for GTN_Uni the step reads rate_tangent_nonconv_flag). A GTN_Uni rate-tangent corrector that ends above tol_res reports converged = 0. LogStrainJ2 / LogStrainHill gain eval_pk1_converged, and tifft's finite-strain cache uses it to set local_constitutive_failed. 2d030b09f: the stagger test stub carries the flag hooks.",
+  "prevention": "Every route that runs a constitutive update with a failure flag must consume the flag, and a test must force a local failure on that route (a test law whose return always stalls) and see the step fail. When adding a status flag for one operator type, list every operator type and strategy that runs the same law. Regression tests: apps/tifem/tests/integration/manager/test_step_cutback_rollback.py (test_failed_local_return_cuts_back_and_exhausts_with_its_count, test_failed_local_return_without_cutback_is_an_unconverged_step, test_cut_back_retry_starts_with_a_cleared_local_failure_flag, test_failed_local_return_fails_the_quasi_static_stagger_step, test_failed_local_return_stops_the_ungrouped_explicit_run), libs/ticonstit/tests/unit/gtn/test_rate_tangent_update.py (test_corrector_nonconvergence_reports_converged_zero), apps/tifft/tests/unit/finite_strain/test_log_strain_j2_return_map.py (test_failed_local_update_sets_the_local_failure_flag).",
+  "references": {
+    "commit": "b3c9d97cc; 5748e4361; 2d030b09f",
+    "issue": "1250",
+    "pr": "1271",
+    "plan": ""
+  },
+  "related": [
+    "L20261130-9z9j",
+    "L20261111-ners"
+  ],
+  "notes": "The single-material implicit operator reads only EVP_Uni laws: GTN_Uni sets simulation_failed_flag for coalesced points too, and the grouped route reads EVP groups only. With cut-back off a grouped operator raises on a failed trial while a single-material one reports an unconverged step (raises_on_failed_trial)."
+}

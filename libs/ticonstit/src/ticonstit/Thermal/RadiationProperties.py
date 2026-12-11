@@ -127,15 +127,6 @@ class RadiationProperties:
             "view_factor": self.view_factor.to_numpy(),
         }
 
-    def estimate_characteristic_flux(self, T_surface: float = 500.0) -> float:
-        """Magnitude [W/m^2] of the face-averaged flux at ``T_surface``, for scaling tolerances."""
-        eps_avg = float(np.mean(self.emissivity.to_numpy()))
-        T_amb_avg = float(np.mean(self.T_ambient.to_numpy()))
-        F_avg = float(np.mean(self.view_factor.to_numpy()))
-
-        q = eps_avg * STEFAN_BOLTZMANN * F_avg * (T_surface**4 - T_amb_avg**4)
-        return abs(q)
-
     def __repr__(self) -> str:
         eps = self.emissivity.to_numpy()
         T_amb = self.T_ambient.to_numpy()

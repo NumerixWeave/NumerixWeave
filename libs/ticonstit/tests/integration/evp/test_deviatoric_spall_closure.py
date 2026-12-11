@@ -44,9 +44,7 @@ _TENSION_ELASTIC = [3e-4, 1e-4, 1e-4, 2e-4, 0.0, 0.0]
 _TENSION_PLASTIC = [3e-4, 1e-4, 1e-4, 1.2e-3, 0.0, 0.0]
 _COMPRESSION_PLASTIC = [-3e-4, -1e-4, -1e-4, 2.5e-3, 0.0, 0.0]
 
-# Pre-closure EVP_Uni output (base e44e51e37) for (stress[6], peeq, VM) at d_t = _D_T.
-# compression_plastic re-recorded for the shared radial-return multiplier with the relative
-# residual stop (D43): its multiplier, shear stress and VM moved by one ulp.
+# Strict arm64 CPU return with closure disabled: (stress[6], peeq, VM) at d_t = _D_T.
 _PRE_CLOSURE = {
     "tension_elastic": [
         "0x1.06ba4174cb3bfp+26",
@@ -56,7 +54,7 @@ _PRE_CLOSURE = {
         "0x0.0p+0",
         "0x0.0p+0",
         "0x0.0p+0",
-        "0x1.d5804ec4ec4ebp+25",
+        "0x1.d5804ec4ec4ecp+25",
     ],
     "tension_plastic": [
         "0x1.06ba4174cb3bfp+26",
@@ -79,20 +77,18 @@ _PRE_CLOSURE = {
         "0x1.7d783ffffffffp+28",
     ],
 }
-# sha1 of the (get_Cep_cpp at that stress, get_Cep_cpp_alg from rest) pair. Compression:
-# the algorithmic tangent now reads the effective state of the return (one ulp, 5.7e-17
-# relative, off the pre-closure base e44e51e37 in four entries).
+# SHA-1 of the strict continuum tangent at that stress and algorithmic tangent from rest.
 _PRE_CLOSURE_TANGENT_SHA1 = {
-    "tension_elastic": "f9dd970dfbc4e201cea47ddb8cc6d31f20482c71",
-    "tension_plastic": "f9dd970dfbc4e201cea47ddb8cc6d31f20482c71",
-    "compression_plastic": "54d9114ecab6d4161eadfa5824346ef09b072a70",
+    "tension_elastic": "bfef4b994a3afb8d1d0b779cda028921ffdbe189",
+    "tension_plastic": "bfef4b994a3afb8d1d0b779cda028921ffdbe189",
+    "compression_plastic": "fc80432629284a4a35ab49b02154960a1979b40a",
 }
 
 
 @pytest.fixture(scope="module")
-def env():
+def env(taichi_initialized, bit_identity_init_kwargs):
     gc.collect()
-    ti.init(default_fp=ti.f64, arch=ti.cpu)
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
 
     from ticonstit import EVP_Uni
     from ticonstit.bricks import damage_coupling
@@ -248,7 +244,7 @@ def test_closure_is_off_when_coupled_mode_already_carries_spall(env):
 )
 def test_none_reproduces_the_pre_closure_return_bitwise(env, case, D):
     got = _cpp(env["models"]["none"], D)
-    golden = [float.fromhex(x) for x in _PRE_CLOSURE[case]]
+    golden = np.array([float.fromhex(x) for x in _PRE_CLOSURE[case]], dtype=np.float64)
     if ti.lang.impl.current_cfg().arch != ti.arm64:
         # The goldens and the digest were recorded on arm64 CPU. CUDA contracts multiply-adds
         # even with fast_math off and misses a stress entry by about two ulps of that entry,
@@ -257,7 +253,7 @@ def test_none_reproduces_the_pre_closure_return_bitwise(env, case, D):
         tol = 8.0 * np.spacing(float(np.max(np.abs(golden))))
         np.testing.assert_allclose(got, golden, rtol=0.0, atol=tol)
         return
-    assert got.tolist() == golden
+    np.testing.assert_array_equal(got.view(np.uint64), golden.view(np.uint64))
     cep, alg = _tangents(env["models"]["none"], D, got[:6])
     digest = hashlib.sha1(np.stack([cep, alg]).tobytes()).hexdigest()
     assert digest == _PRE_CLOSURE_TANGENT_SHA1[case]

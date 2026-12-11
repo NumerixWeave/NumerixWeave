@@ -192,8 +192,8 @@ _MODELS = {}
 
 
 @pytest.fixture(scope="module", autouse=True)
-def init_taichi():
-    init_cpu_f64_cfg_off()
+def init_taichi(taichi_initialized, bit_identity_init_kwargs):
+    init_cpu_f64_cfg_off(**bit_identity_init_kwargs)
     global _F_in, _Ft_in, _bet_in, _ept_in
     global _P_out, _A_out, _be_out, _ep_out, _S_out, _Cv_out
     global _P_stress_out, _be_stress_out, _ep_stress_out

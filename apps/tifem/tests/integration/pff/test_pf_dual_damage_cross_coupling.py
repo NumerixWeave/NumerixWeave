@@ -11,6 +11,7 @@ import gc
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import taichi as ti
 
 # --------------------------------------------------------------------------- #
@@ -233,7 +234,8 @@ class TestPfDualDamageCrossCoupling:
     # ------------------------------------------------------------------ #
     # decoupled PF_R byte-identical to the single-driver form.      #
     # ------------------------------------------------------------------ #
-    def test_decoupled_pf_r_byte_identical_baseline(self):
+    @pytest.mark.bit_identity
+    def test_decoupled_pf_r_byte_identical_baseline(self, fresh_taichi_cpu_runtime_per_test):
         """With pf_coupling='decoupled', PF_R is byte-identical to the single-driver residual, regardless of the OTHER driver's damage value."""
         r_a = _spall_residual(0.1, 0.0, coupling=False)
         r_b = _spall_residual(0.1, 0.9, coupling=False)

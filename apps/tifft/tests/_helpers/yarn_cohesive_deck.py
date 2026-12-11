@@ -24,7 +24,7 @@ from tisolvers.utils.layout import Layout
 
 DIMS = (4, 4, 4)
 SPACING = (1.0, 0.5, 2.0)  # deliberately anisotropic: eta = 1/h_n differs per yarn
-MATRIX_PF = {"Gc": 1.0e-3, "ell": 0.5, "kappa": 1.0e-8}
+MATRIX_PF = {"Gc": 1.0e-3, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0, "kappa": 1.0e-8}
 YARN_PF = {"model": "smeared_cohesive", "Gc": 2.0e-2, "ell": 2.5, "kappa": 1.0e-4}
 YARN = {"E_L": 2.3e5, "E_T": 1.5e4, "nu_LT": 0.2, "nu_TT": 0.4, "G_LT": 1.5e4}
 SIGMA_N = 5.0

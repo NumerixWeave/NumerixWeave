@@ -66,7 +66,9 @@ changed values reuses the compiled kernels:
   matrices.
 
 The hardening values are read at run time for `JohnsonCook`, `PowerLawModel`,
-`PowerLawSimp` and `VoceHardening` only.
+`PowerLawSimp`, `VoceHardening` and, among the generated laws, `JohnsonCookGenerated`
+only: these carry the parameter-row interface (`PARAM_NAMES`, `make_params`,
+`default_param_row`, `eval_components_params`) that the routes above read.
 
 Tests that pin the reuse (a second set of values compiles no new kernel):
 `libs/ticonstit/tests/integration/compile_cache/`,
@@ -80,10 +82,11 @@ same fields but have no reuse test of their own.
 
 A change of one of these compiles new kernels:
 
-- the hardening values of every other law: the generated laws (`ArmstrongFrederick`,
-  `Chaboche`, `SwiftVoce`, `ZerilliArmstrong`, `TabulatedIsotropic`,
-  `JohnsonCookGenerated`) and `NixonRateHardening`, and the Nixon criterion; a tifem GTN
-  card admits only the four laws above;
+- the hardening values of every other law: the generated laws without a parameter row
+  (`ArmstrongFrederick`, `Chaboche`, `SwiftVoce`, `ZerilliArmstrong`,
+  `TabulatedIsotropic`), `JohnsonCookGenerated` on a route that builds one object per
+  card instead of reading a row, and `NixonRateHardening`, and the Nixon criterion; a
+  tifem GTN card admits only the four typed laws above;
 - the tifft small-strain J2 route (`J2RadialReturn`): elastic constants and hardening
   values;
 - the J2 elastic-viscoplastic law (`EVP_Uni`) behind the tifem J2 `Plastic` cards, and

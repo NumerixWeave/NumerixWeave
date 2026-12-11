@@ -12,9 +12,10 @@ refined from 4 to 8 to 16 steps:
 - the shape held while it rotates, ``F(t) = R(t)``: the exact stress is the clamped stress
   carried with the body, ``R(t) [-C : (Q0 diag(alpha_i dT) Q0^T)] R(t)^T``.
 
-Both converge at second order in the step. At every refinement the FE stress is first checked
-against an independent NumPy implementation of the documented update (rtol 1e-10), then the
-error against the exact stress must quarter per halving of the step. Quasi-static stagger,
+Both converge at second order in the step. At every refinement the FE stress and the carried
+material rotation ``EigRot0`` are first checked against an independent NumPy implementation of
+the documented update (rtol 1e-10 and atol 1e-12), then the error against the exact stress must
+quarter per halving of the step. Quasi-static stagger,
 temperature prescribed on every node, elastic regime of a power-law card.
 """
 
@@ -71,7 +72,10 @@ def _hooke(eps):
 
 
 def _documented_update(Fs, temps, Q0):
-    """Hughes-Winget, midpoint rate unrotated, eigenstrain increment in ``R_half Q_n`` (dt = 1)."""
+    """Hughes-Winget, midpoint rate unrotated, eigenstrain increment in ``R_half Q_n`` (dt = 1).
+
+    Returns the Cauchy stress and the carried material rotation at the end of the path.
+    """
     sigma, Q, t_c = np.zeros((3, 3)), np.array(Q0, dtype=float), T0
     for k, T in enumerate(temps):
         F0, F1 = Fs[k], Fs[k + 1]
@@ -84,7 +88,7 @@ def _documented_update(Fs, temps, Q0):
         sigma = R_half @ sigma_mid @ R_half.T
         Q = R_half @ R_half @ Q
         t_c = T
-    return sigma
+    return sigma, Q
 
 
 def _motion(case, n_steps, Q0):
@@ -126,7 +130,8 @@ def _run(tmp_path, Fs, n_steps):
         steps=n_steps,
         temperature_ramp=(T0, T0 + HEATING),
     )
-    return eb.run(raw).fields.to_original_numpy("Stress")
+    fields = eb.run(raw).fields
+    return fields.to_original_numpy("Stress"), fields.to_original_numpy("EigRot0")
 
 
 @pytest.mark.parametrize(("case", "order"), [("free", 2), ("held", 2)])
@@ -137,11 +142,16 @@ def test_spurious_stress_converges_at_the_documented_order(tmp_path, case, order
         Fs, exact = _motion(case, n_steps, Q0)
         # Quasi-static stagger: the converged pass sees the step-end temperature.
         temps = [T0 + HEATING * (k + 1) / n_steps for k in range(n_steps)]
-        documented = eb.voigt(_documented_update(Fs, temps, Q0))
-        stress = _run(tmp_path / str(n_steps), Fs, n_steps)
+        sigma, Q_ref = _documented_update(Fs, temps, Q0)
+        documented = eb.voigt(sigma)
+        stress, Q = _run(tmp_path / str(n_steps), Fs, n_steps)
         np.testing.assert_allclose(
             stress, np.broadcast_to(documented, stress.shape), rtol=RTOL, atol=RTOL * SCALE
         )
+        np.testing.assert_allclose(Q, np.broadcast_to(Q_ref, Q.shape), rtol=0, atol=1e-12)
+        if case == "held":
+            # The held shape carries a large stress, not a vanishing one.
+            assert np.abs(documented).max() > 0.3 * SCALE
         errors.append(float(np.abs(stress - eb.voigt(exact)).max()))
     errors = np.array(errors)
     # The coarsest error is a visible fraction of the thermal stress scale, so the ratios are

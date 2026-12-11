@@ -764,10 +764,11 @@ class TestImplicitFDStrategy:
     def test_linearly_implicit_option_solves_through_cg_without_a_dt_c_check(
         self, tmp_path: Any, taichi_initialized: Any
     ) -> None:
-        """``linearly_implicit`` swaps ``compute_c`` for the CG stage, steps at ``20 dt_c`` and
-        ``100 dt_c`` without the #977 refusal, keeps every field finite and the species mass to
+        """``linearly_implicit`` swaps ``compute_c`` for the CG stage, steps at ``20 dt_c``
+        without the #977 refusal, keeps every field finite, c in [0, 1] and the species mass to
         round-off, and reports the CG diagnostics; at ``0.2 dt_c`` its increment matches the
-        explicit one to first order in ``dt``."""
+        explicit one to first order in ``dt``. At ``100 dt_c`` c leaves [0, 1] within a few
+        steps (the lagged terms are not stable there) and the state check refuses the step."""
         from tipf.integrators import LinearlyImplicitConcentrationStage
 
         # The implicit increment solves (I + dt A) d = dt r while the explicit one is dt r, so
@@ -796,7 +797,7 @@ class TestImplicitFDStrategy:
         assert gap_02 <= 0.2, gap_02  # measured 7.5e-2 on the fixture
         assert 0.35 <= gap_01 / gap_02 <= 0.65, (gap_01, gap_02)  # first order in dt
 
-        for r in (20.0, 100.0):
+        def linear_strategy(r: float) -> tuple[KKSModel, ImplicitFDStrategy]:
             m = _build_kks(_kks_dict(newton_tol=1e-10), str(tmp_path / f"r{r:g}"))
             m.dt[None] = r * m.dt_c
             s = ImplicitFDStrategy(
@@ -807,17 +808,27 @@ class TestImplicitFDStrategy:
                 raise_on_nonconvergence=False,
                 concentration_update="linearly_implicit",
             )
-            assert isinstance(s._step_plan.post_advance[0], LinearlyImplicitConcentrationStage)
-            mass0 = float(m.c.to_numpy().sum())
-            for i in range(5):
-                sr = s.step(i)  # no dt_c refusal in this mode
-                assert sr.c_substeps is None
-                assert sr.c_linear_converged is True and sr.c_linear_iters >= 1
-                assert sr.c_linear_residual is not None and sr.c_linear_residual >= 0.0
-                for f in (m.c, m.c_i, m.phis, m.antitrapping_current):
-                    assert np.isfinite(f.to_numpy()).all()
-            assert abs(float(m.c.to_numpy().sum()) - mass0) <= 1e-12 * abs(mass0)
-            assert sr.c_linear_iters <= 60
+            return m, s
+
+        m, s = linear_strategy(20.0)
+        assert isinstance(s._step_plan.post_advance[0], LinearlyImplicitConcentrationStage)
+        mass0 = float(m.c.to_numpy().sum())
+        for i in range(5):
+            sr = s.step(i)  # no dt_c refusal in this mode
+            assert sr.c_substeps is None
+            assert sr.c_linear_converged is True and sr.c_linear_iters >= 1
+            assert sr.c_linear_residual is not None and sr.c_linear_residual >= 0.0
+            for f in (m.c, m.c_i, m.phis, m.antitrapping_current):
+                assert np.isfinite(f.to_numpy()).all()
+            assert m.nonfinite_state_fields() == ()
+        assert abs(float(m.c.to_numpy().sum()) - mass0) <= 1e-12 * abs(mass0)
+        assert sr.c_linear_iters <= 60
+
+        # Measured: c = -0.019 after step 4; before the range check the run went on, finite.
+        m, s = linear_strategy(100.0)
+        with pytest.raises(FloatingPointError, match=r"c outside \[0, 1\]"):
+            for i in range(10):
+                s.step(i)
 
     def test_linearly_implicit_stage_leaves_c_i_partitioned_at_the_new_c(
         self, tmp_path: Any, taichi_initialized: Any

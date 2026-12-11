@@ -306,3 +306,30 @@ def sym(v) -> np.ndarray:
 def mech_sim(mgr):
     """The simulation object the mechanical operator assembles on."""
     return mgr.components.fe_operators["mechanical"].sim
+
+
+def record_mechanical_steps(monkeypatch) -> dict:
+    """Record ``(Displacement, Stress, position)`` after every converged mechanical step.
+
+    Patches ``MechanicalSubSolver.step`` through ``monkeypatch``. The record is keyed by the
+    step index ``round(t / dt)`` (``t`` the time the solver reports for the step) and fills
+    while the manager runs.
+    """
+    from tifem.Sim_managers.strategies.sub_solvers.mechanical import MechanicalSubSolver
+
+    record = {}
+    original = MechanicalSubSolver.step
+
+    def step(self, t, dt):
+        result = original(self, t, dt)
+        if result.converged:
+            sim = self._sim
+            record[round(t / dt) if dt > 0 else t] = (
+                sim.Displacement.to_numpy().copy(),
+                sim.Stress.to_numpy().copy(),
+                sim.position.to_numpy().copy(),
+            )
+        return result
+
+    monkeypatch.setattr(MechanicalSubSolver, "step", step)
+    return record

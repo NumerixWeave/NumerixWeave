@@ -46,6 +46,12 @@ import os as _os
 _os.environ.setdefault("ENABLE_TAICHI_HEADER_PRINT", "False")
 del _os
 
+# Raises ImportError unless exactly one of taichi / nw-engine is installed;
+# it must run before any import of Taichi.
+from . import _taichi_backend
+
+# isort: split
+
 from . import (
     Elements,
     FE_integrators,

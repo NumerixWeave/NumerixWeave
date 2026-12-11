@@ -257,33 +257,6 @@ def _make_mock_nonlinear_solver():
 # ---------------------------------------------------------------------------
 # Configs
 # ---------------------------------------------------------------------------
-def _make_qs_config():
-    """Minimal quasi-static config."""
-    return SimConfig(
-        name="test_qs",
-        mesh=MeshConfig(file="mesh.inp", element_type="hex8"),
-        physics=PhysicsConfig(
-            mechanics=MechanicsConfig(
-                enabled=True,
-                analysis_type="quasi_static",
-            ),
-        ),
-        materials=[
-            MaterialConfig(
-                id=0,
-                regions=[1],
-                type="Elastic",
-                Elastic=ElasticParams(E=210000.0, nu=0.3, rho=7850.0),
-            )
-        ],
-        boundary_conditions=BCConfig(),
-        solver=SolverConfig(
-            time=TimeConfig(total=1.0, dt=0.01),
-            mechanical=MechanicalSolverConfig(type="newton_krylov"),
-        ),
-    )
-
-
 def _make_explicit_config():
     """Minimal explicit dynamic config."""
     return SimConfig(
@@ -422,7 +395,7 @@ def _make_gtn_config():
         physics=PhysicsConfig(
             mechanics=MechanicsConfig(
                 enabled=True,
-                analysis_type="explicit_dynamic",
+                analysis_type="implicit_dynamic",
             ),
             damage=DamageConfig(enabled=True, model="gtn"),
             coupling_mode="single_physics",
@@ -439,8 +412,8 @@ def _make_gtn_config():
         ],
         boundary_conditions=BCConfig(),
         solver=SolverConfig(
-            time=TimeConfig(total=1.0, dt="auto"),
-            mechanical=MechanicalSolverConfig(type="explicit_central_diff"),
+            time=TimeConfig(total=1.0, dt=1e-5),
+            mechanical=MechanicalSolverConfig(type="newton_krylov"),
         ),
     )
 
@@ -448,20 +421,6 @@ def _make_gtn_config():
 # ---------------------------------------------------------------------------
 # Test: MechanicalSubSolver
 # ---------------------------------------------------------------------------
-class TestMechanicalSubSolverQS:
-    def test_quasi_static_step_converges(self):
-        config = _make_qs_config()
-        sim = _make_mock_sim()
-        op = _make_mock_operator()
-        solvers = _make_mock_solver_set()
-
-        sub = MechanicalSubSolver(op, solvers, config, sim)
-        result = sub.step(0.0, 0.01)
-
-        assert isinstance(result, SubSolveResult)
-        assert result.converged is True
-
-
 class TestMechanicalSubSolverExplicit:
     def test_explicit_dynamics_needs_the_run_components(self):
         """The explicit step is the explicit strategy's, which reads the run's BCs and loads."""
@@ -687,10 +646,8 @@ class TestMechanicalSubSolverImplicit:
 
 class TestMechanicalSubSolverGTN:
     def test_gtn_post_processing(self):
-        """Quasi-static and implicit GTN steps deactivate elements past ``ff`` afterwards; the
-        explicit GTN step runs the explicit strategy's own element-failure pass instead."""
+        """An implicit GTN step deactivates elements past ``ff``."""
         config = _make_gtn_config()
-        config.physics.mechanics.analysis_type = "quasi_static"
         sim = _make_mock_sim()
         op = _make_mock_operator()
         solvers = _make_mock_solver_set()
@@ -753,24 +710,6 @@ class TestThermalSubSolverExplicit:
         with pytest.raises(RuntimeError, match="before initialize"):
             sub.step(0.0, 1e-3)
 
-    def test_swap_state(self):
-        config = _make_thermal_config("implicit")
-        sim = _make_mock_sim()
-        sub = ThermalSubSolver(
-            _make_mock_operator(),
-            _make_mock_solver_set(with_thermal=True),
-            config,
-            sim,
-        )
-
-        sim.Temperature.from_numpy(np.full(10, 500.0))
-        sub.swap_state()
-
-        np.testing.assert_array_equal(
-            sim.Temperature0.to_numpy(),
-            np.full(10, 500.0),
-        )
-
 
 # ---------------------------------------------------------------------------
 # Test: PFFSubSolver
@@ -832,10 +771,10 @@ class TestPFFSubSolverDamageSolver:
         with pytest.raises(RuntimeError, match="damage solver"):
             sub.step(0.0, 1e-5)
 
-    def test_damage_solver_restores_rhs_after_in_place_failure(self):
+    def test_damage_solver_failure_leaves_the_residual_untouched(self):
+        """The load is staged in dPhi, so a solver that writes its RHS cannot corrupt R."""
         config = _make_pff_config("damage_solver")
         sim = _make_mock_sim()
-        del sim.dPhi
         rhs_before = np.array([2.0, -4.0, 1.5, 0.0, -3.0, 5.0, 7.0, -2.5, 1.0, 9.0])
 
         class _ExplodingDamageSolver:
@@ -854,15 +793,62 @@ class TestPFFSubSolverDamageSolver:
                 raise RuntimeError("boom")
 
         op = _make_mock_operator()
-        op.assemble_residual = lambda x, state=None, out_r=None: out_r.from_numpy(rhs_before)
+        op.update_operator = lambda **kwargs: None
+        op.assemble_residual = lambda *args, **kwargs: sim.Force_phi.from_numpy(rhs_before)
         solvers = SimpleNamespace(damage=_ExplodingDamageSolver())
 
         sub = PFFSubSolver(op, solvers, config, sim)
         with pytest.raises(RuntimeError, match="boom"):
             sub._damage_solver_step(0.0, 1e-5)
 
-        assert solvers.damage.rhs is sim.Force_phi
+        assert solvers.damage.rhs is sim.dPhi
         np.testing.assert_allclose(sim.Force_phi.to_numpy(), rhs_before)
+
+    def test_damage_solver_without_a_dphi_scratch_field_says_so(self):
+        config = _make_pff_config("damage_solver")
+        sim = _make_mock_sim()
+        del sim.dPhi
+        op = _make_mock_operator()
+        op.update_operator = lambda **kwargs: None
+        op.assemble_residual = lambda *args, **kwargs: None
+        solvers = _make_mock_solver_set(with_damage=True)
+
+        with pytest.raises(AttributeError, match="dPhi"):
+            PFFSubSolver(op, solvers, config, sim)._damage_solver_step(0.0, 1e-5)
+
+
+class TestPFFHistoryRollback:
+    """A failed history solve restores both the history and the phase field."""
+
+    @staticmethod
+    def _history_sub_solver(damage=None):
+        config = _make_pff_config("history")
+        sim = _make_mock_sim()
+        sim.History0 = _make_field((10,))
+        op = _make_mock_operator()
+
+        def update_history():
+            sim.History.from_numpy(np.maximum(sim.History0.to_numpy(), 3.0))
+
+        op.update_history = update_history
+        solvers = _make_mock_solver_set(with_damage=True)
+        if damage is not None:
+            solvers.damage = damage
+        return PFFSubSolver(op, solvers, config, sim, uses_history=True), sim
+
+    def test_failed_solve_restores_the_live_history_and_phi(self):
+        def solve(*args, **kwargs):
+            sim.Phi.from_numpy(np.full(10, 0.9))
+            raise RuntimeError("boom")
+
+        damage = SimpleNamespace(set_operator=lambda fn: None, solve=solve)
+        sub, sim = self._history_sub_solver(damage)
+        sim.History.from_numpy(np.full(10, 1.0))
+        sim.Phi.from_numpy(np.full(10, 0.25))
+        with pytest.raises(RuntimeError, match="boom"):
+            sub.step(0.0, 1e-5)
+        np.testing.assert_array_equal(sim.History.to_numpy(), 1.0)
+        np.testing.assert_array_equal(sim.Phi.to_numpy(), 0.25)
 
 
 class TestPFFIrreversibility:
@@ -883,24 +869,6 @@ class TestPFFIrreversibility:
         # After step, phi should be >= phi_old everywhere
         phi_new = sim.Phi.to_numpy()
         assert np.all(phi_new >= phi_old - 1e-15)
-
-    def test_swap_state(self):
-        config = _make_pff_config("history")
-        sim = _make_mock_sim()
-        sub = PFFSubSolver(
-            _make_mock_operator(),
-            _make_mock_solver_set(with_damage=True),
-            config,
-            sim,
-        )
-
-        sim.Phi.from_numpy(np.full(10, 0.5))
-        sub.swap_state()
-
-        np.testing.assert_array_equal(
-            sim.Phi0.to_numpy(),
-            np.full(10, 0.5),
-        )
 
 
 # ---------------------------------------------------------------------------

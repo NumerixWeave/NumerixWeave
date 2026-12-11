@@ -2,6 +2,23 @@
 
 :class:`SPRRecovery` fills ``nodal_out`` from ``gp_scalar`` with the :class:`SPRMethod`
 selected; all working fields are ``ti.f32``.
+
+The normal-equation methods (``NE``, ``LINEAR_NE``, ``LINEAR_NE_UNWEIGHTED`` and ``ZZ``)
+solve each patch's regularised normal equations with an f32 Cholesky factorisation. The
+solver is chosen when the kernel is compiled (:func:`cholesky_path`): NW_Engine's native
+``cholesky_factor`` and ``cholesky_solve`` for a qualified (dtype, backend) pair, else the
+hand-written reference in each kernel. The qualified set is empty, so the reference is the
+default everywhere; differentiated kernels always use the reference. A kernel keeps the
+path it was compiled with.
+
+The reference marks a patch failed when a diagonal value of the factorisation is at or
+below 1e-30 or not finite, and clamps that pivot to 1e-30 to finish the factorisation. The
+native factor is given ``diag_tol=1e-30``, so a pivot the reference would clamp makes the
+native status a failure and the success flag is taken from that status. A failed
+(ill-posed) patch therefore gets the method's fallback value on both paths; on the native
+path its factor and solution are zero, where the reference computes a clamped solve that
+the success flag then discards. On successful patches the two paths agree to f32 rounding
+scaled by the patch's condition number, not bitwise. ``WLS_QR`` has no native path.
 """
 
 from __future__ import annotations
@@ -11,6 +28,32 @@ from enum import Enum
 
 import numpy as np
 import taichi as ti
+
+from ... import _nw_engine
+
+CHOLESKY_FACTOR = "solvers.cholesky_factor"
+CHOLESKY_SOLVE = "solvers.cholesky_solve"
+
+# (operation, dtype, backend) triples, each added only with measured qualification evidence.
+QUALIFIED = frozenset()
+
+
+def cholesky_path() -> str:
+    """``"native"`` or ``"reference"`` for the f32 patch Cholesky solves of the kernel being
+    compiled; native only when both the factor and the solve are selected."""
+    arch = _nw_engine.current_arch_name()
+    differentiated = _nw_engine.compiling_differentiated_kernel()
+    paths = {
+        _nw_engine.select_path(
+            operation,
+            QUALIFIED,
+            dtype=str(ti.f32),
+            arch=arch,
+            differentiated=differentiated,
+        )
+        for operation in (CHOLESKY_FACTOR, CHOLESKY_SOLVE)
+    }
+    return _nw_engine.NATIVE if paths == {_nw_engine.NATIVE} else _nw_engine.REFERENCE
 
 
 class SPRMethod(Enum):
@@ -390,37 +433,42 @@ class SPRRecovery:
             lam = 1e-8 * tr / ti.cast(self.NCOEF, ti.f32)
             for p in ti.static(range(self.NCOEF)):
                 G[p, p] += lam
-            L = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
             good = ti.cast(1, ti.i32)
-            for j in ti.static(range(self.NCOEF)):
-                ssum = G[j, j]
-                for k2 in ti.static(range(j)):
-                    ssum -= L[j, k2] * L[j, k2]
-                good &= ti.cast(
-                    not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
-                )
-                Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                L[j, j] = Ljj
-                invL = 1.0 / Ljj
-                for i2 in ti.static(range(j + 1, self.NCOEF)):
-                    t = G[i2, j]
-                    for k2 in ti.static(range(j)):
-                        t -= L[i2, k2] * L[j, k2]
-                    L[i2, j] = t * invL
-            beta = ti.Vector.zero(ti.f32, self.NCOEF)
-            yv = ti.Vector.zero(ti.f32, self.NCOEF)
-            for j in ti.static(range(self.NCOEF)):
-                ssum = r[j]
-                for k2 in ti.static(range(j)):
-                    ssum -= L[j, k2] * yv[k2]
-                yv[j] = ssum / (L[j, j] + 1e-30)
             beta_s = ti.Vector.zero(ti.f32, self.NCOEF)
-            for jrev in ti.static(range(self.NCOEF)):
-                j = self.NCOEF - 1 - jrev
-                ssum = yv[j]
-                for k2 in range(j + 1, self.NCOEF):
-                    ssum -= L[k2, j] * beta_s[k2]
-                beta_s[j] = ssum / (L[j, j] + 1e-30)
+            if ti.static(cholesky_path() == _nw_engine.NATIVE):
+                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
+                beta_s = ti.nw.solvers.cholesky_solve(factor, r)
+                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
+            else:
+                L = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
+                for j in ti.static(range(self.NCOEF)):
+                    ssum = G[j, j]
+                    for k2 in ti.static(range(j)):
+                        ssum -= L[j, k2] * L[j, k2]
+                    good &= ti.cast(
+                        not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
+                    )
+                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
+                    L[j, j] = Ljj
+                    invL = 1.0 / Ljj
+                    for i2 in ti.static(range(j + 1, self.NCOEF)):
+                        t = G[i2, j]
+                        for k2 in ti.static(range(j)):
+                            t -= L[i2, k2] * L[j, k2]
+                        L[i2, j] = t * invL
+                yv = ti.Vector.zero(ti.f32, self.NCOEF)
+                for j in ti.static(range(self.NCOEF)):
+                    ssum = r[j]
+                    for k2 in ti.static(range(j)):
+                        ssum -= L[j, k2] * yv[k2]
+                    yv[j] = ssum / (L[j, j] + 1e-30)
+                for jrev in ti.static(range(self.NCOEF)):
+                    j = self.NCOEF - 1 - jrev
+                    ssum = yv[j]
+                    for k2 in range(j + 1, self.NCOEF):
+                        ssum -= L[k2, j] * beta_s[k2]
+                    beta_s[j] = ssum / (L[j, j] + 1e-30)
+            beta = ti.Vector.zero(ti.f32, self.NCOEF)
             for p in ti.static(range(self.NCOEF)):
                 beta[p] = beta_s[p] * inv_sqrt[p]
             fallback = ti.Vector.zero(ti.f32, self.NCOEF)
@@ -477,36 +525,41 @@ class SPRRecovery:
             lam = 1e-8 * tr / ti.cast(self.NCOEF, ti.f32)
             for p in ti.static(range(self.NCOEF)):
                 G[p, p] += lam
-            L = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
             good = ti.cast(1, ti.i32)
-            for j in ti.static(range(self.NCOEF)):
-                ssum = G[j, j]
-                for k2 in ti.static(range(j)):
-                    ssum -= L[j, k2] * L[j, k2]
-                good &= ti.cast(
-                    not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
-                )
-                Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                L[j, j] = Ljj
-                inv_Ljj = 1.0 / Ljj
-                for i2 in ti.static(range(j + 1, self.NCOEF)):
-                    t = G[i2, j]
-                    for k2 in ti.static(range(j)):
-                        t -= L[i2, k2] * L[j, k2]
-                    L[i2, j] = t * inv_Ljj
-            yv = ti.Vector.zero(ti.f32, self.NCOEF)
-            for j in ti.static(range(self.NCOEF)):
-                ssum = r[j]
-                for k2 in ti.static(range(j)):
-                    ssum -= L[j, k2] * yv[k2]
-                yv[j] = ssum / (L[j, j] + 1e-30)
             beta_scaled = ti.Vector.zero(ti.f32, self.NCOEF)
-            for jrev in ti.static(range(self.NCOEF)):
-                j = self.NCOEF - 1 - jrev
-                ssum = yv[j]
-                for k2 in range(j + 1, self.NCOEF):
-                    ssum -= L[k2, j] * beta_scaled[k2]
-                beta_scaled[j] = ssum / (L[j, j] + 1e-30)
+            if ti.static(cholesky_path() == _nw_engine.NATIVE):
+                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
+                beta_scaled = ti.nw.solvers.cholesky_solve(factor, r)
+                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
+            else:
+                L = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
+                for j in ti.static(range(self.NCOEF)):
+                    ssum = G[j, j]
+                    for k2 in ti.static(range(j)):
+                        ssum -= L[j, k2] * L[j, k2]
+                    good &= ti.cast(
+                        not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
+                    )
+                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
+                    L[j, j] = Ljj
+                    inv_Ljj = 1.0 / Ljj
+                    for i2 in ti.static(range(j + 1, self.NCOEF)):
+                        t = G[i2, j]
+                        for k2 in ti.static(range(j)):
+                            t -= L[i2, k2] * L[j, k2]
+                        L[i2, j] = t * inv_Ljj
+                yv = ti.Vector.zero(ti.f32, self.NCOEF)
+                for j in ti.static(range(self.NCOEF)):
+                    ssum = r[j]
+                    for k2 in ti.static(range(j)):
+                        ssum -= L[j, k2] * yv[k2]
+                    yv[j] = ssum / (L[j, j] + 1e-30)
+                for jrev in ti.static(range(self.NCOEF)):
+                    j = self.NCOEF - 1 - jrev
+                    ssum = yv[j]
+                    for k2 in range(j + 1, self.NCOEF):
+                        ssum -= L[k2, j] * beta_scaled[k2]
+                    beta_scaled[j] = ssum / (L[j, j] + 1e-30)
             beta = ti.Vector.zero(ti.f32, self.NCOEF)
             for p in ti.static(range(self.NCOEF)):
                 beta[p] = beta_scaled[p] * inv_sqrt[p]
@@ -563,36 +616,41 @@ class SPRRecovery:
             lam = 1e-10 * (G[0, 0] + G[1, 1] + G[2, 2] + G[3, 3]) * 0.25
             for p in ti.static(range(4)):
                 G[p, p] += lam
-            L = ti.Matrix.zero(ti.f32, 4, 4)
             good = ti.cast(1, ti.i32)
-            for j in ti.static(range(4)):
-                ssum = G[j, j]
-                for k2 in range(j):
-                    ssum -= L[j, k2] * L[j, k2]
-                good &= ti.cast(
-                    not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
-                )
-                Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                L[j, j] = Ljj
-                invL = 1.0 / Ljj
-                for i2 in range(j + 1, 4):
-                    t = G[i2, j]
-                    for k2 in range(j):
-                        t -= L[i2, k2] * L[j, k2]
-                    L[i2, j] = t * invL
-            yv = ti.Vector.zero(ti.f32, 4)
-            for j in ti.static(range(4)):
-                ssum = r[j]
-                for k2 in range(j):
-                    ssum -= L[j, k2] * yv[k2]
-                yv[j] = ssum / (L[j, j] + 1e-30)
             beta = ti.Vector.zero(ti.f32, 4)
-            for jrev in ti.static(range(4)):
-                j = 3 - jrev
-                ssum = yv[j]
-                for k2 in range(j + 1, 4):
-                    ssum -= L[k2, j] * beta[k2]
-                beta[j] = ssum / (L[j, j] + 1e-30)
+            if ti.static(cholesky_path() == _nw_engine.NATIVE):
+                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
+                beta = ti.nw.solvers.cholesky_solve(factor, r)
+                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
+            else:
+                L = ti.Matrix.zero(ti.f32, 4, 4)
+                for j in ti.static(range(4)):
+                    ssum = G[j, j]
+                    for k2 in range(j):
+                        ssum -= L[j, k2] * L[j, k2]
+                    good &= ti.cast(
+                        not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
+                    )
+                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
+                    L[j, j] = Ljj
+                    invL = 1.0 / Ljj
+                    for i2 in range(j + 1, 4):
+                        t = G[i2, j]
+                        for k2 in range(j):
+                            t -= L[i2, k2] * L[j, k2]
+                        L[i2, j] = t * invL
+                yv = ti.Vector.zero(ti.f32, 4)
+                for j in ti.static(range(4)):
+                    ssum = r[j]
+                    for k2 in range(j):
+                        ssum -= L[j, k2] * yv[k2]
+                    yv[j] = ssum / (L[j, j] + 1e-30)
+                for jrev in ti.static(range(4)):
+                    j = 3 - jrev
+                    ssum = yv[j]
+                    for k2 in range(j + 1, 4):
+                        ssum -= L[k2, j] * beta[k2]
+                    beta[j] = ssum / (L[j, j] + 1e-30)
             self.nodal_out[i] = ti.select((rows >= 4) and (good != 0), beta[0], 0.0)
 
     @ti.kernel
@@ -635,36 +693,41 @@ class SPRRecovery:
             lam = 1e-10 * (G[0, 0] + G[1, 1] + G[2, 2] + G[3, 3]) * 0.25
             for p in ti.static(range(4)):
                 G[p, p] += lam
-            L = ti.Matrix.zero(ti.f32, 4, 4)
             good = ti.cast(1, ti.i32)
-            for j in ti.static(range(4)):
-                ssum = G[j, j]
-                for k2 in range(j):
-                    ssum -= L[j, k2] * L[j, k2]
-                good &= ti.cast(
-                    not (ssum <= 1e-30 or ti.math.isnan(ssum) or ti.math.isinf(ssum)), ti.i32
-                )
-                Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                L[j, j] = Ljj
-                invL = 1.0 / Ljj
-                for i2 in range(j + 1, 4):
-                    t = G[i2, j]
-                    for k2 in range(j):
-                        t -= L[i2, k2] * L[j, k2]
-                    L[i2, j] = t * invL
-            yv = ti.Vector.zero(ti.f32, 4)
-            for j in ti.static(range(4)):
-                ssum = r[j]
-                for k2 in range(j):
-                    ssum -= L[j, k2] * yv[k2]
-                yv[j] = ssum / (L[j, j] + 1e-30)
             beta = ti.Vector.zero(ti.f32, 4)
-            for jrev in ti.static(range(4)):
-                j = 3 - jrev
-                ssum = yv[j]
-                for k2 in range(j + 1, 4):
-                    ssum -= L[k2, j] * beta[k2]
-                beta[j] = ssum / (L[j, j] + 1e-30)
+            if ti.static(cholesky_path() == _nw_engine.NATIVE):
+                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
+                beta = ti.nw.solvers.cholesky_solve(factor, r)
+                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
+            else:
+                L = ti.Matrix.zero(ti.f32, 4, 4)
+                for j in ti.static(range(4)):
+                    ssum = G[j, j]
+                    for k2 in range(j):
+                        ssum -= L[j, k2] * L[j, k2]
+                    good &= ti.cast(
+                        not (ssum <= 1e-30 or ti.math.isnan(ssum) or ti.math.isinf(ssum)), ti.i32
+                    )
+                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
+                    L[j, j] = Ljj
+                    invL = 1.0 / Ljj
+                    for i2 in range(j + 1, 4):
+                        t = G[i2, j]
+                        for k2 in range(j):
+                            t -= L[i2, k2] * L[j, k2]
+                        L[i2, j] = t * invL
+                yv = ti.Vector.zero(ti.f32, 4)
+                for j in ti.static(range(4)):
+                    ssum = r[j]
+                    for k2 in range(j):
+                        ssum -= L[j, k2] * yv[k2]
+                    yv[j] = ssum / (L[j, j] + 1e-30)
+                for jrev in ti.static(range(4)):
+                    j = 3 - jrev
+                    ssum = yv[j]
+                    for k2 in range(j + 1, 4):
+                        ssum -= L[k2, j] * beta[k2]
+                    beta[j] = ssum / (L[j, j] + 1e-30)
             self.nodal_out[i] = ti.select((rows >= 4) and (good != 0), beta[0], 0.0)
 
     @ti.kernel

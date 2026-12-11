@@ -62,7 +62,8 @@ f_a = sum_g w_g J0_g J_bar s_g grad_x N_a(g)  +  [ sum_g w_g J0_g J_bar p_g ] g_
 (`s = dev sigma`, `p = tr sigma / 3`, all at `u_(n+1)`). The per-GP pressures reach the
 nodes only through their element resultant on `g_bar`, so a pressure checkerboard cannot
 load the mesh. For a homogeneous deformation `J_bar = J`, `g_bar = grad_x N` and the sum is
-the standard `(B + B_NL)^T S` (patch test). Assembly is in the integrator float type (f64).
+the standard `(B + B_NL)^T S` (patch test, with the caveat under "Known limitation" for
+`centroid`). Assembly is in the integrator float type (f64).
 
 ## Envelope
 
@@ -84,9 +85,10 @@ Refused by `SimConfig` with a reason:
 
 `apps/tifem/tests/integration/pff/test_fbar_hex8.py` (one pytest process for tifem):
 
-- patch test on a distorted 2x2x2 block under a uniform yielding `F` (with and without EOS):
-  both `J_bar` choices reproduce the standard force, stress, strain and PEEQ to rounding and
-  leave interior nodes unloaded;
+- patch test on a distorted 2x2x2 block (a single interior node) under a uniform yielding `F`
+  (with and without EOS): both `J_bar` choices reproduce the standard force, stress, strain
+  and PEEQ to rounding and leave interior nodes unloaded. This holds for `volume_average` on
+  any mesh and for `centroid` on meshes of parallelepipeds; see "Known limitation" below;
 - random displacement field: uniform per-element GP pressure, `det(2E + I)^(1/2) = J_bar`,
   and the assembled force equal to an independent numpy evaluation with a finite-difference
   `d ln J_bar / du`;
@@ -114,6 +116,20 @@ stops with an error naming the element, the point and its `det F`, unless
 `damage.erosion.min_jacobian` erodes the element at the end of that step.
 `Sim.Strain` stores `E(F_bar)`, so post-processing that needs the per-GP `det F` must
 recompute it from the displacements.
+
+## Known limitation
+
+With `fbar_jbar: centroid` (the default) the element passes the patch test only on meshes
+whose cells are parallelepipeds. On a distorted mesh the centroid dilatation gradient is not
+the mean of `grad_x N`, so a uniform state leaves a residual force at interior nodes. On a
+3x3x3 block with moved interior nodes the largest interior residual is 4.8e-3 of the largest
+nodal force, against round-off (7e-16) for `volume_average`. The 2x2x2 block of the test
+above has one interior node, where the error cancels. On distorted meshes prefer
+`fbar_jbar: volume_average`; box meshes are unaffected.
+
+Of the shipped demos, FEM demos 01 and 12 use `centroid`. Demo 12's box mesh is
+unaffected. On the Taylor-impact mesh of demo 01 the residual cancels at interior nodes and
+is 4.4e-3 at surface nodes.
 
 ## Limits
 

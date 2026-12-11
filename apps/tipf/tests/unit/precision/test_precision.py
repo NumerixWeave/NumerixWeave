@@ -56,3 +56,23 @@ def test_allow_listed_field_may_diverge(taichi_initialized, monkeypatch):
         prec_mod.ALLOWED_DIVERGENT_FIELDS | frozenset({name}),
     )
     assert_precision_invariant(_make_cfg("f64"), {name: ti.field(dtype=ti.f32, shape=())})
+
+
+def test_default_fp_must_be_the_working_dtype(taichi_initialized):
+    # The session runs under default_fp=f64 (tests/conftest.py).
+    prec_mod.assert_default_fp_matches("f64")
+    with pytest.raises(ValueError, match=r"ti_type='f32'.*default_fp=f64") as refused:
+        prec_mod.assert_default_fp_matches("f32")
+    assert "init_taichi_from_env" in str(refused.value)
+
+
+def test_manager_refuses_a_default_fp_other_than_the_working_dtype(taichi_initialized, tmp_path):
+    from tipf.Sim_managers.unified_manager import UnifiedSimManager
+
+    cfg = _make_cfg("f32").model_copy(
+        update={"output": _make_cfg("f32").output.model_copy(update={"directory": str(tmp_path)})}
+    )
+    with pytest.raises(ValueError, match=r"ti_type='f32' needs Taichi's default_fp=f32"):
+        UnifiedSimManager(cfg)
+    # Refused before anything was allocated or written.
+    assert not any(tmp_path.iterdir())

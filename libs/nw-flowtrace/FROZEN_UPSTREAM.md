@@ -11,7 +11,7 @@ boundary.
 | Commit timestamp | 2026-06-12T10:42:33+03:00 |
 | Imported assets | Tracked `nw_flowtrace/*.py` package sources |
 | Excluded assets | Generated trace reports, demos, locks, caches, and external worktree changes |
-| License | NumerixWeave MIT license |
+| License | NumerixWeave licence, LGPL-3.0-only |
 
 The member is now maintained in this repository. There is no automatic or
 implicit synchronization with the predecessor repository. The imported

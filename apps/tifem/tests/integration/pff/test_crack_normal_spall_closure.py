@@ -34,7 +34,7 @@ def _config(
     pf: dict[str, Any] = {
         "pf_type": "spall",
         # Low toughness: AT1 onset at H_c = 3 Gc / (16 ell) = 375 J/m^3, reached in a few steps.
-        "params": {"model": "canonical", "Gc": 1.0, "ell": 5.0e-4},
+        "params": {"model": "canonical", "Gc": 1.0, "ell": 5.0e-4, "xi": 1.0, "a1": 1.0, "a2": 0.0},
     }
     if closure is not None:
         pf["deviatoric_spall_closure"] = closure
@@ -42,6 +42,8 @@ def _config(
         # crack_normal is experimental: the run-level opt-in is required to select it.
         "allow_experimental": closure == "crack_normal",
         "name": "crack_normal_closure",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "unused.inp", "element_type": "hex8", "dim": 3}
         | ({"integration": "full", "volumetric": "fbar"} if fbar else {}),
         "physics": {

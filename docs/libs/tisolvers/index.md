@@ -17,4 +17,4 @@ Use these pages as navigation:
 
 ## Backends
 
-On Apple Metal (experimental, f32 only) CG, MINRES, GMRES, L-BFGS-box and NewtonKrylov are covered; BiCGSTAB, AMG/Schwarz setup and the f64-only eigen family are not. In f32 use `rtol >= 1e-5` (`1e-4` for MINRES/GMRES). `NewtonKrylov` takes `dtype` from the active `default_fp` and scales its default finite-difference step to the dtype. See [backend and precision support](../backend_support.md).
+On Apple Metal (experimental, f32 only) CG, MINRES, GMRES, L-BFGS-box and NewtonKrylov are covered; BiCGSTAB, AMG/Schwarz setup and the f64-only eigen family are not. In f32 use `rtol >= 1e-5` (`1e-4` for MINRES/GMRES). `NewtonKrylov` takes `dtype` from the active `default_fp` and scales its default finite-difference step to the dtype. The beta's macOS arm64 NW_Engine wheel is CPU only, so Metal is not available with it. See [backend and precision support](../backend_support.md).

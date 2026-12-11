@@ -13,6 +13,7 @@ import taichi as ti
 from .base import EigenStatus
 from .batched_projected import BatchedProjectedJacobi
 from .block_ops import fast_math_enabled, finite, kahan_add
+from .scales import INFINITY_BITS, SMALLEST_NORMAL_BITS, magnitude_bits, usable_scale
 
 
 @ti.data_oriented
@@ -71,7 +72,7 @@ class BatchedLOBPCGSolver:
             + 5
             + self.chunks * (self.c**2 + self.c + 4 + 3 * self.b)
         )
-        owned_integers = self.batch_size * (self.b + 11)
+        owned_integers = self.batch_size * (self.b + 12)
         workspace_bytes = 8 * owned_floats + 4 * owned_integers
         start_bytes = 8 * self.batch_size * self.n * self.b
         self.memory_bytes = workspace_bytes + start_bytes
@@ -121,6 +122,8 @@ class BatchedLOBPCGSolver:
         self.refresh_flags = ti.field(ti.i32, shape=self.batch_size)
         self.cache_projected_retries = ti.field(ti.i32, shape=self.batch_size)
         self.reorthogonalized = ti.field(ti.i32, shape=self.batch_size)
+        # Always 0 and read only by ``_zero``: the source of the fast-math guard zero.
+        self.guard_zero = ti.field(ti.i32, shape=self.batch_size)
         self.values = ti.field(ti.f64, shape=(self.batch_size, self.b))
         self.residuals = ti.field(ti.f64, shape=(self.batch_size, self.b))
         self.normalized_residuals = ti.field(ti.f64, shape=(self.batch_size, self.b))
@@ -241,7 +244,13 @@ class BatchedLOBPCGSolver:
 
     @ti.func
     def _zero(self, f):
-        return ti.cast(self.status[f] < 0, ti.u64)
+        """A u64 zero the compiler cannot prove, for the guarded Kahan steps.
+
+        It comes from ``guard_zero``, which nothing writes, not from ``status``:
+        inside ``if status[f] == 0`` the compiler knows ``status[f] < 0`` is false,
+        turns the zero into a constant and fast math then drops the compensation.
+        """
+        return ti.cast(self.guard_zero[f] < 0, ti.u64)
 
     @ti.kernel
     def _initialize(self, start: ti.template()):
@@ -339,21 +348,30 @@ class BatchedLOBPCGSolver:
 
     @ti.kernel
     def _column_peaks(self, col: ti.i32):
+        """Column scale ``max |S[f, :, col]|`` from the value bits (see :mod:`.scales`).
+
+        A non-zero scale that :func:`usable_scale` refuses (a subnormal; NaN)
+        sets status 4 like nonfinite data, and the scale is stored as zero so
+        no thread divides by it. Chunk maxima are kept as bits in ``norm_parts``.
+        """
         for f, chunk in ti.ndrange(self.batch_size, self.chunks):
-            peak = ti.cast(0.0, ti.f64)
+            peak = ti.i64(0)
             for step in range(256):
                 i = chunk * 256 + step
                 if i < self.n:
                     v = self.S[f, i, col]
-                    peak = ti.max(peak, ti.abs(v))
+                    peak = ti.max(peak, magnitude_bits(v))
                     if not finite(v):
                         ti.atomic_max(self.status[f], 4)
-            self.norm_parts[f, 0, chunk] = peak
+            self.norm_parts[f, 0, chunk] = ti.bit_cast(peak, ti.f64)
         for f in range(self.batch_size):
-            peak = ti.cast(0.0, ti.f64)
+            peak = ti.i64(0)
             for chunk in range(self.chunks):
-                peak = ti.max(peak, self.norm_parts[f, 0, chunk])
-            self.scale[f] = peak
+                peak = ti.max(peak, ti.bit_cast(self.norm_parts[f, 0, chunk], ti.i64))
+            if peak != 0 and not usable_scale(peak):
+                ti.atomic_max(self.status[f], 4)
+                peak = 0
+            self.scale[f] = ti.bit_cast(peak, ti.f64)
 
     @ti.kernel
     def _column_prepare(self, col: ti.i32):
@@ -637,8 +655,15 @@ class BatchedLOBPCGSolver:
     def _certificate(self, final: ti.template()):
         # Scale each residual/operator/vector norm before squaring; norms
         # remain representable when individual squares overflow or underflow.
+        # The scales are integer maxima of the value bits (see :mod:`.scales`),
+        # kept as bits in ``cert_peaks``; NaN entries stay out of them, as the
+        # float maximum left them out. A non-zero subnormal scale is stored as
+        # zero, so its row's norm is zero on every thread: a float scale was
+        # divided by on threads without flush-to-zero and seen as zero on
+        # threads with it, and the single-vector certificate flushes it in its
+        # serial decide step. It is not an error: the data is finite.
         for f, j, chunk in ti.ndrange(self.batch_size, self.b, self.chunks):
-            peaks = ti.Vector.zero(ti.f64, 3)
+            peaks = ti.Vector.zero(ti.i64, 3)
             for step in range(256):
                 i = chunk * 256 + step
                 if i < self.n:
@@ -651,16 +676,20 @@ class BatchedLOBPCGSolver:
                         or not finite(self.values[f, j])
                     ):
                         ti.atomic_max(self.status[f], 4)
-                    peaks[0] = ti.max(peaks[0], ti.abs(residual))
-                    peaks[1] = ti.max(peaks[1], ti.abs(self.AX[f, i, j]))
-                    peaks[2] = ti.max(peaks[2], ti.abs(self.X[f, i, j]))
+                    entries = ti.Vector([residual, self.AX[f, i, j], self.X[f, i, j]])
+                    for row in ti.static(range(3)):
+                        bits = magnitude_bits(entries[row])
+                        if bits <= ti.i64(INFINITY_BITS):
+                            peaks[row] = ti.max(peaks[row], bits)
             for row in ti.static(range(3)):
-                self.cert_peaks[f, row, j, chunk] = peaks[row]
+                self.cert_peaks[f, row, j, chunk] = ti.bit_cast(peaks[row], ti.f64)
         for f, row, j in self.cert_scales:
-            peak = ti.cast(0.0, ti.f64)
+            peak = ti.i64(0)
             for chunk in range(self.chunks):
-                peak = ti.max(peak, self.cert_peaks[f, row, j, chunk])
-            self.cert_scales[f, row, j] = peak
+                peak = ti.max(peak, ti.bit_cast(self.cert_peaks[f, row, j, chunk], ti.i64))
+            if peak < ti.i64(SMALLEST_NORMAL_BITS):
+                peak = 0
+            self.cert_scales[f, row, j] = ti.bit_cast(peak, ti.f64)
         for f, j, chunk in ti.ndrange(self.batch_size, self.b, self.chunks):
             r, rc, a, ac, x, xc = (
                 ti.cast(0.0, ti.f64),

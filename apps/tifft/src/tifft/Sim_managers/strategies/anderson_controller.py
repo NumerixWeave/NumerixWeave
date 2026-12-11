@@ -505,6 +505,7 @@ def run_anderson_coupled_step(
         secondary_diag = None
         if strategy.secondary_damage_solve_fn is not None:
             secondary_diag = strategy.secondary_damage_solve_fn(step_idx)
+        strategy._check_phase_solves(step_idx, stagger_iters, pff_diag, secondary_diag)
         after_solve = _work_snap()
         if ctrl.work_snapshot is None:
             _ingest_diag_ops(pff_diag)

@@ -17,7 +17,12 @@ _RHS = np.array([1.0, 2.0, 4.0])
 def _problem(matrix=_TRI, diagonal=None, *, enabled=True, replace=0):
     n = matrix.shape[0]
     layout = LayoutSpec(ndim=1, dims=(n,), kind="scalar")
-    solver = CGPCGSolver(layout, dtype=ti.f64, residual_replace_period=replace)
+    solver = CGPCGSolver(
+        layout,
+        dtype=ti.f64,
+        residual_replace_period=replace,
+        recurrence_backend="auto" if enabled else "host",
+    )
     if enabled:
         solver.enable_device_diagonal_pcg()
     data = ti.field(ti.f64, shape=(n, n))

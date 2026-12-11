@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from tifem.Sim_managers.strategies._inner_solve_report import newton_summary
 from tifem.Sim_managers.strategies.base import SolveStrategyBase, StepResult, newton_failed
 
 if TYPE_CHECKING:
@@ -89,10 +90,15 @@ class ImplicitDynamicStrategy(SolveStrategyBase):
 
         self._update_bcs(t)
 
+        self._mech_sub._debug_step_hint = step
         sub_result = self._mech_sub.step(t, self._dt)
+        sub_meta = sub_result.metadata or {}
+        failed = newton_failed(sub_result.converged, sub_meta.get("status"))
 
-        # Swap state fields only after an accepted implicit step.
-        if sub_result.converged:
+        # Commit every kept step: a converged one and a 'stagnated' one (the residual at its
+        # round-off floor), which is not cut back. A failed step is rolled back or, with
+        # cut-back off, continued from without being committed. see lesson L20261129-865q
+        if not failed:
             self._mech_sub.swap_state()
 
         return StepResult(
@@ -102,9 +108,16 @@ class ImplicitDynamicStrategy(SolveStrategyBase):
             converged=sub_result.converged,
             iterations=sub_result.iterations,
             residual_norm=sub_result.residual_norm,
-            solver_failed=newton_failed(
-                sub_result.converged, (sub_result.metadata or {}).get("status")
-            ),
+            metadata={
+                "newton": newton_summary(
+                    status=sub_meta.get("status"),
+                    reason=sub_meta.get("reason"),
+                    iterations=sub_result.iterations,
+                    residual_norm=sub_result.residual_norm,
+                    tol=sub_meta.get("tol"),
+                )
+            },
+            solver_failed=failed,
         )
 
     def _update_bcs(self, t: float) -> None:

@@ -1,4 +1,4 @@
-"""The TiPF schema carries no experimental marker and accepts the run-level opt-in."""
+"""The TiPF schema's experimental markers are pinned, hidden from the guided view, and opt-in."""
 
 from __future__ import annotations
 
@@ -7,7 +7,11 @@ from pathlib import Path
 import yaml
 
 from nw_capabilities.contracts import DocumentEnvelope, DocumentSource, SourceFormat
-from nw_capabilities.experimental import schema_experimental_pointers, schema_marks_experimental
+from nw_capabilities.experimental import (
+    schema_experimental_pointers,
+    schema_experimental_values,
+    schema_marks_experimental,
+)
 from tipf.capabilities.documents import (
     DOCUMENT_VERSION,
     SCHEMA_ID,
@@ -20,10 +24,25 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 VALID_CASE = REPO_ROOT / "examples/pf/demos/05_binary_allen_cahn_mixed_bc_3d/config.yaml"
 
 
-def test_marker_inventory_is_empty() -> None:
-    # A new marker must be listed here and in the Experimental tier of
-    # docs/apps/tipf/api/stability.md.
-    assert schema_experimental_pointers(schema_bundle().root) == ()
+#: Whole fields marked experimental (any non-default value). A new marker must be listed
+#: here and in the Experimental tier of docs/apps/tipf/api/stability.md.
+MARKED_FIELDS = {"/parallel/decomposition"}
+#: Fields of which only some values are experimental; same listing rule.
+MARKED_VALUES = {
+    "/parallel/transport": frozenset({"nccl", "nccl_native"}),
+    "/solver/implicit/concentration_update": frozenset({"linearly_implicit"}),
+}
+
+
+def test_marker_inventory_is_pinned() -> None:
+    root = schema_bundle().root
+    assert set(schema_experimental_pointers(root)) == MARKED_FIELDS | set(MARKED_VALUES)
+    for pointer in MARKED_FIELDS:
+        assert schema_marks_experimental(root, pointer), pointer
+        assert not schema_experimental_values(root, pointer), pointer
+    for pointer, values in MARKED_VALUES.items():
+        assert schema_experimental_values(root, pointer) == values, pointer
+        assert not schema_marks_experimental(root, pointer), pointer
 
 
 def test_guided_view_carries_no_experimental_field() -> None:

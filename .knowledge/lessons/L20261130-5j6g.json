@@ -1,0 +1,32 @@
+{
+  "id": "L20261130-5j6g",
+  "date_found": "2026-11-30",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-30",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.eigen.batched_lobpcg",
+    "file": "libs/tisolvers/src/tisolvers/eigen/batched_lobpcg.py",
+    "symbol": "BatchedLOBPCGSolver._zero",
+    "line_hint": "_zero, called by _carry_images and _update"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Review of the guarded sums while tracing a Kahan fast-math guard failure reported from an engine build; confirmed by measuring the real kernels against a sequential-Kahan emulation."
+  },
+  "symptom": "Under fast math, two guarded Kahan sums returned the plain sum. With terms [1, t, ...], t = eps/4 in f64, the result was exactly 1 where sequential Kahan gives 1 + 3 eps (carried images, 12 terms) and 1 + 2 eps (reused search image, 8 terms). Measured on macOS arm64, Taichi 1.7.4, LLVM 15.0.7, CPU. No test covered it; the eigenvalues of a small solve were unchanged and the residuals differed in the last places.",
+  "root_cause": "The guard ORs a run-time zero into the Kahan intermediates so that fast math cannot fold the correction term away. The zero was status[f] < 0, evaluated inside if status[f] == 0. The enclosing condition lets the compiler prove the comparison false, so it became a constant and the guard was removed.",
+  "fix": "The zero comes from guard_zero, a dedicated per-field i32 field that nothing writes and that is read only for the guard.",
+  "prevention": "Take a fast-math guard zero from a value about which the surrounding code tells the compiler nothing: not a loop index, not the bound of an enclosing loop, not a value tested by an enclosing condition. Use a kernel argument or a field that is always zero and is used only for the guard. Give every guarded sum a test that compares it with a sequential-Kahan emulation under fast math on the real kernel, as libs/tisolvers/tests/unit/eigen/test_batched_lobpcg_compensation.py does.",
+  "references": {
+    "commit": "405791def; 6e8fba527",
+    "issue": "",
+    "pr": "1277",
+    "plan": ""
+  },
+  "related": [
+    "L396"
+  ]
+}

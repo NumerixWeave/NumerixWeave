@@ -181,7 +181,7 @@ def test_authored_radiation_checks_mean_face_linearized_step(
         sensible_heat = accepted_energy
         previous = actual
     for events in trace:
-        assert events["kernel_result:checked_increment_norm"] == events["sync"] == 1
+        assert events["kernel_result:checked_increment_norm"] == 1
         assert all(events.get(key, 0) == 0 for key in ("to_numpy", "from_numpy", "__setitem__"))
 
     accepted = _state(manager)

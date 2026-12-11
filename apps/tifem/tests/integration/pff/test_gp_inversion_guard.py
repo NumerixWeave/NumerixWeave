@@ -66,6 +66,8 @@ def _config(route: str, erosion: dict[str, Any] | None = None) -> dict[str, Any]
         damage["erosion"] = erosion
     return {
         "name": "gp_inversion",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": mesh,
         "physics": {
             "mechanics": {

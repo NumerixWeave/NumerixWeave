@@ -35,7 +35,9 @@ def _make_material(
     elastic = BulkShearElasticParams(K=10.0 + mat_id, G=4.0 + mat_id)
     pf_model = None
     if with_pff:
-        pf_model = PFModelParams(pf_type="spall", params=PFParams(Gc=Gc, ell=lc))
+        pf_model = PFModelParams(
+            pf_type="spall", params=PFParams(Gc=Gc, ell=lc, xi=1.0, a1=1.0, a2=0.0)
+        )
     return MaterialConfig(id=mat_id, type="Elastic", Elastic=elastic, PF_model=pf_model)
 
 

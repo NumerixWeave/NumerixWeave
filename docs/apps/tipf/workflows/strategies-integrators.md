@@ -8,7 +8,7 @@ strategy class, not editing the manager loop.
 |---|---|---|---|
 | `explicit_fd` | `ExplicitFDStrategy` | None | Forward-Euler finite differences. This is the default and works for the shipped KKS and binary Allen-Cahn demos, in 2-D and 3-D. |
 | `imex_fd` | `ImexFDStrategy` | `solver.imex` | Scalar IMEX path. Requires a model exposing `imex_split()`. The multiphase KKS model does NOT expose `imex_split()` (its φ is a vector field with a monolithic reaction/diffusion coupling) and its `StrategyFactory` branch raises an actionable `NotImplementedError` — **vector KKS IMEX is explicitly out of scope**, not a scheduling gap. |
-| `implicit_fd` | `ImplicitFDStrategy` | `solver.implicit` | Backward-Euler outer Newton-Krylov path using `tisolvers` for φ. The KKS concentration update is selected by `solver.implicit.concentration_update`: `explicit` (default; keeps the explicit limit `dt_c`, `dt > dt_c` is refused, issue #977) or `subcycled` (the explicit update sub-cycled at `dt / n_sub ≤ dt_c`, the model's `dt` clamps lifted; see below). Works in 2-D and 3-D for both models. The KKS φ residual uses the activity gate frozen at step start and the pair prefactor read from φⁿ (see below). |
+| `implicit_fd` | `ImplicitFDStrategy` | `solver.implicit` | Backward-Euler outer Newton-Krylov path using `tisolvers` for φ. The KKS concentration update is selected by `solver.implicit.concentration_update`: `explicit` (default; keeps the explicit limit `dt_c`, `dt > dt_c` is refused, issue #977) `subcycled` (the explicit update sub-cycled at `dt / n_sub ≤ dt_c`, the model's `dt` clamps lifted) or `linearly_implicit` (experimental; see below). Works in 2-D and 3-D for both models. The KKS φ residual uses the activity gate frozen at step start and the pair prefactor read from φⁿ (see below). |
 
 ### Supported strategy matrix (field-topology aware)
 
@@ -28,15 +28,30 @@ that make this matrix hold are documented in
 
 ### KKS time-step limit (concentration-explicit)
 
-KKS `compute_c` is forward-Euler diffusion under every strategy, so
+This section covers `explicit_fd` and the default
+`solver.implicit.concentration_update: explicit` of `implicit_fd`; `subcycled` and the
+experimental `linearly_implicit` lift the limit (see "KKS Concentration Update" below).
+
+KKS `compute_c` is forward-Euler diffusion, so with the explicit concentration update
 `implicit_fd` does not lift its limit `dt_c = dx² / (2·dims·D_max)`
 (`KKSModel.dt_c`). Config runs clamp `dt` to it at init, which means
-`implicit_fd` never steps a KKS run further than `explicit_fd` does.
+`implicit_fd` with that update never steps a KKS run further than `explicit_fd` does.
 `ExplicitFDStrategy` and `ImplicitFDStrategy` raise a `ValueError` when
 `model.dt > dt_c` (a hand-set `dt`), and after every step they check `c_i`,
-`antitrapping_current` and `c` for inf/NaN, raising a `FloatingPointError`
-that names the step and the first non-finite field. A larger KKS step needs a
-sub-stepped or implicit concentration update (issue #977).
+`antitrapping_current` and `c` for inf/NaN and `c` for leaving `[0, 1]`, raising a
+`FloatingPointError` that names the step and the first failed check (`non-finite c`,
+`c outside [0, 1]`, ...). The range check matters because the bounded partition Newton
+keeps the state finite past the limit: an explicit run at `7·dt_c` with the `dt` refusal
+bypassed stays finite for 80 steps and ends with `max c = 6.6`. A larger KKS step needs
+`implicit_fd` with `concentration_update: subcycled` or `linearly_implicit` (issue #977).
+
+`dt_c` is a sufficient bound, not the sharp one. It is the five/seven-point forward-Euler
+limit with `D_max`, which bounds the effective diffusivity `Σ_α φ_α D_α k_α`. The 2-D
+compact (Karma) and 3-D 19-point stencils of `compute_c` have spectral radius
+`16·D / (3·dx²)`, so on a pure phase forward Euler is stable up to `1.5·dt_c` in 2-D and
+`2.25·dt_c` in 3-D. Measured on the 12x6 Neumann fixture in pure liquid: a checkerboard
+perturbation decays at `1.5·dt_c` and grows at `1.55·dt_c` (the largest Neumann mode puts
+the limit at `1.533·dt_c`).
 
 The per-cell partition Newton keeps every phase concentration inside
 `[b, 1 - b]` (`b = 1e-12` in f64, `1e-6` in f32) by halving a step that would
@@ -77,11 +92,11 @@ an option:
 |---|---|---|
 | `explicit` (default) | `compute_c` once at `dt` | the model clamps `dt` to `dt_c` at init; a hand-set `dt > dt_c` raises |
 | `subcycled` | `SubcycledConcentrationStage`: `compute_c` `n_sub` times at `dt / n_sub`, the per-cell partition re-solved and `D_α φ_α` refreshed (`KKSModel.repartition`) before every sub-step but the first, antitrapping current frozen at its macro-step value | the model's `dt` clamps are lifted (`clamp_dt=()`); `dt / n_sub ≤ dt_c` is enforced instead |
-| `linearly_implicit` | `LinearlyImplicitConcentrationStage`: `(I − Δt ∇·(D_eff ∇)) δc = Δt · rate(cⁿ)`, `cⁿ⁺¹ = cⁿ + δc`, with `rate` the explicit species rate (`KKSModel.compute_c_rate`) and `D_eff = Σ_α φ_α D_α k_α` the partition-slope-weighted diffusivity (`compute_effective_diffusivity`, `k_α` from `ticonstit` `partition_slope`, `Σ φ_α k_α = 1`), solved by tisolvers CG on the matrix-free `VariableCoefficientHelmholtzOperator` (`INV-IMP-4`) | none: the model's `dt` clamps are lifted and no `dt_c` check runs; the finiteness check stays |
+| `linearly_implicit` (experimental, needs `allow_experimental: true`) | `LinearlyImplicitConcentrationStage`: `(I − Δt ∇·(D_eff ∇)) δc = Δt · rate(cⁿ)`, `cⁿ⁺¹ = cⁿ + δc`, with `rate` the explicit species rate (`KKSModel.compute_c_rate`) and `D_eff = Σ_α φ_α D_α k_α` the partition-slope-weighted diffusivity (`compute_effective_diffusivity`, `k_α` from `ticonstit` `partition_slope`, `Σ φ_α k_α = 1`), solved by tisolvers CG on the matrix-free `VariableCoefficientHelmholtzOperator` (`INV-IMP-4`) | no `dt_c` check: the model's `dt` clamps are lifted; the state check stays and is what bounds `dt` in practice (see below) |
 
 `n_sub = ceil(dt / (safety · dt_c))` (`solver.implicit.subcycle.substeps: auto`) or a fixed
-integer. A sub-cycle that leaves a non-finite `c`, `c_i` or antitrapping current is rolled
-back to the step-start `c`/`c_i` and retried with `cut_factor` times more sub-steps up to
+integer. A sub-cycle that leaves a non-finite `c`, `c_i` or antitrapping current, or a `c`
+outside `[0, 1]`, is rolled back to the step-start `c`/`c_i` and retried with `cut_factor` times more sub-steps up to
 `max_substeps`, then raises; `retry_on_partition_nonconvergence: true` also retries when the
 bounded partition Newton reported an unconverged cell (off by default: it flags a small
 fraction of calls at tight tolerances on a finite state). With `n_sub = 1` the stage runs
@@ -91,7 +106,12 @@ is conserved to round-off by every sub-step (the same conservative face-flux ker
 conservative face-flux stencil as the explicit update, so `Σ δc = Δt Σ rate = 0` to round-off
 whatever the CG tolerance; the diffusion part is unconditionally stable, the dropped terms
 (`δc ∇k_α`, the partition nonlinearity) are explicit and first order, one species only (the
-built-in dilute thermodynamics behind `partition_slope`). `StepResult.c_linear_iters` /
+built-in dilute thermodynamics behind `partition_slope`). The scheme is not unconditionally
+stable as a whole: the explicit right-hand side is the full rate at `cⁿ` with the phase
+concentrations re-partitioned at `φⁿ⁺¹`, and its Jacobian in interface cells is not the
+frozen `∇·(D_eff ∇)`. On the 12x6 fixture `c` stays in `[0, 1]` for 60 steps at `20·dt_c`,
+leaves it at step 10 at `40·dt_c` and at step 4 at `100·dt_c`, where the state check
+stops the run (the φ Newton kept converging until step 42 at `40·dt_c`). `StepResult.c_linear_iters` /
 `c_linear_residual` / `c_linear_converged` carry the CG diagnostics; a non-converged solve
 raises. The sub-cycle follows the pattern of the
 material-point ladder in `ticonstit.bricks.substepping` (equal sub-increments with `dt`

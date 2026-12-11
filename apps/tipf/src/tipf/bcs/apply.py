@@ -1,9 +1,16 @@
 """Component-aware Dirichlet lifting, projection, and slab writeback.
 
-Each applicator owns one component-valued prescribed field ``g`` and one
-spatial free mask for a model state field. Boundary state is compiled once;
-each step launches one boundary-slab writeback kernel per target field, with no
-Python face loop or host synchronization.
+Each applicator keeps the per-face prescribed values of one model state field in a small
+device array, ``(faces, components)``. The writeback reads only that array: each step
+launches one boundary-slab kernel per target field, with no Python face loop or host
+synchronization, and no state at the grid size.
+
+The full-size lifting state, the prescribed field ``g`` (zero off the Dirichlet faces) and
+the spatial free mask, exists only for lifted solves (IMEX and implicit), which need
+``P`` and ``g`` everywhere. :meth:`DirichletApplicator.ensure_lift_state` allocates and
+fills it on first use; :meth:`~DirichletApplicator.project_free` and
+:meth:`~DirichletApplicator.recover` call it. An explicit run never does, so it holds no
+lifting state.
 """
 
 import numpy as np
@@ -46,8 +53,10 @@ class DirichletApplicator:
         self._value_fields: dict[str, ti.lang.Field] = {}
         self._dirichlet_faces: list[tuple[str, int, int]] = []
 
+        # Full-size lifting state, allocated by ensure_lift_state() for lifted solves only.
         self.g = None
         self.free_mask = None
+        self._face_values = None
         self._components = 0
         self._dtype = None
         if not self._has_dirichlet:
@@ -61,22 +70,49 @@ class DirichletApplicator:
         self._validate_targets()
         face_values = self._face_values_array(names)
 
-        if self._components == 1:
-            self.g = ti.field(dtype=self._dtype, shape=grid.d_size)
-        else:
-            self.g = ti.Vector.field(self._components, dtype=self._dtype, shape=grid.d_size)
-        self.free_mask = ti.field(dtype=ti.int32, shape=grid.d_size)
-
-        self._initialize_lifting_state()
-        device_values = ti.ndarray(
+        # Row f holds face f's prescribed value (zero on a face that is not Dirichlet), in
+        # the face order of ``names``. An ndarray, so it adds no SNode tree.
+        self._face_values = ti.ndarray(
             dtype=self._dtype,
             shape=(len(names), self._components),
         )
-        device_values.from_numpy(face_values)
+        self._face_values.from_numpy(face_values)
+
+    @property
+    def lift_state_allocated(self) -> bool:
+        """Whether ``g`` and ``free_mask`` exist (always ``False`` without a Dirichlet face)."""
+        return self.g is not None
+
+    def ensure_lift_state(self) -> None:
+        """Allocate and fill ``g`` and ``free_mask`` at the grid size, once.
+
+        Only lifted solves need them (see lesson L20261128-m8bp). Fields declared before this call and not yet
+        materialized (a caller's lift scratch, for instance) land in the same SNode tree:
+        the initializing kernel materializes them all. A no-op without a Dirichlet face or
+        when the state already exists.
+        """
+        if not self._has_dirichlet or self.g is not None:
+            return
+        size = self.grid.d_size
+        if self._components == 1:
+            self.g = ti.field(dtype=self._dtype, shape=size)
+        else:
+            self.g = ti.Vector.field(self._components, dtype=self._dtype, shape=size)
+        self.free_mask = ti.field(dtype=ti.int32, shape=size)
+        self._initialize_lifting_state()
+        self._compile_boundary_state(self._face_values)
+
+    def _compile_boundary_state(self, device_values) -> None:
         if self._rank == 2:
             self._compile_boundary_state_2d(device_values)
         else:
             self._compile_boundary_state_3d(device_values)
+
+    def _writeback(self, target) -> None:
+        if self._rank == 2:
+            self._writeback_2d(target, self._face_values)
+        else:
+            self._writeback_3d(target, self._face_values)
 
     def _resolve_policy(self, bc_cfg: FieldBCConfig | BCConfig) -> FieldBCConfig:
         if isinstance(bc_cfg, FieldBCConfig):
@@ -127,14 +163,19 @@ class DirichletApplicator:
         return values
 
     def apply(self) -> None:
-        """Write ``g`` on all configured slabs with one launch per field."""
+        """Write the prescribed face values on all configured slabs, one launch per field."""
         if not self._has_dirichlet:
             return
         for target in self.fields.values():
             self.apply_to(target)
 
     def apply_to(self, target) -> None:
-        """Write ``g`` to one compatible physical or strategy-owned field."""
+        """Write the prescribed face values to one compatible physical or strategy-owned field.
+
+        Faces are written in the order ``x_min, x_max, y_min, ...``, so an edge or corner
+        cell shared by two Dirichlet faces ends with the later face's value, the value
+        :meth:`ensure_lift_state` puts in ``g`` there.
+        """
         if not self._has_dirichlet:
             return
         shape = tuple(target.shape)
@@ -149,16 +190,14 @@ class DirichletApplicator:
             )
         if target.dtype != self._dtype:
             raise TypeError(f"Writeback target dtype {target.dtype} does not match {self._dtype}.")
-        if self._rank == 2:
-            self._writeback_2d(target)
-        else:
-            self._writeback_3d(target)
+        self._writeback(target)
 
     def project_free(self, source, destination) -> None:
         """Apply the spatial free projector ``P`` entirely on device."""
         if not self._has_dirichlet:
             destination.copy_from(source)
             return
+        self.ensure_lift_state()
         self._project_free_kernel(source, destination)
 
     def recover(self, free_state, destination) -> None:
@@ -166,6 +205,7 @@ class DirichletApplicator:
         if not self._has_dirichlet:
             destination.copy_from(free_state)
             return
+        self.ensure_lift_state()
         self._recover_kernel(free_state, destination)
 
     def sync_scalar_to_vector(self, scalar, vector, *, component: int) -> None:
@@ -190,6 +230,14 @@ class DirichletApplicator:
         else:
             for component in ti.static(range(self._components)):
                 self.g[index][component] = values[face, component]
+
+    @ti.func
+    def _write_face(self, target: ti.template(), index, values: ti.template(), face: ti.template()):
+        if ti.static(self._components == 1):
+            target[index] = values[face, 0]
+        else:
+            for component in ti.static(range(self._components)):
+                target[index][component] = values[face, component]
 
     @ti.kernel
     def _initialize_lifting_state(self):
@@ -238,43 +286,45 @@ class DirichletApplicator:
                 self._set_constraint(ti.Vector([i, j, self.grid.d_size[2] - 1]), values, 5)
 
     @ti.kernel
-    def _writeback_2d(self, target: ti.template()):
+    def _writeback_2d(self, target: ti.template(), values: ti.types.ndarray()):
+        nx = self.grid.d_size[0]
+        ny = self.grid.d_size[1]
         if ti.static(self._face_codes[0]):
-            for j in range(self.grid.d_size[1]):
-                target[0, j] = self.g[0, j]
+            for j in range(ny):
+                self._write_face(target, ti.Vector([0, j]), values, 0)
         if ti.static(self._face_codes[1]):
-            for j in range(self.grid.d_size[1]):
-                target[self.grid.d_size[0] - 1, j] = self.g[self.grid.d_size[0] - 1, j]
+            for j in range(ny):
+                self._write_face(target, ti.Vector([nx - 1, j]), values, 1)
         if ti.static(self._face_codes[2]):
-            for i in range(self.grid.d_size[0]):
-                target[i, 0] = self.g[i, 0]
+            for i in range(nx):
+                self._write_face(target, ti.Vector([i, 0]), values, 2)
         if ti.static(self._face_codes[3]):
-            for i in range(self.grid.d_size[0]):
-                target[i, self.grid.d_size[1] - 1] = self.g[i, self.grid.d_size[1] - 1]
+            for i in range(nx):
+                self._write_face(target, ti.Vector([i, ny - 1]), values, 3)
 
     @ti.kernel
-    def _writeback_3d(self, target: ti.template()):
+    def _writeback_3d(self, target: ti.template(), values: ti.types.ndarray()):
+        nx = self.grid.d_size[0]
+        ny = self.grid.d_size[1]
+        nz = self.grid.d_size[2]
         if ti.static(self._face_codes[0]):
-            for j, k in ti.ndrange(self.grid.d_size[1], self.grid.d_size[2]):
-                target[0, j, k] = self.g[0, j, k]
+            for j, k in ti.ndrange(ny, nz):
+                self._write_face(target, ti.Vector([0, j, k]), values, 0)
         if ti.static(self._face_codes[1]):
-            for j, k in ti.ndrange(self.grid.d_size[1], self.grid.d_size[2]):
-                i = self.grid.d_size[0] - 1
-                target[i, j, k] = self.g[i, j, k]
+            for j, k in ti.ndrange(ny, nz):
+                self._write_face(target, ti.Vector([nx - 1, j, k]), values, 1)
         if ti.static(self._face_codes[2]):
-            for i, k in ti.ndrange(self.grid.d_size[0], self.grid.d_size[2]):
-                target[i, 0, k] = self.g[i, 0, k]
+            for i, k in ti.ndrange(nx, nz):
+                self._write_face(target, ti.Vector([i, 0, k]), values, 2)
         if ti.static(self._face_codes[3]):
-            for i, k in ti.ndrange(self.grid.d_size[0], self.grid.d_size[2]):
-                j = self.grid.d_size[1] - 1
-                target[i, j, k] = self.g[i, j, k]
+            for i, k in ti.ndrange(nx, nz):
+                self._write_face(target, ti.Vector([i, ny - 1, k]), values, 3)
         if ti.static(self._face_codes[4]):
-            for i, j in ti.ndrange(self.grid.d_size[0], self.grid.d_size[1]):
-                target[i, j, 0] = self.g[i, j, 0]
+            for i, j in ti.ndrange(nx, ny):
+                self._write_face(target, ti.Vector([i, j, 0]), values, 4)
         if ti.static(self._face_codes[5]):
-            for i, j in ti.ndrange(self.grid.d_size[0], self.grid.d_size[1]):
-                k = self.grid.d_size[2] - 1
-                target[i, j, k] = self.g[i, j, k]
+            for i, j in ti.ndrange(nx, ny):
+                self._write_face(target, ti.Vector([i, j, nz - 1]), values, 5)
 
     @ti.kernel
     def _project_free_kernel(self, source: ti.template(), destination: ti.template()):
@@ -307,4 +357,160 @@ class DirichletApplicator:
             scalar[index] = vector[index][component]
 
 
-__all__ = ["DirichletApplicator"]
+@ti.data_oriented
+class SlabDirichletApplicator(DirichletApplicator):
+    """:class:`DirichletApplicator` on one rank's x-slab (:class:`~tipf.grid.slab_grid.SlabGrid`).
+
+    The constrained cells are the global ones restricted to the owned planes: the x faces
+    exist only on the ranks owning global plane 0 or ``Nx - 1``, and the y/z faces span the
+    owned planes. Ghost planes are never constrained here; they receive the owner's
+    written-back values at the next halo exchange. Faces are compiled in the serial order
+    (``x_min, x_max, y_min, ...``), so an edge or corner cell keeps the value of the last
+    face that claims it, as in the serial run. The per-rank extents are runtime kernel
+    arguments, so every rank compiles the same kernels.
+    """
+
+    def __init__(self, bc_cfg, grid, fields):
+        lo, hi = grid.owned_storage
+        last = grid.global_size[0] - 1
+        owns_min = grid.owned_start == 0
+        owns_max = grid.owned_start <= last < grid.owned_stop
+        self._extents = (
+            lo,
+            hi,
+            int(owns_min),
+            lo,
+            int(owns_max),
+            grid.storage_x(last) if owns_max else lo,
+        )
+        super().__init__(bc_cfg, grid, fields)
+
+    def _compile_boundary_state(self, device_values) -> None:
+        if self._rank == 2:
+            self._compile_slab_2d(device_values, *self._extents)
+        else:
+            self._compile_slab_3d(device_values, *self._extents)
+
+    def _writeback(self, target) -> None:
+        if self._rank == 2:
+            self._writeback_slab_2d(target, self._face_values, *self._extents)
+        else:
+            self._writeback_slab_3d(target, self._face_values, *self._extents)
+
+    @ti.kernel
+    def _compile_slab_2d(
+        self,
+        values: ti.types.ndarray(),
+        x_lo: ti.i32,
+        x_hi: ti.i32,
+        min_rows: ti.i32,
+        min_plane: ti.i32,
+        max_rows: ti.i32,
+        max_plane: ti.i32,
+    ):
+        if ti.static(self._face_codes[0]):
+            for _r, j in ti.ndrange(min_rows, self.grid.d_size[1]):
+                self._set_constraint(ti.Vector([min_plane, j]), values, 0)
+        if ti.static(self._face_codes[1]):
+            for _r, j in ti.ndrange(max_rows, self.grid.d_size[1]):
+                self._set_constraint(ti.Vector([max_plane, j]), values, 1)
+        if ti.static(self._face_codes[2]):
+            for i in range(x_lo, x_hi):
+                self._set_constraint(ti.Vector([i, 0]), values, 2)
+        if ti.static(self._face_codes[3]):
+            for i in range(x_lo, x_hi):
+                self._set_constraint(ti.Vector([i, self.grid.d_size[1] - 1]), values, 3)
+
+    @ti.kernel
+    def _compile_slab_3d(
+        self,
+        values: ti.types.ndarray(),
+        x_lo: ti.i32,
+        x_hi: ti.i32,
+        min_rows: ti.i32,
+        min_plane: ti.i32,
+        max_rows: ti.i32,
+        max_plane: ti.i32,
+    ):
+        ny = self.grid.d_size[1]
+        nz = self.grid.d_size[2]
+        if ti.static(self._face_codes[0]):
+            for _r, j, k in ti.ndrange(min_rows, ny, nz):
+                self._set_constraint(ti.Vector([min_plane, j, k]), values, 0)
+        if ti.static(self._face_codes[1]):
+            for _r, j, k in ti.ndrange(max_rows, ny, nz):
+                self._set_constraint(ti.Vector([max_plane, j, k]), values, 1)
+        if ti.static(self._face_codes[2]):
+            for i, k in ti.ndrange((x_lo, x_hi), nz):
+                self._set_constraint(ti.Vector([i, 0, k]), values, 2)
+        if ti.static(self._face_codes[3]):
+            for i, k in ti.ndrange((x_lo, x_hi), nz):
+                self._set_constraint(ti.Vector([i, ny - 1, k]), values, 3)
+        if ti.static(self._face_codes[4]):
+            for i, j in ti.ndrange((x_lo, x_hi), ny):
+                self._set_constraint(ti.Vector([i, j, 0]), values, 4)
+        if ti.static(self._face_codes[5]):
+            for i, j in ti.ndrange((x_lo, x_hi), ny):
+                self._set_constraint(ti.Vector([i, j, nz - 1]), values, 5)
+
+    @ti.kernel
+    def _writeback_slab_2d(
+        self,
+        target: ti.template(),
+        values: ti.types.ndarray(),
+        x_lo: ti.i32,
+        x_hi: ti.i32,
+        min_rows: ti.i32,
+        min_plane: ti.i32,
+        max_rows: ti.i32,
+        max_plane: ti.i32,
+    ):
+        ny = self.grid.d_size[1]
+        if ti.static(self._face_codes[0]):
+            for _r, j in ti.ndrange(min_rows, ny):
+                self._write_face(target, ti.Vector([min_plane, j]), values, 0)
+        if ti.static(self._face_codes[1]):
+            for _r, j in ti.ndrange(max_rows, ny):
+                self._write_face(target, ti.Vector([max_plane, j]), values, 1)
+        if ti.static(self._face_codes[2]):
+            for i in range(x_lo, x_hi):
+                self._write_face(target, ti.Vector([i, 0]), values, 2)
+        if ti.static(self._face_codes[3]):
+            for i in range(x_lo, x_hi):
+                self._write_face(target, ti.Vector([i, ny - 1]), values, 3)
+
+    @ti.kernel
+    def _writeback_slab_3d(
+        self,
+        target: ti.template(),
+        values: ti.types.ndarray(),
+        x_lo: ti.i32,
+        x_hi: ti.i32,
+        min_rows: ti.i32,
+        min_plane: ti.i32,
+        max_rows: ti.i32,
+        max_plane: ti.i32,
+    ):
+        ny = self.grid.d_size[1]
+        nz = self.grid.d_size[2]
+        if ti.static(self._face_codes[0]):
+            for _r, j, k in ti.ndrange(min_rows, ny, nz):
+                self._write_face(target, ti.Vector([min_plane, j, k]), values, 0)
+        if ti.static(self._face_codes[1]):
+            for _r, j, k in ti.ndrange(max_rows, ny, nz):
+                self._write_face(target, ti.Vector([max_plane, j, k]), values, 1)
+        if ti.static(self._face_codes[2]):
+            for i, k in ti.ndrange((x_lo, x_hi), nz):
+                self._write_face(target, ti.Vector([i, 0, k]), values, 2)
+        if ti.static(self._face_codes[3]):
+            for i, k in ti.ndrange((x_lo, x_hi), nz):
+                self._write_face(target, ti.Vector([i, ny - 1, k]), values, 3)
+        if ti.static(self._face_codes[4]):
+            for i, j in ti.ndrange((x_lo, x_hi), ny):
+                self._write_face(target, ti.Vector([i, j, 0]), values, 4)
+        if ti.static(self._face_codes[5]):
+            for i, j in ti.ndrange((x_lo, x_hi), ny):
+                self._write_face(target, ti.Vector([i, j, nz - 1]), values, 5)
+
+
+__all__ = ["DirichletApplicator", "SlabDirichletApplicator"]

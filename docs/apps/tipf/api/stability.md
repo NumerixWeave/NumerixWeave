@@ -23,11 +23,26 @@ uses one warns once and writes `run_metadata.json` to the run's output folder.
 
 | Config path | Experimental part |
 |---|---|
-| — | tipf has no experimental config option today. |
+| `parallel.decomposition` | The whole field: any value other than `none`. `x_slab` runs `binary_allen_cahn` and isotropic `multiphase_kks` with `explicit_fd`, and `binary_allen_cahn` with `imex_fd` and MINRES, cut along x into one slab per rank, on `tidist`; its knobs `parallel.transport` and `parallel.check_halos` are valid only with it and share its status. The `context=` argument of `UnifiedSimManager`, the `tipf.parallel` package and `python -m tipf.parallel` belong to the same tier, as do the sharded output layout, its manifests (`format_version` 1), `python -m tipf.parallel.export`, `tipf.parallel.imex` (`SlabHelmholtzOperator`, `SlabIMEXIntegrator`) and the IMEX allocation records. |
+| `parallel.transport` | The value `nccl`: ghost planes stay on the GPU and move over NCCL (`tidist`'s device transport), with the `stream` or `sync` ordering chosen by `NW_TIDIST_NCCL_FENCE`. Marked on its own so that it keeps this status until it has its own CUDA reference run, whatever becomes of `parallel.decomposition`. The rank record's `exchange_schedules` and, with `NW_TIDIST_PROFILE`, `exchange_profile` belong to the same tier. The value `nccl_native`: ghost planes stay in Taichi CUDA buffers and move over NCCL directly, with mpi4py for launch and control (tidist's `nccl_native` transport); marked on its own for the same reason. |
+| `solver.implicit.concentration_update` | The value `linearly_implicit`: the KKS concentration advanced by one linearly implicit CG solve per `implicit_fd` step, without a `dt_c` check, and its option block `solver.implicit.concentration_linear`. Demoted from stable: the frozen-coefficient operator is not the Jacobian of the concentration rate in interface cells, so the scheme is only conditionally stable. On the 2-D test case it is reliable up to about 20 times the explicit limit `dt_c`; above that the concentration leaves `[0, 1]` (step 10 at `40·dt_c`, step 4 at `100·dt_c`) and the state check stops the run. `explicit` and `subcycled` stay stable. |
+
+Not under the opt-in, because the config does not choose them, but experimental with
+`parallel.decomposition`: the rank count, device binding and rendezvous of a distributed
+run, which come from the launcher (`srun`, `mpiexec`, `torchrun`) and the environment.
 
 Not under the opt-in, because the config does not choose it:
 
+- **Run timers** (`NW_TIPF_TIMING`): `UnifiedSimManager.timings()` and the `timings` key of
+  the x-slab rank record, with the layout described under "Timers" in the
+  [config reference](config-reference.md). An environment variable, so a timed run needs no
+  `allow_experimental`.
+- **Device record**: the `device=` argument of `UnifiedSimManager` and the `device` key of
+  the x-slab rank record (the rank's GPU and the run's rank-to-GPU map from
+  `tidist.device.verify_rank_devices`), experimental with `parallel.decomposition`.
+
 - **Metal back end** (`TI_BACKEND=metal`): f32 only, `solver.kind` in
   `explicit_fd` / `imex_fd`. The back end comes from the environment, not from
-  the config, so a Metal run needs no `allow_experimental`; see
+  the config, so a Metal run needs no `allow_experimental`. The beta's macOS
+  arm64 NW_Engine wheel is CPU only, so Metal is not available with it; see
   [`docs/backend_support.md`](../../backend_support.md).

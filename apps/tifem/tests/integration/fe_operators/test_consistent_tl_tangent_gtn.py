@@ -139,10 +139,34 @@ def _check_flow(step, u, peeq0, sign, plastic):
     np.testing.assert_array_equal(flowing, np.broadcast_to(plastic, flowing.shape))
 
 
-def _assert_derivative(step, u, *, second_order=True):
+def _stress_nucleation_margin(step, u, peeq0):
+    """Per-point ``u - chi_eff`` [Pa] of the stress-nucleation cut after a step to ``u``.
+
+    ``u = sigma_bar + p`` at the end of the step and ``chi_eff = max(chi_n, sigma_bar_n + p_n)``
+    with the start-of-step ``sigma_bar_n`` at zero rate, from the power-law card's constants;
+    negative where the increment is cut.
+    """
+    law = hw.power_law_card(0)["Plastic"]
+    sim = step.sim
+
+    def flow_stress(peeq, edot):
+        return (
+            law["sigma0"]
+            * (1.0 + peeq / law["eps0"]) ** law["n"]
+            * (1.0 + np.maximum(edot, 0.0) / law["edot0"]) ** law["m"]
+            * (1.0 - (hw.T0 / law["T_melt"]) ** law["k"])
+        )
+
+    p_n = sim.Stress0.to_numpy()[..., :3].mean(axis=-1)
+    chi_eff = np.maximum(sim.SNUMX0.to_numpy(), flow_stress(peeq0, 0.0) + p_n)
+    step.internal_force(u)
+    return flow_stress(sim.PEEQ.to_numpy(), sim.EPrate.to_numpy()) + sim.Hydro.to_numpy() - chi_eff
+
+
+def _assert_derivative(step, u, *, second_order=True, sizes=_SIZES):
     worst = 0.0
     for name, direction in _directions(step).items():
-        errors = hw.directional_errors(step, u, direction, _SIZES)
+        errors = hw.directional_errors(step, u, direction, sizes)
         # Round-off plateau of the central difference.
         assert errors.min() < 5e-9, (name, errors)
         if second_order:
@@ -166,16 +190,35 @@ def test_hex8_tangent_matches_central_differences(tmp_path_factory, sign):
 
 @pytest.mark.parametrize("threshold", ["start_of_step_stress", "out_of_reach"])
 def test_stress_nucleation_tangent_matches_central_differences(tmp_path_factory, threshold):
-    """The committed maximum is below every start-of-step value (0) or never reached (1e30)."""
+    """The committed maximum is below every start-of-step value (0) or never reached (1e30).
+
+    The stress update has a kink where ``u = sigma_bar + p`` crosses the threshold, and a
+    central difference that spans it is first order. A 1 us step raises ``u`` above its
+    start-of-step value by at least 2.6e7 Pa at every point (the rate factor adds about 18 %
+    to sigma_bar); at 1 ms some points end within 1e6 Pa of the cut, inside the reach of the
+    finite-difference perturbations. The largest perturbation, 1e-6 m on 0.01 m elements (a
+    strain of 1e-4), moves ``u`` by at most 1.6e7 Pa, so the differences stay on the active
+    side; the 1e-5 m size of the other tests moves it by 1.7e8 Pa and is left out.
+    """
     step = _frozen_step("stress_nucleation", tmp_path_factory)
     active = threshold == "start_of_step_stress"
-    u, peeq0, f0 = _state(step, 1.0, running_maximum=0.0 if active else _CHI_FAR)
+    dt = 1.0e-6  # [s]
+    u, peeq0, f0 = _state(step, 1.0, running_maximum=0.0 if active else _CHI_FAR, dt=dt)
+    sizes = _SIZES[1:]
+    if active:
+        margin = _stress_nucleation_margin(step, u, peeq0)
+        assert margin.min() > 0.0, margin.min()
+        for direction in _directions(step).values():
+            direction = direction / np.abs(direction).max()
+            for h in (sizes[0], -sizes[0]):
+                moved = _stress_nucleation_margin(step, u + h * direction, peeq0) - margin
+                assert (np.abs(moved) < margin).all(), (margin / np.abs(moved)).min()
     _check_flow(step, u, peeq0, 1.0, True)
     # The step raises sigma_bar + p above its start-of-step value at every point.
     nucleated = step.sim.IsNuc.to_numpy() == 1
     assert nucleated.all() if active else not nucleated.any()
     grown = step.sim.VolFrc.to_numpy() - f0
-    worst = _assert_derivative(step, u)
+    worst = _assert_derivative(step, u, sizes=sizes)
     assert not step.failed()
     print(f"stress nucleation, {threshold}: {worst:.1e}, mean porosity growth {grown.mean():.2e}")
     _ACTIVE[threshold] = grown.mean()
@@ -257,20 +300,21 @@ def test_tangent_assembly_reads_the_archive_and_writes_no_state(tmp_path_factory
 
 
 # Element tangents of the default mode at the fixed state of ``_state(step, 1.0)`` (with
-# ``running_maximum=0`` on the stress-nucleation card), evaluated with the kernels and the
-# law as they were before the consistent mode existed on this integrator: Frobenius norm of
-# ``Ktangent`` [N/m], sum of ``GlobalDiag`` [N/m] and ``d . K d`` [N m] for the random
-# direction scaled to unit maximum component.
+# ``running_maximum=0`` on the stress-nucleation card): Frobenius norm of ``Ktangent`` [N/m],
+# sum of ``GlobalDiag`` [N/m] and ``d . K d`` [N m] for the random direction scaled to unit
+# maximum component. The default-mode kernels are those from before the consistent mode
+# existed on this integrator; the law uses the smooth rate factor ``(1 + edot/edot0)^m``,
+# which also sets the zero-rate start-of-step value in the stress-nucleation threshold.
 _DEFAULT_TANGENT_REFERENCE = {
     "gtn_symmetric": {
-        "frobenius": 5.238118570323e09,
-        "diagonal_sum": 3.571689697490e10,
-        "quadratic_form": 4.314552430393e09,
+        "frobenius": 5.249285014723e09,
+        "diagonal_sum": 3.579606151417e10,
+        "quadratic_form": 4.324517063766e09,
     },
     "stress_nucleation_symmetric": {
-        "frobenius": 4.425361209315e09,
-        "diagonal_sum": 3.127860145357e10,
-        "quadratic_form": 3.883047766723e09,
+        "frobenius": 4.831457866099e09,
+        "diagonal_sum": 3.359336610679e10,
+        "quadratic_form": 4.120537504517e09,
     },
 }
 

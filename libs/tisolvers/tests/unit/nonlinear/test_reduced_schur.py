@@ -30,15 +30,6 @@ NX = 6
 ND = 4
 
 
-@pytest.fixture(autouse=True)
-def _ti():
-    gc.collect()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, log_level=ti.WARN)
-    yield
-    gc.collect()
-    ti.reset()
-
-
 def _blocks(seed=7):
     """A well-conditioned dense ``[[A, B], [C, D]]``.
 
@@ -1253,7 +1244,7 @@ def test_the_load_solve_has_its_own_cap_reported():
     assert default.krylov_maxiter_load == default.krylov_maxiter
 
 
-def test_reduction_scratch_is_rebuilt_after_taichi_reset():
+def test_reduction_scratch_is_rebuilt_after_taichi_reset(taichi_suite_init):
     """``ti.reset()`` + ``ti.init()`` never hands a reduction a field of the old program.
 
     A recycled ``id(prog)`` must not resurrect a finalized scratch field (that raised
@@ -1275,7 +1266,7 @@ def test_reduction_scratch_is_rebuilt_after_taichi_reset():
 
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, log_level=ti.WARN)
+    taichi_suite_init()
 
     y = ti.field(ti.f64, shape=4)
     y.from_numpy(np.array([0.5, -7.0, 2.0, 1.0]))
@@ -1289,7 +1280,7 @@ def test_reduction_scratch_is_rebuilt_after_taichi_reset():
         assert rs._NORM_SCRATCH[name] is not old
 
 
-def test_reduction_scratch_does_not_keep_a_reset_program_alive():
+def test_reduction_scratch_does_not_keep_a_reset_program_alive(taichi_suite_init):
     """After ``ti.reset()`` the module holds no strong reference to the old ``Program``.
 
     A strong reference keeps the reset program alive past ``ti.reset()``; its
@@ -1319,7 +1310,7 @@ def test_reduction_scratch_does_not_keep_a_reset_program_alive():
         assert not holders, "reduced_schur keeps the reset Program alive"
     assert old_prog_ref() is None
 
-    ti.init(arch=ti.cpu, default_fp=ti.f64, log_level=ti.WARN)
+    taichi_suite_init()
     y = ti.field(ti.f64, shape=2)
     y.from_numpy(np.array([0.5, -7.0]))
     assert rs._norm_inf(y) == 7.0

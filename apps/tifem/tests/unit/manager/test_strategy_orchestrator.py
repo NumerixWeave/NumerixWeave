@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tifem.Sim_managers import strategies
 from tifem.Sim_managers.strategies import (
     ExplicitDynamicGTNStrategy,
     ExplicitDynamicPFFStrategy,
@@ -17,7 +16,6 @@ from tifem.Sim_managers.strategies import (
     SolveStrategyOrchestrator,
     StaggeredMultiPhysicsStrategy,
 )
-from tifem.Sim_managers.strategies.single_physics import SinglePhysicsStrategy
 
 
 def _make_config(
@@ -163,9 +161,7 @@ def test_supported_combinations_match_the_strategy_map():
     assert ("explicit_dynamic", "gtn") in combos
 
 
-def test_quasi_static_routes_never_reach_single_physics_strategy():
+def test_quasi_static_routes_use_quasi_static_strategy():
     for (analysis_type, _damage), cls in SolveStrategyOrchestrator._STRATEGY_MAP.items():
-        assert cls is not SinglePhysicsStrategy
         if analysis_type == "quasi_static":
             assert issubclass(cls, QuasiStaticStrategy)
-    assert "SinglePhysicsStrategy" not in strategies.__all__

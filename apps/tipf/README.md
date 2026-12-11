@@ -14,10 +14,12 @@ a scaffold banner.
 The distribution is `nw-tipf`; you `import tipf`.
 
 ```bash
-uv sync --package nw-tipf                    # core only
-uv sync --package nw-tipf --extra viz        # + pyvista, plotly
-uv sync --package nw-tipf --extra full       # everything
+uv sync --all-packages
+uv sync --extra viz --package nw-tipf --inexact
 ```
+
+The development backend comes from the workspace root. For the beta install,
+use the engine bundle with the `tipf` extra.
 
 ## Runtime Surface
 

@@ -86,6 +86,7 @@ taxonomy is in `docs/testing_strategy.md`.
 |---|---|
 | Shortened 3-D demos and the supported strategy matrix | `apps/tipf/tests/e2e/test_3d_demo_smokes.py` |
 | `python -m tipf.compare` CLI | `apps/tipf/tests/e2e/test_compare.py` |
+| Full runs of the binary Allen-Cahn demos (01a `config_binary_ac.yaml`, 05) against the analytic tanh front and the symmetric steady state | `apps/tipf/tests/e2e/test_binary_demo_acceptance.py` |
 
 ## Capability provider
 

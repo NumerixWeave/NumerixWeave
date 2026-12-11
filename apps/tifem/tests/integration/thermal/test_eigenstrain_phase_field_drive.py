@@ -12,19 +12,22 @@ and the spall or ASB history route. The drives the PF kernels read are
 ``eps* = alpha (T - T_sf)`` (isotropic) or ``diag(alpha_i) (T - T_sf)`` (principal triple).
 
 Free body (symmetry planes only): the thermal strain is compatible, the converged state is
-stress-free and the history must stay zero at every accepted step, whether the body is heated,
-cooled, or started away from its stress-free temperature. The history is the running maximum
-over accepted steps, so its final value bounds every step. The bound is the drive of a residual
-mechanical strain of ``1e-9 alpha |dT|`` (a few orders above the solver tolerances, nine below
-the thermal strain): ``H <= K/2 (3e-9 alpha dT)^2``, about ``1e-12`` J/m^3. Before the history
-was evaluated from the solved state and committed per accepted step, a cooled free body kept
-``K/2 (3 alpha dT)^2 = 1.08e6`` J/m^3.
+stress-free and the history must stay zero at every accepted step. The cases are a body cooled
+from, and a body started below, its stress-free temperature: there the unsolved state is
+tensile, so a drive read before the mechanical solve would show. (A heated body, or one started
+above, is compressive before the solve and cannot show that failure.) The history is the
+running maximum over accepted steps, so its final value bounds every step. The bound is the
+drive of a residual mechanical strain of ``1e-9 alpha |dT|`` (a few orders above the solver
+tolerances, nine below the thermal strain): ``H <= K/2 (3e-9 alpha dT)^2``, about ``1e-12``
+J/m^3. Before the history was evaluated from the solved state and committed per accepted step,
+a cooled free body kept ``K/2 (3 alpha dT)^2 = 1.08e6`` J/m^3.
 
 Clamped body (every node fixed, ``eps = 0``, ``F = I``): ``eps_mech = -eps*``. Cooling by
-``dT < 0`` gives the tensile drive ``K/2 (3 alpha dT)^2`` on both formulations; heating gives a
-compressive volume change and no spall drive. With a principal triple the volumetric part is
-``K/2 <-(sum alpha_i) dT>+^2`` and the ASB drive ``mu |dev(diag(alpha_i)) dT|^2``, checked
-against NumPy.
+``dT < 0`` gives the tensile drive ``K/2 (3 alpha dT)^2`` on both formulations. Heating gives a
+compressive volume change and no spall drive; ``test_eigenstrain_phase_field_stress.py`` asserts
+a zero history and phase field on every heated bar it runs, clamped ones included, on both
+formulations. With a principal triple the volumetric part is ``K/2 <-(sum alpha_i) dT>+^2`` and
+the ASB drive ``mu |dev(diag(alpha_i)) dT|^2``, checked against NumPy.
 
 Conduction: one end held cold, the temperature diffuses along an otherwise insulated free bar
 over several steps. The history must equal the running maximum, over accepted steps, of the
@@ -42,7 +45,16 @@ pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
 ALPHA = 1.2e-5
 T_SF = 300.0
 MU = eb.E_PA / (2.0 * (1.0 + eb.NU))
-PF_PARAMS = {"Gc": 2.7e3, "ell": 0.5, "kappa": 1.0e-8, "xi": 0.0, "m": 2.0, "eta_d": 0.0}
+PF_PARAMS = {
+    "Gc": 2.7e3,
+    "ell": 0.5,
+    "a1": 1.0,
+    "a2": 0.0,
+    "kappa": 1.0e-8,
+    "xi": 0.0,
+    "m": 2.0,
+    "eta_d": 0.0,
+}
 
 
 def _damage(pf_type: str) -> dict:
@@ -80,13 +92,11 @@ def _history(mgr) -> np.ndarray:
     return history
 
 
-#: (temperature at t = 0, temperature ramp over the run or None): heated, cooled, started below
-#: and above the stress-free temperature (held there).
+#: (temperature at t = 0, temperature ramp over the run or None): cooled, and started below the
+#: stress-free temperature (held there).
 FREE_CASES = {
-    "heated": (T_SF, (T_SF, T_SF + 100.0)),
     "cooled": (T_SF, (T_SF, T_SF - 100.0)),
     "start_below": (T_SF - 100.0, None),
-    "start_above": (T_SF + 100.0, None),
 }
 
 
@@ -137,18 +147,6 @@ def test_clamped_cooled_body_takes_the_analytic_spall_drive(tmp_path, formulatio
     expected = 0.5 * eb.BULK * (3.0 * ALPHA * d_t) ** 2
     assert expected == pytest.approx(1.08e6, rel=1e-3)
     np.testing.assert_allclose(_history(mgr), expected, rtol=1.0e-10, atol=0.0)
-
-
-@pytest.mark.parametrize("formulation", ["small_strain", "total_lagrangian"])
-def test_clamped_heated_body_has_no_spall_drive(tmp_path, formulation):
-    mgr = _run(
-        tmp_path,
-        eb.dirichlet("clamped", 2),
-        formulation=formulation,
-        t0=T_SF,
-        temperature_ramp=(T_SF, T_SF + 100.0),
-    )
-    np.testing.assert_array_equal(_history(mgr), 0.0)
 
 
 def _principal_reference(principal, d_t):

@@ -15,6 +15,7 @@ from .block_ops import finite, kahan_add, lanes_add, lanes_total
 from .orthogonalization import BlockOrthogonalizer
 from .preconditioners import qualify_spd_action
 from .projected import ProjectedJacobi
+from .scales import INFINITY_BITS, SMALLEST_NORMAL_BITS, magnitude_bits
 
 
 @ti.data_oriented
@@ -150,7 +151,8 @@ class LOBPCGSolver:
         self.order = ti.field(ti.i32, shape=())
         self.orthogonality = ti.field(dtype, shape=())
         self.gram_partials = ti.field(dtype, shape=(self.c, self.c, self.chunks))
-        # Certificate scratch: chunk maxima of |R|, |A X|, |B X|; chunk partials of the
+        # Certificate scratch: chunk maxima of |R|, |A X|, |B X| (stored as their magnitude
+        # bits, see _certificate_scale); chunk partials of the
         # scaled norms (rows 0-2), X^T X (rows 3..2+b) and X^T B X (rows 3+b..2+2b).
         self.scale_partials = ti.field(dtype, shape=(3, self.b, self.chunks))
         self.scales = ti.field(dtype, shape=(3, self.b))
@@ -976,7 +978,7 @@ class LOBPCGSolver:
                 self.orthogonality[None] = 0.0
                 if ti.static(metric):
                     self.b_orthogonality[None] = 0.0
-            peaks = ti.Vector.zero(ti.f64, 3)
+            peaks = ti.Vector.zero(ti.i64, 3)
             bad = 0
             for step in range(256):
                 i = chunk * 256 + step
@@ -993,21 +995,34 @@ class LOBPCGSolver:
                     if ti.static(metric):  # noqa: SIM102 -- compile-time specialization
                         if not finite(image[i, j]):
                             bad = 1
-                    peaks[0] = ti.max(peaks[0], ti.abs(residual))
-                    peaks[1] = ti.max(peaks[1], ti.abs(self.AX[i, j]))
-                    peaks[2] = ti.max(peaks[2], ti.abs(image[i, j]))
+                    entries = ti.Vector([residual, self.AX[i, j], image[i, j]])
+                    for k in ti.static(range(3)):
+                        bits = magnitude_bits(entries[k])
+                        if bits <= ti.i64(INFINITY_BITS):
+                            peaks[k] = ti.max(peaks[k], bits)
             for k in ti.static(range(3)):
-                self.scale_partials[k, j, chunk] = peaks[k]
+                self.scale_partials[k, j, chunk] = ti.bit_cast(peaks[k], ti.f64)
             if bad:
                 ti.atomic_max(self.status[None], 4)
 
     @ti.func
     def _certificate_scale(self, k, j):
-        """Folded maximum of a residual-scale row (exact, order-free)."""
-        scale = 0.0
+        """Folded maximum of a residual-scale row (exact, order-free); a subnormal one is zero.
+
+        ``scale_partials`` holds the chunk maxima as bits (see :mod:`.scales`):
+        integer maxima of the magnitude bits, with NaN entries left out as the
+        float maximum left them out. A non-zero subnormal maximum is returned as
+        zero, so its row's norm is zero on every device: a float scale was
+        divided by and multiplied back on CUDA and on CPU threads without
+        flush-to-zero, and seen as zero on threads with it. It is not an error:
+        the data is finite. The batched certificate applies the same rule.
+        """
+        peak = ti.i64(0)
         for chunk in range(self.chunks):
-            scale = ti.max(scale, self.scale_partials[k, j, chunk])
-        return scale
+            peak = ti.max(peak, ti.bit_cast(self.scale_partials[k, j, chunk], ti.i64))
+        if peak < ti.i64(SMALLEST_NORMAL_BITS):
+            peak = 0
+        return ti.bit_cast(peak, ti.f64)
 
     @ti.func
     def _certificate_parts(self, image: ti.template(), metric: ti.template()):

@@ -132,6 +132,21 @@ class FEOperatorBase(ABC):
         if out_z is not r:
             out_z.copy_from(r)
 
+    def enable_residual_scale(self) -> bool:
+        """Assemble the round-off scale of the residual with it; ``False`` when not supported.
+
+        Call before the first residual assembly. See :meth:`residual_scale`.
+        """
+        return False
+
+    def residual_scale(self, constraints=None) -> float | None:
+        """``||a||_2`` over the free DOFs for the last residual, ``a_i = sum_e |f^e_i| + |f_ext_i|``.
+
+        The scale ``tisolvers.NewtonKrylov.set_residual_scale`` takes; ``None`` when
+        :meth:`enable_residual_scale` was not called or is not supported.
+        """
+        return None
+
     def energy(self, x, state) -> float | None:
         """Energy functional for line search, or ``None`` (default)."""
         return None

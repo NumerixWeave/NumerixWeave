@@ -125,6 +125,15 @@ def _return_and_tangent_kernel(
 _FIELDS: dict = {}
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _j2_runtime(taichi_initialized, bit_identity_init_kwargs):
+    ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
+    yield
+    _FIELDS.clear()
+    _BEHAVIOUR_FIELDS.clear()
+    ti.reset()
+
+
 def _fields():
     if not _FIELDS:
         C = ti.Matrix.field(6, 6, ti.f64, shape=())

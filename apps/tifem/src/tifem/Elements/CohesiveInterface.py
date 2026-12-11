@@ -4,6 +4,10 @@ Nodes 0..nface-1 are the bottom face, nface..2*nface-1 the top face (paired one-
 3 DOF/node; the opening is delta = x_top - x_bot. The local frame and surface Jacobian
 use the current midsurface (X + U), so rigid rotations give no traction. A
 ``ticonstit.Cohesive.CohesiveLaw`` is called inline in the force/stiffness kernels.
+
+The tangent is kept in one of two forms, chosen at construction (``tangent=``):
+``"assembled"`` (default) stores the dense element matrix ``Ktangent``; ``"matrix_free"``
+stores one weighted 3x3 modulus per Gauss point and applies ``sum_gp N_a (D_gp (N_b u_b))``.
 """
 
 import numpy as np
@@ -16,7 +20,11 @@ from ticonstit.Cohesive import CohesiveInput
 class CohesiveInterface:
     """Full-3-D cohesive interface element (2*nface nodes, 3 DOF/node)."""
 
-    def __init__(self, n_elements, face=None, law=None, rule=None, dtype=ti.f64):
+    TANGENT_FORMS = ("assembled", "matrix_free")
+
+    def __init__(
+        self, n_elements, face=None, law=None, rule=None, dtype=ti.f64, tangent="assembled"
+    ):
         """Build the element over ``n_elements`` cohesive elements.
 
         Args:
@@ -25,7 +33,15 @@ class CohesiveInterface:
                 traction oscillation.
             law: ticonstit ``CohesiveLaw``; its ``@ti.func update`` is inlined in the kernels.
             rule: quadrature rule for the default face only; ignored when ``face`` is given.
+            tangent: ``"assembled"`` allocates the dense ``Ktangent``
+                (``(6*nface)**2`` scalars per element). ``"matrix_free"`` allocates
+                ``tangent_gp`` instead (``9*nGP`` scalars per element); ``Ktangent`` and
+                ``Calc_Element_Stiffness_Cohesive`` are then unavailable and raise.
         """
+        if tangent not in self.TANGENT_FORMS:
+            raise ValueError(
+                f"CohesiveInterface tangent must be one of {self.TANGENT_FORMS}; got {tangent!r}."
+            )
         if face is None:
             # Deferred import: default face provider.
             from tifem.Ref_elements.face_elements import FaceQuad8
@@ -42,6 +58,7 @@ class CohesiveInterface:
         self.face = face
         self.law = law
         self.dtype = dtype
+        self.matrix_free_tangent = tangent == "matrix_free"
 
         self.nface = int(face.nverts)
         self.nnodes = 2 * self.nface
@@ -73,7 +90,16 @@ class CohesiveInterface:
 
         self.f_elem = ti.Vector.field(3, dtype=dtype, shape=(self.n_elements, self.nnodes))
 
-        self.Ktangent = ti.field(dtype=dtype, shape=(self.n_elements, self.n_eldof, self.n_eldof))
+        # Exactly one tangent store exists; the other is None.
+        self._Ktangent = None
+        self.tangent_gp = None
+        if self.matrix_free_tangent:
+            # Symmetric global-frame modulus times (quadrature weight * surface Jacobian).
+            self.tangent_gp = ti.Matrix.field(3, 3, dtype=dtype, shape=(self.n_elements, self.nGP))
+        else:
+            self._Ktangent = ti.field(
+                dtype=dtype, shape=(self.n_elements, self.n_eldof, self.n_eldof)
+            )
 
         self.connectivity = ti.field(dtype=ti.i32, shape=(self.n_elements, self.nnodes))
 
@@ -82,7 +108,23 @@ class CohesiveInterface:
         self.max_delta_new.fill(0.0)
         self.damage_new.fill(0.0)
         self.f_elem.fill(0.0)
-        self.Ktangent.fill(0.0)
+        if self.matrix_free_tangent:
+            self.tangent_gp.fill(0.0)
+        else:
+            self._Ktangent.fill(0.0)
+
+    @property
+    def Ktangent(self):
+        """Dense element tangent ``(n_elements, n_eldof, n_eldof)``; assembled form only."""
+        if self._Ktangent is None:
+            raise RuntimeError(
+                "CohesiveInterface was built with tangent='matrix_free': the dense element "
+                "matrix Ktangent is not stored, so it cannot be read or assembled "
+                "(Calc_Element_Stiffness_Cohesive). Use Calc_Tangent_Points_Cohesive, "
+                "tangent_matvec_accumulate and tangent_diag_accumulate, or build the element "
+                "with tangent='assembled'."
+            )
+        return self._Ktangent
 
     def set_connectivity(self, connectivity_array):
         """Load connectivity (n_elements, 2*nface): bottom-face nodes, then the paired top-face nodes."""
@@ -320,3 +362,105 @@ class CohesiveInterface:
                         for ci in ti.static(range(3)):
                             for cj in ti.static(range(3)):
                                 self.Ktangent[elem, a * 3 + ci, b * 3 + cj] += coef * D[ci, cj]
+
+    @ti.func
+    def _weighted_point_tangent(self, X: ti.template(), U: ti.template(), elem, gp, dt):
+        """Symmetric global-frame modulus at one Gauss point, times ``gp_w * detJ``.
+
+        The same modulus as in ``Calc_Element_Stiffness_Cohesive`` (committed history,
+        isotropic shear fallback at ``delta_s -> 0``); the two must stay in step.
+        """
+        delta_local, R, detJ = self._midsurface_kinematics(X, U, elem, gp)
+        delta_n = delta_local[0]
+        delta_s1 = delta_local[1]
+        delta_s2 = delta_local[2]
+        delta_s = ti.sqrt(delta_s1 * delta_s1 + delta_s2 * delta_s2)
+
+        inp = CohesiveInput(
+            delta_n=delta_n,
+            delta_s=delta_s,
+            delta_max_in=self.max_delta[elem, gp],
+            damage_in=self.damage[elem, gp],
+            dt=dt,
+            eta=0.0,
+        )
+        out = self.law.update(inp)
+
+        delta_ref = ti.sqrt(delta_n * delta_n + delta_s * delta_s)
+        tol_ds = 1e-9 * delta_ref + 1e-30
+
+        D_local = ti.Matrix.zero(self.dtype, 3, 3)
+        D_local[0, 0] = out.dTn_dn
+        if delta_s > tol_ds:
+            inv_ds = 1.0 / delta_s
+            m1 = delta_s1 * inv_ds
+            m2 = delta_s2 * inv_ds
+            Ts_sec = out.T_s * inv_ds
+            D_local[0, 1] = out.dTn_ds * m1
+            D_local[0, 2] = out.dTn_ds * m2
+            D_local[1, 0] = out.dTs_dn * m1
+            D_local[2, 0] = out.dTs_dn * m2
+            ds_minus_sec = out.dTs_ds - Ts_sec
+            D_local[1, 1] = Ts_sec + ds_minus_sec * m1 * m1
+            D_local[1, 2] = ds_minus_sec * m1 * m2
+            D_local[2, 1] = ds_minus_sec * m2 * m1
+            D_local[2, 2] = Ts_sec + ds_minus_sec * m2 * m2
+        else:
+            D_local[1, 1] = out.dTs_ds
+            D_local[2, 2] = out.dTs_ds
+
+        D = R.transpose() @ D_local @ R
+        return 0.5 * (D + D.transpose()) * (self.gp_w[gp] * detJ)
+
+    @ti.kernel
+    def Calc_Tangent_Points_Cohesive(self, X: ti.template(), U: ti.template(), dt: ti.f64):
+        """Store the weighted modulus of every Gauss point in ``tangent_gp`` (matrix-free form).
+
+        It takes the place of ``Calc_Element_Stiffness_Cohesive``: the stored moduli stay
+        fixed, and with them the operator, until the next call.
+        """
+        for elem in range(self.n_elements):
+            for gp in range(self.nGP):
+                self.tangent_gp[elem, gp] = self._weighted_point_tangent(X, U, elem, gp, dt)
+
+    @ti.kernel
+    def tangent_matvec_accumulate(self, x: ti.template(), out_y: ti.template()):
+        """Add ``K x`` of the stored point moduli into ``out_y`` (matrix-free form).
+
+        Per Gauss point the jump ``sum_k N_k (x_top_k - x_bot_k)`` is multiplied by the
+        modulus; the result goes to the top face with ``+N_k`` and the bottom face with ``-N_k``.
+        """
+        for elem in range(self.n_elements):
+            local = ti.Matrix.zero(self.dtype, self.nface, 3)
+            for gp in range(self.nGP):
+                jump = ti.Vector.zero(self.dtype, 3)
+                for k in ti.static(range(self.nface)):
+                    jump += self.N_qp[gp, k] * (
+                        x[self.connectivity[elem, self.nface + k]] - x[self.connectivity[elem, k]]
+                    )
+                traction = self.tangent_gp[elem, gp] @ jump
+                for k in ti.static(range(self.nface)):
+                    for c in ti.static(range(3)):
+                        local[k, c] += self.N_qp[gp, k] * traction[c]
+            for k in ti.static(range(self.nface)):
+                for c in ti.static(range(3)):
+                    ti.atomic_add(out_y[self.connectivity[elem, k]][c], -local[k, c])
+                    ti.atomic_add(out_y[self.connectivity[elem, self.nface + k]][c], local[k, c])
+
+    @ti.kernel
+    def tangent_diag_accumulate(self, global_diag: ti.template()):
+        """Add the tangent diagonal of the stored point moduli into ``global_diag``.
+
+        Both nodes of a pair get ``sum_gp N_k^2 D_gp[c, c]``, which is the diagonal of the
+        dense element matrix.
+        """
+        for elem in range(self.n_elements):
+            for k in ti.static(range(self.nface)):
+                diag = ti.Vector.zero(self.dtype, 3)
+                for gp in range(self.nGP):
+                    N2 = self.N_qp[gp, k] * self.N_qp[gp, k]
+                    for c in ti.static(range(3)):
+                        diag[c] += N2 * self.tangent_gp[elem, gp][c, c]
+                for c in ti.static(range(3)):
+                    ti.atomic_add(global_diag[self.connectivity[elem, k]][c], diag[c])
+                    ti.atomic_add(global_diag[self.connectivity[elem, self.nface + k]][c], diag[c])

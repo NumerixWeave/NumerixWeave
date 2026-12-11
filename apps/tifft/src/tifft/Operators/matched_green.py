@@ -72,10 +72,10 @@ class MatchedGreenOperator:
         """``Q†`` on admitted modes; structural zero on derivative-null bins."""
         self._require_vec(u, "u")
         self._require_vec(out, "out")
-        torch.fft.fftn(u, dim=(0, 1, 2), out=self._u_hat)
+        self.disc._transform(u, self._u_hat)
         self._u_hat.mul_(self._inv_q.to(dtype=self.disc.complex_dtype).unsqueeze(-1))
         self._u_hat[self.disc._null_torch] = 0
-        torch.fft.ifftn(self._u_hat, dim=(0, 1, 2), out=self._u_hat)
+        self.disc._transform(self._u_hat, self._u_hat, inverse=True)
         out.copy_(self._u_hat.real)
         return out
 

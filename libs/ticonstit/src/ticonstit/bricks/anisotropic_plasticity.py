@@ -17,7 +17,6 @@ exact but NOT major-symmetric: symmetrize it if the global solver needs symmetry
 """
 
 import warnings
-from collections.abc import Mapping
 from inspect import Parameter, signature
 
 import numpy as np
@@ -30,6 +29,7 @@ from ticonstit.criteria import (
 )
 from ticonstit.registry import LawSpec, register
 
+from .. import _nw_engine
 from ..utils.exact_zero import exact_zero_like
 from .anisotropic_substepping import (
     anisotropic_substepped as _plain_retry,
@@ -37,8 +37,8 @@ from .anisotropic_substepping import (
 from .anisotropic_substepping import (
     anisotropic_substepped_with_tangent as _tangent_retry,
 )
-from .behaviour_contracts import EVP_BEHAVIOUR_CONTRACT, BehaviourCompatibility
-from .dense7 import solve7, solve7_multi6
+from .behaviour_contracts import EVP_BEHAVIOUR_CONTRACT, BehaviourCompatibility, component_name
+from .dense7 import lu7_factor, lu7_solve, lu7_solve_multi6, solve7, solve7_multi6
 from .j2_small_strain import elastic_predictor
 from .runtime_hardening import BAKED, runtime_hardening
 from .substepping import SubstepPolicy
@@ -85,6 +85,34 @@ _KNOT_LANDING_EPS_MULTIPLE = 1024.0
 _TOL_EPS_MULTIPLE = 16.0
 _DEFAULT_REL_TOL = {"f32": 1.0e-5, "f64": 1.0e-10}
 _DEFAULT_ABS_TOL = {"f32": 1.0e-6, "f64": 1.0e-10}
+
+# Set to True before a kernel is compiled to select the factor-reuse form of the knot-split
+# tangent (see ``knot_tangent_reuses_factor``).
+KNOT_TANGENT_FACTOR_REUSE = False
+
+
+def knot_tangent_reuses_factor() -> bool:
+    """Whether the knot-split tangent reuses the factor of its fraction-slope solve.
+
+    Opt-in, off by default: it is on only while the module flag ``KNOT_TANGENT_FACTOR_REUSE``
+    is True. Call it while the kernel is compiled; the choice is fixed per compilation, and a
+    differentiated kernel always takes the default form.
+
+    Default form: every probe of the knot-aware return solves its 7x7 system
+    ``[[A, b], [c^T, d]]`` for the slope of ``dlam`` in the increment fraction, and the
+    committed final plastic sub-step factors the same matrix again for its six tangent
+    columns. Reuse form: the probe keeps its equilibrated LU (``dense7.lu7_factor``) and the
+    final sub-step solves the six columns with it; pivot acceptance and the failure status
+    are unchanged. A knot landing has another seventh column and diagonal, so it keeps its
+    own factorization in both forms. Results agree with the default to rounding, not bitwise.
+
+    Status: not qualified as a default. On a GB10 in f64 the reuse form runs in the same
+    time as the default on CUDA and on CPU, because the 7x7 solves are a few percent of the
+    return kernel. Before it can become a default it needs a caller in which the tangent
+    solves are a larger share of the kernel, and checks on an A100 and on x86_64.
+    """
+
+    return bool(KNOT_TANGENT_FACTOR_REUSE) and not _nw_engine.compiling_differentiated_kernel()
 
 
 def _numpy_float_dtype(ti_type):
@@ -345,6 +373,34 @@ def _knot_fraction_derivative(A, b, c, d, c_delta_eps, rate_coupling):
 
 
 @ti.func
+def _knot_fraction_derivative_keeping_factor(A, b, c, d, c_delta_eps, rate_coupling):
+    """:func:`_knot_fraction_derivative` that also returns the factor of ``[[A, b], [c^T, d]]``.
+
+    Returns ``(slope, success, lu, pivots, row_scale, col_scale)``; the factor may be used
+    only when ``success == 1``.
+    """
+
+    zero = exact_zero_like(d)
+    J = ti.Matrix([[zero for _column in range(7)] for _row in range(7)])
+    rhs = ti.Vector([zero for _row in range(7)])
+    for i, j in ti.static(ti.ndrange(6, 6)):
+        J[i, j] = A[i, j]
+    for i in ti.static(range(6)):
+        J[i, 6] = b[i]
+        J[6, i] = c[i]
+        rhs[i] = c_delta_eps[i]
+    J[6, 6] = d
+    rhs[6] = -rate_coupling
+
+    lu, pivots, row_scale, col_scale, success, _min_scaled_pivot = lu7_factor(J)
+    slope = zero
+    if success == 1:
+        solution = lu7_solve(lu, pivots, row_scale, col_scale, rhs)
+        slope = solution[6]
+    return slope, success, lu, pivots, row_scale, col_scale
+
+
+@ti.func
 def _knot_segment_sensitivity(
     C,
     A,
@@ -388,6 +444,45 @@ def _knot_segment_sensitivity(
         for j in ti.static(range(6)):
             new_seventh_sensitivity[j] = derivatives[6, j]
     return new_stress_sensitivity, new_seventh_sensitivity, success
+
+
+@ti.func
+def _knot_final_segment_sensitivity_from_factor(
+    C,
+    lu,
+    pivots,
+    row_scale,
+    col_scale,
+    factor_ok,
+    rate_coupling,
+    c_delta_eps,
+    fraction,
+    stress_sensitivity,
+    fraction_sensitivity,
+):
+    """:func:`_knot_segment_sensitivity` of a final sub-step from a factor already at hand.
+
+    The factor is that of ``[[A, b], [c^T, d]]`` at the committed state, with its status
+    ``factor_ok``. Not for a knot landing, whose seventh column and diagonal differ.
+    """
+
+    zero = exact_zero_like(fraction)
+    rhs = ti.Matrix([[zero for _column in range(6)] for _row in range(7)])
+    for i, j in ti.static(ti.ndrange(6, 6)):
+        rhs[i, j] = stress_sensitivity[i, j] + fraction * C[i, j]
+        rhs[i, j] -= c_delta_eps[i] * fraction_sensitivity[j]
+    for i in ti.static(range(6)):
+        rhs[6, i] = rate_coupling * fraction_sensitivity[i]
+
+    new_stress_sensitivity = stress_sensitivity
+    new_seventh_sensitivity = fraction_sensitivity
+    if factor_ok == 1:
+        derivatives = lu7_solve_multi6(lu, pivots, row_scale, col_scale, rhs)
+        for i, j in ti.static(ti.ndrange(6, 6)):
+            new_stress_sensitivity[i, j] = derivatives[i, j]
+        for j in ti.static(range(6)):
+            new_seventh_sensitivity[j] = derivatives[6, j]
+    return new_stress_sensitivity, new_seventh_sensitivity, factor_ok
 
 
 @ti.func
@@ -821,20 +916,6 @@ def build_raw_voigt_elastic_matrix(elastic: object, ti_type=ti.f64):
     return ti.Matrix(raw.tolist(), ti_type)
 
 
-def _component_name(component: object, *, role: str) -> str:
-    if isinstance(component, str):
-        return component.lower()
-    if isinstance(component, Mapping):
-        value = component.get("model", component.get("name"))
-        if value is not None:
-            return str(value).lower()
-    for attribute in ("model", "name"):
-        value = getattr(component, attribute, None)
-        if value is not None:
-            return str(value).lower()
-    raise ValueError(f"Normalized {role} component must expose a model or name.")
-
-
 @ti.data_oriented
 class _SeparableStaticYieldAdapter:
     """Adapter giving a separable ``R(p) H(edot) Q(T)`` carrier a rate-free ``static_yield``.
@@ -1036,7 +1117,7 @@ class AssociativeAnisotropicPlasticityBlock:
         if criterion is None:
             raise ValueError("AssociativeAnisotropicPlasticity requires a criterion component.")
 
-        criterion_name = _component_name(criterion, role="criterion")
+        criterion_name = component_name(criterion, role="criterion")
         if criterion_name not in _ANISOTROPIC_CRITERIA:
             raise ValueError(
                 "AssociativeAnisotropicPlasticity does not support criterion "
@@ -1482,6 +1563,8 @@ class AssociativeAnisotropicPlasticityBlock:
         force_bisect = False
         done = False
         failed = False
+        # Compile-time: keep each probe's factor for the tangent of the final sub-step.
+        reuse_factor = ti.static(want_tangent and knot_tangent_reuses_factor())
 
         # Serial: each trip reads the previous commit, and ``break`` is illegal in an offloaded loop.
         ti.loop_config(serialize=True)
@@ -1555,7 +1638,48 @@ class AssociativeAnisotropicPlasticityBlock:
                     )
                 fraction_slope = zero
                 slope_ok = ti.cast(0, ti.i32)
-                if plastic and converged:
+                if ti.static(reuse_factor):
+                    if plastic and converged:
+                        (
+                            fraction_slope,
+                            slope_ok,
+                            probe_lu,
+                            probe_pivots,
+                            probe_row_scale,
+                            probe_col_scale,
+                        ) = _knot_fraction_derivative_keeping_factor(
+                            A, b, c, d, c_delta_eps, rate_coupling_probe
+                        )
+                        # A probe committed as the final sub-step has the matrix just factored
+                        # and this rate coupling, so its tangent columns are solved here, while
+                        # the factor is in scope. The test must select exactly the probes that
+                        # get ``action = 2`` below.
+                        commits_final = (
+                            _finite_candidate(stress, dlam, peeq)
+                            and not searching
+                            and not (has_ceiling == 1 and peeq > ceiling)
+                        )
+                        if commits_final:
+                            (
+                                stress_sensitivity,
+                                _unchanged_fraction_sensitivity,
+                                final_ok,
+                            ) = _knot_final_segment_sensitivity_from_factor(
+                                self.elastic_operator(),
+                                probe_lu,
+                                probe_pivots,
+                                probe_row_scale,
+                                probe_col_scale,
+                                slope_ok,
+                                rate_coupling_probe,
+                                c_delta_eps,
+                                fraction,
+                                stress_sensitivity,
+                                fraction_sensitivity,
+                            )
+                            if final_ok == 0:
+                                failed = True
+                elif plastic and converged:
                     fraction_slope, slope_ok = _knot_fraction_derivative(
                         A, b, c, d, c_delta_eps, rate_coupling_probe
                     )
@@ -1615,6 +1739,7 @@ class AssociativeAnisotropicPlasticityBlock:
                         newton_fraction = fraction - (dlam - target) / fraction_slope
                         newton_ready = True
                 else:
+                    # The factor-reuse form selects these probes by ``commits_final`` above.
                     action = 2
 
                 if skip_knot:
@@ -1662,26 +1787,50 @@ class AssociativeAnisotropicPlasticityBlock:
                             if action == 1:
                                 column7 = -c_delta_eps
                                 diagonal7 = rate_coupling
-                            (
-                                stress_sensitivity,
-                                seventh_sensitivity,
-                                sensitivity_ok,
-                            ) = _knot_segment_sensitivity(
-                                self.elastic_operator(),
-                                A,
-                                column7,
-                                c,
-                                diagonal7,
-                                rate_coupling,
-                                c_delta_eps,
-                                fraction,
-                                stress_sensitivity,
-                                fraction_sensitivity,
-                            )
-                            if sensitivity_ok == 0:
-                                failed = True
-                            elif action == 1:
-                                fraction_sensitivity = seventh_sensitivity
+                            if ti.static(reuse_factor):
+                                # The tangent of a final sub-step was solved with its probe's factor.
+                                if action == 1:
+                                    (
+                                        stress_sensitivity,
+                                        seventh_sensitivity,
+                                        sensitivity_ok,
+                                    ) = _knot_segment_sensitivity(
+                                        self.elastic_operator(),
+                                        A,
+                                        column7,
+                                        c,
+                                        diagonal7,
+                                        rate_coupling,
+                                        c_delta_eps,
+                                        fraction,
+                                        stress_sensitivity,
+                                        fraction_sensitivity,
+                                    )
+                                    if sensitivity_ok == 0:
+                                        failed = True
+                                    else:
+                                        fraction_sensitivity = seventh_sensitivity
+                            else:
+                                (
+                                    stress_sensitivity,
+                                    seventh_sensitivity,
+                                    sensitivity_ok,
+                                ) = _knot_segment_sensitivity(
+                                    self.elastic_operator(),
+                                    A,
+                                    column7,
+                                    c,
+                                    diagonal7,
+                                    rate_coupling,
+                                    c_delta_eps,
+                                    fraction,
+                                    stress_sensitivity,
+                                    fraction_sensitivity,
+                                )
+                                if sensitivity_ok == 0:
+                                    failed = True
+                                elif action == 1:
+                                    fraction_sensitivity = seventh_sensitivity
                         else:
                             for i, j in ti.static(ti.ndrange(6, 6)):
                                 stress_sensitivity[i, j] += fraction * self.elastic_operator()[i, j]
@@ -2031,106 +2180,6 @@ class AssociativeAnisotropicPlasticityBlock:
             substeps,
             converged,
             Cep,
-        )
-
-    @ti.func
-    def update_with_knot_diagnostics(
-        self,
-        sigma_n,
-        delta_eps,
-        peeq_n,
-        dt,
-        temperature,
-        yield_scale,
-        criterion_params,
-        max_iter=-1,
-        tol=-1.0,
-    ):
-        """``update`` plus ``(knot_skips, knot_probes)`` (``diagnostic_result_fields``).
-
-        ``knot_skips > 0`` signals the accepted deviation (subdivide and retry to split every
-        knot); ``knot_probes`` counts every inner return incl. discarded landing probes and is not
-        reverted on failure. Both are 0 without knot splitting.
-        """
-
-        crit_row = self._criterion_params(criterion_params)
-
-        if ti.static(self.use_knot_splitting):
-            (
-                knot_stress,
-                knot_peeq,
-                knot_edot,
-                knot_eqv_stress,
-                knot_j2_vm,
-                knot_dlam,
-                knot_work,
-                knot_iterations,
-                knot_segments,
-                knot_converged,
-                _unused_tangent,
-                knot_skips,
-                knot_probes,
-            ) = self._knot_split_result(
-                sigma_n,
-                delta_eps,
-                peeq_n,
-                dt,
-                temperature,
-                yield_scale,
-                crit_row,
-                max_iter,
-                tol,
-                False,
-            )
-            return (
-                knot_stress,
-                knot_peeq,
-                knot_edot,
-                knot_eqv_stress,
-                knot_j2_vm,
-                knot_dlam,
-                knot_work,
-                knot_iterations,
-                knot_segments,
-                knot_converged,
-                knot_skips,
-                knot_probes,
-            )
-        (
-            stress,
-            peeq,
-            edot,
-            eqv_stress,
-            j2_vm,
-            dlam,
-            plastic_work_increment,
-            iterations,
-            substeps,
-            converged,
-        ) = self.update(
-            sigma_n,
-            delta_eps,
-            peeq_n,
-            dt,
-            temperature,
-            yield_scale,
-            crit_row,
-            max_iter,
-            tol,
-        )
-        return (
-            stress,
-            peeq,
-            edot,
-            eqv_stress,
-            j2_vm,
-            dlam,
-            plastic_work_increment,
-            iterations,
-            substeps,
-            converged,
-            ti.cast(0, ti.i32),
-            ti.cast(0, ti.i32),
         )
 
     @ti.func

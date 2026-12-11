@@ -24,6 +24,8 @@
 # =============================================================================
 
 name: sim03_expdyn_tl_jc_coupled_pff
+# The local energy is non-convex at damage onset: the asb driver's a1 = 1 is below its floor m + a2 = 2 for xi = 1.
+allow_pfczm_nonconvex_onset: true
 
 mesh:
   # Replace with your own mesh. Physical volume tag 0 for material 0,
@@ -130,6 +132,9 @@ materials:
           model: canonical
           Gc: 4.0e3                     # ASB fracture energy [J/m^2]: same H_c = 12 MJ/m^3 at ell = 1.25e-4; band at eps_p ~ 0.29 (F-bar, checked to 14 us)
           ell: 1.250e-04                  # PF length scale [m] — matches spall b  # refined: was 0.0005
+          xi: 1.0                       # AT1 crack function
+          a1: 1.0                       # rational degradation (not (1-d)^2: a1 = 2, a2 = -0.5); Gc is calibrated on this onset
+          a2: 0.0
         spall:
           # Spall / tensile-hydrostatic driver — unchanged from the
           # prior spall-only config, routed through the Zhang 2023

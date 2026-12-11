@@ -37,7 +37,7 @@ from tifft.Sim_managers.config.schema import (
 
 # Interface PF params for the unit tier. These certify algebraic wiring, not
 # fracture physics (that lives in the benchmark harness).
-_PF = {"Gc": 1.0e-2, "ell": 2.5}
+_PF = {"Gc": 1.0e-2, "ell": 2.5, "xi": 1.0, "a1": 1.0, "a2": 0.0}
 
 
 # ---------------------------------------------------------------------------
@@ -45,8 +45,10 @@ _PF = {"Gc": 1.0e-2, "ell": 2.5}
 # ---------------------------------------------------------------------------
 class TestCompositePFKnobValidation:
     def test_params_dict_accepts_pfparams_and_mapping(self):
-        from_model = composite_pf_params_dict(PFParams(Gc=3.0, ell=0.5))
-        from_dict = composite_pf_params_dict({"Gc": 3.0, "ell": 0.5})
+        from_model = composite_pf_params_dict(PFParams(Gc=3.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0))
+        from_dict = composite_pf_params_dict(
+            {"Gc": 3.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0}
+        )
         assert from_model["Gc"] == from_dict["Gc"] == 3.0
         assert from_model["ell"] == from_dict["ell"] == 0.5
         # Composite PF remains on its independently calibrated xi=1 surface.
@@ -56,8 +58,8 @@ class TestCompositePFKnobValidation:
         "bad",
         [
             {"ell": 1.0},  # missing Gc
-            {"Gc": 0.0, "ell": 1.0},  # Gc must be > 0
-            {"Gc": float("nan"), "ell": 1.0},  # non-finite
+            {"Gc": 0.0, "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},  # Gc must be > 0
+            {"Gc": float("nan"), "ell": 1.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},  # non-finite
         ],
     )
     def test_params_dict_rejects_bad_blocks(self, bad):
@@ -66,14 +68,14 @@ class TestCompositePFKnobValidation:
 
     def test_params_dict_rejects_non_unit_xi(self):
         with pytest.raises(NotImplementedError, match="xi=1"):
-            composite_pf_params_dict({"Gc": 1.0, "ell": 1.0, "xi": 2.0})
+            composite_pf_params_dict({"Gc": 1.0, "ell": 1.0, "a1": 1.0, "a2": 0.0, "xi": 2.0})
 
     def test_params_dict_accepts_explicit_threshold_free_at2(self):
         block = {"Gc": 1.0, "ell": 1.0, "model": "at2_miehe"}
         assert composite_pf_params_dict(block)["model"] == "at2_miehe"
 
     def test_deck_block_accepts_pf(self):
-        cfg = CompositeBoxelConfig(pf={"Gc": 1.0, "ell": 2.0})
+        cfg = CompositeBoxelConfig(pf={"Gc": 1.0, "ell": 2.0, "xi": 1.0, "a1": 1.0, "a2": 0.0})
         assert cfg.pf is not None
         assert cfg.pf.Gc == 1.0
         # ``local_solver`` must NOT count as user-set when only ``pf`` is
@@ -84,8 +86,8 @@ class TestCompositePFKnobValidation:
     @pytest.mark.parametrize(
         "bad_pf",
         [
-            {"Gc": 0.0, "ell": 2.0},
-            {"Gc": 1.0, "ell": 0.0},
+            {"Gc": 0.0, "ell": 2.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},
+            {"Gc": 1.0, "ell": 0.0, "xi": 1.0, "a1": 1.0, "a2": 0.0},
         ],
     )
     def test_deck_block_rejects_bad_pf(self, bad_pf):
@@ -95,8 +97,8 @@ class TestCompositePFKnobValidation:
     @pytest.mark.parametrize(
         "bad_pf",
         [
-            {"Gc": 1.0, "ell": 2.0, "xi": 0.0},
-            {"Gc": 1.0, "ell": 2.0, "xi": 2.0},
+            {"Gc": 1.0, "ell": 2.0, "a1": 1.0, "a2": 0.0, "xi": 0.0},
+            {"Gc": 1.0, "ell": 2.0, "a1": 1.0, "a2": 0.0, "xi": 2.0},
         ],
     )
     def test_deck_block_rejects_canonical_off_at1(self, bad_pf):
@@ -338,7 +340,9 @@ class TestCompositeWuParameterValidation:
         # looks configured, which is exactly the class of silent-wrongness the
         # composite fences exist for.
         with pytest.raises(ValueError, match="only meaningful for model='wu_pfczm'"):
-            composite_pf_params_dict({"Gc": 1.0, "ell": 2.0, key: 3.0})
+            composite_pf_params_dict(
+                {"Gc": 1.0, "ell": 2.0, "xi": 1.0, "a1": 1.0, "a2": 0.0, key: 3.0}
+            )
 
     def test_deck_block_accepts_wu_and_requires_E(self):
         cfg = CompositeBoxelConfig(
@@ -352,7 +356,9 @@ class TestCompositeWuParameterValidation:
 
     def test_deck_block_rejects_E_on_the_canonical_family(self):
         with pytest.raises(ValueError, match=r"requires model='wu_pfczm'"):
-            CompositeBoxelConfig(pf={"Gc": 1.0, "ell": 2.0, "E": 4.0})
+            CompositeBoxelConfig(
+                pf={"Gc": 1.0, "ell": 2.0, "xi": 1.0, "a1": 1.0, "a2": 0.0, "E": 4.0}
+            )
 
 
 class TestCompositeWuCoefficients:
@@ -439,7 +445,15 @@ class TestCompositeWuStrengthGate:
         """
         wu = build_composite_pf_model(_WU, ti.f64)
         at1 = build_composite_pf_model(
-            {"Gc": _WU["Gc"], "ell": _WU["ell"], "kappa": _WU["kappa"]}, ti.f64
+            {
+                "Gc": _WU["Gc"],
+                "ell": _WU["ell"],
+                "xi": 1.0,
+                "a1": 1.0,
+                "a2": 0.0,
+                "kappa": _WU["kappa"],
+            },
+            ti.f64,
         )
 
         H_wu_th = wu_nucleation_threshold(_WU["ft"], _WU["E"])
@@ -498,8 +512,8 @@ class TestCanonicalCompositePath:
     """The default composite family carries only the canonical AT1 keys."""
 
     def test_canonical_params_dict_is_minimal(self):
-        raw = composite_pf_params_dict({"Gc": 3.0, "ell": 0.5})
-        assert raw == {"model": "canonical", "Gc": 3.0, "ell": 0.5, "xi": 1.0}
+        raw = composite_pf_params_dict({"Gc": 3.0, "ell": 0.5, "xi": 1.0, "a1": 1.0, "a2": 0.0})
+        assert raw == {"model": "canonical", "Gc": 3.0, "ell": 0.5, "a1": 1.0, "a2": 0.0, "xi": 1.0}
         assert composite_pf_canonical_params(raw).get("smeared_cohesive") is None
 
     def test_pfparams_input_drops_the_inert_wu_only_keys(self):
@@ -508,11 +522,22 @@ class TestCanonicalCompositePath:
         # canonical dict, or the canonical deck stops producing the dict it
         # always produced (and ``PFParams(**raw)`` in
         # ``pad_material_configs_for_composite`` stops round-tripping).
-        got = composite_pf_params_dict(PFParams(Gc=3.0, ell=0.5))
+        got = composite_pf_params_dict(PFParams(Gc=3.0, ell=0.5, xi=1.0, a1=1.0, a2=0.0))
         assert "softening" not in got
         assert "ft" not in got
         assert "E" not in got
-        assert set(got) == {"model", "Gc", "ell", "kappa", "xi", "m", "eta_d", "c_alpha"}
+        assert set(got) == {
+            "model",
+            "Gc",
+            "ell",
+            "kappa",
+            "xi",
+            "m",
+            "a1",
+            "a2",
+            "eta_d",
+            "c_alpha",
+        }
         assert (got["model"], got["Gc"], got["ell"], got["xi"]) == ("canonical", 3.0, 0.5, 1.0)
 
     def test_canonical_coefficients_are_the_plain_normalizer(self):
@@ -651,7 +676,16 @@ class TestSmearedCohesiveDeckSchema:
                 }
             )
         with pytest.raises(ValueError, match="require model='smeared_cohesive'"):
-            CompositeBoxelConfig(pf={"Gc": 0.019, "ell": 0.065, "sigma_n": 300.0})
+            CompositeBoxelConfig(
+                pf={
+                    "Gc": 0.019,
+                    "ell": 0.065,
+                    "xi": 1.0,
+                    "a1": 1.0,
+                    "a2": 0.0,
+                    "sigma_n": 300.0,
+                }
+            )
 
 
 class TestSmearedCohesiveJfftFence:

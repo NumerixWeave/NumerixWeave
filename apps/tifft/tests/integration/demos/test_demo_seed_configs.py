@@ -48,8 +48,19 @@ def test_seeded_demo_config_parses_and_carries_penny_seed(config_path: Path) -> 
     assert cfg.solver.mechanical.preconditioner == "diagonal"
     assert cfg.solver.fft.mechanical_scheme == "rotated"
     assert cfg.solver.fft.phase_field_scheme == "standard"
-    assert cfg.solver.damage is not None
-    assert cfg.solver.damage.max_stagger == 1
+    if config_path == DEMO_01_CONFIG:
+        # frozen crack: the seed is held fixed, so no phase-field solver is configured
+        assert cfg.allow_experimental is True
+        assert cfg.physics.damage.frozen is True
+        assert cfg.solver.damage is None
+    else:
+        # evolving crack solved with the constrained PDAS-CG phase solver
+        assert cfg.allow_experimental is False
+        assert cfg.physics.damage.frozen is False
+        assert cfg.solver.damage is not None
+        assert cfg.solver.damage.max_stagger == 5
+        assert cfg.solver.damage.phi_solver.type == "pdas_cg"
+        assert cfg.solver.damage.phi_solver.maxiter == 2000
 
     # --- per-material PF kappa=1e-3 ---
     pf_materials = [m for m in cfg.materials if m.PF_model is not None]
@@ -59,4 +70,13 @@ def test_seeded_demo_config_parses_and_carries_penny_seed(config_path: Path) -> 
         assert isinstance(params, PFParams), f"material id={mat.id} PF params must be flat PFParams"
         assert params.kappa == pytest.approx(1e-3), (
             f"material id={mat.id} PF kappa must be 1e-3, got {params.kappa!r}"
+        )
+        # the quadratic AT1 law, stated on the card
+        assert (params.model, params.xi, params.m, params.a1, params.a2, params.a3) == (
+            "canonical",
+            1.0,
+            2.0,
+            2.0,
+            -0.5,
+            0.0,
         )

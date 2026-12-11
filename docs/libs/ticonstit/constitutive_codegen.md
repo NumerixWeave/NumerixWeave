@@ -36,9 +36,12 @@ single-point driver harnesses). What `ticonstit` provides on its own terms:
   utility that drives one material point along a strain path.
 
 The constraint that shapes everything: `ticonstit` is a **pure leaf library**
-(`INV-DG-1`) and must not take heavyweight authoring tools (SymPy, the DSL) as a
-runtime or workspace dependency. So codegen happens *offline, in another repo*,
-and only its **output** — plain Taichi files — is committed here. That committed
+(`INV-DG-1`) and must not take the law-authoring toolchain (the DSL and its
+SymPy lowering) as a runtime or workspace dependency. So codegen happens
+*offline, in another repo*, and only its **output** — plain Taichi files — is
+committed here. (`ticonstit` does list `sympy` as a runtime dependency for other
+modules, such as the dilute thermodynamics generator; the generated carriers do
+not use it.) That committed
 seam is the heart of the design ([below](#the-mechdsl-consumption-seam)).
 
 ## Modules at a glance
@@ -64,7 +67,10 @@ seam is the heart of the design ([below](#the-mechdsl-consumption-seam)).
   `elastic_predictor` → `j2_newton_return` (scalar radial-return Newton +
   Armijo, returns a `converged` flag, never raises) → `j2_consistent_tangent`
   (Simo–Hughes algorithmic tangent). The hardening `law` is a *duck-typed*
-  argument, so the same return map runs against any registered carrier.
+  argument, so the same return map runs against any registered carrier. `Dt` is
+  the physical time step (`edot = dlambda / Dt`); the Newton slope and the
+  tangent both carry the rate term `R H'(edot) Q / Dt`, which dominates `3 mu`
+  at explicit steps.
 - **`bricks/implicit_local`** — reusable local Newton primitives (`newton_scalar`,
   `newton_system` for N ≤ 4, `condensed_tangent`) for multi-unknown local solves.
 - **`bricks/substepping`** — `SubstepPolicy` + `apply_substepped` + `j2_substepped`:
@@ -94,8 +100,9 @@ seam is the heart of the design ([below](#the-mechdsl-consumption-seam)).
   evolution.
 - **Hardening-law catalog.** Five more generated plasticity carriers
   alongside Swift–Voce:
-    - *Isotropic:* `johnson_cook` (`JohnsonCookGenerated` — renamed to avoid
-      colliding with the legacy hand-written `JohnsonCook`), `tabulated_isotropic`
+    - *Isotropic:* `johnson_cook` (`JohnsonCookGenerated`, the owner of the Johnson–Cook
+      formulas; the hand-written `JohnsonCook` is its deprecated key-renaming alias),
+      `tabulated_isotropic`
       (piecewise-linear `R(p)`), `zerilli_armstrong` (coupled thermal-rate flow
       stress, contract `IsotropicHardeningCoupled_v1`).
     - *Kinematic (net-new backstress surface, contract `KinematicHardening_v1`):*
@@ -132,15 +139,17 @@ not yet published; the committed generated laws are what ships with
    └─────────────────────────────────────┘        │ import ticonstit               │
                                                    │   → _register_from_manifest()  │
      never a runtime / workspace dep of ────────▶  │   → register_plasticity(...)   │
-     ticonstit (no mechdsl, no sympy)              │   → registry.get('plasticity', │
+     ticonstit (no mechdsl; carriers no sympy)     │   → registry.get('plasticity', │
                                                    │        'SwiftVoce').cls(params) │
                                                    └────────────────────────────────┘
 ```
 
 Why a *committed* seam rather than a build step:
 
-- **Leaf purity (`INV-DG-1`).** `ticonstit` never imports `mechdsl` or `sympy`.
-  Generated runtime code imports **only Taichi + the standard library** — verified
+- **Leaf purity (`INV-DG-1`).** `ticonstit` never imports `mechdsl`, and the
+  `ticonstit.generated` carriers never import `sympy`.
+  Generated runtime code imports **only Taichi + the standard library** (and,
+  for `johnson_cook.py`, the Taichi-only row helpers in `ticonstit.param_rows`) — verified
   both by `rg` and by `tools/check_dependency_graph.py`. The dep-graph checker
   cannot see a cross-repo CLI call, so the contract is enforced by the committed
   files plus a per-law **`source_hash`** in `generated/_manifest.json`.
@@ -192,8 +201,8 @@ registry entry through `ticonstit.registry.check_plasticity_parameters`:
 - value ranges are not checked here, because the manifest declares no bounds.
   A law whose spec in `laws/plasticity/*.yaml` lists `constraints` checks them
   when it is built: `JohnsonCookGenerated` rejects `edot_ref <= 0`, `m_JC <= 0`,
-  negative `B`, `n_JC` or `C_JC`, and `T_melt <= T_ref`, the same bounds as the
-  hand-written `JohnsonCook` (whose keys are `n`, `C`, `m`, `edot0`).
+  negative `B`, `n_JC` or `C_JC`, and `T_melt <= T_ref`, and refuses non-finite values; its
+  deprecated alias `JohnsonCook` (keys `n`, `C`, `m`, `edot0`) inherits the same checks.
 
 The law is then built through the registry like any other: the card route reads
 nothing from it except `__init__(params, ti_type)` and `eval_components`. The four
@@ -238,14 +247,16 @@ only and is refused elsewhere.
 `∂R/∂ε̇` term. A card with `C4 ≠ 0` is therefore refused; with `C4 = 0` the flow
 stress is rate independent (it still depends on temperature) and the slope is exact.
 
-The generated carriers do not carry the parameter-row interface of the
-hand-written laws (`PARAM_NAMES`, `make_params`, `default_param_row`,
-`eval_components_params`). The card route above does not need it: `tifem` builds
+`JohnsonCookGenerated` carries the parameter-row interface of the hand-written
+laws (`PARAM_NAMES`, `make_params`, `default_param_row`, `default_params`,
+`eval_components_params`, from `ticonstit.param_rows`); the other generated
+carriers do not yet. The card route above does not need it: `tifem` builds
 one constitutive object per material. The palettes that pack several parameter
-rows into one compiled block (`FullConstitutiveParamPalette`, the generalized GTN
-hardening wrapper) do need it and therefore accept hand-written laws only. Adding
-the interface belongs to the MechDSL emitter, followed by regeneration of the
-committed carriers.
+rows into one compiled block (`FullConstitutiveParamPalette`, the GTN palettes,
+the generalized GTN hardening wrapper) and the anisotropic blocks do need it, so
+they accept the hand-written laws and `JohnsonCookGenerated` only. Adding the
+interface to the other carriers belongs to the MechDSL emitter, followed by
+regeneration of the committed carriers.
 
 ## Demos
 

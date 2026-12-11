@@ -371,8 +371,9 @@ class TestIMEXIntegrator:
         assert integ.last_result is None  # nothing before the first step
 
         rng = np.random.default_rng(5)
+        phi0 = rng.standard_normal(dims)
         phi = ti.field(ti.f64, shape=dims)
-        phi.from_numpy(rng.standard_normal(dims))
+        phi.from_numpy(phi0)
         integ.step(phi, None, dt=3.0)
 
         res = integ.last_result
@@ -381,6 +382,47 @@ class TestIMEXIntegrator:
         assert res.linear_iters >= 1  # a genuine (non-trivial) Krylov solve
         assert res.linear_residual >= 0.0
         assert res.dt == 3.0
+        # The residual is absolute; its denominator is ||b|| (here b = phi^n, no forcing).
+        assert res.absolute_residual == res.linear_residual
+        assert res.rhs_norm == pytest.approx(np.linalg.norm(phi0), rel=1e-12)
+        assert res.relative_residual == pytest.approx(res.linear_residual / res.rhs_norm)
+        assert res.relative_residual <= 1e-10
+
+    def test_zero_rhs_has_no_relative_residual(self, bound_scalar_plan):
+        _init()
+        from tipf.integrators import IMEXIntegrator
+
+        dims = (8, 8)
+        integ = IMEXIntegrator(dims, 1.0, boundary_plan=bound_scalar_plan(dims)[0], stiff_coeff=1.0)
+        phi = ti.field(ti.f64, shape=dims)
+        integ.step(phi, None, dt=1.0)
+        res = integ.last_result
+        assert res.converged and res.linear_iters == 0
+        assert res.linear_residual == 0.0 and res.rhs_norm == 0.0
+        assert res.relative_residual is None
+
+    def test_operator_reads_the_plans_compiled_map(self, bound_scalar_plan):
+        """The Laplacian uses the boundary plan's map; no periodic map of its own is built."""
+        _init()
+        from tipf.grid.neighbor_map import NeighborMap2D
+        from tipf.integrators import IMEXIntegrator
+
+        dims = (8, 6)
+        bound = bound_scalar_plan(dims)[0]
+        built = []
+        original = NeighborMap2D.__init__
+
+        def recording_init(self, *args, **kwargs):
+            built.append(args)
+            original(self, *args, **kwargs)
+
+        NeighborMap2D.__init__ = recording_init
+        try:
+            integ = IMEXIntegrator(dims, 1.0, boundary_plan=bound, stiff_coeff=1.0)
+        finally:
+            NeighborMap2D.__init__ = original
+        assert integ._lap.neighbor_map is bound.neighbor_map("phis")
+        assert built == []
 
     @pytest.mark.parametrize(
         ("solver", "solver_class"), [("gmres", "GMRESSolver"), ("fgmres", "FGMRESSolver")]

@@ -1,0 +1,30 @@
+{
+  "id": "L20261128-604q",
+  "date_found": "2026-11-27",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-11-27",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tipf",
+    "module": "tipf.Models.kks",
+    "file": "apps/tipf/src/tipf/Models/kks.py",
+    "symbol": "KKSModel._owned_sums, KKSModel._owned_line_sums, KKSModel.owned_diagnostics",
+    "line_hint": "species inventory accumulator in the owned-diagnostics kernel"
+  },
+  "found_by": {
+    "type": "4-GPU capacity run",
+    "trigger": "The KKS conservation check at the 1e-10 relative tolerance failed with a drift of about 7.8e-10 although the scheme conserves bit for bit."
+  },
+  "symptom": "The reported species inventory of a conserved KKS state drifted by about 8e-10 relative to a NumPy sum of the same field, against a tolerance of 1e-10. A NumPy fsum of c was identical at every step on CPU, so the state was conserved and the reported value was wrong.",
+  "root_cause": "The owned-diagnostics kernel accumulated every point into one f64 slot of a ti.Vector. Taichi's thread-local reduction pass does not apply to vector accumulators, so every cell added atomically into one shared f64: the rounding bias is systematically negative, grows with the cell count and depends on the thread schedule. The check compared a biased device sum with an accurate one.",
+  "fix": "_owned_line_sums sums each owned line along the last axis in order on one thread into a per-line row of a partials ndarray; _owned_sums adds the line sums on the host with math.fsum. The result is within a few ulps of fsum and the same on every call and thread count (test_kks_owned_diagnostics.py). The capacity kit also sums every state's inventory from its shards in NumPy, instead of using the reported value.",
+  "prevention": "Do not accumulate a conservation or diagnostic sum into a shared floating-point slot, especially a ti.Vector or ti.Matrix, where Taichi's thread-local reduction does not apply. Reduce into per-line or per-block partials and combine them with math.fsum or a fixed-order tree. Validate a conservation check against an independent exact sum before trusting its tolerance.",
+  "references": {
+    "commit": "9978d2037; 03b4b4224",
+    "issue": "",
+    "pr": "1266",
+    "plan": "multi-GPU plan, decision row 43"
+  },
+  "related": []
+}

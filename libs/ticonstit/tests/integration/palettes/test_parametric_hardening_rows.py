@@ -194,10 +194,10 @@ def _fd_dR_params(
 def _numpy_components(name, p, peeq, edot, T, ys):
     """Independent numpy reproduction of the carrier's (R, rate, thermal, dR)."""
     if name == "JohnsonCook":
-        peeq_safe = max(peeq, 1e-12)
+        peeq_safe = max(peeq, 0.0) + 1e-12  # shifted base B (p + P0)^n, P0 = 1e-12
         R = ys * (p["A"] + p["B"] * peeq_safe ** p["n"])
         dR = ys * (p["B"] * p["n"] * peeq_safe ** p["n"] / peeq_safe)
-        rate = 1.0 + p["C"] * np.log(max(edot / p["edot0"], 1e-12))
+        rate = 1.0 + p["C"] * np.log1p(max(edot, 0.0) / p["edot0"])
         denom = p["T_melt"] - p["T_ref"] + 1e-30
         theta = (T - p["T_ref"]) / denom
         theta_c = max(0.0, min(theta, 1.0))
@@ -207,7 +207,7 @@ def _numpy_components(name, p, peeq, edot, T, ys):
         base = 1.0 + peeq / p["eps0"]
         R = ys * (p["sigma0"] * base ** p["n"])
         dR = ys * (p["sigma0"] * p["n"] * base ** (p["n"] - 1.0) / p["eps0"])
-        rate = max(edot / p["edot0"], 1e-12) ** p["m"]
+        rate = (1.0 + max(edot, 0.0) / p["edot0"]) ** p["m"]
         if p["k"] == 0.0:
             thermal = 1.0
         else:
@@ -222,7 +222,7 @@ def _numpy_components(name, p, peeq, edot, T, ys):
     if name == "VoceHardeningModel":
         R = ys * (p["sigma0"] + p["Q_inf"] * (1.0 - np.exp(-p["b"] * peeq)))
         dR = ys * (p["Q_inf"] * p["b"] * np.exp(-p["b"] * peeq))
-        rate = max(edot / p["edot0"], 1e-12) ** p["m"]
+        rate = (1.0 + max(edot, 0.0) / p["edot0"]) ** p["m"]
         thermal = np.exp(-p["alpha"] * (T - p["T_ref"]))
         return R, rate, thermal, dR
     raise KeyError(name)

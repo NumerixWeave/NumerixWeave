@@ -20,6 +20,7 @@ from .CohesiveVariational import (
 )
 from .CompositeLocalCZM import interface_frame
 from .PFF.ModalAmorDamage import mandel_from_tensor_host, tensor_from_mandel_host
+from .utils.elastic_tensor import sym_outer
 from .VariationalBulkEnergy import ConstituentEnergyState, VariationalConstituentEnergy
 
 __all__ = [
@@ -30,10 +31,6 @@ __all__ = [
     "condense_local_energy",
     "minimize_local_energy",
 ]
-
-
-def _sym_outer(vector: np.ndarray, normal: np.ndarray) -> np.ndarray:
-    return 0.5 * (np.outer(vector, normal) + np.outer(normal, vector))
 
 
 @dataclass(frozen=True)
@@ -244,9 +241,9 @@ class LocalLaminateEnergy:
             return E.copy(), E.copy(), np.zeros(3, dtype=np.float64)
         b = q[:3]
         s = q[3:] if self.dimension == 6 else np.zeros(3, dtype=np.float64)
-        E_star = E - self.a_gamma * _sym_outer(s, self.n)
-        E_y = E_star + self.f_m * _sym_outer(b, self.n)
-        E_m = E_star - self.f_y * _sym_outer(b, self.n)
+        E_star = E - self.a_gamma * sym_outer(s, self.n)
+        E_y = E_star + self.f_m * sym_outer(b, self.n)
+        E_m = E_star - self.f_y * sym_outer(b, self.n)
         return E_y, E_m, s
 
     def evaluate(self, q, strain, damage: float) -> LocalEnergyEvaluation:
@@ -307,8 +304,8 @@ class LocalLaminateEnergy:
             direction[column] = 1.0
             db = direction[:3]
             ds = direction[3:] if self.dimension == 6 else np.zeros(3)
-            dE_y = self.f_m * _sym_outer(db, self.n) - self.a_gamma * _sym_outer(ds, self.n)
-            dE_m = -self.f_y * _sym_outer(db, self.n) - self.a_gamma * _sym_outer(ds, self.n)
+            dE_y = self.f_m * sym_outer(db, self.n) - self.a_gamma * sym_outer(ds, self.n)
+            dE_m = -self.f_y * sym_outer(db, self.n) - self.a_gamma * sym_outer(ds, self.n)
             dsigma_y = self.yarn_law.apply_tangent(yarn, dE_y)
             dsigma_m = self.matrix_law.apply_tangent(matrix, dE_m)
             dgb = self.f_y * self.f_m * ((dsigma_y - dsigma_m) @ self.n)
@@ -320,7 +317,7 @@ class LocalLaminateEnergy:
                 dgs = self.a_gamma * (dt - d_sigma_bar @ self.n)
                 hessian[:, column] = np.concatenate((dgb, dgs))
 
-        reconstructed = self.f_y * E_y + self.f_m * E_m + self.a_gamma * _sym_outer(s, self.n)
+        reconstructed = self.f_y * E_y + self.f_m * E_m + self.a_gamma * sym_outer(s, self.n)
         kin = float(np.max(np.abs(reconstructed - E)))
         sym_defect = float(np.max(np.abs(hessian - hessian.T)))
         branch = f"{self.dispatch}:{yarn.branch_signature}:{matrix.branch_signature}"
@@ -360,7 +357,7 @@ class LocalLaminateEnergy:
                 strain_increment = self.f_y * (trial.strain_yarn - base.strain_yarn)
                 strain_increment += self.f_m * (trial.strain_matrix - base.strain_matrix)
                 if self.dimension == 6:
-                    strain_increment += self.a_gamma * _sym_outer(dq[3:], self.n)
+                    strain_increment += self.a_gamma * sym_outer(dq[3:], self.n)
             return math.fsum(
                 self.energy_increment_terms(
                     base, strain_increment, dq, base_damage=base_damage, trial_damage=trial_damage
@@ -455,7 +452,7 @@ class LocalLaminateEnergy:
         ):
             if state is None:
                 continue
-            deps = de + factor * _sym_outer(db, self.n) - self.a_gamma * _sym_outer(ds, self.n)
+            deps = de + factor * sym_outer(db, self.n) - self.a_gamma * sym_outer(ds, self.n)
             elastic_work = float(np.sum(state.stress_plus * deps))
             quadratic = 0.5 * float(np.einsum("ij,ijkl,kl", deps, law.C4, deps))
             dg = law.degradation.difference(base_damage, trial_damage)
@@ -573,10 +570,10 @@ def condense_local_energy(
             direction[column] = 1.0
             db = direction[:3]
             ds = direction[3:] if dimension == 6 else np.zeros(3)
-            dE_y = problem.f_m * _sym_outer(db, problem.n) - problem.a_gamma * _sym_outer(
+            dE_y = problem.f_m * sym_outer(db, problem.n) - problem.a_gamma * sym_outer(
                 ds, problem.n
             )
-            dE_m = -problem.f_y * _sym_outer(db, problem.n) - problem.a_gamma * _sym_outer(
+            dE_m = -problem.f_y * sym_outer(db, problem.n) - problem.a_gamma * sym_outer(
                 ds, problem.n
             )
             dsigma_y = (

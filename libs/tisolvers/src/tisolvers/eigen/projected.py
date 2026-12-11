@@ -5,6 +5,7 @@ import math
 import taichi as ti
 
 from .block_ops import finite
+from .scales import INFINITY_BITS, magnitude_bits, usable_scale
 
 # Up to this capacity the decomposition uses thread-local matrices, above it global fields:
 # Taichi unrolls a local matrix to capacity^2 slots (capacity 48 compiles in 17 s, 96 in 280 s).
@@ -16,8 +17,8 @@ class ProjectedJacobi:
     """Fixed-capacity serial cyclic Jacobi on one device thread, certified before use.
 
     ``solve_device(order)`` reads the order from a scalar field. The matrix is
-    max-scaled; relative asymmetry above ``symmetry_tolerance`` gives status 3,
-    otherwise the symmetric part ``(M + M^T)/2`` is decomposed. Status 1 only
+    max-scaled; relative asymmetry above ``symmetry_tolerance``, a nonfinite entry
+    or a non-zero subnormal scale gives status 3, otherwise the symmetric part ``(M + M^T)/2`` is decomposed. Status 1 only
     when off-diagonal, orthogonality and residual checks pass, else 2. The serial
     pivot order avoids two-sided update races. ``asymmetry`` keeps the running
     maximum until :meth:`reset_asymmetry`.
@@ -68,6 +69,31 @@ class ProjectedJacobi:
         c = 1.0 / ti.sqrt(1.0 + t * t)
         return c, t * c, t
 
+    @ti.func
+    def _matrix_scale(self, n, bad):
+        """``(max |M|, bad)`` over the leading ``n x n`` block, the maximum from the value bits.
+
+        Nonfinite entries set ``bad``; NaN entries are left out of the maximum, as
+        the float maximum left them out, so the ``asymmetry`` reported for such a
+        matrix is the one of its other entries. A non-zero subnormal maximum also
+        sets ``bad`` (status 3) and is returned as zero: dividing by it gives a
+        result that depends on the thread's flush-to-zero mode (see :mod:`.scales`),
+        and the batched solver refuses the same matrix.
+        """
+        peak = ti.i64(0)
+        for i in range(n):
+            for j in range(n):
+                a = self.matrix[i, j]
+                if not finite(a):
+                    bad = 1
+                bits = magnitude_bits(a)
+                if bits <= ti.i64(INFINITY_BITS):
+                    peak = ti.max(peak, bits)
+        if peak != 0 and not usable_scale(peak):
+            bad = 1
+            peak = 0
+        return ti.bit_cast(peak, ti.f64), bad
+
     @ti.kernel
     def solve_device(self, order: ti.template()):
         requested = order[None]
@@ -75,15 +101,9 @@ class ProjectedJacobi:
         ti.loop_config(serialize=True)
         for _ in range(1):
             n = ti.min(ti.max(requested, 0), self.capacity)
-            scale = 0.0
             bad = ti.cast(requested < 1 or requested > self.capacity, ti.i32)
             self.status[None] = 0
-            for i in range(n):
-                for j in range(n):
-                    a = self.matrix[i, j]
-                    if not finite(a):
-                        bad = 1
-                    scale = ti.max(scale, ti.abs(a))
+            scale, bad = self._matrix_scale(n, bad)
             if ti.static(self.local):
                 self._decompose_local(n, scale, bad)
             else:

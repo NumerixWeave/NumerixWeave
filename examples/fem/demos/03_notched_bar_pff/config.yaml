@@ -45,6 +45,8 @@ materials:
     PF_model:
       pf_type: spall
       params:
+        # AT2 of Miehe et al. (2010): alpha = d^2, omega = (1-d)^2, c_alpha = 2.
+        model: at2_miehe
         Gc: 2700.0                           # Critical energy release rate [J/m²]
         ell: 1.5e-5                          # Length scale parameter [m] (0.015 mm)
         kappa: 1.0e-8                        # Residual stiffness

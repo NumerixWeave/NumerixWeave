@@ -92,6 +92,8 @@ def min_sim_config(
     if damage is not None and damage.get("enabled") and damage.get("model") == "phase_field":
         # Enabled phase-field damage must name its solver settings.
         payload["solver"]["damage"] = {"phi_solver": {"type": "fista"}}
+        # the canonical default a1 = 1 is below the AT1 onset floor m + a2 = 2
+        payload["allow_pfczm_nonconvex_onset"] = True
     if composite_boxel is not None:
         payload["composite_boxel"] = composite_boxel
     return SimConfig.model_validate(payload)

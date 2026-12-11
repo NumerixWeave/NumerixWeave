@@ -77,6 +77,74 @@ collection instead of silently selecting nothing.
    `rtol=1e-5` for `ti.f32` or nondeterministic reductions; guard NaN/Inf
    explicitly; reuse the member's Taichi fixtures from `conftest.py`.
 
+### Taichi runtime and kernel cache
+
+Each member's `tests/conftest.py` owns the Taichi runtime; a test file does not call
+`ti.init` at import or in a test body to get the suite settings.
+
+| Member | Runtime a test gets | How a test asks for another one |
+|---|---|---|
+| tisolvers | a fresh program before every test (autouse `_taichi_clean`) on `TI_ARCH`, `TI_DEFAULT_FP` and `TISOLVERS_TEST_FAST_MATH` | the `taichi_suite_init` fixture: `taichi_suite_init(default_fp=ti.f32)` starts a new program that changes only what is named, so the fast-math mode still applies |
+| tifft | a fresh program before every test (autouse `_taichi_clean`) | a fixture that calls `ti.reset()` + `ti.init(...)` with its settings |
+| tifem | one program for the session; `_taichi_runtime_guard` restores it when an earlier test left none and starts a new one before a test once it holds 384 SNode trees | `fresh_taichi_cpu_runtime_per_test` (per test) or `fresh_taichi_cpu_runtime` (per module) |
+| ticonstit | one program for the session, restored before a test when an earlier one left none | a module- or function-scoped fixture that calls `ti.reset()` + `ti.init(...)` |
+| tipf | one program for the session | a fixture that calls `ti.reset()` + `ti.init(...)` and restores the suite settings afterwards |
+
+A test asks for its own program when it changes `arch`, `default_fp`, `fast_math`,
+`debug`, `cfg_optimization`, `advanced_optimization` or the thread count, when it
+asserts on a fresh runtime (tree counts, cold compiles), or when it builds more
+SNode trees than the shared program can take (Taichi 1.7.4 crashes on the 513th
+tree of one program; a tifem manager build adds about 45).
+
+A reset is cheap: `ti.init` plus `ti.reset` cost about 0.1 s per test on a CPU.
+It does not make a parameter case compile its kernels again. The kernels compile
+again because each case builds new fields and new solver objects, and Taichi keys
+its in-memory kernel cache on them; running the cases of a file on one shared
+program compiled the same number of kernels (measured on four tisolvers files).
+What saves compile time is Taichi's offline cache, keyed on the kernel's code and
+settings. It only serves a kernel compiled earlier in the same process after
+`ti.reset()`, because a program writes its new entries when it ends. So with the
+cache on, a fresh program per test is faster than one shared program on a cold
+cache, and keeping per-test resets is the right default where the cases repeat
+the same kernels. The Python front end (turning a kernel into Taichi IR) runs for
+every new object either way; the offline cache does not skip it.
+
+The repository-root `conftest.py` gives every local run its own offline cache when
+the environment sets neither `TI_OFFLINE_CACHE` nor `TI_OFFLINE_CACHE_FILE_PATH`
+(cluster jobs set both):
+
+```
+~/.cache/numerixweave/test-ticache/<checkout>/<engine>/<member>
+```
+
+held under a lock for the whole run, or a temporary directory when another run holds
+that lock. `<engine>` is the Taichi distribution (`taichi` or `nw-engine`) with its
+version and build commit, a digest of the installed core library, the Python minor
+version and the platform, for example
+`taichi-1.7.4-b4b956fdaa67-<digest>-py3.13-darwin-arm64`, so switching engine or
+Python in the same checkout never loads the other install's kernels. The build commit
+is fixed when the engine build is configured, so a rebuilt wheel can report the old
+one; the digest (the first 12 hex digits of the sha256 of `taichi_python*.so` or
+`.pyd`, `nolib` when it cannot be found) tells such builds apart. It is memoised in
+`test-ticache/core-digests.json` by the library's path, size and mtime, so an
+unchanged library is hashed once. Taichi's own key adds the
+kernel code and the compile settings (`arch`, `default_fp`, `fast_math`, optimisation
+flags). The pytest header names the directory in use. Concurrent runs never write one
+cache directory (lessons L404, L230), and suites whose files pass
+`offline_cache=False` unless `TI_OFFLINE_CACHE` is set now run with the cache on
+locally, as they do on the cluster.
+
+Under pytest-xdist each worker inherits the controller's cache directory and moves
+to `<dir>/<worker id>` (`gw0`, `gw1`, ...) under it, with the same lock rule, so
+workers never write one directory either. This applies to an inherited directory
+set by a cluster job too; a worker changes nothing when `TI_OFFLINE_CACHE` is `0`.
+
+`NW_TEST_TI_CACHE` selects the behaviour: unset or `1` the persistent directory,
+`clear` empties it before the run, `session` uses a temporary directory, `0` leaves
+the environment untouched. When a test segfaults in code the change does not touch,
+rerun it with `TI_OFFLINE_CACHE=0` before blaming the change; if that run passes, the
+cache held a bad entry (L230): run once with `NW_TEST_TI_CACHE=clear`.
+
 ## 4. What is *not* a test (the meta-test ban)
 
 The following never belong in a pytest suite. Delete on sight; their job is

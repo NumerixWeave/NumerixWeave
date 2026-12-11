@@ -36,6 +36,17 @@ def _normalize_bc(bc: str) -> str:
     return normalized
 
 
+def _compiled_map(neighbor_map, dims: tuple[int, ...]):
+    """Return a caller-filled neighbor map after checking that it covers ``dims``."""
+    shape = tuple(int(d) for d in getattr(neighbor_map, "d_size", ()))
+    if shape != dims or int(getattr(neighbor_map, "stencil", 0)) != 3:
+        raise ValueError(
+            f"neighbor_map must be a width-3 map of shape {dims}; got shape {shape}, "
+            f"stencil {getattr(neighbor_map, 'stencil', None)!r}."
+        )
+    return neighbor_map
+
+
 def scalar_layout(dims: tuple[int, ...]) -> Layout:
     """Scalar tisolvers ``Layout`` for grid shape ``dims``; serves the linear solvers and NewtonKrylov."""
     dims = tuple(int(d) for d in dims)
@@ -50,6 +61,10 @@ class StencilLaplacianOperator:
     ``dtype`` is required of the operand fields; ``sign`` and ``dx`` enter as kernel
     arguments of that same dtype (f64 kernels for f64 fields, so an f32 ``default_fp``
     cannot demote the arithmetic; f32 kernels for f32 fields, the only kind Metal compiles).
+
+    ``neighbor_map``, when given, is a filled map of shape ``dims`` (for example a boundary
+    plan's compiled per-face map) that the operator uses as is; ``bc`` is then metadata only
+    and no map of the operator's own is allocated.
     """
 
     def __init__(
@@ -61,9 +76,10 @@ class StencilLaplacianOperator:
         stencil: int = 3,
         bc: str = "periodic",
         dtype=ti.f64,
+        neighbor_map=None,
     ) -> None:
         bc = _normalize_bc(bc)
-        if bc == "neumann":
+        if bc == "neumann" and neighbor_map is None:
             raise NotImplementedError(
                 "3-D homogeneous-Neumann stencil operators are not implemented. "
                 "Use bc='periodic' in 3-D, or a 2-D StencilLaplacianOperator2D "
@@ -91,8 +107,11 @@ class StencilLaplacianOperator:
         self.stencil = 3
         self.bc = bc
         self.dtype = dtype
-        self.neighbor_map = NeighborMap3D(dims, self.stencil)
-        self._fill_neighbors()
+        if neighbor_map is not None:
+            self.neighbor_map = _compiled_map(neighbor_map, dims)
+        else:
+            self.neighbor_map = NeighborMap3D(dims, self.stencil)
+            self._fill_neighbors()
 
     @ti.kernel
     def _fill_neighbors_kernel(self):
@@ -145,7 +164,7 @@ class StencilLaplacianOperator:
 class StencilLaplacianOperator2D:
     """Matrix-free ``A = sign·∇²_h`` (5-point) on a 2-D grid with uniform periodic or Neumann ``bc``.
 
-    Same contract as :class:`StencilLaplacianOperator`.
+    Same contract as :class:`StencilLaplacianOperator`, including ``neighbor_map``.
     """
 
     def __init__(
@@ -157,6 +176,7 @@ class StencilLaplacianOperator2D:
         stencil: int = 3,
         bc: str = "periodic",
         dtype=ti.f64,
+        neighbor_map=None,
     ) -> None:
         bc = _normalize_bc(bc)
         dims = tuple(int(d) for d in dims)
@@ -180,8 +200,11 @@ class StencilLaplacianOperator2D:
         self.bc = bc
         self._is_neumann = bc == "neumann"
         self.dtype = dtype
-        self.neighbor_map = NeighborMap2D(dims, self.stencil)
-        self._fill_neighbors()
+        if neighbor_map is not None:
+            self.neighbor_map = _compiled_map(neighbor_map, dims)
+        else:
+            self.neighbor_map = NeighborMap2D(dims, self.stencil)
+            self._fill_neighbors()
 
     @ti.kernel
     def _fill_neighbors_kernel(self):

@@ -866,6 +866,7 @@ class TestViscosityAnchorAndAutoTau:
         assert diag["floor_hits"] == 0
         bridge.rollback_load_step_transaction()
 
+    @pytest.mark.bit_identity
     def test_auto_tau_is_bit_exact_when_the_measured_threshold_dominates(self):
         """With ``tau_geo = 0`` the measured threshold sets ``tau`` and ``mu`` bit for bit."""
         margin = 0.25

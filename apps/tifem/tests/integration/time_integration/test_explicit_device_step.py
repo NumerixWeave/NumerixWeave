@@ -92,6 +92,8 @@ def _raw(tmp_path, *, moving_fixed_face: bool = False) -> dict[str, Any]:
     }
     return {
         "name": "explicit_device_step",
+        # the spall card is below the PF-CZM onset-convexity floor for its l_ch
+        "allow_pfczm_nonconvex_onset": True,
         "mesh": {"file": "unused.inp", "element_type": "hex8", "integration": "full"},
         "physics": {
             "mechanics": {
@@ -282,7 +284,7 @@ def _assert_same(actual: np.ndarray, desired: np.ndarray, name: str) -> None:
     )
 
 
-def test_device_step_matches_numpy_fallback_bitwise(tmp_path):
+def test_device_step_matches_numpy_fallback_bitwise(bit_identity_env, tmp_path):
     """Device predictor / corrector / BC rates / swap == the numpy fallback, every field.
 
     Bitwise on the CPU, within ``_GPU_RTOL`` on a GPU (see ``_assert_same``).
@@ -308,7 +310,7 @@ def test_device_step_matches_numpy_fallback_bitwise(tmp_path):
 
 
 @pytest.mark.parametrize("device", [True, False], ids=["device", "numpy"])
-def test_in_place_archives_match_separate_archives_bitwise(tmp_path, device):
+def test_in_place_archives_match_separate_archives_bitwise(bit_identity_env, tmp_path, device):
     """In-place ``Velocity0`` / ``Stress_eff0`` / ``Phi0(_shear)`` and no ``dPhi`` == separate copies.
 
     The ramped "fixed" face exercises the displacement-BC rates ``a = (v_bc - v_n) / dt``, which

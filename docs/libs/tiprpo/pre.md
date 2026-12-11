@@ -43,12 +43,18 @@ from tiprpo.pre import (
     RandomSpheresParams,
     VoxelFileParams,
     OrderParameterVoxelParams,
+    CompositeBoxelBundleParams,
+    FinePhaseLabels,
+    PairResultEntry,
     random_spheres,
     voxel_file,
+    voxel_file_spacing,
     order_parameter_voxel,
     # Mesh topology and quadrature helpers
     MeshTopology,
     QuadratureTable,
+    # Time-varying load values
+    evaluate_time_varying,
 )
 ```
 <!-- api:pre:all:end -->
@@ -107,8 +113,12 @@ bucket-grid acceleration structure and Poisson-disk centre sampling.
 | `RandomSpheresParams` | Parameters for the random-spheres generator. |
 | `VoxelFileParams` | Parameters for the voxel-file ingest path. |
 | `OrderParameterVoxelParams` | Parameters for order-parameter voxelisation. |
+| `CompositeBoxelBundleParams` | Parameters for a four-phase pairwise composite-boxel bundle. |
+| `FinePhaseLabels` | Fine four-phase label image used as the exact-fraction source of a bundle. |
+| `PairResultEntry` | One pairwise ComBoNormal HDF5 file plus its declared binary orientation. |
 | `random_spheres` | Generate a random-spheres voxel microstructure. |
 | `voxel_file` | Load a microstructure from a voxel file. |
+| `voxel_file_spacing` | The optional advisory `spacing` `(dx, dy, dz)` of a voxel `.npz`, or `None`. |
 | `order_parameter_voxel` | Voxelise an order-parameter field. |
 
 Microstructure generation is a Python API only. No capability provider exposes
@@ -147,7 +157,7 @@ a phase change across a specimen as an interface at its faces and tilts the
 normals of cut elements there by tens of degrees. `supervoxelize_image_torch`
 takes the same choice as `periodic=` (default `True`, unchanged for tifft).
 Coordinates are written as given; tifem multiplies them by
-`mesh.scale_factor` (default `1e-3`).
+`mesh.scale_factor` (default `1.0`; set `1e-3` for coordinates in mm).
 
 ## Injection boundary
 

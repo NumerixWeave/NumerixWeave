@@ -41,7 +41,7 @@ def _modal_pair(**over) -> PFModelParams:
 class TestPFParams:
     def test_at2_miehe_preset_sets_xi_zero(self):
         assert PFParams(model="at2_miehe", Gc=2.7, ell=0.4).xi == 0.0
-        assert PFParams(model="canonical", Gc=2.7, ell=0.4, xi=0.0).xi == 0.0
+        assert PFParams(model="canonical", Gc=2.7, ell=0.4, a1=1.0, a2=0.0, xi=0.0).xi == 0.0
         with pytest.raises(ValidationError, match=r"requires xi=0\.0"):
             PFParams(model="at2_miehe", Gc=2.7, ell=0.4, xi=1.0)
 
@@ -49,7 +49,9 @@ class TestPFParams:
         "axes", [(ELL0, ELL0, ELL_Z), (ELL0, ELL0, ELL0)], ids=["aniso", "equal"]
     )
     def test_valid_ell_axes_are_accepted_on_at1(self, axes):
-        assert PFParams(Gc=1.0, ell=ELL0, ell_axes=axes).ell_axes == tuple(axes)
+        assert PFParams(Gc=1.0, ell=ELL0, xi=1.0, a1=1.0, a2=0.0, ell_axes=axes).ell_axes == tuple(
+            axes
+        )
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -58,24 +60,27 @@ class TestPFParams:
     )
     def test_ell_axes_shape_and_family_errors_stay_value_errors(self, kwargs):
         with pytest.raises(ValueError) as excinfo:
-            PFParams(Gc=1.0, ell=ELL0, **kwargs)
+            PFParams(**{"Gc": 1.0, "ell": ELL0, "xi": 1.0, "a1": 1.0, "a2": 0.0, **kwargs})
         assert "ell_axes" in str(excinfo.value)
 
     def test_non_positive_dev_degradation_beta_is_rejected(self):
         with pytest.raises(ValidationError):
-            PFParams(Gc=4.7, ell=0.125, dev_degradation_beta=0.0)
+            PFParams(Gc=4.7, ell=0.125, xi=1.0, a1=1.0, a2=0.0, dev_degradation_beta=0.0)
 
     def test_extreme_dev_degradation_beta_warns_but_is_accepted(self):
         with pytest.warns(UserWarning, match="dev_degradation_beta"):
-            params = PFParams(Gc=4.7, ell=0.125, dev_degradation_beta=8.0)
+            params = PFParams(Gc=4.7, ell=0.125, xi=1.0, a1=1.0, a2=0.0, dev_degradation_beta=8.0)
         assert params.dev_degradation_beta == 8.0
 
 
 class TestSpectralSplit:
     def test_spectral_drive_takes_flat_params(self):
-        params = PFParams(Gc=4.7, ell=0.125)
+        params = PFParams(Gc=4.7, ell=0.125, xi=1.0, a1=1.0, a2=0.0)
         assert PFModelParams(pf_type="spectral", params=params).params is params
-        coupled = CoupledPFParams(asb=PFParams(Gc=1.0, ell=0.1), spall=PFParams(Gc=2.0, ell=0.2))
+        coupled = CoupledPFParams(
+            asb=PFParams(Gc=1.0, ell=0.1, xi=1.0, a1=1.0, a2=0.0),
+            spall=PFParams(Gc=2.0, ell=0.2, xi=1.0, a1=1.0, a2=0.0),
+        )
         with pytest.raises(ValidationError, match="requires flat PFParams"):
             PFModelParams(pf_type="spectral", params=coupled)
 
@@ -169,7 +174,9 @@ class TestModalAmorPair:
             PFModelParams(
                 pf_type="spall",
                 mechanical_degradation="isotropic",
-                params=PFParams(Gc=4.7, ell=0.125, dev_degradation_beta=1.3),
+                params=PFParams(
+                    Gc=4.7, ell=0.125, xi=1.0, a1=1.0, a2=0.0, dev_degradation_beta=1.3
+                ),
             )
 
     @pytest.mark.parametrize(
@@ -201,7 +208,7 @@ class TestYarnCohesive:
 
     def test_block_requires_the_family_and_the_family_requires_the_block(self):
         with pytest.raises(ValueError, match="requires model='smeared_cohesive'"):
-            PFParams(Gc=0.2, ell=0.065, yarn_cohesive=YARN_BLOCK)
+            PFParams(Gc=0.2, ell=0.065, xi=1.0, a1=1.0, a2=0.0, yarn_cohesive=YARN_BLOCK)
         with pytest.raises(ValueError, match="yarn_cohesive"):
             PFParams(**YARN_PF)
 
