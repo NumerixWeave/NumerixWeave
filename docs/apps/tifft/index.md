@@ -1,5 +1,7 @@
 # tifft Documentation
 
+<img src="assets/logo.webp" alt="tiFFT logo" class="nw-pkg-logo">
+
 This page is the entry point of the tifft documentation. The package manual is
 [document.md](document.md).
 

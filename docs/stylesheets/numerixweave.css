@@ -1,61 +1,279 @@
 /* NumerixWeave house theme for the MkDocs Material site.
  *
- * Adopts the palette of the NumerixWeave demo decks and the FEM demo
- * guide: the orange #e8552a accent, Newsreader
- * serif headings, and a blueprint-dark slate scheme. Material's named
- * "deep orange" palette (set in mkdocs.yml) is the base; this pins the exact
- * accent and typographic treatment. */
+ * Follows the "Seuss" style of the NumerixWeave atlas pages: cream paper with a
+ * dotted grid and yellow outlines in the light scheme, GitHub-dark surfaces in
+ * the dark scheme, blue links, a red top bar, Baloo 2 text with Patrick Hand
+ * for asides, and tables, admonitions and code blocks drawn with a thick
+ * border and an offset shadow. Colours are set once per scheme as --nw-*
+ * variables and mapped onto Material's own variables, so Material's
+ * components pick them up without per-component colour rules.
+ * mkdocs.yml selects the custom palette and the Baloo 2 / JetBrains Mono fonts. */
 
-@import url("https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;500;600;700;800&family=Patrick+Hand&display=swap");
 
 :root {
-  --nw-accent: #e8552a;
-  --nw-accent-dim: rgba(232, 85, 42, 0.10);
-  --md-primary-fg-color: var(--nw-accent);
-  --md-primary-fg-color--light: #ef7a56;
-  --md-primary-fg-color--dark: #c8431d;
+  --nw-font-hand: "Patrick Hand", "Baloo 2", cursive;
+  --nw-radius: 16px;
+  --nw-border-width: 2.5px;
+}
+
+/* ---------- light: cream paper ---------- */
+[data-md-color-scheme="default"] {
+  --nw-bg: #fff8e7;
+  --nw-surface: #ffffff;
+  --nw-elevated: #fff0cc;
+  --nw-border: #e8b84b;
+  --nw-text: #2b2b2b;
+  --nw-text-bright: #1a1a1a;
+  --nw-text-muted: #6b5b3e;
+  --nw-accent: #2b78c4;
+  --nw-accent-bg: #2b78c422;
+  --nw-red: #e63b2e;
+  --nw-shadow-ink: #2b2b2b;
+  --nw-dot: #e8b84b;
+  --nw-code-bg: #1b2330;
+  --nw-code-border: #2b2b2b;
+  --nw-topbar-bg: #e63b2e;
+  --nw-topbar-shadow: 0 3px 0 #b22e24;
+
+  --md-default-bg-color: var(--nw-bg);
+  --md-default-fg-color: var(--nw-text);
+  --md-default-fg-color--light: var(--nw-text-muted);
+  --md-default-fg-color--lighter: #6b5b3e99;
+  --md-default-fg-color--lightest: #e8b84b66;
+  --md-typeset-color: var(--nw-text);
+  --md-typeset-a-color: var(--nw-accent);
+  --md-primary-fg-color: var(--nw-topbar-bg);
+  --md-primary-fg-color--light: #ef6a5f;
+  --md-primary-fg-color--dark: #b22e24;
+  --md-primary-bg-color: #ffffff;
   --md-accent-fg-color: var(--nw-accent);
+  --md-accent-fg-color--transparent: var(--nw-accent-bg);
+  --md-footer-bg-color: #2b2b2b;
+  --md-footer-bg-color--dark: #1a1a1a;
 }
 
-/* dark (slate) scheme → the blueprint-dark surface of the decks */
+/* ---------- dark: GitHub dark ---------- */
 [data-md-color-scheme="slate"] {
-  --md-primary-fg-color: var(--nw-accent);
-  --md-accent-fg-color: #ef7a56;
-  --md-default-bg-color: #0a0e15;
-  --md-default-bg-color--light: #121826;
-  --md-code-bg-color: #070a10;
+  --nw-bg: #0d1117;
+  --nw-surface: #161b22;
+  --nw-elevated: #1c2128;
+  --nw-border: #484f58;
+  --nw-text: #c9d1d9;
+  --nw-text-bright: #f0f6fc;
+  --nw-text-muted: #8b949e;
+  --nw-accent: #58a6ff;
+  --nw-accent-bg: #1f6feb22;
+  --nw-red: #f85149;
+  --nw-shadow-ink: #000000;
+  --nw-dot: #21262d;
+  --nw-code-bg: #0b0f14;
+  --nw-code-border: #30363d;
+  --nw-topbar-bg: #161b22;
+  --nw-topbar-shadow: 0 3px 0 #e63b2e;
+
+  --md-default-bg-color: var(--nw-bg);
+  --md-default-fg-color: var(--nw-text);
+  --md-default-fg-color--light: var(--nw-text-muted);
+  --md-default-fg-color--lighter: #8b949e99;
+  --md-default-fg-color--lightest: #484f5866;
+  --md-typeset-color: var(--nw-text);
+  --md-typeset-a-color: var(--nw-accent);
+  --md-primary-fg-color: var(--nw-topbar-bg);
+  --md-primary-fg-color--light: #1c2128;
+  --md-primary-fg-color--dark: #0d1117;
+  --md-primary-bg-color: var(--nw-text-bright);
+  --md-accent-fg-color: var(--nw-accent);
+  --md-accent-fg-color--transparent: var(--nw-accent-bg);
+  --md-footer-bg-color: #161b22;
+  --md-footer-bg-color--dark: #0d1117;
 }
 
-/* serif headings, like the guide's Newsreader display type */
+/* ---------- page: dotted paper ---------- */
+body {
+  background-color: var(--nw-bg);
+  background-image: radial-gradient(var(--nw-dot) 1.1px, transparent 1.1px);
+  background-size: 26px 26px;
+}
+.md-main,
+.md-container {
+  background: transparent;
+}
+
+/* ---------- top bar and tabs ---------- */
+.md-header {
+  background: var(--nw-topbar-bg);
+  box-shadow: var(--nw-topbar-shadow);
+}
+.md-header__title {
+  font-weight: 800;
+  letter-spacing: 0.3px;
+}
+.md-tabs {
+  background: var(--nw-topbar-bg);
+}
+.md-tabs__link {
+  font-weight: 700;
+}
+
+/* ---------- headings ---------- */
 .md-typeset h1,
 .md-typeset h2,
-.md-typeset h3 {
-  font-family: "Newsreader", Georgia, serif;
-  font-weight: 600;
-  letter-spacing: -0.3px;
-}
-.md-typeset h1 {
-  color: var(--md-default-fg-color);
+.md-typeset h3,
+.md-typeset h4 {
+  color: var(--nw-text-bright);
+  font-weight: 800;
+  letter-spacing: 0;
 }
 .md-typeset h2 {
-  border-bottom: 1px solid var(--md-default-fg-color--lightest);
-  padding-bottom: 0.2em;
-  margin-top: 1.4em;
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  margin-top: 1.6em;
+}
+/* the tilted red square that marks a section head */
+.md-typeset h2::before {
+  content: "";
+  flex: none;
+  width: 0.62em;
+  height: 0.62em;
+  border-radius: 4px;
+  background: var(--nw-red);
+  box-shadow: 2px 2px 0 var(--nw-border);
+  transform: rotate(8deg);
 }
 
-/* accent the table headers + inline code, matching the deck's eqcard feel */
+/* ---------- body text and links ---------- */
+.md-typeset {
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+.md-typeset a {
+  font-weight: 600;
+}
+.md-typeset blockquote {
+  font-family: var(--nw-font-hand);
+  font-size: 1.05em;
+  color: var(--nw-text-muted);
+  border-left: 4px solid var(--nw-border);
+}
+
+/* ---------- cards: tables, admonitions, details ---------- */
+.md-typeset table:not([class]) {
+  border: var(--nw-border-width) solid var(--nw-border);
+  border-radius: var(--nw-radius);
+  box-shadow: 3px 4px 0 var(--nw-shadow-ink);
+  background: var(--nw-surface);
+  overflow: hidden;
+}
 .md-typeset table:not([class]) th {
-  background: var(--nw-accent-dim);
+  background: var(--nw-elevated);
+  color: var(--nw-text-bright);
+  font-weight: 800;
 }
-.md-typeset code {
-  color: var(--nw-accent);
-}
-[data-md-color-scheme="slate"] .md-typeset code {
-  color: #ef8a64;
+.md-typeset table:not([class]) td,
+.md-typeset table:not([class]) th {
+  border-color: var(--md-default-fg-color--lightest);
 }
 
-/* code-fence filename / admonition titles pick up the accent bar */
 .md-typeset .admonition,
 .md-typeset details {
-  border-left-width: 3px;
+  background: var(--nw-surface);
+  border: var(--nw-border-width) solid var(--nw-border);
+  border-left-width: 10px;
+  border-radius: var(--nw-radius);
+  box-shadow: 3px 4px 0 var(--nw-shadow-ink);
+  font-size: 0.8rem;
+}
+.md-typeset .admonition-title,
+.md-typeset summary {
+  font-weight: 800;
+  border-top-left-radius: 6px;
+  border-top-right-radius: calc(var(--nw-radius) - 3px);
+}
+
+/* ---------- code ---------- */
+/* inline code: a small blue pill */
+.md-typeset :not(pre) > code {
+  color: var(--nw-accent);
+  background: var(--nw-accent-bg);
+  border-radius: 6px;
+  padding: 0.05em 0.35em;
+}
+/* code blocks: the dark "chalkboard" slab in both schemes, so the light
+   scheme needs dark-background highlight colours too */
+.md-typeset pre {
+  border: var(--nw-border-width) solid var(--nw-code-border);
+  border-radius: var(--nw-radius);
+  box-shadow: 4px 5px 0 var(--nw-shadow-ink);
+  overflow: hidden;
+  --md-code-bg-color: var(--nw-code-bg);
+}
+[data-md-color-scheme="default"] .md-typeset pre {
+  --md-code-fg-color: #e6edf3;
+  --md-code-hl-color: #2b78c455;
+  --md-code-hl-comment-color: #8b949e;
+  --md-code-hl-keyword-color: #ff7b72;
+  --md-code-hl-string-color: #a5d6ff;
+  --md-code-hl-number-color: #79c0ff;
+  --md-code-hl-function-color: #d2a8ff;
+  --md-code-hl-constant-color: #79c0ff;
+  --md-code-hl-name-color: #e6edf3;
+  --md-code-hl-operator-color: #ff7b72;
+  --md-code-hl-punctuation-color: #c9d1d9;
+  --md-code-hl-variable-color: #ffa657;
+  --md-code-hl-special-color: #ffa657;
+  --md-code-hl-generic-color: #8b949e;
+}
+
+/* ---------- navigation and footer ---------- */
+.md-nav__link,
+.md-nav__title {
+  color: var(--nw-text);
+}
+.md-nav__link--active,
+.md-nav__link:hover {
+  color: var(--nw-accent);
+  font-weight: 800;
+}
+/* a tab's section title can wrap to two lines in Baloo 2 */
+.md-nav__title {
+  height: auto;
+  line-height: 1.4;
+}
+.md-footer-meta {
+  font-family: var(--nw-font-hand);
+}
+
+/* ---------- logos ---------- */
+/* a package's logo beside the opening paragraphs of its landing page */
+.md-typeset .nw-pkg-logo {
+  float: right;
+  width: 11rem;
+  margin: 0 0 1rem 1.2rem;
+}
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .nw-pkg-logo {
+    float: none;
+    display: block;
+    margin: 0 auto 1rem;
+  }
+}
+.md-typeset .nw-table-logo {
+  width: 3rem;
+  min-width: 3rem;
+  vertical-align: middle;
+}
+/* the family banner on the home page */
+.md-typeset img[src*="banner-"] {
+  border-radius: var(--nw-radius);
+  border: var(--nw-border-width) solid var(--nw-border);
+  box-shadow: 4px 5px 0 var(--nw-shadow-ink);
+}
+/* the site logo in the header, on the red bar */
+.md-header__button.md-logo img {
+  height: 2rem;
+  background: #fff8e7;
+  border-radius: 8px;
+  padding: 1px;
 }

@@ -24,21 +24,23 @@ exclude_docs: |
 
 theme:
   name: material
+  logo: assets/logos/numerixweave.webp
+  favicon: assets/logos/favicon.png
   font:
-    text: Inter
+    text: Baloo 2
     code: JetBrains Mono
   palette:
     - scheme: default
-      primary: deep orange
-      accent: deep orange
-      toggle:
-        icon: material/brightness-7
-        name: Switch to dark mode
-    - scheme: slate
-      primary: deep orange
-      accent: deep orange
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-4
+        name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
         name: Switch to light mode
   features:
     - navigation.tabs

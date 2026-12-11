@@ -1,5 +1,7 @@
 # NumerixWeave capability service and Studio
 
+<img src="../assets/logos/nw-capabilities.webp" alt="nw-capabilities logo" class="nw-pkg-logo">
+
 NumerixWeave owns simulation code, the neutral `nw-capabilities` HTTP service,
 and the app-owned TiFEM, TiFFT, and TiPF providers. NumerixWeave Studio is a
 separate desktop client. It does not import or copy application source.

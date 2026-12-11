@@ -1,5 +1,7 @@
 # ticonstit Documentation
 
+<img src="assets/logo.webp" alt="tiConstit logo" class="nw-pkg-logo">
+
 This page is the entry point of the ticonstit documentation. The package
 manual is [document.md](document.md).
 
