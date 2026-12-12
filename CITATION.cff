@@ -33,9 +33,16 @@ keywords:
   - phase-field
   - constitutive models
   - solvers
-# The repository-level release tag has the form public-beta-YYYY.MM; the release
-# step fills version with it.
-# version:
-date-released: 2026-12-09
-# After the first release, add the Zenodo DOI here:
-# doi: 10.5281/zenodo.XXXXXXX
+# version is the repository-level release tag (public-beta-YYYY.MM). doi is the
+# Zenodo concept DOI, which always resolves to the latest release; identifiers
+# lists the DOI of each archived release.
+version: public-beta-2026.12
+date-released: 2026-12-12
+doi: 10.5281/zenodo.25119540
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25119540
+    description: "All releases (concept DOI)"
+  - type: doi
+    value: 10.5281/zenodo.25119541
+    description: "Release public-beta-2026.12"
