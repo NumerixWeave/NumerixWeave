@@ -81,7 +81,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-EXPECTED_REQUIRES_PYTHON = ">=3.11, <3.14"
+EXPECTED_REQUIRES_PYTHON = ">=3.12, <3.13"
 EXPECTED_LICENSE = "LGPL-3.0-only"
 URL_PREFIXES = (
     "https://github.com/NumerixWeave/NumerixWeave",
