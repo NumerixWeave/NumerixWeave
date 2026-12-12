@@ -1,6 +1,7 @@
 # NumerixWeave
 
 [![CI](https://github.com/NumerixWeave/NumerixWeave/actions/workflows/ci.yml/badge.svg)](https://github.com/NumerixWeave/NumerixWeave/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25119540.svg)](https://doi.org/10.5281/zenodo.25119540)
 
 NumerixWeave is a family of Python packages for computational solid mechanics,
 written in [Taichi](https://www.taichi-lang.org/) so the same code runs on CPU
@@ -106,7 +107,8 @@ published.
 - [`docs/index.md`](docs/index.md): documentation home (user guides, API
   references and theory per package).
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): how to build, test and propose changes.
-- [`CITATION.cff`](CITATION.cff): how to cite NumerixWeave.
+- [`CITATION.cff`](CITATION.cff): how to cite NumerixWeave
+  ([doi:10.5281/zenodo.25119540](https://doi.org/10.5281/zenodo.25119540), all releases).
 - [`CHANGELOG.md`](CHANGELOG.md): changes per package.
 - [`MONOREPO_LAYOUT.md`](MONOREPO_LAYOUT.md): package boundaries, versioning
   and releases.
