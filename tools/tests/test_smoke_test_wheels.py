@@ -438,3 +438,22 @@ def test_build_install_and_run_from_wheels(tmp_path: Path) -> None:
     script += [str(tmp_path / "venv"), "--pinned", str(pinned)]
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     assert subprocess.run(script, cwd=tmp_path, env=env, check=False).returncode == 0
+
+
+def test_expected_requires_python_matches_every_published_manifest():
+    """The release check expects the Requires-Python the manifests declare.
+
+    A narrowed Python range in the manifests without the same change here
+    fails every tagged upload at the artifact check, after the tag exists.
+    """
+    import tomllib
+
+    manifests = sorted(
+        p
+        for p in REPO_ROOT.glob("*/*/pyproject.toml")
+        if p.parent.parent.name in {"libs", "apps", "bundles"}
+    )
+    assert manifests
+    for path in manifests:
+        project = tomllib.loads(path.read_text())["project"]
+        assert project["requires-python"] == stw.EXPECTED_REQUIRES_PYTHON, path
