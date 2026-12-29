@@ -1,0 +1,31 @@
+{
+  "target": "numerixweave-target/1",
+  "revision": 1,
+  "generator": {"name": "hand-written", "version": "1"},
+  "items": [
+    {
+      "kind": "element/1",
+      "name": "hex8_table",
+      "version": "1",
+      "licence": "MIT",
+      "table": "elements/hex8_table.json",
+      "spec": "spec/hex8_table.yaml",
+      "sha256": {
+        "elements/hex8_table.json": "099c1495952b81ca2b444148fd08aaf47dfe4aa05c6c58b51a21e72e3ca89afe",
+        "spec/hex8_table.yaml": "dd537532eaaf603e9bee24d3c65ff8f8d13713727f9ad79722738fa4593cdbf6"
+      }
+    },
+    {
+      "kind": "element/1",
+      "name": "wedge6",
+      "version": "1",
+      "licence": "MIT",
+      "table": "elements/wedge6.json",
+      "spec": "spec/wedge6.yaml",
+      "sha256": {
+        "elements/wedge6.json": "1c0854a4344a0242cd1c978a7a1b477c69a86841f89dd4bfafc1f26ee54b4805",
+        "spec/wedge6.yaml": "2d3e2f32b192c75df0eddb46ab3a4e12b130241397e70af7960d1418c1d4097c"
+      }
+    }
+  ]
+}

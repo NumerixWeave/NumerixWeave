@@ -210,12 +210,14 @@ def attach_yarn_cohesive_fields(
     a1_latch: str = "live",
     snapback_fence_policy: str = "reject",
     cohesive_phase_mass: str = "reduced",
+    slab: Any = None,
 ) -> int:
     """Attach :class:`YarnCohesiveDomainData` to every pure PFF domain that asks for it.
 
     Returns the number of domains attached. Raises unless the domain is small-strain,
-    pure, non-plastic, ``'het'`` PF assembly (a constant ``k0`` cannot carry the
-    per-voxel ``gc_scale``), ``xi = 2`` spall PF, and not stiffness-split.
+    pure, non-plastic, ``xi = 2`` spall PF, and not stiffness-split.
+
+    On x slabs (``slab``) the call is a collective; the count is that of this rank's domains.
     """
     h = tuple(float(v) for v in spacing_xyz)
     if len(h) != 3:
@@ -232,8 +234,45 @@ def attach_yarn_cohesive_fields(
         a1_latch=a1_latch,
         snapback_fence_policy=snapback_fence_policy,
         cohesive_phase_mass=cohesive_phase_mass,
+        slab=slab,
     )
     domain_manager.fiber_families = families
+
+    def attach() -> int:
+        return _attach_planes(
+            domain_manager,
+            materials,
+            material_configs,
+            h,
+            shape,
+            ti_type,
+            families,
+            formulation=formulation,
+            normal_varies=normal_varies,
+            a1_latch=a1_latch,
+            snapback_fence_policy=snapback_fence_policy,
+            cohesive_phase_mass=cohesive_phase_mass,
+        )
+
+    return attach() if slab is None else slab.build("the yarn crack planes", attach)
+
+
+def _attach_planes(
+    domain_manager: MaterialDomainManager,
+    materials: dict[int, Any],
+    material_configs: Sequence[Any],
+    h: tuple[float, float, float],
+    shape: tuple[int, int, int],
+    ti_type: Any,
+    families: dict[int, FiberFamilyState],
+    *,
+    formulation: str,
+    normal_varies: bool,
+    a1_latch: str,
+    snapback_fence_policy: str,
+    cohesive_phase_mass: str,
+) -> int:
+    """The transverse planes of the domains of this process."""
     new_domains = []
     n_attached = 0
     for domain in domain_manager.domains:
@@ -258,12 +297,6 @@ def attach_yarn_cohesive_fields(
         if domain.phys_flags & PHYS_PLASTIC:
             raise ValueError(
                 f"yarn_cohesive material id={domain.mat_id} must be stateless elastic."
-            )
-        if domain.pf_assembly != "het":
-            raise ValueError(
-                "yarn_cohesive requires the heterogeneous PF assembly ('het') on "
-                f"material id={domain.mat_id}; got {domain.pf_assembly!r}. Give the PFF "
-                "materials distinct (Gc, ell) so MaterialDomainManager tags the set 'het'."
             )
         cm = materials[domain.mat_id]
         if callable(getattr(cm, "eval_spectral_pf", None)):
@@ -300,7 +333,7 @@ def attach_yarn_cohesive_fields(
             family="yarn_cohesive",
             material_id=int(domain.mat_id),
             fence=fence,
-            stacklevel=3,
+            stacklevel=5,
         )
         params = {
             "sigma_n": sigma_n,
@@ -531,11 +564,13 @@ def build_fiber_families(
     a1_latch: str = "live",
     snapback_fence_policy: str = "reject",
     cohesive_phase_mass: str = "reduced",
+    slab: Any = None,
 ) -> dict[int, FiberFamilyState]:
     """One :class:`FiberFamilyState` per yarn material with a ``fiber_rupture`` block.
 
     The active set is the union of the participants' voxels as sorted C-order flat
-    indices; each participant's record order is a sub-sequence of it.
+    indices; each participant's record order is a sub-sequence of it. On x slabs (``slab``) the
+    call is a collective and every rank gets the same families.
     """
     families: dict[int, FiberFamilyState] = {}
     for cfg in material_configs:
@@ -544,156 +579,218 @@ def build_fiber_families(
         fib_cfg = getattr(block, "fiber_rupture", None) if block is not None else None
         if fib_cfg is None:
             continue
-        formulation_F = str(getattr(fib_cfg, "formulation", "cohesive_plane"))
-        if formulation_F == "wu_nguyen_axial":
-            unsupported = unsupported_axial_participants(domain_manager, materials, mat_id)
-            if unsupported:
-                details = ", ".join(
-                    f"runtime material {runtime_id} ({kind})" for runtime_id, kind in unsupported
-                )
-                raise NotImplementedError(
-                    f"fiber_rupture material id={mat_id}: wu_nguyen_axial cannot be "
-                    f"attached to {details}; only pure-yarn, small-strain linear "
-                    "two-constituent pair, and linear Taylor multiphase domains are supported"
-                )
-        participants = fiber_family_participants(
-            domain_manager,
-            materials,
-            mat_id,
-            include_pairs=include_pairs,
-            include_multiphase=formulation_F == "wu_nguyen_axial",
-        )
-        if not participants:
-            if formulation_F == "wu_nguyen_axial":
-                raise RuntimeError(
-                    f"fiber_rupture material id={mat_id}: wu_nguyen_axial has no "
-                    "pure-yarn or supported linear-composite voxels"
-                )
+
+        def arguments(mat_id=mat_id, block=block, fib_cfg=fib_cfg) -> tuple[Any, ...] | None:
+            return _fiber_family_arguments(
+                domain_manager,
+                materials,
+                material_configs,
+                h,
+                shape,
+                ti_type,
+                mat_id=mat_id,
+                block=block,
+                fib_cfg=fib_cfg,
+                formulation=formulation,
+                include_pairs=include_pairs,
+                a1_latch=a1_latch,
+                snapback_fence_policy=snapback_fence_policy,
+                cohesive_phase_mass=cohesive_phase_mass,
+                slab=slab,
+            )
+
+        what = f"the fiber channel of material {mat_id}"
+        prepared = arguments() if slab is None else slab.build(what, arguments)
+        if prepared is None:
             continue
-        if formulation != "small_strain":
-            raise NotImplementedError("fiber_rupture is a small-strain family")
-        cm = materials[mat_id]
-        elastic = cm.StressModel.elastic
-        C4 = stiffness_tensor_of(elastic)
-        n_T = np.asarray(block.normal, dtype=np.float64)
-        n_T = n_T / np.linalg.norm(n_T)
-        a = np.asarray(fib_cfg.fiber_axis, dtype=np.float64)
-        a = a / np.linalg.norm(a)
-        if abs(float(a @ n_T)) > 1e-6:
-            raise ValueError(
-                f"fiber_rupture material id={mat_id}: fiber_axis must be orthogonal to the "
-                f"transverse normal; a·n = {float(a @ n_T):.3e}."
-            )
-        ops2 = two_plane_operators(C4, n_T, a)
-        A_FF = ops2.A_FF
-        E_axial = float(a @ A_FF @ a)  # C_aaaa, the modulus the plane sees (calibration only)
-        yarn_pf_params = _material_pf_params(material_configs, mat_id)
-        if yarn_pf_params is None:
-            raise RuntimeError(f"fiber_rupture: no PFParams found for material id={mat_id}")
-        X_t = float(fib_cfg.X_t)
-        pf_F = build_fiber_pf_model(yarn_pf_params, fib_cfg, X_t, E_axial, ti_type)
-        ell_F = float(pf_F.Params.ell)
-        c_alpha = float(pf_F.Params.c_alpha)
-        G_Ic_F = float(pf_F.Params.Gc)
-        kappa_F = float(pf_F.Params.kappa)
-        beta_F = float(fib_cfg.beta)
-        eta_F, s_F, density_mode = resolve_crack_density(fib_cfg, a, h, ell_F, c_alpha)
-        if formulation_F == "wu_nguyen_axial":
-            # Wu--Nguyen admissibility: a1 >= 3/2 <=> ell <= 8 E_a G_F / (3 pi X_t^2).
-            a1 = float(pf_F.Params.a1)
-            ell_max = wu_nguyen_length_limit(E_axial, G_Ic_F, X_t)
-            if a1 < 1.5:
-                raise ValueError(
-                    f"fiber_rupture material id={mat_id}: wu_nguyen_axial violates "
-                    f"a1 >= 1.5 (a1={a1:.6g}); ell={ell_F:.6g} mm exceeds "
-                    f"8 E_axial G_Ic/(3 pi X_t^2)={ell_max:.6g} mm for "
-                    f"E_axial={E_axial:.6g} MPa, X_t={X_t:.6g} MPa, "
-                    f"G_Ic={G_Ic_F:.6g} N/mm. Reduce ell or use source-grounded "
-                    "material data within the admissible regime."
-                )
-            K_n, K_s = 0.0, 0.0
-            margin = a1 / 1.5
-            kappa_Gamma = kappa_F
-        else:
-            K_n, K_s = cohesive_penalty_stiffness(A_FF, a, eta_F, beta_F)
-            fence = snapback_fence(A_FF, a, eta_F, G_Ic_F, X_t)
-            margin = float(fence.margin_mode_i)
-            kappa_Gamma = float(interface_residual_stiffness(kappa_F, beta_F))
-        if formulation_F == "cohesive_plane":
-            enforce_snapback_fence(
-                policy=snapback_fence_policy,
-                family="fiber_rupture",
-                material_id=mat_id,
-                fence=fence,
-                mode_ii=False,
-                stacklevel=4,
-            )
-        union = np.unique(
-            np.concatenate([fiber_participant_flats(d, materials, mat_id) for d in participants])
-        )
-        params = {
-            "formulation": formulation_F,
-            "softening": str(getattr(fib_cfg, "softening", "linear")),
-            "X_t": X_t,
-            "G_Ic": G_Ic_F,
-            "ell": ell_F,
-            "c_alpha": c_alpha,
-            "kappa": kappa_F,
-            "kappa_Gamma": kappa_Gamma,
-            # Axial PF-CZM has no interface spring: export beta as None.
-            "beta": None if formulation_F == "wu_nguyen_axial" else beta_F,
-            "eta_F": eta_F,
-            "crack_spacing": s_F,
-            "crack_density": density_mode,
-            "E_axial": E_axial,
-            "ell_max": (
-                wu_nguyen_length_limit(E_axial, G_Ic_F, X_t)
-                if formulation_F == "wu_nguyen_axial"
-                else None
-            ),
-            "snapback_margin": margin,
-            "isolated_voxels": str(fib_cfg.isolated_voxels),
-            "drive_envelope": str(getattr(fib_cfg, "drive_envelope", "live")),
-            "participants": [
-                {
-                    "mat_id": int(d.mat_id),
-                    "kind": str(d.constitutive_kind),
-                    "n_voxels": int(d.n_voxels),
-                }
-                for d in participants
-            ],
-        }
-        state = FiberFamilyState(
-            mat_id=mat_id,
-            formulation=formulation_F,
-            axis_unit=a,
-            eta_F=eta_F,
-            beta=beta_F,
-            K_n_ref=float(K_n),
-            K_s_ref=float(K_s),
-            acoustic_ref=A_FF,
-            kappa_Gamma=kappa_Gamma,
-            X_t=X_t,
-            G_Ic=G_Ic_F,
-            ell=ell_F,
-            c_alpha=c_alpha,
-            pf=pf_F,
-            params=params,
-            active_flat=union,
-            shape=shape,
-            spacing=h,
-            isolated_voxels=str(fib_cfg.isolated_voxels),
-            drive_envelope=str(getattr(fib_cfg, "drive_envelope", "live")),
-            a1_latch=a1_latch,
-            cohesive_phase_mass=cohesive_phase_mass,
-            ti_type=ti_type,
-        )
+        kwargs, participants = prepared
+        state = FiberFamilyState(**kwargs)
         state.params["coverage"] = dict(state.coverage)
         state.participants = list(participants)
         state.include_pairs = bool(include_pairs)
-        state.include_multiphase = formulation_F == "wu_nguyen_axial"
+        state.include_multiphase = state.is_axial_pf
         families[mat_id] = state
     return families
+
+
+def _fiber_family_arguments(
+    domain_manager: MaterialDomainManager,
+    materials: dict[int, Any],
+    material_configs: Sequence[Any],
+    h: tuple[float, float, float],
+    shape: tuple[int, int, int],
+    ti_type: Any,
+    *,
+    mat_id: int,
+    block: Any,
+    fib_cfg: Any,
+    formulation: str,
+    include_pairs: bool,
+    a1_latch: str,
+    snapback_fence_policy: str,
+    cohesive_phase_mass: str,
+    slab: Any,
+) -> tuple[dict[str, Any], list[Any]] | None:
+    """The arguments of one :class:`FiberFamilyState` and its participants; ``None`` without any."""
+    formulation_F = str(getattr(fib_cfg, "formulation", "cohesive_plane"))
+    if formulation_F == "wu_nguyen_axial":
+        unsupported = unsupported_axial_participants(domain_manager, materials, mat_id)
+        if unsupported:
+            details = ", ".join(
+                f"runtime material {runtime_id} ({kind})" for runtime_id, kind in unsupported
+            )
+            raise NotImplementedError(
+                f"fiber_rupture material id={mat_id}: wu_nguyen_axial cannot be "
+                f"attached to {details}; only pure-yarn, small-strain linear "
+                "two-constituent pair, and linear Taylor multiphase domains are supported"
+            )
+    participants = fiber_family_participants(
+        domain_manager,
+        materials,
+        mat_id,
+        include_pairs=include_pairs,
+        include_multiphase=formulation_F == "wu_nguyen_axial",
+    )
+    present = bool(participants)
+    if slab is not None:
+        # A slab may hold no voxel of the material; every rank has the family still.
+        facts = domain_manager.facts
+        counts = dict(zip(facts.mat_ids, facts.voxel_counts, strict=True))
+        present = mat_id in counts
+    if not present:
+        if formulation_F == "wu_nguyen_axial":
+            raise RuntimeError(
+                f"fiber_rupture material id={mat_id}: wu_nguyen_axial has no "
+                "pure-yarn or supported linear-composite voxels"
+            )
+        return None
+    if formulation != "small_strain":
+        raise NotImplementedError("fiber_rupture is a small-strain family")
+    cm = materials[mat_id]
+    elastic = cm.StressModel.elastic
+    C4 = stiffness_tensor_of(elastic)
+    n_T = np.asarray(block.normal, dtype=np.float64)
+    n_T = n_T / np.linalg.norm(n_T)
+    a = np.asarray(fib_cfg.fiber_axis, dtype=np.float64)
+    a = a / np.linalg.norm(a)
+    if abs(float(a @ n_T)) > 1e-6:
+        raise ValueError(
+            f"fiber_rupture material id={mat_id}: fiber_axis must be orthogonal to the "
+            f"transverse normal; a·n = {float(a @ n_T):.3e}."
+        )
+    ops2 = two_plane_operators(C4, n_T, a)
+    A_FF = ops2.A_FF
+    E_axial = float(a @ A_FF @ a)  # C_aaaa, the modulus the plane sees (calibration only)
+    yarn_pf_params = _material_pf_params(material_configs, mat_id)
+    if yarn_pf_params is None:
+        raise RuntimeError(f"fiber_rupture: no PFParams found for material id={mat_id}")
+    X_t = float(fib_cfg.X_t)
+    pf_F = build_fiber_pf_model(yarn_pf_params, fib_cfg, X_t, E_axial, ti_type)
+    ell_F = float(pf_F.Params.ell)
+    c_alpha = float(pf_F.Params.c_alpha)
+    G_Ic_F = float(pf_F.Params.Gc)
+    kappa_F = float(pf_F.Params.kappa)
+    beta_F = float(fib_cfg.beta)
+    eta_F, s_F, density_mode = resolve_crack_density(fib_cfg, a, h, ell_F, c_alpha)
+    if formulation_F == "wu_nguyen_axial":
+        # Wu--Nguyen admissibility: a1 >= 3/2 <=> ell <= 8 E_a G_F / (3 pi X_t^2).
+        a1 = float(pf_F.Params.a1)
+        ell_max = wu_nguyen_length_limit(E_axial, G_Ic_F, X_t)
+        if a1 < 1.5:
+            raise ValueError(
+                f"fiber_rupture material id={mat_id}: wu_nguyen_axial violates "
+                f"a1 >= 1.5 (a1={a1:.6g}); ell={ell_F:.6g} mm exceeds "
+                f"8 E_axial G_Ic/(3 pi X_t^2)={ell_max:.6g} mm for "
+                f"E_axial={E_axial:.6g} MPa, X_t={X_t:.6g} MPa, "
+                f"G_Ic={G_Ic_F:.6g} N/mm. Reduce ell or use source-grounded "
+                "material data within the admissible regime."
+            )
+        K_n, K_s = 0.0, 0.0
+        margin = a1 / 1.5
+        kappa_Gamma = kappa_F
+    else:
+        K_n, K_s = cohesive_penalty_stiffness(A_FF, a, eta_F, beta_F)
+        fence = snapback_fence(A_FF, a, eta_F, G_Ic_F, X_t)
+        margin = float(fence.margin_mode_i)
+        kappa_Gamma = float(interface_residual_stiffness(kappa_F, beta_F))
+    if formulation_F == "cohesive_plane":
+        enforce_snapback_fence(
+            policy=snapback_fence_policy,
+            family="fiber_rupture",
+            material_id=mat_id,
+            fence=fence,
+            mode_ii=False,
+            stacklevel=6,
+        )
+    union = np.unique(
+        np.concatenate(
+            [
+                np.empty(0, dtype=np.int64),
+                *(fiber_participant_flats(d, materials, mat_id) for d in participants),
+            ]
+        )
+    )
+    params = {
+        "formulation": formulation_F,
+        "softening": str(getattr(fib_cfg, "softening", "linear")),
+        "X_t": X_t,
+        "G_Ic": G_Ic_F,
+        "ell": ell_F,
+        "c_alpha": c_alpha,
+        "kappa": kappa_F,
+        "kappa_Gamma": kappa_Gamma,
+        # Axial PF-CZM has no interface spring: export beta as None.
+        "beta": None if formulation_F == "wu_nguyen_axial" else beta_F,
+        "eta_F": eta_F,
+        "crack_spacing": s_F,
+        "crack_density": density_mode,
+        "E_axial": E_axial,
+        "ell_max": (
+            wu_nguyen_length_limit(E_axial, G_Ic_F, X_t)
+            if formulation_F == "wu_nguyen_axial"
+            else None
+        ),
+        "snapback_margin": margin,
+        "isolated_voxels": str(fib_cfg.isolated_voxels),
+        "drive_envelope": str(getattr(fib_cfg, "drive_envelope", "live")),
+        "participants": [
+            {
+                "mat_id": int(d.mat_id),
+                "kind": str(d.constitutive_kind),
+                "n_voxels": int(d.n_voxels),
+            }
+            for d in participants
+        ]
+        if slab is None
+        else [{"mat_id": mat_id, "kind": "standard", "n_voxels": counts[mat_id]}],
+    }
+    arguments = {
+        "mat_id": mat_id,
+        "formulation": formulation_F,
+        "axis_unit": a,
+        "eta_F": eta_F,
+        "beta": beta_F,
+        "K_n_ref": float(K_n),
+        "K_s_ref": float(K_s),
+        "acoustic_ref": A_FF,
+        "kappa_Gamma": kappa_Gamma,
+        "X_t": X_t,
+        "G_Ic": G_Ic_F,
+        "ell": ell_F,
+        "c_alpha": c_alpha,
+        "pf": pf_F,
+        "params": params,
+        "active_flat": union,
+        "shape": shape,
+        "spacing": h,
+        "isolated_voxels": str(fib_cfg.isolated_voxels),
+        "drive_envelope": str(getattr(fib_cfg, "drive_envelope", "live")),
+        "a1_latch": a1_latch,
+        "cohesive_phase_mass": cohesive_phase_mass,
+        "ti_type": ti_type,
+        "slab": slab,
+    }
+    return arguments, participants
 
 
 def _yarn_fiber_slice(

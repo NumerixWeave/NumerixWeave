@@ -366,6 +366,38 @@ def test_kks_model_declares_its_stage_schedule(tmp_path: Path, taichi_initialize
     assert plan.halo_fields["D_phi_i"][0] is model.D_phi_i
 
 
+def test_cubic_kks_model_declares_the_reads_of_its_kernel(
+    tmp_path: Path, taichi_initialized: Any
+) -> None:
+    """Stage 1 reads phis at neighbours, and stage 2 the two pair fields stage 1 wrote."""
+    from kks_fixture import build_kks, kks_dict
+
+    from ticonstit.Microstructure.anisotropy import CubicAnisotropy
+
+    kernel = CubicAnisotropy(zeta=(0.05,) * 3, angle_deg=(17.0,) * 3, cool_temperature=False)
+    model = build_kks(kks_dict(), tmp_path / "kks_cubic_plan", anisotropy=kernel)
+    plan = model.explicit_fd_step_plan()
+    pair = ("anisotropy", "anisotropy_term")
+    intermediates = ("D_phi_i", "c_i", "antitrapping_current")
+    assert plan.declares_halos
+    assert plan.pre_advance_halos == (("phis",), pair)
+    assert plan.pre_advance_sends == (("D_phi_i", "c_i"), ("antitrapping_current",))
+    assert plan.post_advance_halos == (intermediates,)
+    assert {name: topo for name, (_, topo) in plan.halo_fields.items()} == {
+        "phis": "phis",
+        **dict.fromkeys(pair, "phis"),
+        **dict.fromkeys(intermediates, "c"),
+    }
+    assert plan.halo_fields["anisotropy"][0] is kernel.anisotropy
+    assert plan.halo_fields["anisotropy_term"][0] is kernel.anisotropy_term
+    assert set(pair) <= set(model.storage_fields())
+
+    # The reads of a kernel the model does not know are not declared, so a slab run refuses it.
+    model.anisotropy = object()
+    assert not model.explicit_fd_step_plan().declares_halos
+    assert not set(pair) & set(model.storage_fields())
+
+
 class _RecordingStatus:
     def __init__(self) -> None:
         self.failures: list[tuple[str, str | None]] = []

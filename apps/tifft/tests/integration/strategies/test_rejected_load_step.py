@@ -314,7 +314,6 @@ def _bridge_state(bridge: Any) -> dict[str, Any]:
                 "nk.tmp",
                 "nk.tmp2",
                 "nk.delta",
-                "nk.F_temp",
                 "nk.x_temp",
                 "nk.x_trial",
                 "nk.F_trial",

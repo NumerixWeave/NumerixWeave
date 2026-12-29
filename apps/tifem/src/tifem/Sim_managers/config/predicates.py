@@ -6,11 +6,11 @@ Each predicate tolerates partially stubbed configs and returns False for missing
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from tifem.Sim_managers.allocation.field_registry import AllocationRoute
-    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.config.schema import MaterialConfig, SimConfig
 
 
 #: Room temperature in K, the absolute units every hardening ``get_Q(T)`` expects. Lives
@@ -18,6 +18,32 @@ if TYPE_CHECKING:
 #: at module scope. 0 K is not a neutral default: JohnsonCook loses thermal softening and
 #: Voce's ``exp(-alpha (T - T_ref))`` blows up.
 ROOM_TEMPERATURE_K = 293.15
+
+
+def cohesive_block_names(mesh: object) -> tuple[tuple[str, str], ...]:
+    """The cohesive interface blocks of a mesh config as ``(config key, block name)`` pairs.
+
+    ``cohesive_block`` (the intact faces) comes first, then ``precrack_block`` (the faces that
+    start fully failed). Either may be absent; an interface whose faces are all pre-cracked
+    has the second only. A value that is not a non-empty string is skipped.
+    """
+    pairs = []
+    for key in ("cohesive_block", "precrack_block"):
+        name = getattr(mesh, key, None)
+        if isinstance(name, str) and name:
+            pairs.append((key, name))
+    return tuple(pairs)
+
+
+def has_cohesive_interface(mesh: object) -> bool:
+    """Whether a mesh config names a cohesive interface: an intact block, a pre-cracked one or both.
+
+    Route checks that refuse or avoid cohesive elements use this, so that an interface made of
+    pre-cracked faces only is treated like any other.
+    """
+    return getattr(mesh, "cohesive_block", None) is not None or isinstance(
+        getattr(mesh, "precrack_block", None), str
+    )
 
 
 def _uses_partial_spall(physics: object, approach: str) -> bool:
@@ -69,6 +95,17 @@ def hp_multigrid_release_refusal(config: SimConfig) -> str | None:
     )
 
 
+def is_user_law_card(mat: object) -> bool:
+    """True if *mat* is a ``type: Law`` card (a law with its own state, ``UserLaw_v1``)."""
+    return getattr(mat, "type", None) == "Law" or getattr(mat, "Law", None) is not None
+
+
+def has_user_law(config: SimConfig) -> bool:
+    """True if any material is a ``type: Law`` card. Such a card has no ``Plastic`` block, so
+    :func:`has_plasticity` stays False for it; its route is selected by this predicate."""
+    return any(is_user_law_card(mat) for mat in getattr(config, "materials", ()) or ())
+
+
 def has_plasticity(config: SimConfig) -> bool:
     """True if any material carries a ``Plastic`` block; a missing ``materials`` counts as False."""
     materials = getattr(config, "materials", ())
@@ -82,7 +119,8 @@ def mechanical_tangent_policy(config: SimConfig) -> dict[str, bool] | None:
     ``{"force": True}``. With a plastic card the tangent follows the plastic state, and with
     phase-field damage the stiffness is degraded by the current phase field, so every solve
     must rebuild it, one assembly per call; reusing the first one turns Newton into a
-    fixed-point iteration that can stall or diverge. An elastic small-strain run without
+    fixed-point iteration that can stall or diverge. A Law card's tangent follows its state
+    in the same way. An elastic small-strain run without
     damage keeps its constant tangent, and other formulations rebuild on every call anyway:
     both get ``None``. see lesson L491
     """
@@ -94,9 +132,195 @@ def mechanical_tangent_policy(config: SimConfig) -> dict[str, bool] | None:
     phase_field = bool(getattr(damage, "enabled", False)) and (
         getattr(damage, "model", None) == "phase_field"
     )
-    if has_plasticity(config) or phase_field:
+    if has_plasticity(config) or has_user_law(config) or phase_field:
         return {"force": True}
     return None
+
+
+def uses_quadrature_tangent(config: SimConfig) -> bool:
+    """True if the mechanical tangent is applied at the quadrature points, without ``Ktangent``."""
+    mechanics = getattr(getattr(config, "physics", None), "mechanics", None)
+    return getattr(mechanics, "element_tangent", "stored") == "quadrature"
+
+
+def quadrature_tangent_problems(config: SimConfig) -> list[str]:
+    """What in ``config`` the quadrature-point tangent does not run with; empty when it runs.
+
+    It covers the elastic integrator with its logarithmic-strain history laws, the rate-form
+    plastic integrator with the registered finite-strain behaviours, and the classical GTN one
+    (``FE_integrator_Disp_Elastic``, ``_Plastic``, ``_GTN``) with one element type, one or
+    several cards, and the consumers that need the action, its diagonal or its nodal blocks.
+    Which ``log_strain_*`` cards run at all is checked by :func:`log_strain_card_problems`, once
+    the elements of each card are known.
+    """
+    mechanics = config.physics.mechanics
+    mechanical = config.solver.mechanical
+    damage = config.physics.damage
+    dump = config.output.element_dump
+    problems = []
+    if not mechanics.enabled or mechanics.analysis_type == "explicit_dynamic":
+        problems.append("an implicit mechanical analysis is needed: nothing else applies a tangent")
+    if damage is not None and damage.enabled and not has_gtn(config):
+        problems.append("physics.damage: the damage integrators store their tangent")
+    if config.composite_boxel is not None:
+        problems.append("composite_boxel: its elements store their tangent")
+    if config.mesh.element_type == "mesh":
+        problems.append("mesh.element_type='mesh': the per-type blocks store their tangent")
+    inelastic = [
+        card.id for card in config.materials if card.Behaviour is not None or is_user_law_card(card)
+    ]
+    if inelastic:
+        problems.append(
+            f"materials: cards {inelastic} do not run with it; it takes elastic, hyperelastic, "
+            "logarithmic-strain (log_strain_*), rate-form plastic and classical GTN cards"
+        )
+    log_strain = _FINITE_STRAIN_PLASTIC_MODELS.intersection(
+        getattr(card.HyperElastic, "model", None) for card in config.materials
+    )
+    if (
+        mechanics.tl_tangent == "consistent"
+        and has_plasticity(config)
+        and config.mesh.element_type == "hex8"
+        and config.mesh.integration == "full"
+    ):
+        problems.append(
+            "tl_tangent='consistent' on full HEX8 plasticity: dP/dF at its 8 points takes 648 "
+            "values, more than the 576 of the element matrix; use 'symmetric' or 'exact'"
+        )
+    if (
+        mechanics.tl_tangent_effective()
+        and log_strain - _FINITE_STRAIN_STATE_MODELS
+        and config.mesh.element_type == "hex8"
+        and config.mesh.integration == "full"
+    ):
+        problems.append(
+            "tl_tangent='exact' on full HEX8 with log_strain_j2 or log_strain_hill: dP/dF at its "
+            "8 points takes 648 values, more than the 576 of the element matrix; use 'symmetric'"
+        )
+    if mechanical.preconditioner not in (
+        "none",
+        "diagonal",
+        "block_jacobi",
+        "block_jacobi_coarse",
+    ):
+        problems.append(
+            f"solver.mechanical.preconditioner='{mechanical.preconditioner}' needs element "
+            "matrices; use 'none', 'diagonal' or 'block_jacobi'"
+        )
+    if mechanical.linear_solver == "direct":
+        problems.append("solver.mechanical.linear_solver='direct' factorises element matrices")
+    if config.mesh.hourglass_tangent == "factored":
+        problems.append(
+            "mesh.hourglass_tangent='factored': the stabilisation is already applied from its "
+            "factors; omit the key"
+        )
+    if dump is not None and dump.enabled:
+        problems.append("output.element_dump recomputes the stored tangent")
+    return problems
+
+
+def owner_indices(domain_manager: Any) -> set[int] | None:
+    """Indices into ``config.materials`` of the bulk cards that own elements; ``None`` if unknown."""
+    import numpy as np
+
+    mat_index = getattr(domain_manager, "mat_id_orig", None)
+    if not getattr(domain_manager, "_validated", False) or not isinstance(mat_index, np.ndarray):
+        return None
+    return set(np.unique(mat_index).tolist())
+
+
+def card_label(card: object) -> str:
+    """``id 0 (log_strain_hill)``: a card's id with its hyperelastic model, or else its type."""
+    model = getattr(getattr(card, "HyperElastic", None), "model", None)
+    return f"id {getattr(card, 'id', '?')} ({model or getattr(card, 'type', '?')})"
+
+
+def log_strain_formulation_problems(config: SimConfig, cards: list[MaterialConfig]) -> list[str]:
+    """Which of ``cards`` need total Lagrangian and do not have it: no ``log_strain_*`` law has
+    small-strain kernels. A run without mechanics evaluates no law."""
+    mechanics = config.physics.mechanics
+    if not mechanics.enabled or mechanics.formulation == "total_lagrangian":
+        return []
+    found = [
+        card_label(card)
+        for card in cards
+        if getattr(card.HyperElastic, "model", None) in _FINITE_STRAIN_PLASTIC_MODELS
+    ]
+    if not found:
+        return []
+    return [
+        f"materials {', '.join(found)}: log_strain_* laws need physics.mechanics.formulation="
+        f"'total_lagrangian' (got '{mechanics.formulation}')"
+    ]
+
+
+def log_strain_card_problems(config: SimConfig, cards: list[MaterialConfig]) -> list[str]:
+    """Why the ``log_strain_*`` cards among ``cards`` cannot run; empty when they can.
+
+    ``cards`` are the bulk cards that own elements. ``log_strain_j2`` and ``log_strain_hill`` keep
+    their history in the elastic integrator, which evaluates one law on every element and commits
+    all points or none; the grouped integrators do not take a law with that history. Such cards
+    may therefore stand beside each other only with one law. They may differ in regions,
+    orientation and density, which each element reads itself. ``log_strain_associative`` cards
+    with different laws have a grouped route, whose limits are checked when it is built.
+    """
+    models = {getattr(card.HyperElastic, "model", None) for card in cards}
+    if not config.physics.mechanics.enabled or not models & _FINITE_STRAIN_PLASTIC_MODELS:
+        return []
+    problems = log_strain_formulation_problems(config, cards)
+    laws = [bound_law(card) for card in cards]
+    if any(law != laws[0] for law in laws) and models != _FINITE_STRAIN_STATE_MODELS:
+        text = (
+            f"materials {', '.join(card_label(card) for card in cards)}: these cards have "
+            "different laws and no route gives each region its own. log_strain_j2 and "
+            "log_strain_hill cards run beside cards with the same HyperElastic block only, and "
+            "log_strain_associative cards beside cards of that model only"
+        )
+        if {"log_strain_j2", "log_strain_hill"} <= models:
+            text += (
+                ". The models are compared by name: a log_strain_hill card with the coefficients "
+                "of J2 counts as another law than log_strain_j2, so write both with one model"
+            )
+        problems.append(text)
+    return problems
+
+
+def bound_law(card: MaterialConfig, *, phase_field: bool = False) -> dict[str, Any]:
+    """What a mechanical integrator that binds ``card``'s law takes from the card.
+
+    Two cards with equal values can share one integrator. The values are the effective ones: a
+    block that states a default equals an absent block. Left out is what every element reads
+    from its own card: regions, orientation and, for a card that does not yield, density. A
+    yielding card's density divides its plastic heat inside the law. Beside a ``HyperElastic``
+    block nothing else enters the stress. ``PF_model`` counts on a ``phase_field`` route only. A
+    card that does not yield produces no heat, so its thermal data belong to the thermal
+    operator; the eigenstrain binding compares expansions itself.
+    """
+    if card.HyperElastic is not None:
+        return {"HyperElastic": card.HyperElastic.model_dump()}
+    left_out: dict[str, Any] = dict.fromkeys(("id", "regions", "orientation"), True)
+    if not phase_field:
+        left_out["PF_model"] = True
+    if card.Plastic is None and card.GTN is None:
+        left_out["Elastic"] = {"rho"}
+        left_out.update(
+            dict.fromkeys(("type", "Physical", "Thermal", "Criterion", "yield_scatter_seed"), True)
+        )
+    law = card.model_dump(exclude=left_out, exclude_none=True)
+    # Beside a GTN block a Behaviour selects another family, so its absence is no default there.
+    if card.GTN is None:
+        from ticonstit.bricks.behaviour_factory import DEFAULT_EVP_BEHAVIOUR_BY_CRITERION
+
+        surface = getattr(card.Criterion, "model", "j2")
+        defaults = {
+            "Criterion": {"model": "j2"},
+            "Behaviour": {"model": DEFAULT_EVP_BEHAVIOUR_BY_CRITERION.get(surface)},
+        }
+        for name, default in defaults.items():
+            block = {key: value for key, value in law.get(name, {}).items() if value != {}}
+            if block == default:
+                del law[name]
+    return law
 
 
 def uses_rate_form_eigenstrain_rotation(config: SimConfig) -> bool:
@@ -157,7 +381,7 @@ def uses_grouped_generalized_gtn(config: SimConfig) -> bool:
     specific heat, one of :data:`GROUPED_GENERALIZED_GTN_LAWS` (any rate sensitivity and
     thermal softening the card expresses), strain nucleation and adiabatic heating
     (``QT_factor``) allowed, and a criterion from :data:`GROUPED_GENERALIZED_GTN_CRITERIA`.
-    Stress nucleation, the reserved GTN blocks, palettes, per-point nucleation,
+    Stress nucleation, the reserved GTN blocks,
     ``Behaviour.options`` beyond ``mode``/``max_iter``/``rel_tol`` (so no ``gtn_parameters``),
     yield scatter, thermal expansion (it would act without eigenstrains) and non-porous
     blocks are refused, as are the run settings listed in the body.
@@ -205,11 +429,8 @@ def uses_grouped_generalized_gtn(config: SimConfig) -> bool:
             and 0.0 <= gtn.fc < gtn.ff
             and all(math.isfinite(value) and value > 0.0 for value in (gtn.q1, gtn.q2))
             and all(
-                getattr(gtn, name) is None
-                for name in ("palette", "stress_nucleation", "shear", "gld", "eos")
+                getattr(gtn, name) is None for name in ("stress_nucleation", "shear", "gld", "eos")
             )
-            and not gtn.per_gp_f_N_strain
-            and not gtn.per_gp_f_N_stress
             and criterion_cfg is not None
             and criterion_cfg.model in GROUPED_GENERALIZED_GTN_CRITERIA
             and options.get("mode") == "explicit"
@@ -240,7 +461,7 @@ def uses_grouped_generalized_gtn(config: SimConfig) -> bool:
         and mesh.integration == "full"
         and mesh.volumetric == "standard"
         and mesh.hourglass_control == "none"
-        and mesh.cohesive_block is None
+        and not has_cohesive_interface(mesh)
         and not getattr(config.output.element_dump, "enabled", False)
         and options.ti_type == "f64"
         and options.field_allocation in {"global", "adaptive"}
@@ -413,14 +634,29 @@ def pf_drive_field_names(config: SimConfig) -> frozenset[str]:
     return frozenset(names)
 
 
+def field_registry_flags(config: SimConfig) -> dict[str, Any]:
+    """The material-derived flags of ``compute_required_fields`` / ``get_old_state_pairs``.
+
+    One derivation for the allocator and for every archive and rollback set, so a route cannot
+    allocate a history pair it does not archive. ``thermal_hyperbolic`` and ``route`` stay with
+    the allocator: they change the allocation, never the archive pairs.
+    """
+    return {
+        "has_plasticity": has_plasticity(config),
+        "has_finite_strain_plasticity": has_finite_strain_plasticity(config),
+        "pf_drive_fields": pf_drive_field_names(config),
+        "eigenstrain_rotation": uses_rate_form_eigenstrain_rotation(config),
+    }
+
+
 def allocation_route(config: SimConfig) -> AllocationRoute:
     """Route flags of the registry's route-gated fields (``field_registry.AllocationRoute``).
 
     Only an explicit-dynamics run without thermal coupling drops anything (thermal coupling
     selects the staggered strategy, which keeps the full set):
 
-    * ``mech_tangent`` off: no Newton solve assembles ``Ktangent`` / ``GlobalDiag`` / ``dU``,
-      unless ``output.element_dump`` recomputes the tangent;
+    * ``mech_tangent`` and ``element_tangent`` off: no Newton solve assembles ``GlobalDiag`` /
+      ``dU`` and ``Ktangent``, unless ``output.element_dump`` recomputes the tangent;
     * on the explicit phase-field mechanics (``MechanicalVPFIntegrator``, i.e. phase field
       without GTN): ``eprate`` off (write-only there), ``small_strain_archive`` off on the TL
       formulation (``Stress0`` / ``Strain0`` are read only by its small-strain branch), and
@@ -431,9 +667,13 @@ def allocation_route(config: SimConfig) -> AllocationRoute:
       current fields; each is read only before the step overwrites it) and ``pf_increment`` off
       (``dPhi(_shear)`` is identically zero there).
 
-    ``crack_normal`` (the experimental crack-normal spall closure's ``CrackN``) is the one flag
-    that is on only where it is read: the explicit phase-field mechanics with a material that
-    selects the closure.
+    An implicit run drops ``element_tangent`` alone when it applies its tangent at the
+    quadrature points (``physics.mechanics.element_tangent: quadrature``).
+
+    Two flags are on only where their fields are read: ``crack_normal`` (the experimental
+    crack-normal spall closure's ``CrackN``) on the explicit phase-field mechanics with a
+    material that selects the closure, and ``gtn_strength_drop`` (``CoalStrain``) on implicit
+    mechanics with a classical GTN card.
     """
     from tifem.Sim_managers.allocation.field_registry import AllocationRoute
 
@@ -459,6 +699,7 @@ def allocation_route(config: SimConfig) -> AllocationRoute:
     forward_euler = vpf and getattr(damage, "solver_approach", None) == "explicit"
     return AllocationRoute(
         mech_tangent=not explicit or element_dump,
+        element_tangent=(not explicit or element_dump) and not uses_quadrature_tangent(config),
         pf_matrix=not forward_euler,
         small_strain_archive=not (
             vpf and getattr(mechanics, "formulation", None) == "total_lagrangian"
@@ -468,4 +709,11 @@ def allocation_route(config: SimConfig) -> AllocationRoute:
         crack_normal=vpf and uses_crack_normal_spall_closure(config),
         step_archive=not forward_euler,
         pf_increment=not forward_euler,
+        gtn_strength_drop=getattr(mechanics, "analysis_type", None)
+        in ("quasi_static", "implicit_dynamic")
+        and any(
+            getattr(card, "GTN", None) is not None
+            and getattr(getattr(card, "Behaviour", None), "model", None) is None
+            for card in getattr(config, "materials", ()) or ()
+        ),
     )

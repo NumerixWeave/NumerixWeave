@@ -166,6 +166,18 @@ def build_stiffness_p2_from_sim_data(sim_data: Any) -> np.ndarray:
     return C_flat.reshape(*dims, 6, 6)
 
 
+def forward_difference_symbols(
+    dims, spacing, *, dtype: torch.dtype, device: Any = "cpu"
+) -> list[torch.Tensor]:
+    """``(exp(i q h) - 1) / h`` of each axis by global mode; the Nyquist bin is kept."""
+    complex_dtype = torch.complex64 if dtype == torch.float32 else torch.complex128
+    symbols = []
+    for N, h in zip(dims, spacing, strict=True):
+        q = 2.0 * math.pi * torch.fft.fftfreq(N, d=h, device=device, dtype=dtype)
+        symbols.append((torch.exp(1j * q.to(complex_dtype) * h) - 1.0) / h)
+    return symbols
+
+
 @ti.data_oriented
 class DisplacementElasticJFFT:
     """Matrix-free periodic ``D^T g C D`` operator on three displacement components.
@@ -346,15 +358,9 @@ class DisplacementElasticJFFT:
 
     def derivative_symbol(self) -> torch.Tensor:
         """Forward-difference symbol ``(exp(i q h)-1)/h`` in natural order; the Nyquist bin is kept."""
-        complex_dtype = torch.complex64 if self.torch_dtype == torch.float32 else torch.complex128
-        symbols = []
-        for N, h in zip(self.dims, self.spacing):
-            q = (
-                2.0
-                * math.pi
-                * torch.fft.fftfreq(N, d=h, device=self.device, dtype=self.torch_dtype)
-            )
-            symbols.append((torch.exp(1j * q.to(complex_dtype) * h) - 1.0) / h)
+        symbols = forward_difference_symbols(
+            self.dims, self.spacing, dtype=self.torch_dtype, device=self.device
+        )
         Dx = symbols[0][:, None, None].expand(self.dims)
         Dy = symbols[1][None, :, None].expand(self.dims)
         Dz = symbols[2][None, None, :].expand(self.dims)
@@ -588,6 +594,7 @@ class DisplacementElasticJFFT:
 __all__ = [
     "DisplacementElasticJFFT",
     "build_stiffness_p2_from_sim_data",
+    "forward_difference_symbols",
     "isotropic_pattern2",
     "pattern1_to_pattern2",
     "pattern2_to_mandel",

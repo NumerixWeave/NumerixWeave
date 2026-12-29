@@ -385,8 +385,54 @@ class AuthoringBlock(BaseModel):
         return self
 
 
+class QuestionOption(BaseModel):
+    """One answer to a question of a page, with a one-sentence description."""
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    id: str
+    label: str
+    description: str
+
+    @field_validator("id", "label", "description")
+    @classmethod
+    def _non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("a question option must carry an id, a label, and a description")
+        return value
+
+
+class AuthoringQuestion(BaseModel):
+    """A question about the user's problem; the answers of a page choose a workflow.
+
+    ``Workflow.answers`` lists the option ids that lead to a workflow, by question id.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+    id: str
+    text: str
+    options: tuple[QuestionOption, ...]
+
+    @field_validator("id", "text")
+    @classmethod
+    def _non_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("a question must carry an id and a text")
+        return value
+
+    @model_validator(mode="after")
+    def _options_are_distinct(self) -> AuthoringQuestion:
+        if not self.options:
+            raise ValueError(f"question {self.id!r} has no options")
+        ids = [option.id for option in self.options]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"question {self.id!r} repeats an option id")
+        return self
+
+
 class AuthoringPage(BaseModel):
-    """A page of blocks, plus the actions offered from it."""
+    """A page of blocks, plus the questions asked and the actions offered on it."""
 
     model_config = ConfigDict(frozen=True, extra="allow")
 
@@ -396,11 +442,25 @@ class AuthoringPage(BaseModel):
     description: str = ""
     actions: tuple[ActionRef, ...] = ()
     visible_when: Condition | None = None
+    questions: tuple[AuthoringQuestion, ...] = ()
+    #: Shown when no workflow has the chosen combination of answers.
+    questions_unmatched: str = ""
 
     @model_validator(mode="after")
     def _has_blocks(self) -> AuthoringPage:
         if not self.blocks:
             raise ValueError(f"page {self.id!r} has no blocks")
+        return self
+
+    @model_validator(mode="after")
+    def _questions_are_distinct(self) -> AuthoringPage:
+        ids = [question.id for question in self.questions]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"page {self.id!r} repeats a question id")
+        if self.questions and not self.questions_unmatched.strip():
+            raise ValueError(
+                f"page {self.id!r} asks questions and needs a text for unmatched answers"
+            )
         return self
 
 

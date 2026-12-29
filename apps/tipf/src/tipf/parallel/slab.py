@@ -24,7 +24,7 @@ No ``from __future__ import annotations``: the kernels below take typed runtime 
 
 import hashlib
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import numpy as np
@@ -32,9 +32,12 @@ import taichi as ti
 
 from tidist import pack
 from tidist.partition import SlabPartition
+from tidist.schedule import ScheduleError
 from tipf.grid.slab_grid import global_grid_size
 from tipf.parallel.admission import refusal_message, x_slab_refusals
 from tipf.parallel.timing import new_phase_timer
+
+_INT32_MAX = 2**31 - 1
 
 
 class SlabRefused(ValueError):
@@ -119,29 +122,104 @@ def scatter_owned(field: Any, grid: Any, values: np.ndarray) -> None:
     pack.scatter_planes(field, 0, grid.owned_storage[0], grid.owned_count, buffer, 0)
 
 
+def check_basis_capacity(solver: str, max_restart: int, dims: tuple[int, ...]) -> None:
+    """Refuse a Krylov basis whose entries leave the int32 index range of Taichi's kernels.
+
+    Vector layouts, and FGMRES for every layout, keep the basis in one field over
+    ``(max_restart + 1, *dims)``. ``dims`` is the solver layout, the same on every rank, so
+    every rank refuses alike. Call it before anything is allocated.
+
+    Raises:
+        ValueError: ``(max_restart + 1) * prod(dims)`` exceeds ``2**31 - 1``.
+    """
+    points = math.prod(int(n) for n in dims)
+    entries = (int(max_restart) + 1) * points
+    if entries > _INT32_MAX:
+        raise ValueError(
+            f"{solver}: a Krylov basis of {int(max_restart) + 1} vectors on {points} points per "
+            f"rank has {entries} entries, beyond the int32 index range of Taichi kernels; use "
+            "more ranks."
+        )
+
+
+def layout_fields(owner: Any, dims: tuple[int, ...], prefix: str) -> list[tuple[str, Any, str]]:
+    """``(prefix.attribute, field, "owned")`` of every field ``owner`` holds on the layout ``dims``.
+
+    Covers fields of shape ``dims`` and Krylov bases with one leading axis before it.
+    """
+    dims = tuple(dims)
+    return [
+        (f"{prefix}.{attr}", value, "owned")
+        for attr, value in sorted(vars(owner).items())
+        if isinstance(value, ti.Field) and dims in (tuple(value.shape), tuple(value.shape)[1:])
+    ]
+
+
+def buffer_records(grid: Any, named: Iterable[tuple[str, Any, str]]) -> list[dict[str, Any]]:
+    """Allocation records of solver buffers, one per field; a field named twice is counted once.
+
+    ``named`` holds ``(name, field, layout)`` with ``layout`` ``"owned"`` or ``"storage"``.
+    ``elements`` counts components; ``int32_ok`` is about the points of the field's index
+    range. Counts are Python integers, so they cannot overflow.
+    """
+    records = []
+    seen: set[int] = set()
+    for name, field, layout in named:
+        if id(field) in seen:
+            continue
+        seen.add(id(field))
+        shape = [int(n) for n in field.shape]
+        components = math.prod(pack.component_shape(field))
+        dtype = np.dtype(pack.field_dtype(field))
+        elements = math.prod(shape) * components
+        records.append(
+            {
+                "field": name,
+                "kind": "field",
+                "layout": layout,
+                "shape": shape,
+                "components": components,
+                "dtype": str(dtype),
+                "owned_planes": [grid.owned_start, grid.owned_stop],
+                "elements": elements,
+                "bytes": elements * dtype.itemsize,
+                "int32_ok": math.prod(shape) <= _INT32_MAX,
+            }
+        )
+    return records
+
+
 def owned_slice(grid: Any) -> slice:
     """Global x slice of the rank's owned planes."""
     return slice(grid.owned_start, grid.owned_stop)
 
 
 class SlabHaloExchange:
-    """Refreshes the ghost planes of named slab fields; one :mod:`tidist` schedule per field,
-    labelled with the field's name in the context's schedule records and profiles.
+    """Refreshes the ghost planes of named slab fields, each bound as a
+    :class:`tidist.field.DistributedField` with a schedule of its own, labelled with the
+    field's name in the context's schedule records and profiles.
 
-    Construction is collective: every rank builds the schedules for the same fields in the
-    same (sorted) order. Each field's schedule is planned on a partition with the x
-    periodicity of the face codes given for it, taken from the compiled boundary plan of the
-    field whose topology it follows, so fields with different topologies never share a
-    schedule. A field with axes past the grid's (``D_phi_i``) is planned on a partition with
-    those axes appended, which are never cut.
+    Construction is collective: every rank binds the same fields in the same (sorted) order.
+    Each field's layout (:meth:`~tipf.grid.slab_grid.SlabGrid.layout`) has the x periodicity
+    of the face codes given for it, taken from the compiled boundary plan of the field whose
+    topology it follows, so fields with different topologies never share a schedule. A
+    field with axes past the grid's (``D_phi_i``) has those axes appended, never cut. Its
+    :class:`~tidist.field.Footprint` reads ``depths[name]`` ghost planes (by default the
+    grid's halo); a slab exchange moves the whole halo, so the depth must be the halo. Every
+    field gets its schedule from its own :class:`~tidist.field.SchedulePool` slot, since a
+    field posted early may overlap the exchange of any other.
 
     :meth:`refresh` makes a field's ghost planes current: it completes the exchange
-    :meth:`start` posted for the field, or runs one now.
+    :meth:`start` posted for the field, or runs one now. A failure inside an exchange ends
+    the job (:func:`tidist.status.abort_entered_exchange`; on one rank it is raised), since
+    a peer may be waiting in it.
 
     With ``check=True`` (``parallel.check_halos``) the ghost and padding planes of a field are
     filled with NaN before each exchange, and each message carries tidist's sequence word. A
     plane the exchange does not overwrite then stays NaN, and any stencil read of it turns an
     owned value non-finite, which :class:`SlabStepBoundary` reports at the end of the step.
+    tidist's own check mode poisons only the planes an exchange receives; this one also
+    covers the ghost planes beyond a bounded domain edge and the padding.
 
     With ``NW_TIPF_TIMING`` set, :attr:`timer` is a :class:`~tipf.parallel.timing.PhaseTimer`
     charging :meth:`start` to ``post``, the completion of a started exchange to ``complete``
@@ -154,6 +232,12 @@ class SlabHaloExchange:
         face_codes: field name -> the compiled face codes (``x_min`` first) of the topology
             the field follows.
         check: debug mode, see above.
+        depths: field name -> ghost planes its readers need, an int >= 1; a field not named
+            reads the grid's halo.
+
+    Raises:
+        ValueError: (before any binding) a depth that is not an int >= 1, or names a field
+            that is not exchanged.
     """
 
     def __init__(
@@ -164,37 +248,42 @@ class SlabHaloExchange:
         face_codes: Mapping[str, tuple[str, ...]],
         *,
         check: bool = False,
+        depths: Mapping[str, int] | None = None,
     ) -> None:
+        from tidist.field import DistributedField, Footprint, SchedulePool
+
         self._grid = grid
         self._fields = dict(fields)
         self._check = bool(check)
+        depths = dict(depths or {})
+        unknown = sorted(set(depths) - set(self._fields))
+        if unknown:
+            raise ValueError(f"depths name fields that are not exchanged: {unknown}.")
+        bad = {
+            name: depth
+            for name, depth in depths.items()
+            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1
+        }
+        if bad:
+            raise ValueError(f"depths must be ints >= 1 (ghost planes read); got {bad}.")
         self._schedules: dict[str, Any] = {}
+        self._bound: dict[str, Any] = {}
+        self._pending: dict[str, Any] = {}
         self.refreshes = 0
         self.timer = new_phase_timer()
-        base = grid.partition
-        grid_axes = len(base.shape)
+        pool = SchedulePool(context)
         for name in sorted(self._fields):
             field = self._fields[name]
-            shape = tuple(field.shape)
-            if shape[:grid_axes] != tuple(grid.d_size):
-                raise ValueError(
-                    f"slab field {name!r} has shape {shape}; its first axes must be the "
-                    f"storage shape {tuple(grid.d_size)}."
-                )
-            partition = SlabPartition(
-                (*base.shape, *shape[grid_axes:]),
-                base.size,
-                axis=0,
-                halo=base.halo,
-                periodic=x_periodic(tuple(face_codes[name])),
-            )
-            self._schedules[name] = context.schedules.slab(
-                partition,
-                components=pack.component_shape(field),
-                dtype=pack.field_dtype(field),
+            bound = DistributedField.bind(
+                field,
+                grid.layout(field, periodic=x_periodic(tuple(face_codes[name]))),
+                schedule=pool.reserve(name),
+                footprint=Footprint(depth=depths.get(name, grid.halo)),
                 check=self._check,
-                label=name,
+                name=name,
             )
+            self._bound[name] = bound
+            self._schedules[name] = bound.schedule
 
     @property
     def field_names(self) -> tuple[str, ...]:
@@ -208,6 +297,10 @@ class SlabHaloExchange:
         """The :class:`tidist.schedule.ExchangeSchedule` of field ``name``."""
         return self._schedules[name]
 
+    def distributed_field(self, name: str) -> Any:
+        """The :class:`tidist.field.DistributedField` of field ``name``."""
+        return self._bound[name]
+
     def start(self, name: str) -> None:
         """Pack the owned boundary planes of field ``name`` and post them (collective).
 
@@ -218,12 +311,14 @@ class SlabHaloExchange:
             KeyError: ``name`` is not an exchanged field.
             tidist.schedule.ScheduleError: an exchange of the field is already in flight.
         """
-        field = self._fields[name]
+        bound = self._bound[name]
+        if name in self._pending:
+            raise ScheduleError(f"{name}: an exchange of the field is already in flight")
         timer = self.timer
         started = timer.begin() if timer is not None else 0.0
         if self._check:
-            poison_ghost_planes(field, self._grid)
-        self._schedules[name].start(field)
+            poison_ghost_planes(self._fields[name], self._grid)
+        self._pending[name] = bound.begin_refresh()
         if timer is not None:
             timer.end("post", started)
 
@@ -235,17 +330,17 @@ class SlabHaloExchange:
         Raises:
             KeyError: ``name`` is not an exchanged field.
         """
-        schedule = self._schedules[name]
+        bound = self._bound[name]
         timer = self.timer
         started = timer.begin() if timer is not None else 0.0
-        if schedule.in_flight:
-            schedule.finish()
+        pending = self._pending.pop(name, None)
+        if pending is not None:
+            bound.finish_refresh(pending)
             phase = "complete"
         else:
-            field = self._fields[name]
             if self._check:
-                poison_ghost_planes(field, self._grid)
-            schedule.refresh(field)
+                poison_ghost_planes(self._fields[name], self._grid)
+            bound.refresh()
             phase = "refresh"
         if timer is not None:
             timer.end(phase, started)
@@ -253,7 +348,7 @@ class SlabHaloExchange:
 
     def in_flight(self) -> tuple[str, ...]:
         """Fields whose exchange was started and not completed yet, in sorted order."""
-        return tuple(name for name in self.field_names if self._schedules[name].in_flight)
+        return tuple(name for name in self.field_names if name in self._pending)
 
     def refresh_all(self) -> None:
         """Refresh every exchanged field, in sorted order."""
@@ -360,6 +455,7 @@ class SlabStepBoundary:
         check: ``parallel.check_halos``.
         model: the model, for the explicit-concentration scan; ``None`` skips it.
         linear_solve: carry the linear-solve agreement scalars (IMEX).
+        strategy: the strategy's name in the state check's error message.
     """
 
     def __init__(
@@ -372,7 +468,9 @@ class SlabStepBoundary:
         check: bool = False,
         model: Any = None,
         linear_solve: bool = False,
+        strategy: str = "ExplicitFDStrategy",
     ) -> None:
+        self._strategy_name = str(strategy)
         self._grid = grid
         self._fields = dict(fields)
         self._dt = dt_field
@@ -446,8 +544,11 @@ class SlabStepBoundary:
             mask = self._model.nonfinite_state_mask()
             for bit, name in enumerate(self._state_names):
                 status.contribute(f"nonfinite.{name}", float(bool(mask & (1 << bit))))
-            # The model's counter is int32 and may wrap; the per-step increment is far below
-            # 2**31, so its difference modulo 2**32 is exact, and so is its f64 sum over ranks.
+            # The model's counter is int32 and may wrap. Its difference modulo 2**32 is exact
+            # while one step adds fewer than 2**32 unconverged calls on a rank, and so is its f64
+            # sum over ranks. An implicit step solves the partition in every residual evaluation,
+            # so only a step in which most cells of a very large slab fail hundreds of times could
+            # report too few. The count is reported, never acted on.
             now = self._newton_count()
             status.contribute("newton_unconverged", float((now - self._newton_seen) % 2**32))
             self._newton_seen = now
@@ -461,7 +562,7 @@ class SlabStepBoundary:
                 from tipf.Sim_managers.strategies.guards import nonfinite_state_error
 
                 raise nonfinite_state_error(
-                    bad_state, step_index, "ExplicitFDStrategy", self.newton_unconverged
+                    bad_state, step_index, self._strategy_name, self.newton_unconverged
                 )
         if self._linear_solve:
             for name in _LINEAR_SCALARS:
@@ -539,10 +640,13 @@ __all__ = [
     "admit_x_slab",
     "agree_on_dt",
     "agree_on_timestep",
+    "buffer_records",
+    "check_basis_capacity",
     "config_fingerprint",
     "count_nonfinite_owned",
     "gather_owned",
     "global_kks_diagnostics",
+    "layout_fields",
     "owned_shape",
     "owned_slice",
     "poison_ghost_planes",

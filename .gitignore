@@ -89,6 +89,8 @@ desktop.ini
 !examples/fft/demos/**/microstructure.npz
 # Demo 07: committed NPZ-seeded-damage input (voxel-file initial_damage seed).
 !examples/fft/demos/**/damage_seed.npz
+# Packaged copies of those FFT demo inputs, shipped in the nw-tifft wheel.
+!apps/tifft/src/tifft/capabilities/demo_templates/**/*.npz
 # tiprpo damage-seeding regression goldens: compact f64-tolerance baselines
 # (summary stats + strided subsample for the big demo-02 fields; full arrays
 # for the small 12^3 relaxation-parity fields). Kept small on purpose.
@@ -188,6 +190,11 @@ examples/fem/demos/26_zhang2023_expanding_shell/meshes/*.inp
 examples/fem/demos/27_composite_boxel_perfect_bond/meshes/*.inp
 examples/fem/demos/28_composite_boxel_chen_interface/meshes/*.inp
 examples/fem/demos/28_composite_boxel_chen_interface/meshes/*.npz
+# Demo-29/30 (roller contact, cohesive laminates) meshes are built by run.py / gen_mesh.py.
+examples/fem/demos/29_ilss_short_beam/meshes/*.inp
+examples/fem/demos/29_ilss_short_beam/meshes/*.npz
+examples/fem/demos/30_curved_beam_four_point/meshes/*.inp
+examples/fem/demos/30_curved_beam_four_point/meshes/*.npz
 # Demo meshes listed in examples/meshes.json: built by tools/gen_all_meshes.py or the
 # demo's run.py, never committed. The .msh names are gmsh intermediates of the same
 # meshes that earlier checkouts carried.

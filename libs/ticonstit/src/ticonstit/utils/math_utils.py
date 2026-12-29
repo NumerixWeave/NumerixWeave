@@ -5,8 +5,9 @@ Voigt order is ``(xx, yy, zz, xy, xz, yz)`` with tensorial (not engineering) she
 
 ``R4_contract_R2`` chooses its path when the kernel is compiled
 (``_nw_engine.select_path``): the NW_Engine ``flat81_to_t4``/``tensor4_apply`` pair for a
-qualified (dtype, backend), else the Taichi loops below. The qualified set is empty, so
-the loops are the default; a differentiated kernel always takes them. The two paths sum
+qualified (dtype, backend), else the Taichi loops below. On NW_Engine the pair is the
+default in f64 on x64, arm64 and CUDA (``CONTRACT_QUALIFIED``); a differentiated kernel
+always takes the loops. The two paths sum
 in a different order and agree to rounding, not bitwise.
 """
 
@@ -23,8 +24,13 @@ R4 = ti.types.vector(81, ti.f64)  # T_ijkl at index i*27 + j*9 + k*3 + l
 
 CONTRACT_OPERATIONS = ("tensors.flat81_to_t4", "tensors.tensor4_apply")
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-CONTRACT_QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f64 (the ``R4``
+# layout) on x64, arm64 and CUDA.
+CONTRACT_QUALIFIED = frozenset(
+    (operation, "f64", arch)
+    for operation in CONTRACT_OPERATIONS
+    for arch in ("x64", "arm64", "cuda")
+)
 
 # The inline tensor helpers exist from this engine capabilities version on.
 CONTRACT_MIN_CAPABILITIES_VERSION = 10

@@ -5,10 +5,21 @@ Must not import tifft, Taichi or Torch; the provider is loaded lazily on selecti
 
 from __future__ import annotations
 
+from importlib import metadata
+
 from nw_capabilities.contracts import ProviderDescriptor, SemanticVersion
 from nw_capabilities.provider import ProviderRegistration
 
-_V1 = SemanticVersion(major=1, minor=0, patch=0)
+# Minor version 1 added run options.
+_PROVIDER_API_VERSION = SemanticVersion(major=1, minor=1, patch=0)
+
+
+def _distribution_version() -> str:
+    """The installed version, as ``tifft.__version__``; reading it does not import tifft."""
+    try:
+        return metadata.version("nw-tifft")
+    except metadata.PackageNotFoundError:
+        return "0+unknown"
 
 
 def _load_provider() -> object:
@@ -24,11 +35,12 @@ def registration() -> ProviderRegistration:
         descriptor=ProviderDescriptor(
             provider_id="tifft-capability-provider",
             distribution="nw-tifft",
-            distribution_version="0.3.1",
-            provider_api_version=_V1,
+            distribution_version=_distribution_version(),
+            provider_api_version=_PROVIDER_API_VERSION,
             revision="tifft-capability-provider-0.1.0",
         ),
         provider_factory=_load_provider,
+        label="TiFFT",
     )
 
 

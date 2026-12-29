@@ -17,6 +17,7 @@ manual for contracts and examples.
 | `GMRESSolver`, `GMRESSolverFused`, `GMRESSolverFusedV2` | Restarted left-preconditioned GMRES. With `reorth=True`, `reorth_policy` selects selective (`dgks`) or unconditional (`always`) reorthogonalization. Both aliases default to unconditional reorthogonalization and restart 30. Fused defaults to `small_solve_backend="host"`, FusedV2 to `"auto"` (device where supported). |
 | `FGMRESSolver` | Right-preconditioned flexible GMRES with device-resident iteration state; see [FGMRES](../fgmres.md) |
 | `BiCGSTABSolver` | BiCGSTAB solver |
+| `SparseDirectSolver` | Experimental sparse LU of an assembled CSR (CPU, one rank), same `solve` triple with a residual check; see [Sparse direct solve](../sparse_direct.md) |
 | `MINRESSolver` | MINRES solver; after each `solve`, `last_rhs_norm` holds the `‖b‖` of its stopping rule (global on a distributed solve) |
 | `SmoothedAggregationAMGPreconditioner` | Symmetric AMG V-cycle preconditioner |
 | `MultigridVCyclePreconditioner` | Multigrid V-cycle over an AMG hierarchy |
@@ -41,6 +42,7 @@ manual for contracts and examples.
 | `PreconditionedChebyshevSemiIteration`, `chebyshev_coefficients` | Fixed-degree preconditioned Chebyshev polynomial action and its step/momentum coefficients |
 | `SymmetricallyScaledPreconditioner` | `z = W P W r` with a voxel-wise weight `W` |
 | `CoarseSpace`, `DeflatedPreconditioner`, `RitzCoarseSpaceBuilder` | Coarse-space deflation of a base preconditioner, with Ritz near-null vectors from a short Arnoldi run |
+| `PieceCoarseSpace`, `PieceDeflatedPreconditioner` | Experimental: rigid-body modes of each rank's piece as a coarse correction for PCG on several ranks; see [Distributed reductions](../reduction-provider.md#coarse-correction-with-the-rigid-body-modes-of-each-piece) |
 | `FixedMulticycle`, `CholeskyCoarseSolve` | Zero-start fixed odd multicycle (symmetric V-cycle) and an SPD-checked exact coarse inverse |
 | `PackedTriangularBlockOperator`, `pack_triangles`, `BatchedBandOperator` | Dense lower-triangular `L Y` / `Lᵀ Y` actions on packed rows, and a batched `Lᵀ D_f L` operator sharing one `L` |
 
@@ -69,6 +71,12 @@ manual for contracts and examples.
 - `StepController`, `IterationCountController`, `IterationRatioController` —
   the arc-length step-control seam (`next_ds` / optional `cutback_ds` /
   optional `reject`) and its two built-in rules.
+- `BlockField`, `BlockLayout`, `BlockVector`, `BlockOperator`, `BoundedBlockNewton`,
+  `BlockNewtonSettings`, `BlockNewtonResult` — experimental: one Newton solve of several
+  fields together, with bounds on some of them. See
+  [block_newton.md](../block_newton.md).
+- `BlockFallback`, `BlockFallbackReport` — experimental: staggered passes after a coupled solve
+  that failed, and what they did. Also importable from `tisolvers.block_fallback` without Taichi.
 
 The `Mixed*` surface is the opt-in projected energy solver. It
 operates through `EnergyBlockVector`, stores secant pairs in the fixed mixed
@@ -112,9 +120,16 @@ Matrix-free, device-resident symmetric eigenpair solvers; see
 
 - `tisolvers.utils.layout.Layout`
 - `tisolvers.utils.collective`: `ReductionProvider`, `SERIAL_REDUCTIONS`,
-  `DistributedReductionsUnsupported` (experimental; see
-  [Distributed reductions](../reduction-provider.md))
+  `DistributedReductionsUnsupported`, `CollectiveSpace`, `CollectiveFailure` (experimental;
+  see [Distributed reductions](../reduction-provider.md))
+- `Layout.from_components` and `tisolvers.utils.layout.float_dtype` (experimental)
 - `tisolvers.utils.eig3.sym_eig3`
+- `tisolvers.utils.native_field`: `copy`, `fill`, `scale`, `axpy`, `dot_into` (whole-field
+  updates and a device-side dot with no host transfer). Each call runs the NW_Engine
+  `ti.nw.linalg` operation for f32 and f64 fields on x64, arm64 and CUDA where the engine
+  provides it, and the Taichi reference kernels otherwise. The native path takes dense fields
+  only and raises for others. Copy, fill, scale and axpy give the same bits on both paths;
+  `dot_into` agrees to rounding.
 - `tisolvers.check_dependencies(strict=False)`
 - `tisolvers.utils.snode_trees`: `snode_trees_in_use()` (SNode trees of the current Taichi
   program that a new tree cannot take), `snode_tree_budget(kind, phase="build")` (context

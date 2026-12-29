@@ -12,7 +12,7 @@ from typing import Any
 
 import taichi as ti
 
-from .base import ConstrainedDamageBase, DamageLayout
+from .base import ConstrainedDamageBase, DamageLayout, admits_itself
 
 #: Cap on ``diagnostics["restart_iterations"]``; ``n_restarts`` always has the full count.
 _MAX_RECORDED_RESTARTS = 32
@@ -20,7 +20,17 @@ _MAX_RECORDED_RESTARTS = 32
 
 @ti.data_oriented
 class FISTASolver(ConstrainedDamageBase):
-    """FISTA for the box-constrained quadratic damage problem (standalone or hybrid warmup)."""
+    """FISTA for the box-constrained quadratic damage problem (standalone or hybrid warmup).
+
+    When ``d`` is zero the power iteration starts from a pseudo-random vector. On several ranks
+    (``space``) it is that of the serial solve with a ``global_index``. Without one it is formed from
+    the local index and the rank, for which the reduction provider must have ``rank()``: an estimated
+    Lipschitz constant, and with it the iteration count, can then differ a little from a serial
+    solve. It is the same on every rank.
+    """
+
+    ROUTES_COLLECTIVE_SPACE = True
+    _SEEDS_BY_RANK = True
 
     def __init__(
         self,
@@ -30,8 +40,18 @@ class FISTASolver(ConstrainedDamageBase):
         name: str = "FISTA",
         *,
         reductions=None,
+        space=None,
+        global_index=None,
     ):
-        super().__init__(layout, dtype, reduction_mode, name, reductions=reductions)
+        super().__init__(
+            layout,
+            dtype,
+            reduction_mode,
+            name,
+            reductions=reductions,
+            space=space,
+            global_index=global_index,
+        )
 
     def allocate_workspace(self):
         """Allocate FISTA fields: ``d_prev``, extrapolated ``y``, gradient ``g`` at ``y``."""
@@ -51,11 +71,15 @@ class FISTASolver(ConstrainedDamageBase):
 
     @ti.kernel
     def _fill_power_seed(self, x: ti.template()):
-        """Fill x with a deterministic index-hashed pseudo-random vector in [0.1, 1.1)."""
+        """Fill x with a deterministic pseudo-random vector in [0.1, 1.1), hashed from the global
+        index, or from the local one and, after the first rank, the rank."""
         for I in ti.grouped(x):
+            J = self._global_index(I)
             phase = 0.0
             for a in ti.static(range(self.layout.ndim)):
-                phase += (12.9898 + 7.1717 * a) * I[a]
+                phase += (12.9898 + 7.1717 * a) * J[a]
+            if ti.static(self._rank > 0):
+                phase += 4.1414 * self._rank
             if ti.static(self._kind == "scalar"):
                 s = ti.sin(phase + 78.233) * 43758.5453
                 x[I] = 0.1 + (s - ti.floor(s))
@@ -69,9 +93,20 @@ class FISTASolver(ConstrainedDamageBase):
     ) -> float:
         """Upper bound on ``lambda_max(A)`` by power iteration, times ``safety_factor``.
 
+        With a ``space`` a collective that every rank calls with the same options; a wrong seed
+        on one rank, or a difference, raises on every rank before the first operator call.
+
         A (near-)zero ``d_seed``, or one in the null space of ``A`` (``A d_seed = 0``),
         falls back to a deterministic pseudo-random seed.
         """
+        self._admit_call(
+            "estimate_lipschitz",
+            {"d_seed": d_seed},
+            num_iter=num_iter,
+            safety_factor=safety_factor,
+            rtol=rtol,
+            **{"operator set": self._apply_A is not None},
+        )
         x = self.tmp
         Ax = self.tmp2
 
@@ -138,14 +173,13 @@ class FISTASolver(ConstrainedDamageBase):
     ):
         """``d_new = proj_[lb,ub](y - step*g)``; ``ub_scalar`` is a per-dof field when ``ub_is_field``."""
         for I in ti.grouped(y):
-            ub_I = self._ub_scalar[None]
-            if ti.static(ub_is_field):
-                ub_I = ub_scalar[I]
             if ti.static(self._kind == "scalar"):
+                ub_I = self._upper(ub_scalar, I, 0, ub_is_field)
                 z = y[I] - step[None] * g[I]
                 d_new[I] = ti.max(lb[I], ti.min(ub_I, z))
             else:
                 for k in ti.static(range(self._vdim)):
+                    ub_I = self._upper(ub_scalar, I, k, ub_is_field)
                     z = y[I][k] - step[None] * g[I][k]
                     d_new[I][k] = ti.max(lb[I][k], ti.min(ub_I, z))
 
@@ -153,6 +187,10 @@ class FISTASolver(ConstrainedDamageBase):
     def _validate_majorizer(self, metric: ti.template()) -> ti.i32:
         invalid = 0
         for I in ti.grouped(metric):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             if not (metric[I] > 0.0) or ti.math.isinf(metric[I]):
                 invalid += 1
         return invalid
@@ -221,6 +259,28 @@ class FISTASolver(ConstrainedDamageBase):
                     else:
                         y[I][c] = d_new[I][c] + self._momentum_coef[None] * (d_new[I][c] - d[I][c])
 
+    def _check_options(
+        self, d, stop_units, diagonal_majorizer, certificate_scale, certificate_tol
+    ) -> None:
+        """Raise for options of a solve that do not fit together."""
+        if stop_units not in ("step", "gradient"):
+            raise ValueError(f"stop_units must be 'step' or 'gradient'; got {stop_units!r}")
+        if (certificate_scale is None) != (certificate_tol is None):
+            raise ValueError("certificate_scale and certificate_tol must be supplied together")
+        if certificate_tol is not None and (
+            stop_units != "gradient"
+            or not all(math.isfinite(v) and v > 0 for v in (certificate_scale, certificate_tol))
+        ):
+            raise ValueError(
+                "KKT certificate requires finite positive scale/tolerance and gradient units"
+            )
+        if diagonal_majorizer is not None:
+            if self._kind != "scalar" or tuple(diagonal_majorizer.shape) != tuple(d.shape):
+                raise ValueError("diagonal_majorizer requires a matching scalar layout")
+            if stop_units != "gradient":
+                raise ValueError("diagonal_majorizer requires physical gradient stopping units")
+
+    @admits_itself
     def solve(
         self,
         d: ti.template(),
@@ -251,20 +311,33 @@ class FISTASolver(ConstrainedDamageBase):
         the last ``check_interval`` iterations (absolute: a tiny ``1/L`` step can
         trip it while still crawling).
 
+        ``stop_reason="nonfinite"`` (``converged=False``): ``d``, ``d_old``, the upper bound,
+        the right-hand side or the Lipschitz constant is not finite (``d`` is then left as
+        given, no iteration runs), or the gradient at a checked iterate is not finite.
+
+        With ``max_iter=0`` ``d`` is only put into the box and the operator is not called; the
+        residual and an omitted Lipschitz constant are then not measured (NaN) and the result
+        is not converged.
+
+        With a ``space`` every rank passes the same options (``verbose`` may differ); a
+        difference raises ``CollectiveFailure`` on every rank before the first operator call.
+
         Args:
             tol: absolute floor used when ``atol`` is None.
             stop_units: ``"step"`` tests ``r`` with ``step = 1/L`` (a tolerance of
                 ``L*tol`` on the gradient); ``"gradient"`` uses ``step = 1``,
                 the KKT residual in operator units.
-            ub_field: per-dof upper bound replacing ``ub_scalar`` everywhere.
+            ub_field: per-dof upper bound replacing ``ub_scalar`` everywhere; a field like
+                ``d``, with its components for a vector layout.
             diagonal_majorizer: frozen positive field ``P`` with ``diag(P) >= A``
                 (Loewner); uses metric projection, requires ``stop_units="gradient"``.
             certificate_scale, certificate_tol: arm the natural-map certificate
                 ``max|d - clip(d - grad/a0)| < tol`` as the only successful exit;
                 ``atol_state``/``dtol`` then stop with ``converged=False``.
             active_frac_cap: with ``atol_state``, exit unconverged once more than
-                this fraction of the grid is moving.
-            verbose: 0 silent, 1 final, 2 every check (also counts bound violations).
+                this fraction of the degrees of freedom (components) is moving.
+            verbose: 0 silent, 1 final, 2 every check. 2 also counts bound violations, which
+                several ranks always do, so that ``verbose`` does not change their collectives.
         """
         self.reset_diagnostics()
         t_start = time.time()
@@ -272,32 +345,58 @@ class FISTASolver(ConstrainedDamageBase):
         if not self._finalized:
             self.finalize()
 
-        if (certificate_scale is None) != (certificate_tol is None):
-            raise ValueError("certificate_scale and certificate_tol must be supplied together")
-        if certificate_tol is not None and (
-            stop_units != "gradient"
-            or not all(math.isfinite(v) and v > 0 for v in (certificate_scale, certificate_tol))
-        ):
-            raise ValueError(
-                "KKT certificate requires finite positive scale/tolerance and gradient units"
-            )
+        fields = {"d": d, "d_old": d_old}
+        if ub_field is not None:
+            fields["ub_field"] = ub_field
+        if diagonal_majorizer is not None:
+            fields["diagonal_majorizer"] = diagonal_majorizer
+        (max_iter,) = self._admit_solve(
+            {"max_iter": max_iter},
+            fields,
+            verbose=verbose,
+            check=lambda: self._check_options(
+                d, stop_units, diagonal_majorizer, certificate_scale, certificate_tol
+            ),
+            lipschitz=lipschitz,
+            tol=tol,
+            rtol=rtol,
+            atol=atol,
+            atol_state=atol_state,
+            dtol=dtol,
+            active_frac_cap=active_frac_cap,
+            ub_scalar=ub_scalar,
+            ub_field=ub_field is not None,
+            adaptive_restart=adaptive_restart,
+            check_interval=check_interval,
+            stop_units=stop_units,
+            diagonal_majorizer=diagonal_majorizer is not None,
+            certificate_scale=certificate_scale,
+            certificate_tol=certificate_tol,
+        )
 
         if diagonal_majorizer is not None:
-            if self._kind != "scalar" or tuple(diagonal_majorizer.shape) != tuple(d.shape):
-                raise ValueError("diagonal_majorizer requires a matching scalar layout")
-            if stop_units != "gradient":
-                raise ValueError("diagonal_majorizer requires physical gradient stopping units")
-            if self._validate_majorizer(diagonal_majorizer):
+            if self._global_counts(self._validate_majorizer(diagonal_majorizer))[0]:
                 raise ValueError("diagonal_majorizer must be finite and strictly positive")
             # Contract: diag(P) >= A in the Loewner order (not an arbitrary Jacobi diagonal).
             lipschitz = 1.0
 
-        if lipschitz is None:
-            if verbose >= 1:
-                print(f"[{self.name}] Estimating Lipschitz constant via power iteration...")
-            lipschitz = self.estimate_lipschitz(d, num_iter=10, rtol=tol)
-            if verbose >= 1:
-                print(f"[{self.name}] Estimated L = {lipschitz:.3e}")
+        # Checked before the estimate and the projection: the projection would turn a
+        # non-finite start, bound or load into a finite, feasible iterate. ``d`` is left as given.
+        if self.has_nonfinite_input(d, d_old, ub_scalar, ub_field):
+            return self._nonfinite_result(t_start, stop_units, lipschitz, verbose)
+
+        iterates = max_iter > 0
+        if lipschitz is None and not iterates:
+            lipschitz = float("nan")  # not measured: no step is taken
+        else:
+            if lipschitz is None:
+                if verbose >= 1:
+                    print(f"[{self.name}] Estimating Lipschitz constant via power iteration...")
+                lipschitz = self.estimate_lipschitz(d, num_iter=10, rtol=tol)
+                if verbose >= 1:
+                    print(f"[{self.name}] Estimated L = {lipschitz:.3e}")
+            if not math.isfinite(lipschitz):
+                return self._nonfinite_result(t_start, stop_units, lipschitz, verbose)
 
         L_FLOOR = 1e-12 if self.dtype == ti.f64 else 1e-6
         lipschitz_clamped = False
@@ -307,8 +406,6 @@ class FISTASolver(ConstrainedDamageBase):
         step_size = 1.0 / lipschitz
 
         self._step_scalar[None] = step_size
-        if stop_units not in ("step", "gradient"):
-            raise ValueError(f"stop_units must be 'step' or 'gradient'; got {stop_units!r}")
         # step the stopping tests certify with; the iteration always uses step_size
         kkt_step = step_size if stop_units == "step" else 1.0
         if certificate_scale is not None:
@@ -328,7 +425,7 @@ class FISTASolver(ConstrainedDamageBase):
 
         atol_eff = tol if atol is None else atol
         pg_norm_0 = 0.0
-        if rtol > 0.0:
+        if rtol > 0.0 and iterates:
             self.apply_A(self.tmp, d)
             self._compute_grad(self.g, self.tmp, self._rhs)
             pg_norm_0 = self.projected_grad_norm(
@@ -338,7 +435,9 @@ class FISTASolver(ConstrainedDamageBase):
         stop_thresh = max(atol_eff, rtol * pg_norm_0)
 
         converged = False
-        pg_norm = 0.0
+        pg_norm = float("nan")
+        # Components of the whole problem, the unit of ``n_active``, for ``active_frac_cap``.
+        dofs = self._global_dofs() if active_frac_cap is not None else 0
 
         track_delta = dtol is not None
         stop_reason: str | None = None
@@ -359,6 +458,7 @@ class FISTASolver(ConstrainedDamageBase):
         # Restart evidence accumulates on device; read back once after the loop.
         restart_test_ran = False
 
+        k = -1  # no iteration when ``max_iter`` is 0
         for k in range(max_iter):
             self.apply_A(self.tmp, self.y)
             self._compute_grad(self.g, self.tmp, self._rhs)
@@ -401,6 +501,11 @@ class FISTASolver(ConstrainedDamageBase):
                 n_free = int(kkt["n_free"])
                 n_lower_active = int(kkt["n_lower_active"])
                 n_upper_active = int(kkt["n_upper_active"])
+                # A non-finite gradient at the stored iterate (the operator or the load gave
+                # NaN/inf) ends the solve; the norms are already on the host.
+                if not (math.isfinite(raw_gradient_l2) and math.isfinite(pg_norm)):
+                    stop_reason = "nonfinite"
+                    break
                 if atol_state is not None:
                     n_active = int(kkt["n_moving"])
                     pg_inf = projected_residual_inf
@@ -436,9 +541,9 @@ class FISTASolver(ConstrainedDamageBase):
                 elif (
                     active_frac_cap is not None
                     and atol_state is not None
-                    and n_active > active_frac_cap * self._total_elements
+                    and n_active > active_frac_cap * dofs
                 ):
-                    # Relief valve: when more than ``active_frac_cap`` of the grid is
+                    # Relief valve: when more than ``active_frac_cap`` of the DOFs are
                     # moving (broad nucleation), exit unconverged; the box keeps the progress.
                     stop_reason = "active_frac_cap"
                     break
@@ -459,7 +564,7 @@ class FISTASolver(ConstrainedDamageBase):
             restart_iters = [int(v) for v in recorded[: min(n_restarts, _MAX_RECORDED_RESTARTS)]]
         restart_dot = float(self._restart_dot[None]) if restart_test_ran else float("nan")
         violations = 0
-        if verbose >= 2:
+        if verbose >= 2 or self._distributed:
             violations = self.count_constraint_violations(
                 d, d_old, ub_scalar, eps=1e-6, ub_field=ub_field
             )
@@ -467,7 +572,7 @@ class FISTASolver(ConstrainedDamageBase):
         self.diagnostics.update(
             {
                 "converged": converged,
-                "iterations": min(k + 1, max_iter),
+                "iterations": k + 1,
                 "residual_norm": pg_norm,
                 "stop_units": stop_units,
                 "pg_norm_0": pg_norm_0,
@@ -504,11 +609,50 @@ class FISTASolver(ConstrainedDamageBase):
             }
         )
 
-        if verbose >= 1 and not converged:
+        if verbose >= 1 and stop_reason == "nonfinite":
+            print(f"[{self.name}] Non-finite gradient at iteration {k + 1}")
+        elif verbose >= 1 and not converged:
             print(f"[{self.name}] Max iterations reached ({max_iter}), pg_norm={pg_norm:.3e}")
         if verbose >= 1 and violations > 0:
             print(f"[{self.name}] WARNING: {violations} constraint violations detected!")
 
+        return self.get_diagnostics()
+
+    def _nonfinite_result(self, t_start, stop_units, lipschitz, verbose) -> dict[str, Any]:
+        """Diagnostics of a solve refused before its first iteration (``stop_reason`` ``nonfinite``)."""
+        nan = float("nan")
+        if verbose >= 1:
+            print(f"[{self.name}] Non-finite start, bound, load or Lipschitz constant")
+        self.diagnostics.update(
+            {
+                "converged": False,
+                "iterations": 0,
+                "residual_norm": nan,
+                "stop_units": stop_units,
+                "pg_norm_0": nan,
+                "stop_thresh": nan,
+                "constraint_violations": 0,
+                "wall_time": time.time() - t_start,
+                "lipschitz": nan if lipschitz is None else float(lipschitz),
+                "lipschitz_clamped": False,
+                "stop_reason": "nonfinite",
+                "pg_inf_norm": nan,
+                "n_active": -1,
+                "state_residual": nan,
+                "delta_inf": nan,
+                "raw_gradient_l2": nan,
+                "free_set_residual_l2": nan,
+                "projected_residual_l2": nan,
+                "projected_residual_inf": nan,
+                "projected_residual_rms": nan,
+                "n_free": -1,
+                "n_lower_active": -1,
+                "n_upper_active": -1,
+                "n_restarts": 0,
+                "restart_iterations": [],
+                "restart_dot": nan,
+            }
+        )
         return self.get_diagnostics()
 
     def solve_warmup(

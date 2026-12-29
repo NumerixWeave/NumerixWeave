@@ -26,7 +26,7 @@ def test_tifft_distribution_registers_the_light_descriptor() -> None:
     }
     # The distribution is `nw-` + the import name; the import stays `tifft`.
     assert project["project"]["name"] == "nw-tifft"
-    assert "nw-capabilities>=0.2.0,<0.3" in project["project"]["dependencies"]
+    assert "nw-capabilities>=0.3.0,<0.4" in project["project"]["dependencies"]
     assert project["tool"]["uv"]["build-backend"]["module-name"] == [
         "tifft",
         "tifft_capability_descriptor",
@@ -45,7 +45,7 @@ def test_tifft_descriptor_discovery_does_not_import_tifft_or_heavy_modules() -> 
             name = "tifft"
             group = "numerixweave.capability_providers"
             value = "tifft_capability_descriptor:registration"
-            dist = SimpleNamespace(name="nw-tifft", version="0.3.1")
+            dist = SimpleNamespace(name="nw-tifft", version="0.4.0")
 
         app = ProviderRegistry(entry_points=lambda: (EntryPoint(),)).inventory().apps[0]
         assert app.state is ProviderState.AVAILABLE, app

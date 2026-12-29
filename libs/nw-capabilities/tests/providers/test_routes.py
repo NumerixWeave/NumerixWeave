@@ -77,6 +77,7 @@ def test_mock_provider_metadata_routes_are_app_scoped() -> None:
     schemas = client.get("/api/apps/mockapp/schemas", headers=HEADERS)
     presentation = client.get("/api/apps/mockapp/presentation", headers=HEADERS)
     templates = client.get("/api/apps/mockapp/templates", headers=HEADERS)
+    workflows = client.get("/api/apps/mockapp/workflows", headers=HEADERS)
     catalogs = client.get("/api/apps/mockapp/catalogs", headers=HEADERS)
 
     assert listing.status_code == 200
@@ -90,6 +91,8 @@ def test_mock_provider_metadata_routes_are_app_scoped() -> None:
     assert presentation.json()["app_id"] == "mockapp"
     assert templates.status_code == 200
     assert templates.json()[0]["id"] == "minimal"
+    assert workflows.status_code == 200
+    assert {"id", "answers", "identity", "starting_values"} <= workflows.json()[0].keys()
     assert catalogs.status_code == 200
     assert catalogs.json()[0]["id"] == "modes"
 
@@ -99,7 +102,14 @@ def test_every_unknown_app_metadata_route_returns_the_same_structured_404() -> N
 
     responses = [
         client.get(f"/api/apps/missing/{resource}", headers=HEADERS)
-        for resource in ("manifest", "schemas", "presentation", "templates", "catalogs")
+        for resource in (
+            "manifest",
+            "schemas",
+            "presentation",
+            "templates",
+            "workflows",
+            "catalogs",
+        )
     ]
 
     assert {response.status_code for response in responses} == {404}
@@ -142,6 +152,41 @@ def test_provider_failure_degrades_only_that_app_and_health_remains_available() 
         ("mockapp", "degraded"),
     ]
     assert health.status_code == 200
+
+
+def _labels(client: TestClient) -> dict[str, str]:
+    listing = client.get("/api/apps", headers=HEADERS)
+    assert listing.status_code == 200
+    return {item["app_id"]: item["label"] for item in listing.json()["apps"]}
+
+
+def test_the_label_is_listed_before_and_after_the_provider_is_loaded() -> None:
+    client = _client(FakeEntryPoint("mockapp", _registration))
+
+    assert _labels(client) == {"mockapp": "Mock application"}
+    assert client.get("/api/apps/mockapp/manifest", headers=HEADERS).status_code == 200
+    assert _labels(client) == {"mockapp": "Mock application"}
+
+
+def test_a_failed_provider_keeps_its_label_and_a_failed_descriptor_has_none() -> None:
+    client = _client(
+        FakeEntryPoint("broken", _registration, value="provider_targets:broken_registration"),
+        FakeEntryPoint("future", _registration, value="provider_targets:future_registration"),
+        FakeEntryPoint(
+            "mockapp", _registration, value="provider_targets:crashing_provider_registration"
+        ),
+        FakeEntryPoint("working", _registration, value="provider_targets:working_registration"),
+    )
+    expected = {
+        "broken": "",
+        "future": "Future application",
+        "mockapp": "Mock application",
+        "working": "",  # its registration gives none
+    }
+
+    assert _labels(client) == expected
+    assert client.get("/api/apps/mockapp/manifest", headers=HEADERS).status_code == 503
+    assert _labels(client) == expected
 
 
 def test_duplicate_installation_is_a_structured_deterministic_conflict() -> None:
@@ -200,7 +245,8 @@ def test_package_metadata_added_after_server_startup_is_discovered() -> None:
                 )
                 assert manifest.status_code == 200
                 assert manifest.json()["app_id"] == "mockapp"
-                assert "nw_mock_provider.implementation" in sys.modules
+                # The implementation runs in its own process, never in the service.
+                assert "nw_mock_provider.implementation" not in sys.modules
         """
     )
     environment = os.environ.copy()

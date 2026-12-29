@@ -1,0 +1,33 @@
+{
+  "id": "L20261228-nxx5",
+  "date_found": "2026-12-28",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.pff.test_crack_normal_spall_closure",
+    "file": "apps/tifem/tests/integration/pff/test_crack_normal_spall_closure.py",
+    "symbol": "Taichi dead-store elimination (control-flow optimization)",
+    "line_hint": "entries of a local vector read before an if or loop, a store of the whole vector, entries read again"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "3 of 8 cases of test_crack_normal_spall_closure.py failed on a trial engine build whose own complete test set had shown no new failure."
+  },
+  "symptom": "A finite-element kernel gave a wrong stress without any error. In a small kernel: entries of a local vector are read, an if or loop follows, the whole vector is stored, and the entries read afterwards still have the old values.",
+  "root_cause": "Dead-store elimination knew the address of an entry as part of its vector only if the address was formed in the same block. Common-subexpression elimination moves addresses to earlier blocks, so the later reads were not seen and the store of the whole vector was deleted as unused. Taichi 1.7.4 and nw-engine up to 0.1.0 have the fault. The trial build kept more vectors in memory and so made it common.",
+  "fix": "Fixed in the engine for version 0.2.0: entry addresses are mapped to their vector wherever they were formed. NumerixWeave's source is unchanged; all 8 cases pass with the fixed build.",
+  "prevention": "A compiler change is not finished when the compiler's own tests pass: run the NumerixWeave suites on every engine build before a release. For a new build compare the output of heavy kernels compiled with and without optimization on the same inputs. When a kernel gives a wrong value without an error, repeat it with TI_CFG_OPTIMIZATION=0 before searching the mechanics.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L126"
+  ],
+  "notes": "The fix is in the engine repository, commit title 'Stores of matrices and of fields in serial loops are no longer lost, nor old values forwarded'."
+}

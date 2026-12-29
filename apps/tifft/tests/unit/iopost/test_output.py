@@ -51,6 +51,8 @@ def test_non_empty_folder_is_cleared_only_with_delete_files(tmp_path):
     dummy.write_text("test")
     with pytest.raises(ValueError, match="output folder is not empty"):
         Output(5, (4, 4, 4), output_folder=str(folder), delete_files=False)
+    Output(5, (4, 4, 4), output_folder=str(folder), delete_files=None)
+    assert dummy.read_text() == "test"
     Output(5, (4, 4, 4), output_folder=str(folder), delete_files=True)
     assert not dummy.exists()
 

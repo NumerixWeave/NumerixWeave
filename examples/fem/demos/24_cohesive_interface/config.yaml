@@ -1,12 +1,9 @@
 # =============================================================================
-# Demo 24 — First-class cohesive-interface demo (GUI Workflows v2, P7-3).
+# Demo 24 — Cohesive interface between two elastic blocks.
 # =============================================================================
-# The cohesive workflow (``cohesive_interface``) stays a candidate until a
-# first-class demo backs it (owner decision; plan lines 1170, 1179-1180 and the
-# §6 workflow catalogue, line 617). This is that demo: two linear-elastic HEX8
+# Backs the cohesive workflow (``cohesive_interface``): two linear-elastic HEX8
 # blocks bonded across a zero-thickness interface by a STANDALONE cohesive
-# traction-separation material (plan §3 material-block table, line 291 —
-# ``materials[].Cohesive``).
+# traction-separation material (``materials[].Cohesive``).
 #
 # "Standalone" is per-material: the ``Cohesive`` material carries NO bulk
 # Elastic/Plastic/EOS block (the schema's ``_check_cohesive_exclusive``
@@ -22,7 +19,8 @@
 # ``delta_nf = 2 G_Ic / sigma_n`` (~1.87e-5 m) to exceed the onset
 # ``delta_n0 = sigma_n / K_n`` (~3.0e-7 m), i.e. K_n > sigma_n^2/(2 G_Ic)
 # (~1.6e12 Pa/m); the stiff K_n = 1e14 penalty keeps the triangle valid.
-# Softening K_n would invert the triangle and zero the traction.
+# Below that stiffness the law has no softening branch: it is brittle at onset
+# and warns at construction.
 #
 # Scope of the full solve driven by this config: it is a SHORT PRE-ONSET
 # elastic drive, NOT a run through cohesive onset/softening. The two bulk arms

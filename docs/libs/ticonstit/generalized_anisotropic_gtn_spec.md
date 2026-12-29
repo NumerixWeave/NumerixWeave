@@ -247,8 +247,8 @@ failure. When `fstar = 0` the `cosh` term is multiplied by zero and the
 check is skipped. No clamped value or clamped derivative is ever used
 inside the generalized return.
 
-*Note:* the existing hooks (`GTN/porous_potential.py`, `COSH_ARG_MAX = 200`)
-clamp the argument and expose only first partials (`Phi`, `dPhi`); the
+*Note:* the existing hooks (`GTN/porous_potential.py`, limit 200 in f64 and
+39.9 in f32) clamp the argument and expose only first partials (`Phi`, `dPhi`); the
 generalized potential (`GTN/generalized_anisotropic.py`) does not reuse them
 and provides the § 3.3 second partials without the clamp.
 
@@ -1019,8 +1019,8 @@ default tolerances (`tol_f = 7.38e-9`, `tol_beta = 1e-8`):
 | Limit | Required result |
 |---|---|
 | `f = 0`, zero nucleation, `k_w = 0` | Ordinary associative anisotropic return: `q = S`, `Delta eps_p = Delta_alpha n`, `lambda = S Delta_alpha / 2`. |
-| J2 criterion, isotropic `C` | The full return reproduces a radial deviator `s ∥ s_trial`. Equality with optimized `GTN_Uni` is required only on the subset where both discrete closures coincide: `h = 0`, `m = 0` (no hardening or rate change, so the optimized path's lagged `sigbar` equals the end-state `S`), `f` constant because `q2 = 0` or `f = 0` with nucleation off, and
-`k_w = 0`. Outside that subset (the lagged-`sigbar` difference) the comparison with `GTN_Uni` (`tests/integration/gtn/test_generalized_gtn_vs_gtn_uni.py`) is a `dt`-convergence comparison, not equality. |
+| J2 criterion, isotropic `C` | The full return reproduces a radial deviator `s ∥ s_trial`. Equality with optimized `GTN_Uni` is required only on the subset where both discrete closures coincide: `f` constant because `q2 = 0` or `f = 0` with nucleation off, and
+`k_w = 0`; the test takes `h = 0`, `m = 0` as well, where a closed form exists. Outside that subset (`GTN_Uni` takes `1 - f` in the matrix work and the void growth at the start of the step) the comparison with `GTN_Uni` (`tests/integration/gtn/test_generalized_gtn_vs_gtn_uni.py`) is a `dt`-convergence comparison, not equality. |
 | `k_w = 0` | NH term removed exactly. |
 | `f_N_strain = f_N_stress = 0` | Nucleation removed exactly. |
 | `q2 = 0`, `k_w = 0` | `Phi_p = 0`, `tau = 0`: no growth, `f = f_0` without nucleation (with `k_w > 0` NH shear still changes `f`). |

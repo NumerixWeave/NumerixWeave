@@ -10,7 +10,7 @@ phase-field route. It exercises:
 - Johnson-Cook plasticity with a linear elastic bulk response (no EOS; the spall
   PF-CZM calibration uses K = E/(3(1−2ν)) = 138.7 GPa, `volumetric_tangent: elastic_bulk`)
 - the elastic deviatoric ASB drive, pinned in `config.yaml` as
-  `asb.drive: {elastic: true, plastic: false}` (owner decision: the drive the CI-scale
+  `asb.drive: {elastic: true, plastic: false}` (the drive the CI-scale
   thresholds of the regression test are tuned for)
 - Genuine 3D mesh with lateral roller BCs and symmetric-impact V/2 velocity pulse
 

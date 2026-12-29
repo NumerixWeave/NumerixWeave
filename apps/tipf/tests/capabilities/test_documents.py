@@ -6,6 +6,7 @@ import contextlib
 import copy
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -22,8 +23,16 @@ from nw_capabilities.contracts import (
     RenderProfile,
     SemanticVersion,
     SourceFormat,
+    parse_pointer,
 )
-from tipf.capabilities.documents import DOCUMENT_VERSION, SCHEMA_ID
+from nw_capabilities.services import is_input_key
+from tipf.capabilities.documents import (
+    DOCUMENT_VERSION,
+    INPUT_FILE_FIELDS,
+    SCHEMA_ID,
+    resource_path_evidence,
+    schema_bundle,
+)
 from tipf.capabilities.legacy import migrate_legacy_document
 from tipf.capabilities.provider import TipfCapabilityProvider
 
@@ -70,6 +79,55 @@ def test_runnable_demo_corpus_round_trips_through_yaml_and_json() -> None:
             assert reparsed.ok and reparsed.document is not None, (path, source_format)
             assert provider.evaluate(reparsed.document).valid, (path, source_format)
             assert provider.normalize(reparsed.document).normalized == normalized.normalized, path
+
+
+def test_the_service_knows_the_paths_of_a_case() -> None:
+    """Two paths are written to; every other one is an input, and an input needs a name that
+    ``nw_capabilities.services.is_input_key`` knows, or allowed folders do not cover it."""
+    root = schema_bundle().root
+    paths = {
+        name
+        for part in (root, *root["$defs"].values())
+        for name, field in part.get("properties", {}).items()
+        if '"format": "path"' in json.dumps(field)
+    }
+    inputs = {parse_pointer(field)[-1] for field in INPUT_FILE_FIELDS}
+    assert inputs and all(is_input_key(name) for name in inputs)
+    assert paths == {"directory", "checkpoint_directory", *inputs}
+
+
+def test_a_checkpoint_folder_is_looked_for_beside_the_case_then_in_the_start_folder(
+    tmp_path: Path,
+) -> None:
+    case, start = tmp_path / "case", tmp_path / "start"
+    case.mkdir()
+    source = DocumentSource(format=SourceFormat.YAML, path=str(case / "config.yaml"))
+    authored = {"restart": {"restart_from": "run/checkpoints"}}
+
+    def found() -> dict:
+        (entry,) = resource_path_evidence(authored, source=source, repository_root=start)
+        assert entry["pointer"] == "/restart/restart_from"
+        assert entry["authored"] == "run/checkpoints"
+        return entry
+
+    (case / "run").mkdir()
+    (case / "run/checkpoints").write_text("a file is no checkpoint folder")
+    assert not found()["exists"]
+    for folder, strategy in ((start, "repository_root"), (case, "config_directory")):
+        (case / "run/checkpoints").unlink(missing_ok=True)
+        (folder / "run/checkpoints").mkdir(parents=True)
+        entry = found()
+        assert entry["exists"] and entry["strategy"] == strategy
+        assert entry["resolved"] == str((folder / "run/checkpoints").resolve())
+
+
+def test_a_checkpoint_folder_among_the_shards_is_refused_at_its_field() -> None:
+    authored = yaml.safe_load(VALID_CASE.read_text(encoding="utf-8"))
+    folder = f"{authored['output']['directory']}/{authored['name']}/shards/checkpoints"
+    authored["restart"] = {"checkpoint_directory": folder}
+    evaluated = TipfCapabilityProvider().evaluate(_envelope(authored))
+    assert not evaluated.valid
+    assert [item.pointer for item in evaluated.diagnostics] == ["/restart/checkpoint_directory"]
 
 
 def test_recognition_explains_v2_legacy_and_ambiguous_content() -> None:
@@ -171,6 +229,15 @@ def test_model_arity_and_boundary_errors_map_to_json_pointers() -> None:
     assert boundary.diagnostics[0].pointer == "/bc/fields/phis/x_min"
     assert "requires 1" in boundary.diagnostics[0].message
 
+    no_species = copy.deepcopy(authored)
+    no_species["solver"] = {
+        "kind": "implicit_fd",
+        "implicit": {"concentration_update": "subcycled"},
+    }
+    concentration = provider.evaluate(_envelope(no_species))
+    assert not concentration.valid
+    assert concentration.diagnostics[0].pointer == "/solver/implicit/concentration_update"
+
 
 def test_model_catalog_follows_live_registry() -> None:
     provider = TipfCapabilityProvider()
@@ -228,3 +295,25 @@ def test_model_catalog_does_not_import_taichi_or_model_implementations() -> None
         env=environment,
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
+def _evaluated_with(*path: str | int, value: object):
+    provider = TipfCapabilityProvider(repository_root=REPO_ROOT)
+    authored = yaml.safe_load(VALID_CASE.read_text(encoding="utf-8"))
+    *parents, last = path
+    node = authored
+    for key in parents:
+        node = node[key]
+    node[last] = value
+    return provider.evaluate(_envelope(authored))
+
+
+def test_a_value_that_breaks_a_cross_field_check_is_a_finding_not_a_crash() -> None:
+    evaluation = _evaluated_with("grid", "physical_domain", 0, value=1.0e308)
+    (diagnostic,) = evaluation.blocking_diagnostics
+    assert diagnostic.code == "tipf.validation.cross_field"
+
+
+def test_an_unknown_model_is_reported_at_its_field() -> None:
+    evaluation = _evaluated_with("physics", "model", value="allen_cahn")
+    assert [item.pointer for item in evaluation.blocking_diagnostics] == ["/physics/model"]

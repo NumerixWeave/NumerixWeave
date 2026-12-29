@@ -8,8 +8,7 @@ preconditioned CG tolerates it; a direct or coarse-grid solve does not.
 
 Since issue #533 the HEX8 default is full 2x2x2 integration (see
 [Configuration](#configuration)); the one-point element is an explicit choice. This page
-describes its stabilised form, selected by `mesh.hourglass_control: deviatoric_fluctuation`. The design follows the owner's decision
-record *Hourglass control for reduced integration HEX8* (13 October 2026, status proposed):
+describes its stabilised form, selected by `mesh.hourglass_control: deviatoric_fluctuation`. It is an
 elastic, affine-consistent stiffness stabilisation with a mean-gradient baseline, force and
 tangent derived from one discrete energy. It covers isotropic linear elasticity on the
 small-strain and St Venant-Kirchhoff total-Lagrangian routes (quasi-static and dynamic), and
@@ -82,9 +81,10 @@ rotation, following the uniform-deformation-gradient hexahedron of Bonet and Bha
 
 **Base element.** The mean deformation gradient `Fbar = I + sum_a u_a (x) gbar_a` equals
 `(1/V0) int F dV` exactly. The base one-point element is the St Venant-Kirchhoff response
-at `Fbar`: `E = (Fbar^T Fbar - I)/2`, `S = C E`, with the production TL assembly
-(`_tl_internal_force` and `_tl_accumulate_tangent`) applied to the mean-gradient operators
-`Bbar`, `Bbar_NL(u)`, `Gbar` over `V0`.
+at `Fbar`, with `E = (Fbar^T Fbar - I)/2` and `S = C E`. The force uses
+`_tl_internal_force` with `Bbar` and `Bbar_NL(u)`. The tangent uses
+`_tl_accumulate_material` and, when enabled, `_tl_accumulate_geometric`.
+Both use the mean gradients `gbar` and the reference volume `V0`.
 
 **Stabilisation energy.** Let `Fbar = R Ubar` be the polar decomposition. With
 `P_k = sum_a H_ak u_a` (the current amplitude of mode `k`, a 3-vector; `H^T X = 0`, so
@@ -125,9 +125,9 @@ df_a   = R ( omega x b_a + sum_k H_ak dg_k - dn x gbar_a ),   b_a = sum_k H_ak g
 ```
 
 It is the Hessian of `Pi_h`, so it is symmetric. The kernel evaluates it as 24 directional
-derivatives per element in registers, inside the same element loop as the base
-`_tl_accumulate_tangent`, and adds it to `Sim.Ktangent` once per element. No per-element
-dense hourglass field is stored.
+derivatives per element. `_hg_tl_add_tangent` adds each column to the local base
+tangent before `_store_tangent` writes the combined block to `Sim.Ktangent` once
+per element. No separate dense hourglass field is stored.
 
 **Polar decomposition.** `R` comes from the scaled Newton iteration
 `R <- (gamma R + R^-T / gamma)/2`, `gamma = sqrt(|R^-1| / |R|)` (Higham), run for a fixed

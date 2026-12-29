@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from pydantic import ValidationError
 
 from nw_capabilities.contracts import (
     JSON_SCHEMA_2020_12,
+    SUMMARIZE_RUN_OPERATION_ID,
     Catalog,
     CatalogEntry,
     CoreCapability,
@@ -33,11 +37,16 @@ from nw_capabilities.contracts import (
     SemanticVersion,
     Severity,
 )
+from nw_capabilities.run_summaries import UNREADABLE, summary_operation, summary_result
+
+from .cells import CELLS, MISSING_GENERATOR, generate_case, generator_available
 
 VOXEL_INSPECT_OPERATION_ID = "resource.voxel.inspect"
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
 _INPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifft/voxel-inspect-input"
 _OUTPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifft/voxel-inspect-output"
+_SUMMARY_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifft/run-summary-output"
+_CASE_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifft/generated-case-output"
 _VOXEL_FILTERS = (
     {
         "label": "TiFFT voxel archive",
@@ -46,6 +55,8 @@ _VOXEL_FILTERS = (
     },
 )
 _TABLE_ROWS = 100
+#: 1290 voxels along each edge of a cube, 17 GB as 64-bit integers.
+_MAX_VOXELS = 2**31
 
 
 class ResourceContainmentError(ValueError):
@@ -90,6 +101,50 @@ def operation_schema_bundles() -> tuple[SchemaBundle, ...]:
                 "additionalProperties": False,
             },
         ),
+        _schema_bundle(
+            _SUMMARY_SCHEMA_ID,
+            {
+                "type": "object",
+                "properties": {
+                    "steps": {"type": "array", "items": {"type": "integer"}},
+                    "finished": {"type": "boolean"},
+                    "converged": {"type": "boolean"},
+                    "effective_stiffness": {"type": ["object", "null"]},
+                },
+                "required": ["steps", "finished", "converged", "effective_stiffness"],
+                "additionalProperties": False,
+            },
+        ),
+        _schema_bundle(
+            _CASE_SCHEMA_ID,
+            {
+                "type": "object",
+                "properties": {
+                    "authored": {"type": "object"},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["authored", "files"],
+            },
+        ),
+        *(_case_input_schema(kind) for kind in CELLS),
+    )
+
+
+def _case_input_schema(kind: str) -> SchemaBundle:
+    """``path`` is the case file to be; ``parameters`` are the inputs of the generator."""
+    parameters = CELLS[kind].inputs.model_json_schema()
+    return _schema_bundle(
+        f"https://numerixweave.invalid/schemas/tifft/{kind}",
+        {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "parameters": {"$ref": "#/$defs/Parameters"},
+            },
+            "required": ["path", "parameters"],
+            "additionalProperties": False,
+            "$defs": {**parameters.pop("$defs", {}), "Parameters": parameters},
+        },
     )
 
 
@@ -112,6 +167,29 @@ def operation_specs() -> tuple[OperationSpec, ...]:
             file_filters=_VOXEL_FILTERS,
             resource_kind=ResourceKind.VOXEL_GRID,
             side_effects=False,
+        ),
+        summary_operation(
+            "Summarize a TiFFT run",
+            "Read the results of one run folder and return volume averages, extremes and, for a "
+            "linear elastic case, the effective stiffness.",
+            _schema_ref(_INPUT_SCHEMA_ID),
+            _schema_ref(_SUMMARY_SCHEMA_ID),
+        ),
+        *(
+            OperationSpec(
+                id=kind,
+                title=entry.title,
+                description=entry.description,
+                safety=OperationSafety.MUTATES_WORKSPACE,
+                input_schema=_schema_ref(f"https://numerixweave.invalid/schemas/tifft/{kind}"),
+                output_schema=_schema_ref(_CASE_SCHEMA_ID),
+                requires_capability=CoreCapability.OPERATION_INVOKE,
+                available=_can_build(kind),
+                unavailable_reason="" if _can_build(kind) else MISSING_GENERATOR,
+                side_effects=True,
+                timeout_seconds=300,
+            )
+            for kind, entry in CELLS.items()
         ),
     )
 
@@ -172,13 +250,35 @@ def _resource_id(path: Path, *, repository_root: str | Path) -> str:
 
 def _read_phase_archive(path: Path) -> tuple[np.ndarray, str]:
     """Mirror the authoritative phase-key preference without executing archive payloads."""
+    if not zipfile.is_zipfile(path):
+        raise ValueError("the file is not an .npz archive")
     with np.load(path, allow_pickle=False) as archive:
         keys = tuple(archive.keys())
         if not keys:
             raise ValueError("voxel archive contains no arrays")
         key = next((candidate for candidate in ("phase", "data") if candidate in keys), keys[0])
+        count = _declared_size(path, key)
+        if count > _MAX_VOXELS:
+            raise ValueError(f"array {key!r} declares {count} values; the limit is {_MAX_VOXELS}")
         phase = np.array(archive[key])
+    if not (np.issubdtype(phase.dtype, np.number) or phase.dtype == np.bool_):
+        raise ValueError(f"array {key!r} holds {phase.dtype} values, not phase numbers")
+    if np.issubdtype(phase.dtype, np.complexfloating):
+        raise ValueError(f"array {key!r} holds complex values, not phase numbers")
     return phase, key
+
+
+def _declared_size(path: Path, key: str) -> int:
+    """How many values the header of one array announces, without loading them."""
+    with zipfile.ZipFile(path) as archive:
+        name = f"{key}.npy" if f"{key}.npy" in archive.namelist() else key
+        with archive.open(name) as member:
+            version = np.lib.format.read_magic(member)
+            read = {
+                (1, 0): np.lib.format.read_array_header_1_0,
+                (2, 0): np.lib.format.read_array_header_2_0,
+            }.get(version)
+            return 0 if read is None else math.prod(read(member)[0])
 
 
 def _phase_catalog(resource_id: str, phase_ids: tuple[int, ...]) -> Catalog:
@@ -204,11 +304,14 @@ def _phase_catalog(resource_id: str, phase_ids: tuple[int, ...]) -> Catalog:
 def _inspect_voxel(path: Path, *, repository_root: str | Path) -> OperationResult:
     try:
         phase, selected_key = _read_phase_archive(path)
-    except (OSError, ValueError, KeyError) as exception:
+    except (OSError, ValueError, KeyError, MemoryError, EOFError, zipfile.BadZipFile) as exception:
         return _failure(
             VOXEL_INSPECT_OPERATION_ID,
             code="tifft.voxel.malformed",
-            message="The selected voxel archive could not be interpreted as a phase field.",
+            message=(
+                "The selected voxel archive could not be interpreted as a phase field: "
+                f"{' '.join(str(exception).split())[:200] or type(exception).__name__}"
+            ),
             details={"exception_type": type(exception).__name__},
             recovery_action="select_valid_voxel_archive",
         )
@@ -238,8 +341,23 @@ def _inspect_voxel(path: Path, *, repository_root: str | Path) -> OperationResul
                 source=DiagnosticSource.PROVIDER,
             )
         )
-    integer_phase = phase.astype(np.int64, copy=False)
-    phase_ids = tuple(int(value) for value in np.unique(integer_phase))
+        inexact = phase.size - int(np.count_nonzero(phase == np.trunc(phase)))
+        if inexact:
+            diagnostics.append(
+                Diagnostic(
+                    code="tifft.voxel.not_whole_numbers",
+                    severity=Severity.WARNING,
+                    message=(
+                        f"{inexact} of {phase.size} values are not whole numbers. The cast "
+                        "gives those voxels another phase."
+                    ),
+                    source=DiagnosticSource.PROVIDER,
+                )
+            )
+        with np.errstate(invalid="ignore"):
+            phase = phase.astype(np.int64)
+    ids, voxels = np.unique(phase, return_counts=True)
+    phase_ids = tuple(int(value) for value in ids)
     if any(value < 0 for value in phase_ids):
         diagnostics.append(
             Diagnostic(
@@ -250,7 +368,7 @@ def _inspect_voxel(path: Path, *, repository_root: str | Path) -> OperationResul
             )
         )
     catalog = _phase_catalog(resource_id, phase_ids)
-    counts = tuple((value, int(np.count_nonzero(integer_phase == value))) for value in phase_ids)
+    counts = tuple(zip(phase_ids, (int(count) for count in voxels), strict=True))
     resource = ResourceHandle(
         handle=f"resource:{resource_id}",
         kind=ResourceKind.VOXEL_GRID,
@@ -262,6 +380,16 @@ def _inspect_voxel(path: Path, *, repository_root: str | Path) -> OperationResul
         resource=resource,
         facts=(
             ResourceFact(label="Dimensions", value=" × ".join(str(size) for size in phase.shape)),
+            ResourceFact(label="Order of the axes", value="x × y × z"),
+            ResourceFact(
+                label="Phases do not change along",
+                value=" and ".join(
+                    name
+                    for axis, name in enumerate("xyz")
+                    if phase.shape[axis] > 1 and (phase == phase.take([0], axis=axis)).all()
+                )
+                or "no axis",
+            ),
             ResourceFact(label="Voxel count", value=int(phase.size)),
             ResourceFact(label="Phase count", value=len(phase_ids)),
             ResourceFact(
@@ -316,6 +444,52 @@ def _inspect_voxel(path: Path, *, repository_root: str | Path) -> OperationResul
     )
 
 
+def _summarize_run(path: Path) -> OperationResult:
+    from .results import summarize_run
+
+    try:
+        summary = summarize_run(path)
+    except UNREADABLE as exception:
+        return _failure(
+            SUMMARIZE_RUN_OPERATION_ID,
+            code="tifft.results.unreadable",
+            message=f"The results of this run cannot be read: {str(exception)[:300]}",
+            details={"exception_type": type(exception).__name__},
+            recovery_action="select_run_folder",
+        )
+    return summary_result("tifft", path, summary)
+
+
+def _can_build(kind: str) -> bool:
+    return not CELLS[kind].needs_generator or generator_available()
+
+
+def _generate_case(kind: str, parameters: Any, case_file: Path) -> OperationResult:
+    if not _can_build(kind):
+        return _failure(kind, code="tifft.cell.generator_missing", message=MISSING_GENERATOR)
+    try:
+        output = generate_case(kind, parameters, case_file)
+    except ValidationError as exception:
+        problems = "; ".join(
+            f"{'.'.join(map(str, item['loc']))}: {item['msg']}".removeprefix(": ")
+            for item in exception.errors()[:10]
+        )
+        return _failure(
+            kind, code="tifft.cell.parameters", message=f"The cell cannot be built. {problems}"
+        )
+    except FileExistsError:
+        return _failure(
+            kind,
+            code="tifft.cell.file_exists",
+            message=f"{case_file.with_suffix('.npz').name} exists already. Choose another name.",
+        )
+    except (ValueError, OSError) as exception:
+        return _failure(
+            kind, code="tifft.cell.failed", message=f"The cell cannot be built: {exception}"[:500]
+        )
+    return OperationResult(operation_id=kind, ok=True, output=output)
+
+
 def invoke_tifft_operation(
     request: OperationRequest,
     *,
@@ -328,7 +502,7 @@ def invoke_tifft_operation(
             code="tifft.operation.app_mismatch",
             message="This provider only accepts operation requests for app_id 'tifft'.",
         )
-    if request.operation_id != VOXEL_INSPECT_OPERATION_ID:
+    if request.operation_id not in {spec.id for spec in operation_specs()}:
         return _failure(
             request.operation_id,
             code="tifft.operation.not_found",
@@ -338,7 +512,7 @@ def invoke_tifft_operation(
         return _failure(
             request.operation_id,
             code="tifft.operation.input_invalid",
-            message="Voxel inspection requires an object containing a non-empty path string.",
+            message="This operation requires an object containing a non-empty path string.",
         )
     try:
         path = contained_resource_path(request.input["path"], repository_root=repository_root)
@@ -346,10 +520,14 @@ def invoke_tifft_operation(
         return _failure(
             request.operation_id,
             code="tifft.resource.outside_root",
-            message="The selected voxel resource is outside the provider's allowed resource root.",
+            message="The selected resource is outside the provider's allowed resource root.",
             details={"reason": str(exception)},
             recovery_action="select_contained_resource",
         )
+    if request.operation_id == SUMMARIZE_RUN_OPERATION_ID:
+        return _summarize_run(path)
+    if request.operation_id in CELLS:
+        return _generate_case(request.operation_id, request.input.get("parameters") or {}, path)
     if path.suffix.lower() != ".npz":
         return _failure(
             request.operation_id,

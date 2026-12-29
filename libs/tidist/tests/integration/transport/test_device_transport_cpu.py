@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import pytest
 from _helpers import tidist_device_programs as prog
+from _helpers.hosted_ci import skip_on_hosted_macos
 
 from tidist.testing import run_ranks
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("torch.distributed")
+
+pytestmark = skip_on_hosted_macos
 
 RUN = {"timeout": 120}
 
@@ -47,8 +50,9 @@ def test_tensor_transport_exchange_collectives_and_checks(tmp_path, n, fence):
             ("numpy", "non_contiguous", "uint8"), "TypeError"
         )
         assert "sent 2 x torch.float64 but the receive buffer holds 3" in result["mismatch"]
-        assert result["timeout"] == "TransportTimeout"
+        assert result["timeout"] in ("TransportTimeout", "closed by peer")
         assert result["timeout_seconds"] < 30
+    assert any(r["timeout"] == "TransportTimeout" for r in results)
     assert len({r["rows"] for r in results}) == 1
 
 

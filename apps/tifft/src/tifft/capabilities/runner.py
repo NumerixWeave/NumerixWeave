@@ -6,10 +6,15 @@ The child emits only non-terminal events; the supervisor owns cancellation and t
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import traceback
 from pathlib import Path
 from typing import Any
+
+from nw_capabilities.rank_launcher import add_launch_arguments, parse_launch
+from nw_capabilities.run_events import FAILURE_FILE
 
 from .runs import SUPPORTED_TAICHI_BACKENDS
 
@@ -25,7 +30,11 @@ def _progress(fraction: float, stage: str, message: str) -> None:
 
 
 def _diagnostic(code: str, message: str, exception: Exception) -> None:
-    """Report a bounded, secret-free failure summary rather than a traceback."""
+    """Report a bounded, secret-free failure summary; the traceback stays in the run folder."""
+    with contextlib.suppress(OSError):
+        Path(FAILURE_FILE).write_text(
+            "".join(traceback.format_exception(exception)), encoding="utf-8"
+        )
     _emit(
         "diagnostic",
         diagnostic={
@@ -43,6 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("config", type=Path)
     parser.add_argument("--backend", required=True, choices=sorted(SUPPORTED_TAICHI_BACKENDS))
     parser.add_argument("--default-fp", required=True, choices=("f32", "f64"))
+    add_launch_arguments(parser)
     return parser
 
 
@@ -52,8 +62,15 @@ def _load_config(path: Path):
     return ConfigLoader.load(path)
 
 
-def _initialize_runtime(*, backend: str, default_fp: str, config: Any) -> str:
-    """Initialize the provider-owned Taichi and Torch runtime once per child."""
+def _initialize_runtime(
+    *, backend: str, default_fp: str, config: Any, require_backend: bool = False
+) -> str:
+    """Initialize the provider-owned Taichi and Torch runtime once per child.
+
+    With ``require_backend`` a backend that Taichi cannot start raises instead of falling back
+    to the CPU. The variational-energy route compares repeated energies and gradients near
+    rounding and refuses Taichi's fast math, so only that route starts without it.
+    """
     import taichi as ti
     import torch
 
@@ -73,6 +90,7 @@ def _initialize_runtime(*, backend: str, default_fp: str, config: Any) -> str:
     torch.device(resolved_device)
     if backend == "cpu":
         torch.use_deterministic_algorithms(True)
+    precise = {"fast_math": False} if config.solver.route == "variational_energy" else {}
     ti.init(
         arch={
             "cpu": ti.cpu,
@@ -81,6 +99,8 @@ def _initialize_runtime(*, backend: str, default_fp: str, config: Any) -> str:
             "vulkan": ti.vulkan,
         }[backend],
         default_fp=ti.f64 if default_fp == "f64" else ti.f32,
+        enable_fallback=not require_backend,
+        **precise,
     )
     ti.set_logging_level("critical")
     return resolved_device
@@ -122,7 +142,10 @@ def _announce_artifacts(run_directory: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parse_launch(parser, argv)
+    if args.processes > 1:
+        parser.error("TiFFT runs in one process")
     run_directory = Path.cwd().resolve()
     config_path = args.config.resolve()
     os.environ["TI_BACKEND"] = args.backend
@@ -142,11 +165,13 @@ def main(argv: list[str] | None = None) -> int:
             backend=args.backend,
             default_fp=args.default_fp,
             config=config,
+            require_backend=args.require_backend,
         )
     except Exception as exception:
-        _diagnostic(
-            "tifft.run.initialization_failed", "TiFFT runtime initialization failed.", exception
-        )
+        message = "TiFFT runtime initialization failed."
+        if args.require_backend:
+            message = f"TiFFT could not start on the chosen backend {args.backend!r}."
+        _diagnostic("tifft.run.initialization_failed", message, exception)
         return 3
 
     _progress(0.2, "running", f"Running TiFFT with Torch device {torch_device}")

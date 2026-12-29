@@ -1,0 +1,77 @@
+# Demo 31: a law with its own state (type: Law, Chaboche) on one HEX8, explicit dynamics.
+# Experimental: the Law block needs allow_experimental: true.
+#
+# One 1 mm cube, every node prescribed: the bottom face held, the top face moved along z
+# only, so the strain is homogeneous uniaxial strain e_zz(t). The path runs two full
+# cycles of +-0.5 %, four reversals, each reaching yield again.
+# run.py writes the mesh (cube.inp) into the output directory and compares stress and state
+# at every written step with the ticonstit material-point driver on the same strain path.
+name: chaboche_cyclic_cube
+allow_experimental: true
+
+mesh:
+  file: cube.inp          # written by run.py next to the results
+  element_type: hex8
+  dim: 3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: explicit_dynamic
+
+materials:
+  - id: 0
+    regions: [0]
+    type: Law
+    Physical:
+      rho: 7850.0         # kg/m3
+    Elastic:
+      E: 200.0e9          # Pa
+      nu: 0.3
+    Law:
+      name: Chaboche
+      params:
+        sigma0: 200.0e6   # initial yield radius, Pa
+        Q: 100.0e6        # Voce saturation, Pa
+        b: 10.0           # Voce rate
+        backstress:       # Armstrong-Frederick terms
+          - {C: 60.0e9, gamma: 600.0}
+          - {C: 2.0e9, gamma: 10.0}
+
+boundary_conditions:
+  dirichlet:
+    - {field: displacement, region: bottom, components: [x, y, z], value: 0.0}
+    - {field: displacement, region: top, components: [x, y], value: 0.0}
+    # u_z of the top face [m]: e_zz = u_z / 1 mm, +-0.5 % twice
+    - field: displacement
+      region: top
+      components: [z]
+      value:
+        type: tabular
+        table:
+          - [0.0, 0.0]
+          - [1.0e-7, 5.0e-6]
+          - [3.0e-7, -5.0e-6]
+          - [5.0e-7, 5.0e-6]
+          - [7.0e-7, -5.0e-6]
+          - [8.0e-7, 0.0]
+  loads: []
+
+solver:
+  time:
+    total: 8.0e-7         # s
+    dt: 1.0e-9            # below the stable step of the cube (about 1.1e-7 s)
+    cfl_factor: 0.8
+  mechanical:
+    type: explicit_central_diff
+
+output:
+  directory: results/config   # run.py writes to results/<config name>/ by default
+  format: npz
+  mode: time_interval         # every 10 steps, the final time included
+  time_interval: 1.0e-8
+  fields: [stress, strain, p, X1, X2]
+
+optimization:
+  ti_type: f64

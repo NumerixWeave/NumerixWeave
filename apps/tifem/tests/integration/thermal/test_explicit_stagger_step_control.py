@@ -30,7 +30,11 @@ pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
 NZ = 3
 RHO = 7850.0  # [kg/m^3]
 E_YOUNG = 200.0e9  # [Pa]
-DT_CFL = 1.3660370210419419e-07  # [s], 0.8 x the HEX8 P-wave limit of the 1 mm cube
+# Largest stable Courant number of the free 1 x 1 x 3 bar (2 / omega_max over h / c is 0.7971),
+# rounded down to 1/512. It is below cfl_factor / 0.9, so the bar steps at 0.9 of it.
+STABLE_COURANT = 408 / 512
+# [s], from 1.366e-7 s = 0.8 h / c of the 1 mm cube
+DT_CFL = 1.3660370210419419e-07 * (0.9 * STABLE_COURANT / 0.8)
 
 _PLASTIC = {
     "sigma0": 50.0e6,

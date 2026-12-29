@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import taichi as ti
 
+from tisolvers.utils import native_field
 from tisolvers.utils.snode_trees import finalize_tree
 
 
@@ -25,6 +26,16 @@ class SimManager:
     the two-arg ``(out, v)`` adapter that ``SimDataBridge`` installs. ``tol_newton`` is the outer
     residual tolerance; the ``nk_*`` knobs are forwarded to ``NewtonKrylov`` (defaults: constant
     forcing ``1e-8``, ``krylov_maxiter=max_cg``).
+
+    On x slabs (``sim_data.slab``) ``step`` is a collective of the linear and the newton mode. The
+    linear mode takes a ``solver`` that reduces over the ranks (a tisolvers ``space``). The newton
+    mode takes ``nk_inner`` instead, the arguments ``method``, ``krylov_restart``,
+    ``krylov_restart_max`` and ``space`` of ``NewtonKrylov``, which has to build its inner solver
+    itself there. The tangent product reads the constitutive state of the last residual
+    evaluation; on slabs that is the state of the base iterate also for the retry after a rejected
+    line search, while a serial run keeps that of the last trial. Every norm and decision of a step
+    has the same value on every rank, and a local constitutive update that fails on one rank rejects
+    the increment on all of them, before any rank commits history.
     """
 
     def __init__(
@@ -44,6 +55,7 @@ class SimManager:
         nk_eta_choice="constant",
         nk_eta_constant=1e-8,
         nk_krylov_maxiter=None,
+        nk_inner=None,
     ):
         # _correction lives on its own FieldsBuilder so SimData's SNode tree is sealed first.
         self.sim_data = sim_data
@@ -57,6 +69,16 @@ class SimManager:
                 "SimManager mechanical_mode must be the resolved value "
                 f"'linear', 'newton' or 'fixed_point'; got {mechanical_mode!r}."
             )
+        if getattr(sim_data, "slab", None) is None:
+            if nk_inner is not None:
+                raise ValueError("SimManager takes nk_inner on x slabs only")
+        elif mechanical_mode == "fixed_point":
+            raise NotImplementedError("mechanical_mode='fixed_point' is not available on x slabs")
+        elif (mechanical_mode == "newton") != (nk_inner is not None):
+            raise ValueError(
+                f"SimManager on x slabs: mechanical_mode={mechanical_mode!r} needs "
+                f"{'nk_inner' if mechanical_mode == 'newton' else 'a solver, not nk_inner'}"
+            )
         self.mechanical_mode = mechanical_mode
         self.fixed_point_solve = None
         self.linear_solve_kwargs = dict(linear_solve_kwargs or {})
@@ -67,6 +89,7 @@ class SimManager:
         self.nk_eta_choice = nk_eta_choice
         self.nk_eta_constant = nk_eta_constant
         self.nk_krylov_maxiter = nk_krylov_maxiter
+        self.nk_inner = None if nk_inner is None else dict(nk_inner)
 
         self.ndim = sim_data.ndim
         self.dims = sim_data.dims
@@ -132,7 +155,7 @@ class SimManager:
             return True
 
         # INV-IMP-4: an inner tisolvers solver is required.
-        if self.solver is None:
+        if self.solver is None and self.nk_inner is None:
             raise ValueError(
                 "SimManager.step requires an inner linear solver. Construct "
                 "SimManager(sim_data, solver=<tisolvers linear solver>) — the "
@@ -292,7 +315,7 @@ class SimManager:
                 ti.sync()
             sd.refresh_final_mechanical_constitutive()
             ti.sync()
-            converged = sd.local_constitutive_failed[None] == 0
+            converged = not self._local_update_failed()
             if not converged:
                 status = "local_constitutive_failed"
             elif sd.has_plastic_small_strain and commit_plastic_state:
@@ -317,6 +340,14 @@ class SimManager:
             "residual_reference_source": reference_source,
             "gmres_work": res.get("linear_work"),
         }
+
+    def _local_update_failed(self):
+        """Whether a constitutive update failed in the last stress evaluation, on any rank."""
+        failed = self.sim_data.local_constitutive_failed[None]
+        slab = getattr(self.sim_data, "slab", None)
+        if slab is not None:
+            (failed,) = slab.max(failed)
+        return failed != 0
 
     def _absolute_residual_tolerance(self, residual_scale):
         """Return explicit ``atol`` or a dtype-aware roundoff floor."""
@@ -390,9 +421,18 @@ class SimManager:
         """Lazily build the ``NewtonKrylov`` driver once the bridge adapter and SNode trees are in place.
 
         Constant tight forcing by default: loose inexact-Newton directions stall on the plastic operator.
+        On x slabs the first call is a collective, so a rank without room for the workspace raises on
+        every rank.
         """
         if self._nk is not None:
             return
+        slab = getattr(self.sim_data, "slab", None)
+        if slab is None:
+            self._build_nk()
+        else:
+            slab.build("the Newton solver", self._build_nk)
+
+    def _build_nk(self):
         from tisolvers.nonlinear.newton_krylov import NewtonKrylov
         from tisolvers.utils.layout import Layout
 
@@ -400,7 +440,6 @@ class SimManager:
         nk = NewtonKrylov(
             layout,
             dtype=self.sim_data.default_fp,
-            linear_solver=self.solver,
             jac_vec_product=self._apply_mechanical_operator,
             line_search=self.nk_line_search,
             armijo_c1=self.nk_armijo_c1,
@@ -412,10 +451,17 @@ class SimManager:
                 self.max_cg if self.nk_krylov_maxiter is None else self.nk_krylov_maxiter
             ),
             preconditioner=getattr(self, "mechanical_preconditioner", None),
+            **(
+                {"linear_solver": self.solver}
+                if self.nk_inner is None
+                else {**self.nk_inner, "reevaluate_before_retry": True}
+            ),
         )
         self._nk_F = nk.build_field("nk_residual")
         nk.place_fields(self._nk_F)
         nk.finalize()
+        if self.nk_inner is not None:
+            nk.linear_solver.finalize()  # its basis too, while a failure still reaches every rank
         nk.set_residual(self._nk_residual)
         self._nk = nk
 
@@ -435,11 +481,9 @@ class SimManager:
         for I in ti.grouped(dst):
             dst[I] = -src[I]
 
-    @ti.kernel
-    def _copy_matrix_field(self, dst: ti.template(), src: ti.template()):
-        """Copy a grid matrix field without a host per-voxel loop."""
-        for I in ti.grouped(dst):
-            dst[I] = src[I]
+    def _copy_matrix_field(self, dst, src):
+        """Copy a grid matrix field on the device (exact; same grid, element shape and dtype)."""
+        native_field.copy(dst, src)
 
     def _apply_macro_strain(self, applied_strain):
         """Apply macroscopic strain increment ΔF̄ to the strain field."""
@@ -495,5 +539,9 @@ class SimManager:
         return norm_sq
 
     def _field_norm(self, field):
-        """Return L2 norm of a matrix field."""
-        return np.sqrt(self._field_norm_kernel(field))
+        """Return the L2 norm of a matrix field, over the whole grid also on x slabs."""
+        square = self._field_norm_kernel(field)
+        slab = getattr(self.sim_data, "slab", None)
+        if slab is not None:
+            (square,) = slab.sum(square)
+        return np.sqrt(square)

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import taichi as ti
 
 from tifem.FE_integrators.FE_integrator_Disp_Elastic import (
     MechanicalIntegrator as _ElasticIntegrator,
@@ -71,6 +72,11 @@ def _make_config(
 def _make_sim() -> MagicMock:
     sim = MagicMock()
     sim.Nnodes = 100
+    sim.default_fp = ti.f64
+    # The HEX8 of the configurations here: the factory picks the tangent assembly from these.
+    sim.element = SimpleNamespace(nverts=8, nGP=8, IS_ENG=0.5)
+    # A mock has every attribute, so a data-oriented integrator would take ``self.Sim`` for a kernel.
+    del sim._is_wrapped_kernel
     return sim
 
 
@@ -223,6 +229,7 @@ class _NoAllocPlasticIntegrator(_PlasticIntegrator):
 
     def __init__(self, sim):
         self.Sim = sim
+        self.float_ti = sim.default_fp
 
 
 class _OverridingStoreIntegrator(_NoAllocPlasticIntegrator):
@@ -266,8 +273,12 @@ class TestOperatorFactoryTlTangent:
 class _NoAllocElasticIntegrator(_ElasticIntegrator):
     """The elastic integrator without its Taichi scratch, carrying the route flags the factory probes."""
 
+    # The real constructor's default; on the class, so that vars() shows only what the factory sets.
+    _tl_tangent_symmetric = True
+
     def __init__(self, sim):
         self.Sim = sim
+        self.float_ti = sim.default_fp
         self._formulation = "small_strain"
         self._geometric_stiffness = False
         self._oriented_eval_pk2 = False

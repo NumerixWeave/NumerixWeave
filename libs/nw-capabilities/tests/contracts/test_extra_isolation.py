@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn live only in the server extra, not in base requires."""
+"""The server stacks live only in their extras, not in base requires."""
 
 from __future__ import annotations
 
@@ -44,3 +44,11 @@ def test_installed_server_extra_declares_fastapi_and_uvicorn() -> None:
     server = [item.lower() for item in reqs if "extra == 'server'" in item.replace('"', "'")]
     for name in SERVER_PACKAGES:
         assert any(name in item for item in server), name
+
+
+def test_the_assistant_sdk_is_declared_in_its_own_extra_only() -> None:
+    project = _load_project()
+    extras = project.get("optional-dependencies", {})
+    assert [item.split(">")[0] for item in extras["mcp"]] == ["mcp"]
+    others = (*project["dependencies"], *extras["server"])
+    assert not any(item.lower().startswith("mcp") for item in others)

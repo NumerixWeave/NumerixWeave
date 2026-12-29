@@ -1,0 +1,34 @@
+{
+  "id": "L20261228-9331",
+  "date_found": "2026-12-27",
+  "date_fixed": "2026-12-27",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.damage.pdas_cg",
+    "file": "libs/tisolvers/src/tisolvers/damage/pdas_cg.py and libs/tisolvers/src/tisolvers/damage/pdas_vi.py",
+    "symbol": "PDASCGSolver; PDASVISolver",
+    "line_hint": "scalars declared with ti.field(shape=()) next to a FieldsBuilder"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Tests of the damage solvers on emulated ranks, each in a thread of its own."
+  },
+  "symptom": "A PDAS solve started in the thread of an emulated rank failed on an allocation, although finalize() of the solver had already run in the main thread. In ordinary runs nothing failed, but four scalars of each solver were allocated by the first solve, in a tree that Taichi never frees.",
+  "root_cause": "ti.field(shape=()) places a field in the implicit root tree of the program. Taichi allocates that tree at the next kernel launch, in the thread that launches it, and only its main thread may allocate. finalize() of the solver's FieldsBuilder does not include such fields.",
+  "fix": "The scalars are declared without a shape and placed on the solver's FieldsBuilder, so finalize() allocates all of them and a solve allocates nothing. A constructor that refuses its arguments finalizes its builder first, because Taichi runs no kernel while a field tree is open. The test helper calls ti.sync() before it starts the rank threads.",
+  "prevention": "A class that owns a FieldsBuilder places every field on it, scalars included; search its constructor for shape=. Test that a solve after finalize() leaves the number of field trees unchanged. Call ti.sync() in the main thread before any other thread launches a kernel.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L235",
+    "L20261128-0w09"
+  ],
+  "notes": "Commit on branch feat/mgpu-implicit-damage, not on main when this was recorded: 'tisolvers: PDAS-CG and PDAS-VI place their scalars on the solver's own field tree'; also 'tisolvers: a refused PDAS-VI leaves no open field tree behind'."
+}

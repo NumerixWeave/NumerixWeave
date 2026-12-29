@@ -395,6 +395,23 @@ def test_dt_floor_follows_min_dt_ratio():
         strategy._resolve_explicit_dt(0.0)
 
 
+@pytest.mark.parametrize("restored_dt", [0.2e-6, 0.1e-6])
+def test_a_raised_dt_floor_stops_a_restart_whose_step_needs_no_cut(restored_dt):
+    """The restored step is within the limit of the restored mesh, 0.2 us, and that limit is
+    below the new floor: no later rescale would see it while the step stays."""
+    strategy, u = _cube_strategy("total_lagrangian")
+    strategy._dt_base = restored_dt
+    _compress_z(u, 0.2)
+    strategy._keep_stricter_step((41, 3.0e-6, restored_dt))
+    assert strategy._dt_base == pytest.approx(restored_dt, rel=1e-12)
+    strategy.config.solver.time.min_dt_ratio = 0.5
+    strategy._dt_base = 1.0e-6
+    strategy._start_dt_floor()
+    strategy._dt_base = restored_dt
+    with pytest.raises(ExplicitDtCollapse, match=r"at step 42 \(t = 3\.0+e-06 s\).*P-wave"):
+        strategy._keep_stricter_step((41, 3.0e-6, restored_dt))
+
+
 def test_regrow_restores_dt_once_the_collapsed_element_is_gone():
     strategy, u = _cube_strategy("total_lagrangian")
     _compress_z(u, 0.5)

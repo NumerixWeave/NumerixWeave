@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import csv
 import logging
+import math
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import Mock
@@ -21,7 +23,12 @@ from tifem.Sim_managers.strategies._inner_solve_report import (
     newton_summary,
     record_inner_cap_hits,
 )
-from tifem.Sim_managers.strategies._material_trial import grouped_failure_flags
+from tifem.Sim_managers.strategies._material_trial import (
+    ACCEPTED_RETURN_FAILURE,
+    accepted_return_failed,
+    grouped_failure_flags,
+    rank_failure_flags,
+)
 from tifem.Sim_managers.strategies._pf_helper import (
     SHEAR,
     SPALL,
@@ -31,7 +38,12 @@ from tifem.Sim_managers.strategies._pf_helper import (
     solve_phase_field,
     update_history,
 )
-from tifem.Sim_managers.strategies.base import SolveStrategyBase, StepResult, newton_converged
+from tifem.Sim_managers.strategies.base import (
+    SolveStrategyBase,
+    StepResult,
+    newton_converged,
+    time_increment,
+)
 from tifem.Sim_managers.strategies.base import newton_failed as is_newton_failure
 from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
 from tifem.utils.field_ops import elementwise_max_field, negate_field
@@ -44,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 class QuasiStaticStrategy(SolveStrategyBase):
     """Newton-Krylov load stepping for quasi-static equilibrium, with optional PF stagger."""
+
+    # Set by initialize for a Law card; class-level so strategies built without it have it.
+    _converged_steps_only = False
 
     def __init__(self, config: SimConfig, components: Any) -> None:
         super().__init__(config, components)
@@ -90,6 +105,37 @@ class QuasiStaticStrategy(SolveStrategyBase):
         self._last_newton_diagnostics: dict[str, Any] = {}
         self._load_predictor: Any = None
         self._last_predictor: Any = None
+        self._path_follower: Any = None
+        self._cohesive_fraction_limit: float | None = None
+        self._cohesive_driven_limit: float | None = None
+        #: Trials rejected by max_cohesive_driven_damage.
+        self.cohesive_driven_rejections = 0
+
+    def run_counters(self) -> dict[str, Any]:
+        """Limit and rejected (and, under energy control, capped) steps of the driven damage
+        bound, when it is set."""
+        counts: dict[str, Any] = {}
+        if self._cohesive_driven_limit is not None:
+            counts["cohesive_driven_damage"] = {
+                "route": "stepped",
+                "limit": self._cohesive_driven_limit,
+                "rejected_attempts": self.cohesive_driven_rejections,
+            }
+        switch = getattr(self._path_follower, "dissipation", None)
+        if getattr(switch, "max_driven_damage", None) is not None:
+            counts["cohesive_driven_damage"] = {
+                "route": "energy_control",
+                "limit": switch.max_driven_damage,
+                "rejected_attempts": switch.driven_rejections,
+                "capped_steps": switch.driven_capped,
+            }
+        return counts
+
+    @property
+    def _path_mode(self) -> bool:
+        """``solver.path: arc_length``: one accepted arc-length step per run-loop step."""
+        solver = getattr(self.__dict__.get("_config"), "solver", None)
+        return getattr(solver, "path", "none") == "arc_length"
 
     def initialize(self) -> None:
         """Set up strategy state before stepping loop."""
@@ -108,6 +154,22 @@ class QuasiStaticStrategy(SolveStrategyBase):
         self._pf_op_shear = self.components.fe_operators.get("phase_field_shear")
         self._strict_pf_history = getattr(self._pf_op, "requires_converged_history", False) is True
         self._sim = self._mech_op.sim
+        limit = getattr(getattr(time_cfg, "cutback", None), "max_cohesive_damage_fraction", None)
+        if isinstance(limit, float):
+            if getattr(self._sim, "cohesive_element", None) is None:
+                raise ValueError(
+                    "solver.time.cutback.max_cohesive_damage_fraction requires a cohesive "
+                    "interface (mesh.cohesive_block or mesh.precrack_block)"
+                )
+            self._cohesive_fraction_limit = limit
+        driven = getattr(getattr(time_cfg, "cutback", None), "max_cohesive_driven_damage", None)
+        if isinstance(driven, float):
+            if getattr(self._sim, "cohesive_element", None) is None:
+                raise ValueError(
+                    "solver.time.cutback.max_cohesive_driven_damage requires a cohesive "
+                    "interface (mesh.cohesive_block or mesh.precrack_block)"
+                )
+            self._cohesive_driven_limit = driven
         phase_support = getattr(getattr(self._sim, "fields", None), "phase_support", None)
         from tifem.Sim_managers.allocation.phase_field_support import PhaseFieldSupport
 
@@ -130,13 +192,39 @@ class QuasiStaticStrategy(SolveStrategyBase):
         self._krylov_maxiter = getattr(mech_cfg, "nk_krylov_maxiter", mech_cfg.maxiter)
         self._load_predictor = None
         nonlinear = getattr(self.components.solvers, "nonlinear", None)
-        self._material_flags = grouped_failure_flags(self._mech_op)
+        probes = False
+        if self._on_ranks():
+            self._material_flags, probes = rank_failure_flags(self._mech_op)
+        else:
+            self._material_flags = grouped_failure_flags(self._mech_op)
+        # A Law card commits only a converged step: a stagnated solve is a failure too. The
+        # method is looked up on the integrator's class, which a test double does not have.
+        self._converged_steps_only = callable(
+            getattr(type(getattr(self._mech_op, "integrator", None)), "commit_law_state", None)
+        )
+        self._law_grid = None
+        if self._converged_steps_only and not self._path_mode:
+            # A Law card runs the step count its config check accepted: n_steps, or total / dt
+            # rounded to the whole number it is within tolerance of. The step is total / count
+            # and the last step ends on total.
+            from tifem.Sim_managers.config.schema import user_law_step_count
+
+            count = user_law_step_count(time_cfg)
+            if count is None:
+                raise ValueError(
+                    f"solver.time (total={time_cfg.total!r}, dt={time_cfg.dt!r}, "
+                    f"n_steps={time_cfg.n_steps!r}) is not a step grid a Law card can run"
+                )
+            self._law_grid = (float(time_cfg.total), count)
+            self.dt = time_cfg.total / count
         set_flags = getattr(nonlinear, "set_residual_failure_flags", None)
         if self._material_flags and callable(set_flags):
-            set_flags(self._material_flags)
+            retry = {"retry_flagged_trials": True} if probes else {}
+            set_flags(self._material_flags, **retry)
         constraints = self._get_constraints()
         if (
-            getattr(mech_cfg, "load_predictor", "none") == "tangent"
+            not self._path_mode
+            and getattr(mech_cfg, "load_predictor", "none") == "tangent"
             and constraints is not None
             and callable(getattr(nonlinear, "solve_linearized", None))
         ):
@@ -150,6 +238,8 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 rtol=mech_cfg.load_predictor_rtol,
                 maxiter=self._krylov_maxiter,
                 residual_norm=self._checked_norm if self._material_flags else None,
+                norm=nonlinear.norm2 if self._on_ranks() else None,
+                probe_flags=self._material_flags if probes else (),
             )
 
         damage_cfg = self.config.solver.damage
@@ -183,6 +273,11 @@ class QuasiStaticStrategy(SolveStrategyBase):
 
         if self._solver_diag_print:
             self._print_tolerance_summary(mech_cfg, damage_cfg)
+
+        if self._path_mode:
+            from tifem.Sim_managers.strategies._path_following import PathFollower
+
+            self._path_follower = PathFollower(self)
 
     def _print_tolerance_summary(self, mech_cfg: Any, damage_cfg: Any) -> None:
         """Print every tolerance/maxiter setting that governs this strategy."""
@@ -225,14 +320,97 @@ class QuasiStaticStrategy(SolveStrategyBase):
             print("  Stagger / Phi solver: disabled (no damage)")
 
     def _supports_cutback(self) -> bool:
-        """An unconverged Newton solve is rolled back and retried with a smaller load step."""
-        return True
+        """Newton failure or excessive cohesive damage triggers a smaller load step.
+
+        Not under path following: the arc-length solver cuts its own step.
+        """
+        return not self._path_mode
+
+    def _takes_fixed_steps(self) -> bool:
+        """Not under path following, whose pseudo-time has no end time to land on."""
+        return not self._path_mode
+
+    def _run_step_limit(self) -> int | None:
+        """Path following runs ``arc_length.max_steps`` accepted steps at most; a Law card
+        runs the count of ``user_law_step_count``; other cards the base budget."""
+        if self._path_mode:
+            return int(self.config.solver.arc_length.max_steps)
+        grid = self.__dict__.get("_law_grid")
+        if grid is not None:
+            return grid[1]
+        return super()._run_step_limit()
+
+    def _nominal_step_end(self, t_start: float, dt: float) -> float:
+        """With a Law card the k-th step ends on ``total * k / count``, the last on ``total``; a
+        step taken after that one keeps its full ``dt``."""
+        grid = self.__dict__.get("_law_grid")
+        if grid is None:
+            return super()._nominal_step_end(t_start, dt)
+        total, count = grid
+        if t_start >= total:
+            return t_start + dt
+        k = self._law_grid_steps(t_start) + 1
+        return total if k >= count else total * k / count
+
+    def _law_grid_steps(self, t: float) -> int:
+        """Whole steps of a Law card's grid up to the time ``t``. A checkpoint of a run with
+        another grid may lie between two of its times; its first step then ends on the next.
+
+        The allowance is the rounding of ``t * count / total`` and of a grid time
+        ``total * k / count`` (of this or a coinciding grid), half an ulp per operation. A wider
+        one would take a time just before a grid time for it and skip that end.
+        """
+        total, count = self._law_grid
+        return math.floor(t * count / total * (1.0 + 4.0 * sys.float_info.epsilon))
+
+    def _fixed_step_limit(self, resumed_at: int | None = None) -> int | None:
+        """After a restart with a Law card, the steps left are those of its grid."""
+        grid = self.__dict__.get("_law_grid")
+        if grid is None or resumed_at is None:
+            return super()._fixed_step_limit(resumed_at)
+        return resumed_at + max(0, grid[1] - self._law_grid_steps(self._time))
+
+    def _roller_history_extra_fields(self) -> tuple[str, ...]:
+        """Under dissipation control: the constraint and the per-step energy balance."""
+        follower = self.__dict__.get("_path_follower")
+        if follower is not None and getattr(follower, "dissipation", None) is not None:
+            from tifem.Sim_managers.strategies._path_following import (
+                ENERGY_HISTORY_FIELDS,
+                VISCOUS_HISTORY_FIELDS,
+            )
+
+            return ENERGY_HISTORY_FIELDS + (VISCOUS_HISTORY_FIELDS if follower.viscous else ())
+        return super()._roller_history_extra_fields()
+
+    def _roller_history_row(self, result: StepResult) -> dict[str, Any]:
+        """Under path following: lambda, the roller state read at commit and the path tags."""
+        follower = self.__dict__.get("_path_follower")
+        if follower is not None and follower.history_row is not None:
+            return follower.history_row
+        return super()._roller_history_row(result)
 
     def _step(self) -> StepResult:
-        """Execute one load step: Newton solve, PF stagger, archive of the accepted state."""
+        """Execute one load step: Newton solve, PF stagger, archive of the accepted state.
+
+        The mechanical operator sees the load interval of this attempt (a cut-back retry's is
+        shorter) as its time increment: residual, tangent and history commit of the attempt all
+        read it, and it is 0 again once the attempt ends, so evaluations between steps see no
+        time passing.
+        """
+        follower = self.__dict__.get("_path_follower")
+        if follower is not None:
+            return follower.step()
+        t = self._step_end_time()
+        with time_increment(self._mech_op, t - self._time), self._solving():
+            return self._step_attempt(t)
+
+    def _finish_execution_step(self) -> None:
+        if self.parallel_run is not None:
+            self.parallel_run.finish_solve_step(self)
+
+    def _step_attempt(self, t: float) -> StepResult:
         step = self._step_count + 1
         diag_step = self._step_count if self._step_count > 0 else step
-        t = self._step_end_time()
 
         self._update_bcs(t)
         # Every stagger pass of this load step is judged against one reference: the load
@@ -282,13 +460,17 @@ class QuasiStaticStrategy(SolveStrategyBase):
                     residual_floor=diag.get("residual_floor"),
                 )
                 logger.info(
-                    "Step %d, stagger %d: %s", step, stagger_iter, describe_newton(floor_summary)
+                    "Step %d, stagger %d: %s",
+                    diag_step,
+                    stagger_iter,
+                    describe_newton(floor_summary),
                 )
 
             if not newton_converged:
                 newton_failed = (
                     newton_failed
                     or bool(self._element_blocks())
+                    or self._converged_steps_only
                     or is_newton_failure(
                         newton_converged, self._last_newton_diagnostics.get("status")
                     )
@@ -305,7 +487,7 @@ class QuasiStaticStrategy(SolveStrategyBase):
                     newton_failure = summary
                 logger.warning(
                     "Newton did not converge at step %d, stagger %d: %s",
-                    step,
+                    diag_step,
                     stagger_iter,
                     describe_newton(summary),
                 )
@@ -371,9 +553,10 @@ class QuasiStaticStrategy(SolveStrategyBase):
         # stagger_tol, and a 'stagnated' Newton solve (residual at its round-off floor) are all
         # kept. A kept step is committed (phase-field lower bound, drive history, plastic state
         # and displacement advance) and still reported as unconverged when it is. Archiving
-        # follows the same predicate as solver_failed, so the two cannot disagree.
-        # see lesson L20261129-865q
-        accepted = not newton_failed
+        # follows _keeps_step, the predicate of the step's owner (cut-back loop or material
+        # trial), so the two cannot disagree. The stagger and cohesive limits below apply
+        # before archiving. see lesson L20261129-865q
+        accepted = self._keeps_step(solver_failed=newton_failed, converged=converged)
         if not stagger_met and self._pf_op is not None and accepted and n_stagger > 1:
             # Stagger exhausted with a kept mechanical solve: the last iterate stays (a
             # quasi-static step re-solves from it); on_stagger_failure='raise' stops instead.
@@ -381,15 +564,15 @@ class QuasiStaticStrategy(SolveStrategyBase):
             residual = max(dphi_s, dphi_sh)
             policy = getattr(self.config.solver.damage, "on_stagger_failure", "accept_best")
             if policy == "raise":
-                raise RuntimeError(
-                    f"Step {step}: PF stagger did not converge in {n_stagger} iterations "
+                raise PhaseFieldSolveError(
+                    f"Step {diag_step}: PF stagger did not converge in {n_stagger} iterations "
                     f"(max|dphi| = {residual:.3e}, stagger_tol={self._stagger_tol:.3e}); "
                     "solver.damage.on_stagger_failure='raise'"
                 )
             logger.warning(
                 "Step %d: PF stagger did not converge in %d iterations (max|dphi| = %.3e, "
                 "stagger_tol=%.3e)",
-                step,
+                diag_step,
                 n_stagger,
                 residual,
                 self._stagger_tol,
@@ -403,11 +586,62 @@ class QuasiStaticStrategy(SolveStrategyBase):
             converged=converged,
         )
 
+        limit = self._cohesive_fraction_limit
+        cohesive_cut = (
+            accepted
+            and limit is not None
+            and self._sim.cohesive_element.exceeds_damage_fraction(
+                self._sim.position, self._sim.Displacement, t - self._time, limit
+            )
+        )
+        cut_reason = (
+            f"cohesive damage exceeded max_cohesive_damage_fraction={limit:g}"
+            if cohesive_cut
+            else None
+        )
+        driven_max = None
+        driven_limit = self._cohesive_driven_limit
+        if accepted and not cohesive_cut and driven_limit is not None:
+            coh = self._sim.cohesive_element
+            driven_max = float(
+                coh.driven_damage(self._sim.position, self._sim.Displacement, t - self._time).max()
+            )
+            if driven_max > driven_limit:
+                cohesive_cut = True
+                self.cohesive_driven_rejections += 1
+                cut_reason = (
+                    f"cohesive driven damage {driven_max:.3g} exceeded "
+                    f"max_cohesive_driven_damage={driven_limit:g}"
+                )
+        # A cohesive damage cut is a rejected trial: it goes to _keeps_step as a failed solve,
+        # so the archive below and the cut-back loop read the same rule.
+        accepted = self._keeps_step(
+            solver_failed=newton_failed or bool(cohesive_cut), converged=converged
+        )
+        if cohesive_cut:
+            return StepResult(
+                step=step,
+                time=t,
+                dt=self._dt,
+                converged=False,
+                iterations=total_newton,
+                residual_norm=r_norm,
+                metadata={"cohesive_cutback": cut_reason},
+                solver_failed=True,
+            )
+
         # After a failed mechanical solve the trial plastic history stays in the current fields
         # and is not committed. see lesson L20261107-6h2v
         if accepted:
             self._archive_state()
 
+        metadata = (
+            {"newton": newton_failure}
+            if newton_failure is not None
+            else ({} if floor_summary is None else {"newton": floor_summary})
+        )
+        if driven_max is not None:
+            metadata["cohesive_driven_damage"] = driven_max
         return StepResult(
             step=step,
             time=t,
@@ -415,11 +649,7 @@ class QuasiStaticStrategy(SolveStrategyBase):
             converged=converged,
             iterations=total_newton,
             residual_norm=r_norm,
-            metadata=(
-                {"newton": newton_failure}
-                if newton_failure is not None
-                else ({} if floor_summary is None else {"newton": floor_summary})
-            ),
+            metadata=metadata,
             solver_failed=newton_failed,
         )
 
@@ -441,7 +671,12 @@ class QuasiStaticStrategy(SolveStrategyBase):
         """
         if self._mech_op is None:
             self.initialize()
-        return self._run_material_trial(lambda: self._solve_static(warm_start, t))
+
+        def solve() -> SubSolveResult:
+            with self._solving():
+                return self._solve_static(warm_start, t)
+
+        return self._run_material_trial(solve)
 
     def _solve_static(self, warm_start: bool, t: float | None) -> SubSolveResult:
         if t is not None:
@@ -535,6 +770,9 @@ class QuasiStaticStrategy(SolveStrategyBase):
     def _newton_solve(self, r_ref: float | None = None) -> tuple[bool, int, float]:
         """Run the nonlinear solve; return ``(converged, iterations, final ||R||)``.
 
+        A solve that ends on a state with a failed GTN return is not converged, whatever its
+        residual: its status is ``material_failure`` and the step goes the way of a failed solve.
+
         ``r_ref`` replaces ``||R0||`` as the relative-tolerance reference (the load-step
         reference of ``_step``). The reference and tolerance used are kept in
         ``_last_newton_diagnostics`` (``reference_norm``, ``tol``). Requires
@@ -547,7 +785,16 @@ class QuasiStaticStrategy(SolveStrategyBase):
                 "the local inexact-Newton fallback was removed so Newton "
                 "responsibility stays in tisolvers."
             )
-        return self._newton_solve_with_nonlinear(nonlinear, r_ref=r_ref)
+        converged, iters, r_norm = self._newton_solve_with_nonlinear(nonlinear, r_ref=r_ref)
+        # Every exit of the solve leaves the material fields of the iterate it ends on, so the
+        # flag of the last assembly belongs to the state that would be accepted.
+        diag = self._last_newton_diagnostics
+        if (converged or diag.get("status") == "stagnated") and accepted_return_failed(
+            self._mech_op
+        ):
+            diag.update(status="material_failure", reason=ACCEPTED_RETURN_FAILURE)
+            converged = False
+        return converged, iters, r_norm
 
     def _newton_solve_with_nonlinear(
         self, nonlinear: Any, r_ref: float | None = None
@@ -778,13 +1025,7 @@ class QuasiStaticStrategy(SolveStrategyBase):
 
         if csv_path is not None:
             self._solver_diag_path = csv_path
-            self._solver_diag_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._solver_diag_path.open("w", newline="", encoding="utf-8") as handle:
-                writer = csv.DictWriter(
-                    handle,
-                    fieldnames=list(self._solver_diag_fieldnames),
-                )
-                writer.writeheader()
+            self._start_solver_iteration_csv()
 
         self._solver_diag_enabled = self._solver_diag_print or self._solver_diag_path is not None
 
@@ -1007,6 +1248,8 @@ class QuasiStaticStrategy(SolveStrategyBase):
         force = sim.Force
         if self._material_flags:
             return self._checked_norm(force)
+        if self._on_ranks():
+            return float(self.components.solvers.nonlinear.norm2(force))
         if hasattr(force, "to_numpy"):
             f_np = force.to_numpy()
             return float(np.linalg.norm(f_np.ravel()))
@@ -1131,24 +1374,47 @@ class QuasiStaticStrategy(SolveStrategyBase):
         else:
             elementwise_max_field(phi, phi0)
 
+    def _archive_pairs(self) -> list[tuple[str, str]]:
+        """``(current, old)`` field-name pairs that :meth:`_archive_state` copies."""
+        from tifem.Sim_managers.allocation.field_registry import config_old_state_pairs
+
+        return config_old_state_pairs(self.config)
+
+    def _archive_targets(self) -> list[Any] | None:
+        """Every field :meth:`_archive_state` overwrites: the old-state archives of the sim
+        and the element blocks, and the committed element history of the mechanical operator.
+
+        ``None`` when one of them cannot be named (a legacy ``Swap`` kernel, or an operator
+        whose ``commit_step`` does not list its history): the archive is then not reversible.
+        """
+        from tifem.Sim_managers.strategies.state_registry import StateRegistry
+
+        pairs = self._archive_pairs()
+        names = [name for pair in pairs for name in pair]
+        targets: dict[int, Any] = {}
+        for owner in (self._sim, *self._element_blocks().values()):
+            if owner is None:
+                continue
+            if hasattr(owner, "Swap"):
+                return None
+            registry = StateRegistry(owner, names, required=False)
+            for current, old in pairs:
+                src, dst = registry.field(current), registry.field(old)
+                if src is not None and dst is not None and dst is not src:
+                    targets[id(dst)] = dst
+        if callable(getattr(self._mech_op, "commit_step", None)):
+            history = getattr(self._mech_op, "committed_history_fields", None)
+            if not callable(history):
+                return None
+            for field in history():
+                targets[id(field)] = field
+        return list(targets.values())
+
     def _archive_state(self) -> None:
         """Swap old/new state pairs and commit path-dependent element history."""
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
-        from tifem.Sim_managers.config.predicates import (
-            has_finite_strain_plasticity,
-            has_plasticity,
-            pf_drive_field_names,
-            uses_rate_form_eigenstrain_rotation,
-        )
         from tifem.Sim_managers.strategies.base import swap_state_fields
 
-        pairs = get_old_state_pairs(
-            self.config.physics,
-            has_plasticity=has_plasticity(self.config),
-            has_finite_strain_plasticity=has_finite_strain_plasticity(self.config),
-            pf_drive_fields=pf_drive_field_names(self.config),
-            eigenstrain_rotation=uses_rate_form_eigenstrain_rotation(self.config),
-        )
+        pairs = self._archive_pairs()
         swap_state_fields(self._sim, pairs)
         for block in self._element_blocks().values():
             swap_state_fields(block, pairs)
@@ -1221,6 +1487,14 @@ class QuasiStaticStrategy(SolveStrategyBase):
                         data = field.to_numpy()
                     for alias in aliases:
                         fields[alias] = data
+
+        # A Law card's committed state, by the names its layout declares.
+        integrator = getattr(self._mech_op, "integrator", None)
+        state_names = getattr(integrator, "state_output_names", None)
+        if callable(state_names):
+            for name in state_names():
+                if self._wants_output(name):
+                    fields[name] = integrator.state_output(name)
 
         interface_fields = getattr(self._mech_op, "interface_output_fields", None)
         if callable(interface_fields):

@@ -7,6 +7,7 @@ f64 only, as the solver is.
 """
 
 import gc
+import os
 
 import numpy as np
 import pytest
@@ -29,7 +30,11 @@ _EPS = float(np.finfo(np.float64).eps)
 def _taichi_cpu_runtime():
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=False)
+    ti.init(
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
+        default_fp=ti.f64,
+        offline_cache=False,
+    )
     yield
     gc.collect()
     ti.reset()
@@ -126,14 +131,25 @@ def test_nonfinite_matrix_propagates_without_singular_flag():
     assert not np.isfinite(x_nat).all()
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == _LU_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+def test_default_selection_per_arch(monkeypatch, arch):
+    """On an engine that provides the LU pair the default is native in f64 on x64, arm64 and
+    CUDA and the reference elsewhere; the reference override and upstream Taichi always give
+    the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(czm._LU_MIN_CAPABILITIES_VERSION))
     previous = _nw_engine.set_path_override(None)
     try:
-        arch = _nw_engine.current_arch_name()
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
         for operation in (_LU_FACTOR_OPERATION, _LU_SOLVE_OPERATION):
-            path = _nw_engine.select_path(operation, _LU_QUALIFIED, dtype="f64", arch=arch)
+            path = _nw_engine.select_path(operation, _LU_QUALIFIED, dtype="f32", arch=arch)
             assert path == _nw_engine.REFERENCE
+        assert _gauss_solve6_path() == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert _gauss_solve6_path() == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
         assert _gauss_solve6_path() == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
@@ -149,18 +165,18 @@ class _FakeEngine:
         return True
 
 
-@pytest.mark.parametrize("version", [6, 7])
-def test_native_needs_capabilities_version_7(monkeypatch, version):
+@pytest.mark.parametrize("version", [7, 8])
+def test_native_needs_capabilities_version_8(monkeypatch, version):
     monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(version))
     arch = _nw_engine.current_arch_name()
     triples = {(op, "f64", arch) for op in (_LU_FACTOR_OPERATION, _LU_SOLVE_OPERATION)}
     monkeypatch.setattr(czm, "_LU_QUALIFIED", frozenset(triples))
     previous = _nw_engine.set_path_override(None)
     try:
-        expected = _nw_engine.NATIVE if version >= 7 else _nw_engine.REFERENCE
+        expected = _nw_engine.NATIVE if version >= 8 else _nw_engine.REFERENCE
         assert _gauss_solve6_path() == expected
         _nw_engine.set_path_override(_nw_engine.NATIVE)
-        if version >= 7:
+        if version >= 8:
             assert _gauss_solve6_path() == _nw_engine.NATIVE
         else:
             with pytest.raises(RuntimeError, match="capabilities version"):

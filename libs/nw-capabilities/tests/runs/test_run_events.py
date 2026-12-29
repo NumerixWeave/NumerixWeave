@@ -27,6 +27,15 @@ def test_plain_and_structured_process_lines_are_distinguished() -> None:
     assert "completed" in forged_terminal.payload["log"].text
 
 
+@pytest.mark.parametrize(("rank", "kept"), [("3", 3), ("-1", None), ("true", None), ('"0"', None)])
+def test_a_log_line_keeps_a_valid_rank(rank: str, kept: int | None) -> None:
+    line = 'NW_RUN_EVENT {"kind":"log","log":{"text":"step 1","rank":' + rank + "}}\n"
+
+    log = parse_process_line(line, LogStream.STDERR).payload["log"]
+
+    assert (log.text, log.rank, log.stream) == ("step 1", kept, LogStream.STDERR)
+
+
 @pytest.mark.anyio
 async def test_ordered_store_assigns_sequences_and_accepts_one_terminal() -> None:
     events = OrderedRunEvents("run-1")

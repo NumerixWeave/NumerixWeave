@@ -207,7 +207,10 @@ def test_the_deflation_composes_with_the_real_gamma0(make_two_material_bridge):
     deflated.apply(out, rhs)
     want = coarse.column(0).to_numpy()
     assert np.allclose(out.to_numpy(), want, rtol=1.0e-5, atol=1.0e-8 * np.abs(want).max())
-    # and it is a fixed linear operator: same input, same output, bitwise
+    # and it is a fixed linear operator: same input, same output. The coarse projections are
+    # atomic reductions, whose order is not fixed on CUDA, so a second apply may differ in the
+    # last bits: f64 tolerance, with an absolute floor at the field's scale for the entries that
+    # are rounding noise around zero.
     first = out.to_numpy().copy()
     deflated.apply(out, rhs)
-    assert np.array_equal(out.to_numpy(), first)
+    np.testing.assert_allclose(out.to_numpy(), first, rtol=1e-10, atol=1e-10 * np.abs(first).max())

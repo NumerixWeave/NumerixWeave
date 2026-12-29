@@ -51,6 +51,9 @@ marked experimental and needs `allow_experimental: true`.
 | Class or function | Selected by |
 |---|---|
 | `ticonstit.PFF.FiberModalAmorDamage` (fiber rupture on the modal-Amor split) | tifft `materials[].PF_model` with `modal_amor` and `params.yarn_cohesive.fiber_rupture` |
+| `ticonstit.PFF.elastic_damage_point.ElasticDamagePoint` (stress and crack drive of a damaged elastic point with every first derivative) | tifem `physics.coupling_mode: monolithic` |
+| `ticonstit.user_law`: laws with their own state, laws from installed packages (`packages`) and the check command (`check`) | tifem `materials[].Law` |
+| Viscous branch of `ticonstit.Cohesive.CohesiveLaw` (`eta_visc > 0`, Duvaut-Lions), including incremental dissipation (`dissipation`, `dissipation_at`) and the relaxation split (`dissipation_split`, `dissipation_split_at`) | tifem `materials[].Cohesive.eta_visc` (quasi-static route without the thermal PDE only). The split is a library operation. |
 | Crack-normal spall split in `ticonstit.bricks.damage_coupling` (`CRACK_NORMAL_SPALL_CLOSURES`, `spall_closure_crack_normal`, `degrade_stress_crack_normal`) | tifem `materials[].PF_model.deviatoric_spall_closure: crack_normal` |
 
 ## Breaking-Change Guidance

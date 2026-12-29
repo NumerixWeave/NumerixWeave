@@ -52,23 +52,25 @@ physics:
     enabled: true
     model: phase_field
     coupling: staggered
-    pf_type: coupled                   # COUPLED (P6-1): both volumetric-tensile (spall) AND deviatoric (ASB/shear) drivers active
+    pf_type: coupled                   # COUPLED: both volumetric-tensile (spall) AND deviatoric (ASB/shear) drivers active
     solver_approach: damage_solver     # box-constrained (FISTA) phase-field solve
     pf_viscosity: 0.0
     # Element erosion (docs/apps/tifem/workflows/element-erosion.md). Without it the run
-    # diverges once the impact-face elements carry both damages (F-bar: 16-17 us at the Gc
-    # below, 23.5 us at 5e4). A residual stiffness is no substitute: kappa = 1e-5 or 1e-3 on
-    # both fields diverges at the same time, since a fully sheared point keeps only
-    # kappa * sigma_y of deviator (15 kPa at 1e-5) and the element shears through.
+    # diverges once the impact-face elements carry both damages (F-bar with tifem 0.4.0:
+    # 16-17 us at Gc = 1.6e4, 23.5 us at 5e4). A residual stiffness is no substitute:
+    # kappa = 1e-5 or 1e-3 on both fields diverges at the same time, since a fully sheared
+    # point keeps only kappa * sigma_y of deviator (15 kPa at 1e-5) and the element shears
+    # through.
     erosion:
       enabled: true
       field: combined                 # 1 - (1 - d_t)(1 - d_s)
       phi_threshold: 0.99
       require: all_gp
       min_jacobian: 0.1               # distortion safety trigger
-      # delete, not compression_only: here the eroded elements are crushed against the
-      # wall, and compression_only's inversion guard deletes 1208 of its 1455 by 100 us
-      # (more stagger failures: 144 vs 98 steps; 27 % slower). See README "Expected results".
+      # delete, not compression_only: here the eroded elements are crushed against the wall.
+      # compression_only keeps them until its guard deletes them (1181 of 1300 by 100 us), and
+      # the ones that stay flatten and shorten the stable step: 13.5 times as many steps
+      # (December 2026). README "Expected results".
       mode: delete
 
 materials:
@@ -101,7 +103,7 @@ materials:
       conductivity: 50.0               # [W/(m*K)]  (not used without thermal PDE,
                                        # but Constit_Thermal reads it)
     PF_model:
-      pf_type: coupled                  # COUPLED (P6-1): TWO PF drivers run side-by-side
+      pf_type: coupled                  # COUPLED: TWO PF drivers run side-by-side
       # Schema: CoupledPFParams{asb, spall} — apps/tifem/src/tifem/Sim_managers/
       # config/schema.py L565-571. Each sub-section is a PFParams object;
       # ticonstit.Mat_Obj_builder builds two UniPF_Frac objects with
@@ -117,32 +119,24 @@ materials:
           # Drive (per-driver default with plasticity): the STORED plastic
           # work H = (1 - taylor_quinney) W_p = 0.1 W_p, W_p = int s_eff:d eps_p.
           #
-          # Target: ASB onset at eps_p ~ 0.31 (gamma ~ 0.54; literature 0.3-1 at
+          # Target: a shear band at eps_p ~ 0.31 (gamma ~ 0.54; literature 0.3-1 at
           #   1e3-1e5 /s), just before the adiabatic flow-stress peak of this JC card
-          #   (eps_p = 0.40 at 1e4 /s, TQ 0.9, rho cp = 3.53 MJ/m^3/K). There
-          #   W_p = 375 MJ/m^3, so the stored drive is H = 37.5 MJ/m^3.
+          #   (eps_p = 0.40 at 1e4 /s, TQ 0.9, rho cp = 3.53 MJ/m^3/K). At
+          #   eps_p = 0.31, W_p = 375 MJ/m^3, so the stored drive is H = 37.5 MJ/m^3.
           #   * Homogeneous onset: -omega'(0) H = Gc / (c_alpha ell) -> H_c = 3 Gc / (8 ell).
-          #     H_c = 37.5 MJ/m^3 gives Gc = 5e4 J/m^2 at ell = 5e-4 m.
-          #   * On the mesh the band nucleates in the one-element plastic layer at the
-          #     impact face (h_z = 1 mm, ell = 0.5 mm). The gradient term holds damage
-          #     back there until H = 2.3-3.6 H_c, so Gc = 5e4 starts the band only at
-          #     eps_p = 0.65 (F-bar), twice the target.
-          #   * Measured on F-bar HEX8 with erosion (2026-11-06; v = -200 m/s, 5 us
-          #     ramp, after_ramp: contact). Onset = first element whose corner-mean
-          #     d_s exceeds 0.9, always in layer 1 near the axis:
-          #       Gc [J/m^2]      1e4   1.5e4  1.6e4  1.75e4  2e4   5e4    1e5
-          #       t_onset [us]    5.45  6.55   6.65   6.95    7.45  13.25  none (60 us)
-          #       eps_p element   0.22  0.29   0.32   0.34    0.36  0.65   -
-          #       H element [MJ]  27    36     40     43      46    86     -
-          #     Gc = 1.6e4 puts onset at eps_p = 0.32, with H = 40 MJ/m^3 (3.3 H_c).
-          #     Onset scales with Gc/ell. One-point+HG gives 0.29 at the same Gc.
-          #   * That table kept the last stagger iterate. With on_stagger_failure:
-          #     accept_best (below) initiation (node d_s > 0.1) is unchanged, 6.55 us at
-          #     element eps_p 0.29, but the first d_s > 0.9 element comes at 7.45 us
-          #     (eps_p 0.27): the stagger does not converge while the band nucleates, so
-          #     the onset element depends on the iterate kept (README "Expected results").
+          #     This is where damage starts, not where the band forms: at Gc = 1.1e4 H_c is
+          #     8.25 MJ/m^3, damage passes 0.1 at eps_p = 0.071-0.074 and the band follows at
+          #     0.29-0.31. So Gc is chosen from runs, not from H_c.
+          #   * Measured on this config (F-bar HEX8, 5000 elements, erosion and accept_best
+          #     as below; December 2026, tifem after 0.8.0). Band = first element whose
+          #     corner-mean d_s exceeds 0.9; eps_p over its Gauss points:
+          #       Gc [J/m^2]   0.6e4      0.8e4      1.0e4      1.1e4      1.2e4      1.4e4      1.6e4
+          #       t_band [us]  4.30       4.85       5.35       5.55       5.80       6.25       6.65
+          #       eps_p        0.17-0.19  0.23-0.25  0.28-0.30  0.29-0.31  0.32-0.34  0.37-0.39  0.42-0.44
+          #     The table holds for this mesh and ell only; refined_config.yaml behaves
+          #     differently (see there).
           model: canonical
-          Gc: 1.6e4                     # ASB fracture energy [J/m^2]: H_c = 3 Gc/(8 ell) = 12 MJ/m^3; band at eps_p ~ 0.31 (F-bar)
+          Gc: 1.1e4                     # ASB fracture energy [J/m^2]: H_c = 3 Gc/(8 ell) = 8.25 MJ/m^3; band at eps_p ~ 0.30 (F-bar)
           ell: 5.0e-4                   # PF length scale [m] — matches spall b
           xi: 1.0                       # AT1 crack function
           a1: 1.0                       # rational degradation (not (1-d)^2: a1 = 2, a2 = -0.5); Gc is calibrated on this onset
@@ -201,8 +195,8 @@ solver:
     type: staggered_iteration
     max_stagger: 3                     # 3 PF solve per mechanical step
     stagger_tol: 1.0e-4
-    # The stagger does not converge while a band nucleates or elements erode (98 of 2002
-    # steps; damage flips between iterates): keep the iterate with the smallest max|dphi|.
+    # The stagger does not converge on some steps while a band nucleates or elements erode
+    # (damage flips between iterates): keep the iterate with the smallest max|dphi|.
     on_stagger_failure: accept_best
     phi_solver:
       type: fista                      # box-constrained accelerated projected gradient

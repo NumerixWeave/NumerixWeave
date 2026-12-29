@@ -12,6 +12,1443 @@ for the release mechanics.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## 2026-12-30: second public beta (`public-beta-2026.12.2`)
+
+The first public beta is the section "2026-12-12" below. This release needs NW_Engine 0.2.
+
+| Package | Version | Before |
+|---|---|---|
+| `numerixweave-engine` | 0.2.0 | 0.1.0 |
+| `nw-tifem` | 0.9.0 | 0.8.0 |
+| `nw-tifft` | 0.4.0 | 0.3.1 |
+| `nw-tipf` | 0.2.0 | 0.1.3 |
+| `nw-ticonstit` | 0.20.0 | 0.18.0 |
+| `nw-tisolvers` | 0.5.0 | 0.3.0 |
+| `nw-tiprpo` | 0.7.0 | 0.6.0 |
+| `nw-tidist` | 0.2.0 | 0.1.0 |
+| `nw-capabilities` | 0.3.0 | 0.2.1 |
+
+### Upgrading
+
+Upgrade all packages together: each application requires the libraries at the minor versions of this
+table (`nw-ticonstit>=0.20.0,<0.21`, for example). Options marked "Experimental:" need
+`allow_experimental: true` in the case file.
+
+**Repeat runs of these kinds; their results were wrong.** The entries below say how much.
+
+| Application | Runs |
+|---|---|
+| tifem | explicit or implicit dynamics without the thermal PDE, with `HyperElastic.model` `log_strain_j2`, `log_strain_hill` or `log_strain_associative` (the plastic history was lost) |
+| tifem | several cards, one of them `log_strain_j2` or `log_strain_hill`, with different laws or parameters (one law was used everywhere) |
+| tifem | several cards of one `log_strain_hill`, `log_strain_associative` or `hgo` law whose palettes hold one rotation in all, not the identity: every element without an assignment got it, also in the regions of the other cards. Decks with these laws in which an orientation assignment names a region of another card |
+| tifem | several cards, where a card whose palette does not start with the identity leaves some of its elements without an assignment: except in the case above they ran with the identity, and now take entry 0 of their card |
+| tifem | a cohesive block with several active bulk cards, if the run went through: one bulk law was used everywhere. Cards that differ in their elastic constants, hyperelastic law or plastic law stopped with an error before |
+| tifem | explicit dynamics with one GTN card, `update_flag: implicit` or `rate_tangent`, in which the return map failed at a point: the point kept its old stress and the run went on. This version stops such a run |
+| tifem | `Elastic.model: anisotropic` with phase-field damage (the damage never grew), and quasi-static mechanics with `solver.thermal.type: implicit_mcv` (`tau_relaxation` was ignored) |
+| tifem, tifft | phase-field damage in which a drive, a residual or a solve gave NaN or infinity: the step could count as converged, with a damage of 1 everywhere or no growth. In tifem the box solvers (`phi_solver.type` other than `cg`) and explicit runs, in tifft runs with `solver.damage.kkt_tol`. Runs with finite fields are not affected |
+| tifem | decks whose first material card owns no elements, and decks in which a card names a region that the mesh does not have (that part of the card had no effect) |
+| tifem | one classical GTN card with `GTN.palette`, `per_gp_f_N_strain: true` or `per_gp_f_N_stress: true`: no value per region or point was used, only the single values of the `GTN` block |
+| tifem | GTN with `update_flag: implicit` (stress too low, by an error proportional to the step), and GTN with `rate_tangent` outside explicit dynamics |
+| tifem | explicit dynamics with a ramped, tabular or cyclic velocity condition, or with a displacement that is not zero at the start |
+| tifem | explicit dynamics that ran above the stable step: meshes one element thick, and elements that change shape strongly |
+| tifem | runs without `n_steps` whose last step does not end on `solver.time.total` |
+| tifem | element erosion under a `pressure` load that was not zero when a loaded element was deleted, or with eroded nodes that a displacement or velocity condition moves |
+| tifem | cohesive interfaces with the thermal PDE, or with `eta_visc` above 0, or loaded in changing mode mixity |
+| tifem | quasi-static runs with the thermal PDE in which a mechanical or phase-field solve failed (counted as converged) |
+| tifem | Abaqus `.inp` files with comments inside blocks, several sets, instances or `*NODE` blocks (see the list in the tifem section) |
+| tifem | mesh files with volume cells of a second type |
+| tifft | small strain, `Elastic` with `orientation`: the strain was right, the written `stress` was not |
+| tifft | finite strain, `type: Elastic` or a plastic card with an anisotropic `Elastic` block (`C_voigt` was ignored) |
+| tifft | `linear_solver: fgmres` with Newton steps |
+| tifft | finite strain with `stress` or `strain` in `output.fields`, which was the default: the written `stress` was zero and `strain` held `F`. The solve was right |
+| tipf | KKS with `concentration_update: subcycled`, in steps whose sub-cycle was retried |
+| tipf | case files with two keys for one entry of `materials.interactions` or `materials.phase_species` (one of them was read) |
+| tiprpo | VTU files written with SPR recovery from fields without `_gp` in their name, and point clouds `*_gp.vtu`: convert the dump again, the run is right |
+| tiprpo, tifem | every VTU file written with SPR recovery of order `Quadratic`, the former default of `tifem-to-vtu` and `VTUAssembler`: the smoothed values (`*_cell_spr`) were wrong at the surface, and with 8-point HEX20 elements also inside. Convert the dump again, the run is right |
+| tisolvers, called from Python | `PDASCGSolver` and `PDASVISolver` on vector layouts; damage solvers whose input or gradient was not finite; `FGMRESSolver` on singular systems; `NewtonKrylov.solve_linearized` with `fgmres` and the built-in difference product |
+| all | case files that give a key twice |
+
+**Case files that need an edit.**
+
+| What | Do this |
+|---|---|
+| a key given twice | delete one of the two |
+| tifft: `displacement` in `output.fields` | delete the name; the default is now `stress`, `strain` |
+| tifem: `GTN.update_flag: rate_tangent` in quasi-static or implicit-dynamic runs | `update_flag: implicit` |
+| tifem: a `log_strain_j2` or `log_strain_hill` card beside a card with another law or other parameters | use one law; the run stops and names the cards. `log_strain_associative` cards with different parameters need no edit |
+| tifem: a material card that names a region the mesh does not have | correct the name; the error lists the regions of the mesh and the closest one |
+| tifem: `GTN.palette` | delete the key: the deck then runs as before, with the single values of the `GTN` block. For values per region write one material card per group of regions, where the limits of several GTN cards allow it (see the GTN entry in the tifem section); explicit decks with `rate_tangent` cannot |
+| tifem: `GTN.per_gp_f_N_strain: true`, `GTN.per_gp_f_N_stress: true` | delete the key; `f_N` and `stress_nucleation.f_N` hold one value per card |
+| tifem: an orientation assignment that names a region of another card | assign it in the card that owns the region |
+| tifem: several cards, where the assignments of a card cover only a part of its elements and its palette does not start with the identity | the rest now takes entry 0 of the card's palette. To keep these elements unrotated, assign them to an identity entry, or put the identity first and raise every `orient_id` by one |
+| tifem: `Cohesive.eta_visc` above 0 | add `allow_experimental: true` in a quasi-static run without the thermal PDE; elsewhere set it to 0. It had no effect before, so 0 gives the former behaviour |
+| tifem: `solver.thermal.type: implicit_mcv` with quasi-static mechanics | `analysis_type: implicit_dynamic`, or another thermal solver |
+| tifem: `Elastic.model: anisotropic` with phase-field damage; `log_strain_*` with `formulation: small_strain`; a cohesive block with more than one active bulk card; a blank `mesh.cohesive_block` | refused; no result of such a case was right |
+| tifem: a numeric `solver.time.dt` that is zero, negative or not finite, in explicit runs or without `n_steps`; `n_steps` below 1 | give a valid value |
+| tifem: `n_steps` and a numeric `dt` in implicit dynamics | `n_steps` now decides, as documented |
+| tifem: `hp_multigrid.smoother_steps` | set 3 for the former default |
+| tifft: an anisotropic `Elastic` block on a card with a `Plastic` hardening law | write an isotropic `Elastic` block (`E` and `nu`, or `K` and `G`); the card needs one |
+| tifft: an anisotropic `Elastic` block on a card of `type` `LogStrainHill`, `ElasticAnisotropic`, `HyperElasticHGO` or `HyperElasticNeoHookeanLogJ` | delete the block; these types take their constants from their own block and always did |
+| tifft: `phi_solver.type: lbfgs_b` with `kkt_rms_tol` | both tolerances are now met, so expect more iterations |
+| tipf: `materials.interactions` or `materials.phase_species` with two keys for one entry (`12` and `21`, `1_1` and `1_01`) | keep one |
+
+**Meshes.** A mesh that is on the disk is used as it is. The notch of the round bar of demos fem/04
+and fem/04b was in the wrong place, so build that mesh again before you repeat them (needs gmsh):
+`python tools/gen_all_meshes.py --only fem04_round_bar_quarter --force`.
+
+**Restart.** A checkpoint of a tifem run with cohesive elements from an earlier version does not
+load; start the run again. Checkpoints of composite-boxel runs written by the first public beta do
+not load either: they lack the state of the interface. The others load when mesh, materials and
+boundary conditions are the same, some with a warning, as far as the kind of run can restart at all.
+As before, these cannot: element erosion except with two material cards, rigid-wall contact
+(`after_ramp: contact`) except with such erosion, and explicit phase-field runs with hourglass
+control. Checkpoints written by source versions between the two releases may be refused.
+
+**Python code that uses the packages.**
+
+| Before | Now |
+|---|---|
+| `CohesiveLaw.update`, `delta_max_out` as the history | keep `damage_out` and pass it back as `damage_in`; pass `delta_max_out` back as `delta_max_in` too if you use the largest opening in your results |
+| `tifem.fe_operators.BlockOperator`, `BlockLayout`, `CouplingOperatorBase` | `tisolvers.nonlinear.BlockOperator` and `BlockLayout`; the coupling terms are its off-diagonal `blocks` |
+| `tifem.parallel.local_mesh.pressure_faces`; `LocalMesh.write_abaqus`; `local_config(mesh_file=...)` | `surface_faces`, which returns a dictionary by face type instead of one array: for HEX8 write `surface_faces(local, rows)["quad4"]`; removed; the argument is removed. A rank no longer writes `rank<k>/mesh.inp` |
+| `tifem.Mesh.partition.hex8_exterior_faces` | `exterior_faces` |
+| `tifem.parallel.decomposition.CentroidSlab` | `Decomposition` |
+| `tifem.parallel.admission.refusal_message(x)` | needs the name of the decomposition as second argument |
+| `tiprpo.post.VTUAssembler` on a dump without `nGP` whose cells are not 8-node hexahedra | raises, where it assumed 8 points; write the dump with this version |
+| `NewtonKrylov`, `ArcLengthSolver` called from their own callbacks | raises `RuntimeError` |
+| `NewtonKrylov.solve_linearized` with `rhs is F` and the built-in difference product, with any Krylov method | raises `ValueError`; pass the right-hand side in another field |
+| `PDASCGSolver.solve` without `tol_pdas`, `HybridDamageSolver.solve` without `pdas_tol` | the default is relative to the load; pass `1e-6` for the former absolute one |
+| `tipf.integrators.SubcycledConcentrationStage` for a model with `D_phi_i` | needs `restore_coefficient` |
+| tipf `ImplicitFDStrategy` with a model on a slab grid | needs `context`, `halo_exchange` and `step_boundary` |
+| file functions of `tipf.parallel.shard_io` (`atomic_file`, `read_npy_member`, ...) | `tidist.files` |
+| a constituent law of your own for the local solve of composite boxels (`response`, `linearize`, `apply`) | these take the parameter `slot` |
+
+### All packages
+
+- Wrong results repaired: a mapping key given twice in a configuration file of tifem, tifft or tipf
+  is refused. YAML and JSON parsers keep the last value and say nothing, so a leftover second
+  `value: 0.01` below `value: 0.0005` ran at the wrong strain. `ConfigLoader.load` and the
+  capability service name the key, and in YAML both lines; for JSON no line is known. A key that
+  overrides a merged one (`<<: *anchor`) is not a repetition. The `run.py` scripts of demos that
+  read their YAML themselves still use the plain parser.
+- Changed: a configuration that is nested deeper than 100 levels, holds a number, date or text that
+  cannot be read, or in YAML contains an alias of itself or more than two million values once its
+  aliases are written out, is refused as an unusable file. Such a file raised Python's own errors or
+  kept the reader busy until its time was up.
+- Changed: `__version__` of tifem, tifft and tipf, and the version that the capability service
+  reports, are read from the installed package metadata. A source tree that is only on the path
+  reports `0+unknown`.
+- Changed: a run whose options name a backend, or take the service's `TI_BACKEND`, fails when Taichi
+  cannot start it. A start without options still falls back to the CPU.
+- New: every configuration field has a readable name, the `title` of the exported schema. Forms show
+  "First load factor increment" instead of "Dlam0". Input files do not change. The titles of the
+  tifft and tipf setups say what the case is; their ids stay.
+- New: capability templates are read from the demonstration cases shipped in the wheel when the
+  process is not running in a checkout, so an installed wheel can list and start them without a
+  clone. The description of a template is the opening comment of its case file.
+- Performance: on NW_Engine its native operations are the default where the engine provides them, on
+  x86-64, arm64 and CUDA. Results change at rounding level. They are, by package:
+    - ticonstit: the spectral helpers and the spectral damage split, the 6x6 LU of the composite
+      local cohesive solve, the composite-boxel tensor helpers, `R4_contract_R2`, the Hencky tangent
+      chain and the local-energy Cholesky in f64; the Yld eigenvalue solver and gap, the 9x9 LU of
+      the generalized GTN laws, the 7x7 `dense7` LU and the four-leg tensor transform in f32 and
+      f64. The Yld solver is the default although it ran 1.03 to 1.43 times slower than the
+      reference on one GB10. The tifem switch `native_gtn_tangent_store` therefore changes nothing
+      on these backends.
+    - ticonstit and tifem: 3x3 inverses and determinants of the element Jacobian, the `Kinematics`
+      pull-backs, F-bar, the consistent total-Lagrangian tangent and the composite-boxel finite
+      local solve, in f32 and f64. A failed inverse is NaN. In f32 a determinant that overflows
+      (entries above about 7e12) gave a zero inverse before.
+    - tisolvers: the 3x3 eigen helpers of the block smoothers (f64), the field operations `axpy`,
+      `dot_into`, `copy`, `fill` and `scale` and the Cholesky of the projected block-diagonal
+      preconditioner (f32 and f64). Copy, fill and scale give the bits of the reference.
+    - tiprpo: the patch solves of SPR (f32); results change at f32 rounding scaled by the condition
+      number of the patch.
+    - `_nw_engine.set_path_override("reference")` of each package still selects the reference;
+      upstream Taichi, Metal, Vulkan and differentiated kernels use it. The new
+      `_nw_engine.path_override()` returns the forced path.
+
+### tifem 0.9.0
+
+#### Wrong results repaired
+
+- **Logarithmic-strain plasticity in dynamics.** The laws `log_strain_j2`, `log_strain_hill` and
+  `log_strain_associative` lost their history on implicit and explicit dynamics: every step started
+  from no plastic strain, answered only its own increment and still reported convergence. Two HEX8
+  stretched along z with `log_strain_j2` gave a von Mises stress of 16 MPa instead of 251 MPa at 0.6
+  % strain (explicit) and 156 MPa instead of 253 MPa at 1.0 % (implicit). Quasi-static runs and runs
+  with the thermal PDE were right.
+- **One law for several logarithmic-strain cards.** In a total-Lagrangian deck with a
+  `log_strain_j2` or `log_strain_hill` card beside an `Elastic` card, beside a card of the other of
+  these two models, or beside a card of the same model with other parameters, every element silently
+  ran the law of the first `HyperElastic` card in the file. Density was still taken per card. This
+  affects quasi-static, `implicit_dynamic` and `explicit_dynamic` runs, with or without the thermal
+  PDE, in every region that belongs to another card. Not affected are decks with one such card, and
+  cards that differ in regions or density only. Such a deck now stops, naming the cards, when the
+  elements of each card are known, for both values of `element_tangent`. `log_strain_associative`
+  cards with different parameters keep their grouped route.
+- **Orientation taken from another card.** In a deck with several cards of one `log_strain_hill`,
+  `log_strain_associative` (criteria other than `j2`) or `hgo` law, whose palettes held one rotation
+  in all, other than the identity, every element that no assignment covered got that rotation. (With
+  more rotations a palette that did not start with the identity was refused.) So the regions of a
+  card without `orientation` ran with the material axes of another card, and an orthotropic thermal
+  expansion (`Thermal.thermal_expansion_principal`) was turned in the same way. An assignment that
+  named a region of another card turned that card's elements. In the other decks with several cards
+  an element without an assignment got the identity, whatever its card's palette started with. Not
+  affected are decks with one bulk card, and decks whose palettes all start with the identity and
+  whose assignments stay in the regions of their card. Now an element takes its orientation from its
+  own card only: the assigned entry, entry 0 of that card's palette where no assignment covers it,
+  or the identity for a card without `orientation`. An assignment into another card's region is
+  refused, as it was for anisotropic `Elastic` and generalized GTN cards.
+- **First card without elements** (for example because its region name was not in the mesh, which
+  was accepted; see the next entry). The routes with one law took it from that card: its hardening
+  and moduli were used for the whole mesh, and with equal hardening and moduli its density still
+  divided the plastic heat, so the adiabatic temperature rise was wrong by the ratio of the two
+  densities, for rate-form plastic and classical GTN cards alike. Not affected are decks in which
+  every card owns elements. The law is now that of the first card that owns elements, and cards
+  without elements no longer cause a refusal of `log_strain_*` decks.
+- **Unknown region names.** A material card that names a region the mesh does not have is refused at
+  set-up, before any kernel compiles. The error names the card, the region, the regions of the mesh
+  and the closest one. The name was dropped without a message: where other cards or regions covered
+  every element the run went on, and the card or that part of it had no effect. A region of the mesh
+  file that holds no elements is no wrong name; a card that has only such regions gets a warning. In
+  a decomposed run the names are those of the whole mesh. A cohesive card needs a region number that
+  the mesh does not have, as in demos 24, 29 and 30, because its faces come from
+  `mesh.cohesive_block` and `mesh.precrack_block`; one that names a region with bulk elements was
+  always refused, and the error now says what to write.
+- A boundary condition on a node set without nodes gives a warning. In some thermal runs a
+  prescribed temperature on such a set is an error, and in a decomposed run a load on it, both as
+  before.
+- **GTN values per region or point that had no effect.** `GTN.palette`, `GTN.per_gp_f_N_strain:
+  true` and `GTN.per_gp_f_N_stress: true` passed validation, but no classical GTN route read them:
+  the run used the single values of the `GTN` block everywhere (for the two flags `GTN.f_N` and
+  `GTN.stress_nucleation.f_N`). They are refused by name now, and the forms no longer show them.
+  Values per region need one material card per group of regions, and that is possible in part only.
+  Several classical GTN cards run in explicit dynamics and quasi-static analyses with `update_flag:
+  implicit`, `PowerLawModel` cards with isotropic `Elastic` blocks, f64, HEX8, a numeric `dt`
+  without adaptive steps (explicit: without `n_steps`), held displacements and tractions as the only
+  conditions, and no thermal PDE or cohesive interface; the error of a deck outside these limits
+  names them. Several generalized GTN cards run in explicit dynamics. Generalized GTN cards refused
+  these keys before, and so did decks with several GTN cards for the two flags.
+- **GTN.** Results with `GTN.update_flag: implicit` change on every route: the return map takes the
+  hardening at the end of the step. See ticonstit below for the size of the error. `GTN.update_flag:
+  rate_tangent` is refused with `analysis_type: quasi_static` or `implicit_dynamic`; it ran there
+  with a warning. It is an explicit update: on a quasi-static notched bar it gave equivalent plastic
+  strains above 1 at hundreds of Gauss points (largest 67) where the implicit update gives 0.027,
+  and a void fraction that did not converge with the load step (0.00314, 0.00161 and 0.00109 with
+  30, 60 and 120 increments, against 0.00217, 0.00199 and 0.00191). Explicit decks with
+  `rate_tangent` change only where a return failed; see the next entry (#1438).
+- **Failed GTN returns.** A quasi-static or implicit step whose accepted state holds a failed return
+  is cut, or stops the run where there is no cut-back; with a single GTN material such a step was
+  accepted. An explicit run with one GTN card stops when a return fails in all its sub-steps, with
+  an error that names the element, the Gauss point, the reason and the step; the point kept its old
+  stress before and the run went on. Coalesced points are no failure. The host looks every 10 steps
+  and before it writes output or a checkpoint, so that no step waits for the device. Points of a
+  deleted GTN element take no more updates; where the law rejected one of them later, at melt for
+  example, it could stop the run.
+- **Explicit dynamics, moving boundaries.** A boundary with a prescribed velocity moves by the
+  integral of that velocity. Every step added `dt (V_n+1 - V_n)` too much travel, in total `dt`
+  times the net change of the velocity: 7.5 nm instead of 4.5 nm after a ramp from 0 to 3 m/s in
+  three steps of 1 ns. Every explicit run with a ramped, tabular or cyclic velocity changes by one
+  step of travel (demos fem/01, 12, 14, 17 and 19 by at most 10 um, fem/21 by 0.5 um; a wall
+  released into contact by `after_ramp` keeps the new position). Constant velocities do not change.
+  The GTN strategy used the rate of the step before; it follows the same rule now. A displacement
+  that is not zero at `t = 0` now acts on the start acceleration; before, the free nodes next to it
+  started with zero acceleration and their velocity stayed behind by `dt a_0 / 2`.
+- **Explicit dynamics, stable step.** `dt = cfl_factor h / c` was used on every mesh, but a free
+  HEX8 cube is stable only up to 0.73 `h / c` at `nu = 0.3` and 0.62 at 0.45, and bars and plates
+  one element thick only a little further, so the default `cfl_factor` 0.8 could diverge there; on a
+  deforming mesh the step could rise to 0.9 on any mesh. A run now measures the largest stable value
+  `r` of the start mesh and uses `min(cfl_factor, 0.9 r)`, and `min(0.9, 0.97 r)` as the limit while
+  the mesh deforms. Explicit total-Lagrangian runs measure `r` again when the element shapes have
+  changed enough: flat elements that are squeezed into cubes lose stability without getting shorter,
+  and a bar one element wide at `nu = 0.45` falls from 0.95 to 0.69, which left the default step 16
+  % above its limit. No limit is higher than before. Affected with the default 0.8: HEX8 meshes one
+  element wide (step 2 to 31 % smaller), thick HEX8 meshes at `nu = 0.45` (4 %), and
+  total-Lagrangian runs whose elements change shape strongly. Runs with erosion cut the step earlier
+  as elements shrink (HEX8 at 0.71 instead of 0.9 at `nu = 0.3`), because erosion can leave single
+  elements, and earlier still with strongly sheared elements. Unchanged are a fixed `dt` below the
+  limit, the start steps of the fem demos, and runs with hourglass control. Small-strain runs
+  measure once, at the start. The start costs 64 stiffness products (22 s for 8 million HEX8
+  elements on a GB10) and 49 bytes per node of temporary device memory; each later measurement costs
+  the same products (with erosion one pass over the elements), and the first of them takes 73 bytes
+  per node for the rest of the run. Restarts continue the measurements.
+- **End of the run.** A run with a fixed step ends on `solver.time.total`. Without `n_steps` the
+  step count was `int(total / dt)`: `total: 0.3` with `dt: 0.1` ran 2 steps and ended at 0.2, `0.7`
+  with `0.1` ran 6, and `1.0` with `0.4` ended at 0.8. A `dt` above `total` ran one full step past
+  the end, and `dt: auto` (`total / 100`) ran 101 steps for about half of the end times. Now a whole
+  number of steps, to `1e-6` of a step, runs exactly that number; otherwise one more, shorter step
+  follows. Affected are earlier quasi-static, implicit-dynamic, thermal-only and staggered results,
+  GTN and phase field included, without `n_steps`: the last state may belong to another time and
+  load than configured. Compare the time of the last step with `total`. The steps before the last
+  are unchanged, and so are runs with `n_steps`, path following and explicit mechanics. A restart
+  from the last checkpoint takes the missing steps.
+- **Pressure on eroded elements.** When erosion deleted an element, its pressure went on pushing the
+  nodes that other elements kept. The face now drops out of the next force evaluation, in serial and
+  in decomposed runs. Under `mode: compression_only` a pressure-only element keeps the load until it
+  is deleted. The face behind a deleted element carries no load (issue 1486), and nodal loads
+  (`traction`, `body_force`) stay on their nodes. Only runs that deleted an element of the loaded
+  surface while the pressure was not zero change, from that deletion on. Of the demos only fem/26
+  combines the two, and its pressure ends at 2.001 us: the 3-D runs of `config_3d.yaml` and
+  `config_3d_subcycled.yaml` deleted their first element after 3.1 us and the quick
+  `compression_only` run after 4.0 us, so their documented numbers stand. The stalled F-bar run
+  (`config_3d_fbar.yaml`) and the quick `mode: delete` run lost elements under pressure; whether one
+  of those was on the inner surface was not recorded.
+- **Cohesive interfaces.**
+    - The history of an interface is committed at every accepted step of runs with the thermal PDE
+      under quasi-static and implicit-dynamic mechanics. It was never committed there, so an
+      interface forgot its damage between steps. Explicit dynamics without phase-field damage
+      already committed it.
+    - `Cohesive.eta_visc` had no effect, because the time step did not reach the law. It acts now
+      (see "Experimental").
+    - Damage, not the largest opening, is the history variable; see ticonstit below.
+    - Block Jacobi and the matrix of `hp_multigrid` contain the stiffness of the interface; they
+      left it out. They take a positive definite stand-in for the cohesive tangent, described below.
+- **Abaqus `.inp` files** are read by tifem's own reader (`tifem.Mesh.abaqus`) instead of meshio.
+  These valid files gave wrong meshes without an error: a `**` comment inside a node, element or set
+  block (the block ended there and the rest was lost), a set named on `*ELEMENT, ELSET=` after an
+  unnamed block or on two `*ELEMENT` lines (the set landed on the wrong elements), `*ELSET,
+  INSTANCE=` in a file of several part instances (one copy of the part, with the set of another
+  instance), an instance with a translation (ignored), numbers written `<instance>.<number>` and
+  element sets inside an included file (lost), a set that names two sets on one line (the second
+  lost), a repeated set definition and a second `*NODE` block (each replaced the earlier one). The
+  reader refuses by file and line what it cannot read exactly, and a file meshio could not read no
+  longer ends the process. "Abaqus input files" in the tifem manual describes what is read. On files
+  of one part and one instance that meshio read right, region IDs are the same or the file is
+  refused, except:
+    - an element set whose name is in quotes gets the region of its name: `ELSET="region_1"` is
+      region 1. meshio gave it the region of its place, so a file with `"region_1"` before
+      `"region_0"` had its two materials swapped. Names in quotes keep their case and blanks; other
+      names are compared without them.
+    - `B33` and `B33H` beams are two-node lines. An `UNSORTED` set keeps its repeated members; a set
+      defined with and without `UNSORTED` is sorted without repeats. Nodes of the assembly outside
+      the instance, the node sets that hold only them, and a part that no instance uses are left out
+      with a warning. A relative `*INCLUDE` is looked up first in the folder of the file given to
+      tifem.
+    - refused by file and line: abbreviated keywords and parameters of those the reader reads or
+      refuses (`*INCLUD`, `*SYSTE`, `NS=`); keywords that move nodes or add elements (`*ADJUST`,
+      `*IMPERFECTION`, `*CONTACT INITIALIZATION DATA`, `*MATRIX ASSEMBLE`, `*TIE` without
+      `ADJUST=NO`, `*CONTACT PAIR` with `ADJUST=`, `*CLEARANCE, ADJUST=YES`, `*INITIAL CONDITIONS,
+      TYPE=NODE REF COORDINATE`), which meshio ignored; a `GENERATE` step that misses the last
+      number or a range with more numbers than the mesh defines there; numbers of 2\*\*53 or more;
+      elements of the assembly; an `UNSORTED` element set that goes back to an earlier element
+      block; a plain name in the assembly for a set of the part (write `<instance>.<name>`); a set
+      of the part defined again in its instance; an element set of the part with a region number in
+      its name that differs from the assembly's set of that name; an include name found as two
+      files; several parts and no instance; two sets that would be kept under one name.
+- **Other mesh files.** A file with volume cells of a type the run cannot use, for example wedges
+  beside the hexahedra of an `element_type: hex8` run, is refused with each such type and its count;
+  the run finished with that part of the body missing. A Gmsh `.msh` file no longer adds a region
+  made of the tags of its faces. A cohesive or pre-crack block whose bottom set or `_top` set is in
+  the file but cannot be read as faces is refused by name; a missing `_top` set let an 8-node bottom
+  set pass as a paired interface. Face sets spread over several blocks of one type pick the right
+  faces; they raised `IndexError` or picked others.
+- **Thermal stagger, quasi-static.** A pass whose mechanical or phase-field CG solve failed counted
+  as converged, and such a step was accepted without a message. Such a pass is never committed now.
+  With `solver.time.cutback` on, the step is cut and tried again. Without it,
+  `solver.thermal.on_stagger_failure: raise` (default) stops the run and `accept_last` goes on
+  without this step. A last pass that is finite and whose solves worked, but that did not meet the
+  stagger tolerance, is still kept and committed under `accept_last`; under `raise` it is cut or
+  stops the run. `solver.mechanical.preconditioner`, `nk_krylov_maxiter` and `atol` and
+  `solver.thermal.preconditioner`, `rtol` and `maxiter` had no effect: the mechanical solve ran
+  without a preconditioner (only `fgmres` with `diagonal` had one), to 1e-8 of the right-hand side
+  or 1e-12, for at most 500 iterations. They act now; the preconditioner is `diagonal` when the deck
+  names none and is refreshed on every pass. Results move within the solver tolerance. A deck that
+  sets one of the iteration limits below 500, or a large model that reaches 500, can now stop where
+  it ran before; the message names the key to raise. `additive_schwarz` is refused at validation on
+  this route. The implicit-dynamic route reports a step with a failed phase-field solve as not
+  converged.
+- `solver.thermal.type: implicit_mcv` is refused with quasi-static mechanics, which stepped backward
+  Euler and ignored `Thermal.tau_relaxation`. Thermal-only runs and dynamics keep it.
+- `Elastic.model: anisotropic` is refused with phase-field damage: the spall drive read a bulk
+  modulus of zero, so its damage never grew, and the degraded stress ignored the orientation.
+- Explicit dynamics with phase-field damage stops when the internal force or a damage residual is
+  NaN or infinite, on every rank of a decomposed run. The damage update keeps the larger of two
+  values, which drops a NaN, so a failed point read as "no damage growth". The check is one device
+  reduction and one scalar read per step.
+- `PowerLawSimp` cards take `p0` (default 1e-4), and the documented hardening is what the code
+  computes: `sigma0 + K ((p + p0)^n - p0^n)`.
+- A stiffness field (`Elastic.model: field`) refilled between the steps of a small-strain implicit
+  dynamic run is used by the next step; the tangent of the first step was kept.
+- A node that lost its last element to erosion keeps no prescribed displacement or velocity on the
+  ungrouped explicit routes. A driven node went on moving and changed the area of a pressure face.
+  Runs whose eroded nodes were free or held at zero are unchanged.
+- `step` in `erosion_log.csv` was one too high on the ungrouped explicit routes; it is counted from
+  1 now, as on the grouped route, and so are the step numbers in the log messages of the damage
+  sub-sweeps, the damage-increment cap, the reaction limit and an inverted Gauss point.
+- On an integrated GPU (DGX Spark, Jetson) memory held by the file cache counts as free. After large
+  files had been read, an explicit run skipped the measurement of its stable step and took a smaller
+  limit, so an automatic step could differ between two equal runs.
+- The CUDA run of a service with a `CUDA_VISIBLE_DEVICES` mask stays on the first GPU of the mask.
+- `build_grouped_mechanical_operator` refuses groups that leave an element uncovered when the
+  simulation has no domain bindings; its tangent kept earlier values. Configured runs were not
+  affected.
+
+#### Behaviour changes
+
+- Installed from PyPI, outside a checkout, tifem offers its catalogs, workflows and form layout to
+  the capability service, with the same content as in a checkout. The service answered these calls
+  with an error, so NW Studio and other clients could not show them. 0.8.0 had the same fault.
+- The `n_steps` rules. Explicit runs, also with the thermal equation, end at `total` or after
+  `n_steps`, whichever comes first; those whose `n_steps` reached past `total` went on before.
+  `n_steps` overrides a numeric `dt` in implicit dynamics too, so runs that set both with `n_steps *
+  dt` other than `total` change: they end on `total`.
+- A restart follows the current step settings, on every route. Quasi-static, implicit-dynamic and
+  thermo-mechanical runs take the steps left from the checkpoint's time with the current `total`,
+  `dt` and `n_steps`; a changed `n_steps` or `dt` ran past the end or kept the old step before. An
+  explicit run restarted with a smaller `dt` cap or `cfl_factor` lowers the checkpoint's step to it;
+  a looser setting does not raise it, and a limit of the deformed mesh below `min_dt_ratio` stops
+  the restart with `ExplicitDtCollapse`. With unchanged settings a restart takes the steps of the
+  uninterrupted run and ends with its bits, as tested on small HEX8 bars on the CPU with fast math
+  off.
+- A restart that is refused, or an unreadable diagnostics file, changes none of the files of the
+  earlier run. A resumed run appends to `step_diagnostics_csv`, `solver_iteration_csv` and
+  `roller_history.csv`, drops the rows after its checkpoint, keeps the VTU output in its folder and
+  replaces only the steps it writes again. Before, its first output cleared the folder. `step_count`
+  and the step numbers of the diagnostics count the accepted steps from 1 on every route; on some
+  they were one too high, and `step_count` one too low after a restart with no step left. Rows an
+  earlier version wrote keep their numbers, so a continued file can hold the number at the restart
+  twice.
+- Checkpoints that no longer belong to the run are renamed, with a warning: all that a new run finds
+  in its folder, and the later ones when a run restarts from an earlier checkpoint. Those of a
+  serial run become `superseded_<step>`, those of a decomposed run
+  `step_<step>.abandoned_<token>.json`. Before, the next restart could take the latest one of the
+  other run, and `keep_last` could delete the new ones first.
+- Checkpoints of every route record the nodes, components and pressure faces of the boundary
+  conditions and loads, the nodes of contact rollers and initial velocities, and which step controls
+  they hold. A node set with other members under the same name, or a lost control, is refused by
+  name. Older checkpoints load with one warning that the nodes are not compared.
+- Checkpoints of explicit phase-field runs with `solver_approach: explicit` hold the damage reaction
+  tangent that limits the next step. A restart without damage subcycling could take too long a first
+  step before. An older checkpoint loads with a warning, and its first step may differ.
+- Checkpoints of a run with cohesive elements hold the interface history (damage, largest opening,
+  and the opening at the last accepted step), so such a run can restart. A restart checks the block
+  names and roles, the ordered connectivity, `mesh.cohesive_quadrature` and the cohesive card, and
+  refuses an interface that differs. A deck with more than one cohesive card runs with the first
+  one, now with a warning, and cannot restart. Neither can runs with `solver.path: arc_length`.
+- Checkpoints of implicit GTN runs hold one more state; older ones load with a warning.
+- A run always writes its last accepted step, whatever the output frequency. A run restarted with
+  `output.mode: time_interval` writes at the times the uninterrupted run writes. A run with VTU
+  output into the directory of an earlier one keeps its diagnostics CSV files, `roller_history.csv`,
+  `run_metadata.json` and the folder `restart.checkpoint_directory`; its first output deleted those
+  in the directory with the old dump. `roller_history.csv` is complete up to each checkpoint.
+- A coalesced GTN point keeps flowing on quasi-static and implicit runs and loses its remaining
+  strength over the plastic strain `GTN.coalescence_drop_strain` (default 0.05), down to a shear
+  strength of 1e-6 of the flow stress in f64 and 1e-4 in f32. It became elastic before, and the load
+  rose again. The new output field `gtn_strength` is the share left; it ends at 1e-5 in f64 and 1e-3
+  in f32. Explicit dynamics and materials with a phase field are unchanged.
+- A quasi-static step with heat conduction is cut by `solver.time.cutback`, as on the other implicit
+  routes, when a field solve or a local return fails, a field is not finite, or, under
+  `on_stagger_failure: raise`, its stagger does not converge. Such a step stopped the run. Implicit
+  dynamics with heat conduction also cuts a step whose thermal or phase-field solve fails. A NaN
+  phase field no longer counts as converged.
+- A failed last sub-step that differs from the carried step by rounding cuts the carried step; the
+  rounding grew down to steps of almost no length. All messages about a failed step name the same
+  step.
+- A failed solve is never committed, on any implicit route. Results of current configurations do not
+  change.
+- Every mechanical route that evaluates one law on all elements checks that the cards that own
+  elements have the same law and parameters, and otherwise stops and names them. Values that state a
+  default count as equal to absent ones. The same law written with two models, such as
+  `log_strain_j2` beside `log_strain_hill` with the coefficients of J2, is refused; write both cards
+  with one model.
+- Refused at validation, with the field in the error, are configurations that failed later: a
+  `PF_model` without `params`; `mesh.element_type: mesh` with damage; a `restart_from` with element
+  erosion unless there are two material cards; `log_strain_*` cards with `formulation:
+  small_strain`; a load value that is not finite, for every load type and element type;
+  `solver.time.n_steps` below 1; a numeric `solver.time.dt` that is zero, negative or not finite, in
+  explicit runs (where it replaced the limit of the stable step, and the first step jumped to the
+  next ramp event or over the whole run) and in the others when `n_steps` is absent.
+- An empty `physics.damage.initial_damage` list means no seeding; the operators asked for fields
+  that were not allocated.
+- A cohesive block with more than one active bulk card is refused by name instead of running with
+  one bulk law. A blank `mesh.cohesive_block` or `mesh.precrack_block` is refused instead of being
+  read as "no block".
+- A phase-field stagger that does not end under `solver.damage.on_stagger_failure: raise` raises
+  `PhaseFieldSolveError`, a `RuntimeError`, in quasi-static runs. The phase-field box solve raises
+  it when a bound, the start or the right-hand side is not finite, without a retry, and restores the
+  field.
+- A tangent that is not finite in `hp_multigrid` is a failed solve that `solver.time.cutback`
+  retries.
+- `hp_multigrid`: `smoother_steps` defaults to 1 instead of 3; one sweep per level gave the shortest
+  solve on the cohesive DCB meshes measured. With a cohesive interface, block Jacobi and
+  `hp_multigrid` are built from a positive definite stand-in for the tangent, the secant stiffness
+  `max(1 - d, 1e-3) K`; the Krylov operator is still the tangent, so solutions do not change.
+- A requested output field that the analysis does not have is named in a warning at the first
+  output; it was left out silently. The dump raises when the mesh gives no point count (it assumed
+  8), and the run summary raises for VTK cell types whose volume it does not know.
+- The canonical text of a case leaves out `nk_krylov_maxiter` and `atol` of `solver.mechanical`, and
+  `gp_failure_fraction` and `ramp_window` of `physics.damage`, when the case does not set them. An
+  implicit GTN case without them was refused when the capability service started it.
+- The evaluation of a document reports a material without the block that the chosen physics needs
+  (`PF_model`, `GTN`, `Thermal`, or a `Cohesive` card for a cohesive mesh block) at the material;
+  the run was refused only when it started.
+- Removed: `fe_operators.BlockOperator`, `CouplingOperatorBase` and `BlockLayout`, which no route
+  used.
+
+#### New
+
+- Ungrouped explicit runs with a prescribed velocity or displacement that varies in time restart.
+- A mesh file may give the elements of one type in several blocks, for example one `*ELEMENT` block
+  per part.
+- `fstar` is written on the implicit GTN route. tifem logs at the end of a run how many GTN returns
+  the bracketing search solved.
+- `traction` and `body_force` entries share their fields, so a config with hundreds of them, as
+  consistent nodal forces are written, no longer ends in a segmentation fault. The nodal forces are
+  the same bit for bit.
+- The dump records for each field whether it lives at the nodes, the elements or the points
+  (`location` in the step's `meta.json`), and `tifem-to-vtu` and the run summary place a field by
+  it. A field whose place cannot be told is written without it, with a warning; old dumps read as
+  before.
+- A failed run of any strategy that writes `run_metadata.json` records its counters there and, under
+  `failure`, the step and the error. An interrupted write leaves the earlier file.
+- `CohesiveInterface.energy_defect` measures the energy imbalance of a step at the interface. No
+  solver option uses it.
+- The check of the reference geometry of quadratic elements reports a Jacobian with a non-finite
+  entry as `nan` on every platform.
+- `solver.arc_length.max_step_growth`, `max_measure_reversal` and `max_residual_growth` set the
+  acceptance guards of the path solver (see tisolvers). A path step that fails after a guard refused
+  it says which guard and which key. An accepted path step is committed as a whole or not at all: a
+  read that raised could leave cohesive damage of a step that was never accepted.
+- For the case tools (see nw-capabilities): `case_new` builds a block of hexahedra from its size,
+  elastic or with power-law plasticity, pulled or pressed along one axis with free or held sides; a
+  block of unidirectional plies from the ply constants and the angles, with one element set per ply;
+  and open-hole specimens with elements that become finer towards the hole. A check compares the
+  case with its mesh (node sets, element sets, element type; a mesh above 200 MB or one that takes
+  longer than 25 s to read is reported as not compared), gives the total of a `traction` or
+  `body_force`, which tifem puts on every node as a force, and warns when nothing holds a
+  quasi-static model in one direction or when a requested output field does not exist. The
+  inspection of a mesh gives the number of nodes and elements, the extent, the size and place of
+  every node set, and the region IDs the solver gives. A run summary gives displacements with the
+  place of the largest, volume averages of stress and strain, also per element set, the movement of
+  the node sets in the boundary conditions, and extremes. A run through the service writes
+  `diagnostics/run_status.json` with the steps whose solve did not converge.
+- The description of `C_voigt` gives the order of its rows, and the help of `tifem-to-vtu
+  --no-deformed` says that only a nodal field `U` moves the points.
+- The guided setup asks for the materials before the physics.
+
+#### Experimental
+
+- Experimental: runs on several processes or GPUs, `python -m tifem.parallel <config.yaml>` with
+  `parallel.decomposition`, started by `torchrun`, `srun`, `mpiexec` or, without a GPU, `python -m
+  tidist.loopback`. What has run on GPUs is in "What has run on several GPUs" of the tifem entry
+  points page.
+    - `centroid_slab` cuts the mesh into slabs, `recursive_bisection` halves it repeatedly across
+      the longest extent. The element counts of the ranks differ by at most one; eight pieces of a
+      cube of 8 x 8 x 8 elements share 217 nodes instead of 567 with bisection.
+    - Explicit dynamics, f64 and total Lagrangian: one isotropic `Elastic` card, or `PowerLawModel`
+      with spall damage, on HEX8, HEX20, TET4 and TET10; on HEX8 also `JohnsonCook` with a Gruneisen
+      `EOS`, coupled spall and shear damage, yield scatter with a seed and element erosion in both
+      modes, the model of demo fem/26. Pressure loads are on HEX8 only. Every rank takes the same
+      step and sub-steps.
+    - Quasi-static and Newmark runs in f64: HEX8, HEX20, TET4 and TET10, with one isotropic
+      `Elastic` card, one `HyperElastic` card without history, one plastic card (J2 with any
+      hardening law) or, quasi-static, one classical GTN card; HEX8 also with the one-point rule and
+      hourglass control, where a plastic card must be `PowerLawSimp` or `PowerLawModel` in a
+      quasi-static small-strain run and GTN is not available; any Krylov method; the preconditioners
+      `none`, `diagonal`, `block_jacobi` (`minres` takes `none`). Every rank takes the same Newton,
+      line-search and cut-back decisions, and one rank gives the bits of the serial run. A return
+      map that fails on one rank rejects the step on all.
+    - Quasi-static phase-field fracture with one isotropic `Elastic` card and one phase field,
+      staggered: `damage_solver` and `history`, every `phi_solver.type`, AT1, AT2 and PF-CZM cards;
+      the `spectral` and `modal_amor` splits at small strain. In the tests three CPU ranks take the
+      Newton iterations, passes and cut-backs of the serial run and agree with its fields to 1e-10.
+    - `solver.mechanical.preconditioner: block_jacobi_coarse` adds a coarse correction with the
+      rigid-body modes of every rank's piece. It needs a symmetric tangent; no time has been
+      measured.
+    - Checkpoints and restart on every one of these routes except with erosion, one file per rank
+      and a manifest, on the same number of ranks. Another number of ranks, mesh or partition, other
+      materials, physics or boundary conditions, and a missing or damaged file are refused by name
+      before any file or field changes. A restarted run ends with the bits of the uninterrupted one,
+      as tested on CPU ranks of one thread.
+    - The rest is refused by name before a run starts, a mechanical solver or time integrator other
+      than `explicit_central_diff` with `central_difference` in explicit runs included.
+      `parallel.refresh_every` is a debugging fallback. `UnifiedSimManager(context=...)` takes an
+      open `tidist` context.
+- Experimental: `physics.mechanics.element_tangent: quadrature` applies the tangent of an implicit
+  solve at the quadrature points and stores no element matrix. It covers `Elastic`, `HyperElastic`,
+  `log_strain_*`, rate-form plastic and classical GTN cards, quasi-static and implicit dynamic, on
+  HEX8, HEX20, TET4 and TET10, with hourglass control and the preconditioners `none`, `diagonal` and
+  `block_jacobi`. A full HEX8 element needs 0 bytes with a constant stiffness, 1728 with 27 values
+  per point and 2688 with 42, against 4608 stored. Per point it keeps 27 values (small strain,
+  `symmetric`), 42 (plastic cards with `exact`, `log_strain_*`) or 81 (`consistent`, and `exact`
+  with `log_strain_j2` and `log_strain_hill`; refused on full HEX8, where they exceed the matrix). A
+  cohesive interface may stand beside a `log_strain_*` card. Results agree with the stored tangent
+  to round-off. Phase-field damage, `Behaviour` and `Law` cards are refused by name. The default
+  stays `stored`.
+- Experimental: `solver.mechanical.linear_solver: direct`, a sparse LU of the assembled tangent
+  (Taichi's solver on the CPU; cuDSS through NW_Engine on CUDA, where the matrix is built on the
+  device and `TI_CUDSS_LIBRARY` names the library). It serves Newton, `solver.path: arc_length`,
+  runs with the thermal PDE (`sequential` and `staggered`) and with one implicit phase field on one
+  elastic card, with cohesive interfaces, viscous ones included, and rollers. f64, one process,
+  stateless elastic bulk cards. It keeps its factors while the tangent is unchanged, so small-strain
+  linear elasticity on one card without cohesive elements or rollers is factorised once per run.
+  GTN, explicit and coupled phase fields, plastic cards, several bulk cards with damage and
+  `mesh.element_type: mesh` are refused by name.
+- Experimental: `physics.coupling_mode: monolithic` solves displacement and phase-field damage
+  together, with the damage held between its last accepted value and one: quasi-static, small
+  strain, HEX8 (full integration) and HEX20, one isotropic elastic card, AT1 and AT2, with
+  `linear_solver: direct`. `solver.monolithic` holds its Newton settings. The force balance stops at
+  `solver.mechanical.rtol` of the load increment, or at `solver.monolithic.force_atol`;
+  `solver.mechanical.atol` is not read and refused unless it is the default. A step that fails
+  leaves every field as the last accepted step left it and is cut. `solver.monolithic.fallback` goes
+  on with staggered passes when the coupled solve fails, for example when a crack jumps through a
+  part in one load step; `run_metadata.json` counts its work. Every other combination and
+  `restart.restart_from` are refused.
+- Experimental: `contact.rollers`, rigid cylindrical rollers with a frictionless node-to-surface
+  penalty on HEX8 surfaces, for 3-D quasi-static and explicit runs. Implicit runs take `gmres`,
+  `fgmres` or `bicgstab` with no, `diagonal`, `block_jacobi` or (with `fgmres`) `hp_multigrid`
+  preconditioning, or `direct`. The explicit stable step accounts for the contact stiffness.
+- Experimental: `solver.path: arc_length` follows a load path that drives the ramped displacements
+  and the roller travel, for stateless elastic bulk cards with a cohesive card.
+    - `solver.arc_length.control.type` is `indirect`, `load_factor`, `spherical` or `dissipation`.
+      `load_factor` is plain load control and stops at a limit point. `dissipation` switches between
+      a start control (`start`) and the energy the interface dissipates per step (`enter_ratio`
+      0.05, `exit_ratio` 0.01, `energy_floor_factor` 1e-8; the floor is that factor times the sum of
+      `G_Ic dA` over the points that are not failed at the start). A step in which any driven
+      roller's load is not positive is refused. `roller_history.csv` then adds the energy balance.
+    - Viscous cohesive damage is admitted: `solver.arc_length.time_per_length` and `eta_energy`
+      define the start clock and the dissipation scale in joules, `time_per_energy` serves distinct
+      viscosities. The entry probe uses the first proposed energy increment, roller histories split
+      dissipation into held and driven work, and energy steps with nonpositive work must be at least
+      half driven.
+    - `solver.arc_length.line_search` (`off` by default, `armijo`, `armijo_on_cycle`),
+      `krylov_restart` and `krylov_restart_max` (without them the restart is `nk_krylov_restart`
+      clamped to [2, 100], with a warning), `max_energy_dlam` (limits the change of the load factor
+      per energy step), and `control.max_driven_damage` (below).
+- Experimental: `Cohesive.eta_visc`, the Duvaut-Lions viscosity of the cohesive damage, a relaxation
+  time in the unit of `solver.time`. Quasi-static runs without the thermal PDE only. Each step uses
+  its load interval, that of a cut-back retry included. Three bounds on a step, all off by default:
+  `solver.time.cutback.max_cohesive_damage_fraction` (loss of remaining stiffness at a point),
+  `solver.time.cutback.max_cohesive_driven_damage` and `solver.arc_length.control.max_driven_damage`
+  (driven damage increment, relaxation excluded). `run_metadata.json` counts the rejected steps. On
+  the stepped viscous drop of demo 30 (1.00 to 1.20 mm, `eta_visc` 1e-4) bounds of 0.3, 0.15 and
+  0.08 give an energy imbalance of 9.21, 3.67 and 1.94 % of the dissipation in 56, 99 and 157
+  accepted steps (22, 45 and 73 rejected), against 21.50 % without the bound (27 steps) and 10.11 %
+  with a quarter of the step (83). Uniform steps are more accurate at equal cost: the opening error
+  at 900 residual evaluations is about 16 % with the bound and 8.5 % without.
+- Experimental: `mesh.precrack_block` names a cohesive block whose faces start fully failed: no
+  shear and no tension, the normal penalty in compression. It stands beside `mesh.cohesive_block` or
+  alone; a face pair in both blocks is refused. `CohesiveInterface.seed_failed` does the same from
+  Python.
+- Experimental: `mesh.cohesive_regions`, parts of one cohesive interface with properties or a start
+  state of their own, for delaminations and interface defects. A region has a name, a selector
+  (`element_set`, `node_set`, or the element centroid in a `box` or `sphere`) and one effect:
+  `scale` factors, a replacement `law` card of the same kind, `eta_visc`, or `initial_damage` in [0,
+  1]. Two parameter regions, or two damage regions, may not share an element.
+  `CohesiveInterface.seed_damage` seeds from Python. Results without the key are unchanged bit for
+  bit.
+- Experimental: `mesh.cohesive_tangent_variant: exact` uses the unsymmetric derivative of the
+  cohesive law instead of its symmetric part (`symmetric`, the default). In one mixed-mode case
+  Newton took about 2.5 instead of 72 iterations per step over the softening part, with the tangent
+  rebuilt at every iteration. The change of the interface's frame and area is left out in both.
+  Quasi-static runs with `direct` and preconditioner `none`, or with `gmres`, `gmres_fused` (not
+  with arc length or implicit rollers), `fgmres` or `bicgstab` and `none`, `diagonal` or
+  `block_jacobi`.
+- Experimental: `type: Law` material cards (`Law: {name, params}`) run a law with its own state from
+  the ticonstit registry or from an installed package: small strain, full-integration HEX8, f64, one
+  card, isothermal, on explicit dynamics, and on quasi-statics for a rate-independent law with a
+  consistent tangent (`newton_krylov`, `gmres`, preconditioner `none` or `diagonal`). A failed point
+  stops the run or cuts the step before anything is committed, with its element, point and status;
+  an explicit step whose failed points all report status 1 is repeated with a smaller `dt` when
+  `solver.time.cutback.enabled` is set. The state is written by its declared names, and
+  `run_metadata.json` lists the law, its package, versions, licence and file hashes. Checkpoints
+  hold the law's state and name the law, its version, contract, precision, layout and file hashes;
+  one that does not fit is refused by name. A shipped law is identified by name and version: change
+  the version when a change of the law changes results. `set_rows` may not raise the bulk or shear
+  modulus after the start, and a checkpoint is neither written nor loaded while it holds rows other
+  than the configuration's. The rest is refused at validation.
+- Experimental: `mesh.table_element` runs a `type: Law` card on an element from an installed
+  `numerixweave-target/1` package, chosen by name. The table is checked before the run, also by its
+  hash. It gives the points, the lumped mass and the order of stress, strain and state; the example
+  HEX8 table equals the built-in HEX8 to round-off. VTU output records the table's rule, and
+  `tifem-to-vtu` uses it.
+- Experimental: `mesh.element_type: wedge6`, meshes of 6-node wedges with a wedge table and `type:
+  Law` cards, explicit or quasi-static. `.inp` and `.msh` (Gmsh 2.2 and 4.1) files are read with
+  their sets; `.vtk` and `.vtu` files are refused. The physical volumes of a `.msh` file are its
+  element sets. Inverted and degenerate elements are refused by number. The explicit step comes from
+  each free element's own mass and stiffness; an element whose node count has no known length raises
+  instead of taking the smallest node distance. Pressure acts on a face set (triangles,
+  quadrilaterals or both) or on a node set, where every boundary face whose nodes are all in the set
+  is loaded; it follows the deformation, and quasi-statics get the load tangent. VTU output uses VTK
+  cell type 13, with the node order of VTK 9.7, which is Abaqus's (`vtk.permutation: [0, 1, 2, 3, 4,
+  5]`; the older `[0, 2, 1, 3, 5, 4]` is refused). Programs built on VTK 9.6 or older show such
+  wedges turned inside out. Side sets that mix triangles and quadrilaterals serve a pressure load on
+  wedges only.
+- Experimental: composite boxels read body-labelled geometry of tiprpo (format version 2), so a
+  laminate can have any number of materials and two touching plies of one material carry an
+  interface. Phase cards may be anisotropic with one fixed `orientation` each.
+  `composite_boxel.interface` takes one Chen (2021) card or a list of cards keyed by `pair` (phase
+  ids), `bodies` (a body pair) or `default`; an interface takes the card of its body pair, else of
+  its phase pair, else the default, and a pair without a card, or a listed pair that no element
+  joins, is refused. The pair and multiphase regions come from the geometry file, and a card that
+  claims one is refused when the route is built. The outputs `interface_body_plus` and
+  `interface_body_minus` name the two bodies. Runs restart from checkpoints bit for bit; one with
+  another pair law, geometry, phase stiffness or orientation is refused.
+- Experimental: refused at validation instead of when the run is built: `deviatoric_spall_closure:
+  crack_normal` off the explicit phase-field route, with the thermal PDE, hourglass control or an
+  EOS; dissipation control and the `max_cohesive_*` bounds without a cohesive interface; a roller or
+  an arc-length measure on the whole body (`all`); under `solver.path: arc_length`, a prescribed
+  displacement with `after_ramp: release` or a time curve other than a ramp or a two-row table; and
+  an infinite or NaN `Cohesive.eta_visc`, `solver.mechanical.residual_floor_factor` or
+  `PF_model.params.dev_degradation_beta`.
+- Experimental: a decomposed config runs from the capability service on several processes, on the
+  CPU or with one GPU per process. The run shows the log of rank 0 and the warnings and errors of
+  every rank; the rest is in `diagnostics/`. `torchrun` is offered only where the service can stop
+  all ranks.
+
+#### Performance
+
+- Element tangents are summed over the quadrature points in a local matrix before each entry is
+  stored once, for small strain, cohesive interfaces and both total-Lagrangian forms. With fast
+  math, entries changed by up to 2.6 rounding units of the largest entry of a block in the TET4 and
+  HEX8 checks and 3.2 in a HEX20 probe.
+- Element tangents in f64 on CUDA use NW_Engine's `stiffness_column`, and the element loop no longer
+  copies the gradient matrix for every node pair. A step of demo fem/05 took 22 % less time and one
+  of fem/18 16 % less on a GB10, with the same iterations. Small-strain tangents that are computed
+  as one triangle and mirrored keep the reference loop, which is faster there.
+- Total-Lagrangian f64 tangents of HEX20 on CUDA are assembled in two loops with a workspace of 40
+  MB. On a GB10, 4,096 elements with 8 points took 4.9 ms against 13.4 ms for tangents of the first
+  Piola stress and 4.7 ms against 32 to 35 ms for those of the second, and the first call 1.1 and
+  1.9 s against about 10 and 20 s. It was faster at every size measured, from 8 elements to 16,384.
+- The force of the total-Lagrangian St. Venant-Kirchhoff law on HEX8, HEX20, TET4 and TET10 (no
+  hourglass control, eigenstrain, orientation, history or per-point law) uses the engine's element
+  operations, in f32 and f64. Forces, stresses and strains agree with the reference to rounding. A
+  Gauss point with `0 < |det J| <= 64 eps` times the product of the column norms of `J` counts as
+  singular now. Time of a force call on a GB10 with about 1,000,000 elements, reference and native,
+  in ms: HEX8 31.4 and 18.8 in f64 (7.72 and 7.29 in f32), TET4 2.35 and 1.77 (0.74 and 0.67), TET10
+  20.1 and 13.7 (4.24 and 4.02), HEX20 with 8 points 180.6 and 132 (41.7 and 15.4). The first call
+  takes 0.9 to 4.9 s instead of 2.8 to 30 s. On 20 arm64 cores the call is about 1.6 times as fast
+  for HEX8 and TET10 and about 1.5 times for HEX20. It was not timed on x86-64.
+  `MechanicalIntegrator.native_svk_force = False`, set before the first force pass, keeps the
+  reference.
+- `hp_multigrid` assembles the tangent on the device and refreshes the coarse operators there on
+  CUDA in f64 when the model is supported (one element type; rollers included), else it uses the
+  host and logs why. On one GB10 a refresh took 1.73 s instead of 22.5 s, with the same results.
+  `hp_multigrid.refresh_route: host` forces the host. Opening and damage of an interface refresh the
+  hierarchy instead of rebuilding it.
+- Experimental: composite boxels compile their kernels once, whatever the number of phases and
+  interface cards. On a laminate of 12 plies with 11 interface groups the cold first launch takes
+  100 s instead of 910 s with kernels per group, a step 0.41 s instead of 1.28 s and the memory is
+  796 MB instead of 1296. Results move in the last bits. The checkpoint format is unchanged.
+
+### tifft 0.4.0
+
+#### Wrong results repaired
+
+- A finite-strain run writes `P` and `F` by default, and refuses `stress` and `strain` in
+  `output.fields`. It accepted both, and they were the default; the written `stress` was zero and
+  `strain` was the deformation gradient. The solve was right. The Cauchy stress is `P Fᵀ / det F`.
+- The stress that a small-strain run writes for an elastic phase with a local `orientation` includes
+  the orientation. The solve applied the angle, but the written field, and the average stress taken
+  from it, were those of the unturned material. Such runs have the right strain and the wrong
+  `stress`. A shear-band phase field (`pf_type: asb`) on such a phase was driven by the same stress.
+  Finite-strain runs and plastic phases were not affected.
+- At finite strain, `type: Elastic` with an anisotropic `Elastic` block uses its `C_voigt`, the same
+  law as `type: ElasticAnisotropic`. The run took the calibration values `E` and `nu` as an
+  isotropic material without a warning, or stopped when they were missing. Plastic materials take
+  isotropic elasticity only and refuse an anisotropic `Elastic` block; at finite strain they ignored
+  its `C_voigt`. Cards of the types with a block of their own (HGO, Neo-Hookean,
+  `ElasticAnisotropic`) took that block and refuse an anisotropic `Elastic` block too.
+- `linear_solver: fgmres` with Newton steps gave strain fields that are not compatible, and wrong
+  plastic strain: in a small two-phase cell the largest plastic strain was 0.0098 to 0.0117 instead
+  of 0.0090. The cause and the repair are in tisolvers (FGMRES). The default `linear_solver` is not
+  affected.
+- The phase-field KKT certificate accepts no state whose residual, iterate, bounds or load is NaN or
+  infinite. With `solver.damage.kkt_tol` set, such a solve could stop as `kkt_converged` after 0
+  iterations. The solve now ends as `nonfinite`, and the load step is refused under
+  `on_stagger_failure: raise`. The composite bulk and fiber-rupture maps had the same fault, and no
+  longer call a finite value above 1e300 non-finite. The error "non-finite damage after the solve"
+  of a fiber channel fires on a NaN too. Results on finite data do not change.
+- `phi_solver.type: lbfgs_b` stops only when the RMS of the residual is below `kkt_rms_tol` too,
+  serially and on several ranks. It ignored that tolerance without a message.
+
+#### Behaviour changes
+
+- A case that leaves out `output.fields` runs: the default is `stress` and `strain`. It named
+  `displacement`, which tifft does not have, so every such case failed at its first output. A field
+  that no case has is refused when the file is loaded, and so are `P` and `F` in a small-strain
+  case.
+- `grid.spacing` must be positive and finite, and every entry of `grid.dims` at least 1.
+  `PF_model.params` and `composite_boxel.pf` refuse an infinite or NaN `Gc`, `ell` or
+  `dev_degradation_beta`.
+- Refused at validation instead of when the run is built: a split law (`mechanical_degradation:
+  spectral` or `modal_amor`) with `formulation: finite_strain`, and `solver.fft.backend: cufft` with
+  `torch_device: cpu` or `mps`. The capability provider refuses an explicit cuFFT backend before the
+  start when the run is not on `cuda`.
+- A run and the case check warn when an even grid cannot resolve layers that fill the cell and have
+  an odd number of voxels, with the estimated error of the elastic stiffness and what helps. The
+  case check reads phase maps up to 256³ voxels. Results do not change.
+- With the same `reduced_fiber.max_evaluations` a coupled correction can go further, because a
+  Jacobian product costs one residual evaluation (see tisolvers).
+- `nw-tidist` is now a dependency of `nw-tifft`.
+
+#### New
+
+- Yarns with crack planes (`yarn_cohesive`) may share `(Gc, ell)` with each other and with the
+  matrix, and may be the only phase-field materials. Such a deck was refused at construction.
+- For the case tools: `case_new` builds a cell (a laminate, or a plain, twill or satin fabric with
+  the fibre direction following the tows; the fabric needs the optional package `nw-microgen`) and a
+  stiffness case around a voxel file that exists. The laminate uses `nyquist: native` with the
+  `rotated` scheme for an odd `voxels_per_ply` on an even grid, where 0/90 cells would be up to 3.2
+  % too stiff in shear across the plies for a typical carbon ply. The inspection of a voxel file
+  names the axes along which the phases do not change. `result_summarize` gives average stress and
+  strain for every step and phase, extremes, and notes on what went wrong; for linear elastic phases
+  under six independent strains also the effective stiffness and the engineering constants.
+- A run started by the capability service writes its full error to `failure.txt` in the run folder.
+- The workflow of a demo that sets `allow_experimental` has the maturity `experimental`. The
+  description of `C_voigt` gives the order of its rows.
+
+#### Experimental
+
+- Experimental: `parallel.decomposition: x_slab` runs tifft on several processes or GPUs, one x slab
+  of the grid each, with `python -m tifft.parallel config.yaml`; `python -m tifft.parallel.export
+  <directory>` writes the files of a serial run from the pieces. In f64 it takes
+    - small-strain isotropic elasticity under prescribed macroscopic strain, with CG, MINRES,
+      BiCGSTAB, GMRES or FGMRES and no preconditioner or, except for MINRES, `reference_green`;
+    - plasticity and finite strain with Newton steps: `PowerLawSimp` at small strain with the J2 or
+      the Hill48 criterion, `Elastic` and `J2FiniteStrain` under a prescribed deformation gradient,
+      with `gmres` or `fgmres` without a preconditioner. A finite-strain case must set
+      `output.fields` to `F`, `P` or `phase_indicator`, because the default fields are refused
+      there. A return map that fails on one rank rejects the increment on every rank;
+    - staggered fracture at small strain with `pf_type: spall` and isotropic degradation: AT2 with
+      `phi_solver.type: cg`, and AT1, AT2 and Wu's law with `fista`, `pdas_cg`, `pdas_vi`, `hybrid`
+      or `lbfgs_b`, with `kkt_tol`, `kkt_rms_tol`, `line_search`, `pff_lhs_mode: newton`,
+      `tangent_floor_over_a0` and `enable_energy_diagnostics`;
+    - yarns with crack planes and fiber-rupture channels, with the bounded solvers. The damage of a
+      channel can be written (`damage_fiber_m<id>_full`).
+
+  Bounds, residuals, energies and increments cover the whole grid, so the ranks take the passes of
+  the serial run; `lbfgs_b` can take a few iterations more or less. When the line search rejects a
+  direction, the linear system is solved again with the tangent of the last accepted iterate, where
+  a serial run takes that of the last trial. `parallel.transport` is `host`, `nccl` or
+  `nccl_native`; over the last two the transform blocks and the sums of the solvers stay on the
+  GPUs. `auto` does not choose them. Everything else is refused by name before anything is
+  allocated. What has run on GPUs, and how fast, is on the stability page and in the configuration
+  reference. The stability page also lists the Python parts: the slab transform with NumPy or cuFFT,
+  and the Green, phase-field and compact-gradient operators on slabs.
+- Experimental: checkpoints and restart, serially and with `x_slab` (`restart.checkpoint_frequency`,
+  `restart.restart_from`), for small and finite strain, J2 and Hill48 plasticity, and staggered AT2
+  fracture with `phi_solver.type: cg`; not with a bounded phase solver, yarns,
+  `tangent_floor_over_a0` or `enable_energy_diagnostics`. A restarted run gives the bits of the
+  uninterrupted one on the same number of ranks, as tested on the CPU. A config that cannot restart
+  is refused at validation; another number of ranks, other materials, loading or solver settings, a
+  missing or damaged file, and the output folder of another run are refused before anything changes.
+  Another device or transform is allowed and logged; the result then differs by round-off.
+- Experimental: `composite_boxel.interface` takes a list of Chen (2021) cards keyed by `pair` (phase
+  ids) or `default`. A missing pair, or a listed pair that no boxel joins, is refused. The key
+  `bodies` of tifem is reserved and refused at validation.
+- Experimental: a normalized document with `composite_boxel.bulk_pf` and `coupling: picard` can be
+  read again. Such runs could not start from the capability service, and neither could runs with
+  `solver.route: variational_energy`, which need `fast_math=False`; the service sets it now.
+- Experimental: the errors of `composite_boxel.pf.yarn_cohesive` and `composite_boxel.pf.ell_axes`
+  point at these fields.
+
+### tipf 0.2.0
+
+#### Wrong results repaired
+
+- A rejected sub-cycle of the KKS concentration (`concentration_update: subcycled`) no longer leaves
+  its diffusion coefficients to the retry. The first sub-step of a retry used `D_phi_i` of the
+  projected phase; it now uses that of the solved phase. Results change only for steps in which a
+  sub-cycle was retried. `SubcycledConcentrationStage` takes `restore_coefficient` and requires it
+  for a model with `D_phi_i`.
+- `materials.interactions` and `materials.phase_species` refuse two keys for one entry, such as `12`
+  and `21`, or `1_1` and `1_01`. The model read one of them without notice.
+
+#### Behaviour changes
+
+- `solver.implicit.concentration_update` other than `explicit` is refused at validation for a model
+  without species.
+- An `implicit_fd` run in f32 changes: its finite-difference products are f64 differences now (see
+  tisolvers).
+
+#### New
+
+- A serial run writes `dumps_manifest.json` beside its dumps, which records the run that the dumps
+  are of. The `shards_manifest.json` of an `x_slab` run has the new key `identity` for the same
+  purpose. A run restarted into the output folder of another run is refused by name.
+- `result_summarize` reads tipf runs: phase fractions, the share of interface points, concentrations
+  and their drift, a warning when a phase field leaves the range 0 to 1, when the phase fields
+  hardly changed, and when the last step was not written.
+
+#### Experimental
+
+- Experimental: `physics.anisotropy.kind: cubic` runs `multiphase_kks` with a fourfold interface
+  energy, with the keys `zeta` (strength, below 1/15) and `angle_deg` (crystal angle), one value
+  each for all phases. It needs a 2-D grid and `solver.kind: explicit_fd`; every config with `cubic`
+  was refused before. The fields of the law are checked against an independent NumPy form; growth
+  shapes are not validated. A Neumann face of `phis` lets no orientation-dependent flux through and
+  mirrors the crystal, so half a domain equals the symmetric whole one when the angle is a multiple
+  of 45 degrees. On a Dirichlet face the law uses the one-sided gradient. An interface wider than 1
+  um is refused, because a fixed cut-off in the law would remove part of its driving term.
+- Experimental: `parallel.decomposition: x_slab` also runs KKS with cubic anisotropy, `imex_fd` with
+  GMRES and FGMRES beside MINRES (`binary_allen_cahn` only, as before), and `implicit_fd` in f64
+  with GMRES or FGMRES for both models, KKS with every `concentration_update`. A failed solve, a
+  value that is not finite or a `dt` that differs on one rank raises the same error on every rank,
+  and a sub-cycle that goes bad on one rank is repeated on all. `phi_gate: live`, `lagged_prefactor:
+  false`, `cg`, `bicgstab`, f32, and cubic anisotropy with `implicit_fd` are refused by name. A
+  GMRES basis too large for 32-bit indices is refused before anything is allocated. A run record
+  that cannot be written stops every rank with the same error.
+- Experimental: checkpoints and restart, serially and with `x_slab`, for both models and every time
+  integration (`restart.checkpoint_frequency`, `restart.restart_from`). A restarted run gives the
+  bits of the uninterrupted one on the same number of ranks, with the same dumps, handoff and
+  iteration counts, as tested on the CPU; on a GPU the fields agree to round-off. Another number of
+  ranks, other physics, solver or `time.dt` settings, and a missing or damaged file are refused by
+  name. A case started through the capability service may restart from a checkpoint folder in the
+  allowed folders.
+- Experimental: `python -m tipf.parallel` no longer falls back to the CPU when the backend in
+  `TI_BACKEND` does not start. Runs on several processes start from the capability service too.
+- Experimental: `ImplicitFDStrategy` refuses a model built on a slab grid without `context`,
+  `halo_exchange` and `step_boundary`; it ran the serial step on the padded storage.
+  `ExplicitFDStepPlan` gains `halo_depths`, the ghost depth at which each exchanged field is read,
+  and `IMEXIntegrator` the keyword arguments `step_ops`, `space` and `on_nonconvergence`.
+
+#### Performance
+
+- A residual evaluation of `implicit_fd` computes the phase rates only. The energy density, and for
+  KKS the antitrapping current, `D_phi_i` and the stored mobility, are computed once per step for
+  the accepted state; isotropic models also skip the phase gradients in the residual. Results are
+  equal bit for bit without fast math and change by round-off with it. The step-start state is put
+  back once per Newton solve instead of after every evaluation. If the phase Newton solve raises,
+  those fields hold the values of the step before. `ExplicitFDStepPlan` has the optional field
+  `residual_stages`.
+- A serial `implicit_fd` run copies only the fields in `output.fields` from the device at a dump.
+
+### ticonstit 0.20.0
+
+#### Wrong results repaired
+
+- **Implicit GTN return.** It takes the matrix flow stress at the end of the step, in the yield
+  function, the work closure, the Newton matrix and the consistent tangent. Before, a step did not
+  contain its own hardening, and the stress of a hardening material was too low by an error
+  proportional to the step. For a steel hardening as `900 (e0 + e)^0.15` MPa and a bar stretched to
+  3.25 % without voids, 8 steps gave a nominal stress of 508.5 MPa, 32 steps 516.2 MPa and 128 steps
+  518.0 MPa; the J2 value, which the return now follows, is 518.6 MPa. The first of the 8 steps gave
+  348.8 MPa instead of 390.9 MPa. `rate_tangent` and the generalized GTN laws keep their results.
+- The implicit GTN return is converged only if its residuals are small, and gives back one
+  consistent state; a root with falling matrix strain is refused. Large steps could return stresses
+  far outside the yield surface as converged. The return also reports failure where the matrix has
+  no strength (at melt) or loses it within the step, and where the porosity of the step would pass
+  `ff`; before, that porosity was cut to `ff` and the step accepted. The output `failure` holds the
+  reason. The flow-rule residual is judged relative to its own terms and the line search has no
+  units, so models in MPa and in Pa take the same iterates.
+- Where a steeply falling table, a very small initial strength or a hardening law of your own leaves
+  Newton without a solution or with a wrong root, a bracketing search finds the first state that a
+  growing load reaches. Behind a table piece that falls more steeply than the stress unloads
+  elastically (`3 mu` in shear) no state is connected to the start of the step; the return then
+  takes the first one behind the drop. Such points take longer. `state_search` of the law compiles
+  the search in or out.
+- In f32 the GTN law treats a point as coalesced only at its limit (`coalesced_response:
+  limit_surface`); with `ff - fc` below about 1e-3 it could return a stress far too low. An `ff`
+  that exceeds `fc` by less than 4 units in the last place is refused. The cosh argument is limited
+  to 39.9 in f32, so a yielding point under very high pressure is not taken as elastic.
+- **Cohesive damage.** Damage is the history variable of `CohesiveLaw`. The law kept an opening
+  history, floored by the onset opening of the current mode mixity; read later at another mixity,
+  that history could lie past onset. A point in compression with round-off shear could have damage
+  at any opening in mode I, real shear below onset did the same, and after damage a change of mixity
+  could lower the damage. Now damage never decreases, and a point below onset at every mixity it has
+  seen keeps `d = 0`. Pure-mode and proportional loading, unloading and reloading are as before.
+    - `delta_max_out` is the largest effective opening seen, for post-processing. `delta_max_in`
+      enters this output only, not the damage: pass both `damage_out` and, if you use it,
+      `delta_max_out` back at the next step.
+    - The update has no absolute tolerances, and results no longer depend on Taichi's `default_fp`.
+      The former tangent lost most of its mixity coupling at openings of a few nanometres. Both
+      tangents use the B-K power law down to tiny positive mixity.
+    - A mixity whose toughness is below the elastic energy at onset (`2 G_c K < sigma^2`, usually a
+      penalty stiffness too low for the strength) is brittle: elastic up to onset, fully damaged
+      past it. The law warns at construction when a sampled mixity has no softening branch, and when
+      the ratio of final to onset opening (`softening_ratio(B)`) is above 8.4e3 in f32 or 4.5e12 in
+      f64, where rounding makes the traction near the final opening inaccurate. Use f64 for stiff,
+      tough interfaces.
+    - Strengths, toughnesses and stiffnesses that are not positive and finite, a `bk_eta` that is
+      not positive, and a negative `eta_visc` raise `ValueError`. At pure mode I the slip column of
+      the tangent is the one-sided derivative for `bk_eta > 0.5` only.
+- **Viscous cohesive damage** (`eta_visc > 0`) is backward Euler: `d = d_n + w (d_ri - d_n)` with `w
+  = dt / (eta + dt)`. The law weighted the rate-independent damage by `eta / (eta + dt)`, so shorter
+  steps relaxed more (from `d_n = 0` toward 0.5 at `dt = 0.1 eta` it returned 0.4545 instead of
+  0.0455), and its tangent blended in the undamaged stiffness. The tangent is now the exact
+  derivative of the traction. `eta_visc = 0` gives the same bits. An f32 law refuses an `eta_visc`
+  that is not a positive finite f32, and steps with `dt / eta` below about 1e-7 leave the damage
+  unchanged there.
+- The second derivative of the phase-field degradation is finite in f32 at a fully cracked point. It
+  was NaN, and a tifem run in f32 whose elements were fully cracked at every point stopped in the
+  first steps (demo fem/14).
+- f64 calculations under `default_fp=ti.f32` keep f64: `sym_eig3` (eigenvalues were off by 6e-8
+  relative, zero below 1e-45 and NaN above 3e38), `spd_log`, `spd_exp` and `dlog_spd` (errors of
+  5e-10 in the logarithm and 1e-7 in the exponential), and the factors of the modal-Amor split.
+  Results under an f64 default are the same bit for bit.
+
+#### Behaviour changes
+
+- The certificate of `LogStrainJ2` and `LogStrainHill` no longer refuses a converged point because
+  of round-off, which stopped tifem runs at random points (residual 2.0002e-12 against a tolerance
+  of 2e-12). `certify_returned_pk2_stress` reuses the trial state of the return map (`with_trial` of
+  the `*_diagnostics` entries) and allows the solver tolerance plus the measured round-off of
+  recovering the stress: together about 2.01e-12 in f64 and 6e-6 to 1e-5 of the yield stress in f32
+  for steps of up to 1 %, and never more than 1e-3 above the tolerance.
+  `certify_pk2_stress_diagnostics` takes any state and allows more. The solver tolerance is
+  unchanged.
+
+#### New
+
+- `CohesiveLaw.dissipation(inp, start_n, start_s)` returns the energy per area that the damage of a
+  trial opening dissipates, its derivatives with the opening and with the opening at the start of
+  the step, and the trial damage. For a rate-independent law it is exact for any step at fixed
+  mixity: complete separation in one mode gives `G_Ic` or `G_IIc` to rounding in 1 to 640 steps. For
+  a viscous law it is second order in the discrete work balance and first order against the
+  continuous integral, because the damage update is; steps in which a point crosses onset or failure
+  stay first order. Use the time increment of the traction update; a zero increment freezes viscous
+  damage. `dissipation_split` separates the relaxation at a held opening from the work of the
+  opening change. `require_incremental_dissipation` refuses the laws without such an energy
+  (`Chen2021Law`, `VariationalInterfaceLaw`, `PlaneLaw`) and a B-K law with `bk_eta <= 0.5` and
+  `G_Ic != G_IIc`; `dissipation_point_problem` gives the reason for one parameter set.
+- `update_at`, `secant_stiffness_at`, `dissipation_at` and `dissipation_split_at` evaluate the law
+  with the parameters of one point; `point_params` builds a set, `check_point_params` checks one and
+  `host_params` returns those of the law. `secant_stiffness(damage, delta_n, floor)` gives the
+  secant.
+- `CompositeLocalCZM_ti.LocalCZMDeviceSolver` runs any number of parameter slots with one set of
+  kernels: `C_yarn` and `C_matrix` may be stacks, with one `Chen2021HostParams` per slot, and a
+  voxel takes the slot of `LocalCZMDeviceInputs.slot`. The one-pair constructor is unchanged. Split
+  constituent laws take one slot.
+- JSON schemas of `numerixweave-target/1`, the file format in which a generator such as MechDSL
+  hands laws and element tables to NumerixWeave, ship in `ticonstit/user_law/schemas/`.
+  `ticonstit.user_law.target_package.check_package` checks a package without running it: schemas,
+  hashes, entry points, names, parameters, reference files, element tables, and the device code
+  (constants that would lose precision, names outside an allowed list, results and indices that do
+  not fit). Element tables are rebuilt from their basis and compared with the known cells. The
+  15-node wedge is not supported yet. The check finds generator mistakes; it is no security
+  boundary.
+
+#### Experimental
+
+- Experimental: `ticonstit.user_law`, laws with their own state under the contract `UserLaw_v1`
+  (state variables with frame and transport, capabilities, runtime parameter rows, status codes),
+  with a registry of their own (`register_law`, `get_law`, `list_law_names`). `Chaboche` ships: J2,
+  Voce radius, zero to four backstresses (`gamma = 0` allowed), backward Euler, f64, small strain,
+  isothermal, with a consistent tangent. A converged step without a derivative asks for a retry in
+  the tangent functions and is unchanged in the others. `J2KinematicLaw(..., radius=, n_radius=)`
+  takes any object with `radius(p, row)`; its value is tested at every evaluated point (`R <= 0`,
+  `dR < 0`, a falling `R`, or `p` above `p_max` is a domain error). `ticonstit.user_law.ops` holds
+  tensor operations for device code. A material-point driver runs strain, mixed and uniaxial-stress
+  paths; `MaterialPoints.commit_row` refuses a trial that is not current and converged. The
+  `Chaboche` carrier of the `plasticity` registry is unchanged.
+- Experimental: these J2 laws run at large strain on the material point on the Hencky route
+  (`ticonstit.user_law.hencky`), with `HenckyPoints`, `run_deformation_path`,
+  `run_mixed_deformation_path` and `run_uniaxial_stress_hencky`. Backstresses turn with the relative
+  rotation of the polar frames; the small-strain return map is unchanged in Kirchhoff stress. Laws
+  declare it with the kinematics value `"hencky"`; `kinematics` must always contain `"small"`. The
+  route refuses a step whose spectral decompositions lost the smallest eigenvalue (stretch ratios
+  beyond about 4e3) or whose rebuilt state could not start the next step. No consistent tangent and
+  no tifem route yet.
+- Experimental: laws and elements from installed packages. A distribution that names a `hardening/1`
+  or `local_residual/1` item in the entry-point group `numerixweave.laws`, or an `element/1` item in
+  `numerixweave.elements`, adds a law or an element that tifem finds by name. A `hardening/1` law
+  has 0 to 4 backstresses. `LocalResidualLaw` solves the equations of a `local_residual/1` item by
+  Newton inside their bounds to 1e-12 and forms the consistent tangent (with two or more unknowns
+  NW_Engine solves them); `stiffer_than_elastic: true` is refused on explicit dynamics and
+  `rate_dependent: true` on quasi-statics. A package is checked before its code runs; one with a
+  fault, a name offered twice and a reserved name are refused with the distribution and all
+  problems, and stop no other law. `python -m ticonstit.user_law.check` checks an installed
+  distribution or a folder: values, derivatives, tangent, random inputs, rotation and default
+  precision; `--list` shows what is installed. It does not check that the Jacobian of a
+  `local_residual/1` law is regular, nor `delta_p` and `d_eps_p`. `ElementTable` holds a checked
+  element table; its arrays are read-only. Template to copy: `examples/constit/05_law_package`.
+- Experimental: `PFF.elastic_damage_point.ElasticDamagePoint` returns the stress and the crack drive
+  of a damaged elastic point with their derivatives.
+- Experimental: `ElasticAnisotropic` takes one fixed orientation on small strain; the rotated
+  stiffness serves tifem's composite boxels.
+
+#### Performance
+
+- Experimental: the Newton kernel, the tangent and the block kernels of the local solve of composite
+  boxels are smaller, so they compile faster. The cold first launch of a composite-boxel case on a
+  CPU fell from 90 to 57 s with one interface group, from 92 to 58 s with 11, and from 118 to 78 s
+  for a laminate of eight materials; the two scalar block kernels take about 4 s instead of 35 s per
+  local solver. Results are equal bit for bit without fast math and move in the last bits with it
+  (at most about 1e-14 of the peak).
+
+### tisolvers 0.5.0
+
+#### Wrong results repaired
+
+- `FGMRESSolver` stops its basis when the estimated residual meets the tolerance, as `GMRESSolver`
+  does; the true residual still decides. A restart block always ran to its end, and on a singular
+  consistent system the solution took an arbitrary part in the null space that no residual shows.
+- `FRNCGOptimizer` computes the gradient norm on a restart step too. The step after the first one
+  always had `beta = 0`, and the step after a periodic restart divided by an older gradient norm.
+  `beta` is also no longer set to 0 for a squared gradient norm below `1e-14`, a cutoff that
+  depended on the units of the energy. Iterates and iteration counts change, on one rank and on
+  several; with the exact step on a quadratic function they are now those of the linear conjugate
+  gradient method. The last digits change for f32 fields. A restart needs one reduction less.
+- `PDASCGSolver` no longer depends on the units of stiffness and load. tifem runs with
+  `phi_solver.type: pdas_cg` stopped with "Phi box solve did not converge", some at their first load
+  step: a fixed bound ended the inner CG early when the numbers were small, and nodes with a drive
+  below 1e-8 were held at the lower bound and freed about one layer per iteration. The default outer
+  tolerance (`tol_pdas=None`) is relative to the load; it was 1e-6 in the units of the load, and a
+  given `tol_pdas` stays absolute. The accepted field is inside its bounds exactly.
+  `HybridDamageSolver` has the same default `pdas_tol`.
+- `PDASCGSolver` and `PDASVISolver` decide per component on a vector layout which entries are on a
+  bound. One active component held the whole point back, and the solve could report convergence away
+  from the solution. Scalar layouts, which all applications use, are not affected.
+- `FISTASolver`, `PDASCGSolver`, `PDASVISolver` and the hybrid end with `nonfinite` when the start,
+  a bound, the right-hand side, the gradient or the residual is not finite. One NaN in the FISTA
+  start gave `d = 1` everywhere with `converged=True`, a NaN in the lower bound was dropped, and a
+  NaN gradient at a bound counted as a satisfied bound. FISTA also refuses a Lipschitz constant that
+  is not finite. The step norm of the reduced-Schur and block Newton solvers is NaN when the step
+  holds a NaN. Finite inputs give the same bits.
+- The hybrid no longer skips its PDAS stage when its warm-up measured no residual. `kkt_diagnostics`
+  reports NaN for the projected residuals when the gradient is not finite.
+- `NewtonKrylov.solve_linearized` with the built-in finite-difference product refuses `rhs is F`
+  with every Krylov method, because the product overwrites `F`. With `method="fgmres"` it evaluates
+  `F(x)` at entry, where it differenced against whatever `F` held; the restart after a rejected line
+  search uses `F(x)` and not the last trial residual, and a failed solve returns `F = F(x)`.
+- GMRES applies every nonzero coefficient of its solution update; it skipped those of magnitude up
+  to `1e-30`, and such a solve ran to `maxiter`.
+- `ArcLengthSolver.step` with a first `ds` below `ds_min` returns `ds_below_min` before anything is
+  written; it restored an older load factor, so the pair no longer lay on the path.
+- `CoarseSpace` decides which columns are dependent on columns of unit norm. Columns in a stiff and
+  in a very soft part of a body could be dropped.
+- f64 fields under `default_fp=ti.f32` keep f64 in every kernel argument and local value: the
+  coefficients and norms of the Krylov, nonlinear and damage solvers, the finite-difference
+  coefficients of `NewtonKrylov` (products were off by about 1e-8), the small QR of FGMRES (entries
+  near 1e80 overflowed), the multi-lane sums of GMRES and FGMRES, `sym_eig3` (eigenvalues 3e-8
+  instead of 1e-15), the weight of `AndersonMixer`, the 6x6 block inverse and the `sqrt(2)` scaling
+  of `ProjectedBlockDiagonalPreconditioner`. Results under an f64 default are the same bit for bit,
+  and so are f32 fields under an f32 default, with two exceptions on CPU and CUDA: the scalars of
+  the arc-length continuation and the signed compensated reduction are f64 now.
+
+#### Behaviour changes
+
+- `ArcLengthSolver` has acceptance guards against a corrector that converges on another branch. A
+  converged attempt is refused and cut back when `|Δu| / ds` exceeds `max_step_growth` (1e2) times
+  that of the previous step, and an attempt fails once `|R|` exceeds `max_residual_growth` (1e3)
+  times its predictor value. A third guard, `max_measure_reversal`, is off by default because it can
+  refuse steps in equilibrium. `None` switches a guard off. The largest ratios of accepted steps in
+  the tests were 1.91 and 1.17; results are the same bit for bit where no guard fires.
+- `krylov_restart` of `ArcLengthSolver` is no longer cut to 100, and `GMRESSolver` and
+  `FGMRESSolver` accept `max_restart` above 100 (the warning above 40 stays).
+- `NewtonKrylov` and `ArcLengthSolver` raise `RuntimeError` when a callback of a running solve calls
+  the same solver again, before any field changes.
+- `NewtonKrylov`, after a finite-difference product, leaves the state that the residual writes at
+  the perturbed point; `x` and `F` are restored, also when the residual raises.
+- `FGMRESSolver.solve` returns `info=2` for a NaN or infinite `rtol` or `atol`, as `GMRESSolver`
+  does. A negative one is still a `ValueError`.
+- `PDASCGSolver` reports `nonfinite` instead of convergence when its final residual is not finite.
+  `active_frac_cap` of `FISTASolver` is a fraction of the components, not of the points. An
+  iteration budget that is not an integer is refused. `finalize()` of the PDAS solvers allocates all
+  fields.
+- `LBFGSAdapter.solve` with `max_iters=0` returns the energy and the gradient norm of the start; it
+  raised `UnboundLocalError`.
+- The smoothed-aggregation hierarchy of vector operators aggregates by node on every level, with one
+  coarse unknown per near-null-space mode; coarsening by scalar unknown stalled below the fine
+  level. Nodes without a strong neighbour get no coarse unknowns. Iteration counts of vector
+  problems change. Coarsening that stops above `max_coarse` logs the reason, and the dense coarse
+  solve raises above 4000 unknowns. A V-cycle that cannot be built leaves nothing allocated.
+- `galerkin_rap` and `constrain_coo` keep entries that come out zero, so an operator whose values
+  change refreshes the hierarchy instead of rebuilding it; `operator_complexity` counts them. A
+  tangent or product that is not finite raises `NonfiniteOperator`, which `NewtonKrylov` turns into
+  a failed solve; another nonzero engine status raises `RuntimeError` instead of returning the host
+  result.
+- Documented as single-rank only: `LOBPCGSolver`, `BatchedLOBPCGSolver`, `ProjectedJacobi`,
+  `BatchedProjectedJacobi`, `BlockOrthogonalizer`, `MixedProjectedLBFGS`, `ReducedSchurNewton`,
+  `BorderedReducedSchurNewton` and `MonolithicBlockNewton`. On fields split between ranks they
+  return the results of one rank without refusing.
+
+#### New
+
+- Whole-field operations `copy`, `fill` and `scale` in `tisolvers.utils.native_field`. A sparse
+  source of `copy` leaves the other cells of the destination as they are on the reference path; the
+  native path takes dense fields only and raises.
+- `FISTASolver.solve` accepts `max_iter=0` and an upper bound field on a vector layout;
+  `PDASCGSolver.solve` accepts `max_pdas_iter=0` and `max_cg_iter=0`. `LBFGSBoxAdapter.solve` takes
+  `kkt_l2_tol` and returns the 2-norm of the residual.
+- `NewtonKrylov.set_residual_failure_flags(flags, retry_flagged_trials=True)` makes the line search
+  shorten a step whose trial raises a flag; the default still raises.
+- `ArcLengthSolver.set_trial_constraint` takes a constraint `M(u, λ) = ds` supplied by the caller,
+  for example the energy dissipated in the step, and `secant_state(x)` puts the predicted state into
+  the fields for the duration of a `with` block. Spherical and linear constraints are unchanged bit
+  for bit.
+
+#### Experimental
+
+- Experimental: `tisolvers.utils.collective.CollectiveSpace(layout, owned_mask_or_bounds, provider)`
+  lets a solver run on several ranks (`space=`): sums, norms and decisions count the entries that
+  each rank owns, so every rank takes the same path. `Layout.from_components` and
+  `utils.layout.float_dtype` describe a field for it. A rank that passes other options, another
+  method or a wrong argument, or fails before the solve, makes every rank raise the same
+  `CollectiveFailure`. Solves without a space keep their bits. It is taken by
+    - CG, PCG, BiCGSTAB, MINRES, GMRES, `GMRESSolverFused`, `GMRESSolverFusedV2` and `FGMRESSolver`,
+      with a preconditioner whose apply is pointwise (identity, diagonal, block Jacobi) or that
+      declares `COLLECTIVE_APPLY` (and, with ghosts, `EXCHANGES_GHOSTS`); MINRES takes none;
+    - `NewtonKrylov` in f64, with every inner Krylov method; no preconditioner, a pointwise one, or
+      one that declares both `COLLECTIVE_APPLY` and `EXCHANGES_GHOSTS` (none with MINRES); and
+      `solve_linearized` with a user product; a direct `step()`, another inner solver,
+      `masked_apply`, a nonmonotone window and adaptive `c1` are refused by name.
+      `reevaluate_before_retry=True` evaluates the residual at the base iterate before a retry;
+    - `FISTASolver`, `PDASCGSolver`, `PDASVISolver` and `HybridDamageSolver`; with `global_index`
+      their pseudo-random vectors are those of the serial solve;
+    - `FRNCGOptimizer`, `LBFGSAdapter` and `LBFGSBoxAdapter`, with the history on the host;
+    - `AndersonMixer`, `TensorAndersonMixer`, `SafeguardedAndersonFixedPoint`, and
+      `BoundTrustRegion` on `TaichiEnergyBlockVector`s built with `collective=`; no application uses
+      these yet. On one rank too, the mixers refuse an argument that is not a Taichi field of their
+      shape, and the trust region stops with `energy_resolution_limit` when the energy resolution is
+      NaN.
+
+  On a space, a field whose float type is not the solver's is refused, and direct calls of the
+  diagnostics and masked products start with an agreement of the ranks.
+- Experimental: `PieceCoarseSpace` with `PieceDeflatedPreconditioner`, a coarse correction for
+  several ranks with the six rigid-body modes of each rank's piece on top of block Jacobi or the
+  diagonal. On a clamped elastic cube of 36 x 36 x 36 HEX8 elements PCG needs 291, 232 and 188
+  iterations on 2, 4 and 8 emulated ranks instead of 406. While the operator is not positive on the
+  coarse space it applies its base alone, with a warning.
+- Experimental: `SparseDirectSolver`, a sparse LU of an assembled matrix on one rank: Taichi's
+  solver on the CPU, and cuDSS through NW_Engine on CUDA, where the values can stay on the device
+  (`set_device_source`). It analyses the pattern once, never uses factors that may not match the
+  matrix, and by default checks the stored solution against the operator; an uncertified solution is
+  `info = 5`. `solve(b, x)` refuses `b is x`. `NewtonKrylov` and `ArcLengthSolver` take it through
+  `linear_solver=` (`method="direct"`).
+- Experimental: `ArcLengthSolver(line_search=CorrectorLineSearch(...))` backtracks the bordered
+  corrector, with a detector of cycles (`engage="on_cycle"` takes full steps until a cycle shows),
+  and `krylov_restart_max` doubles the restart of a tangent solve that stops at its iteration limit.
+- Experimental: `StepTransaction` (`begin`, `begin_attempt(ds)`, `check`, `commit`, `rollback`) lets
+  an application undo its own state with a refused step of `ArcLengthSolver`, and `PathRecorder`
+  finds limit and turning points.
+- Experimental: `BlockLayout`, `BlockVector`, `BlockOperator` and `BoundedBlockNewton` solve systems
+  of several fields of which some have bounds. A state is accepted by its residual alone, relative
+  to the residual at the start with the new prescribed values; `residual_norms` measures the result
+  of any method in the same way. `BlockFallback` goes on with staggered passes when the coupled
+  solve fails, and `field_solver=` factorises one field in such a pass.
+
+#### Performance
+
+- A finite-difference Jacobian product of `NewtonKrylov` costs one residual evaluation with every
+  Krylov method; all but FGMRES evaluated `F(x)` again in each product. The iterates do not change
+  when the residual is reproducible bit for bit. The solver holds one work vector less.
+
+### tiprpo 0.7.0
+
+#### Wrong results repaired
+
+- SPR recovery: the cell array of a field is `<name>_cell_spr`, without the ending `_gp` of the
+  field's name (`stress_gp` gives `stress_cell_spr`). Where that name is taken, the whole name is
+  used (`stress_gp_cell_spr`), then a number is added. For a field whose name has no `_gp`, such as
+  `stress` or `p`, the recovered value replaced the cell average under the same name. SPR on a mesh
+  of one element no longer writes past the end of an array.
+- SPR recovery of order `Quadratic`, the default of `VTUAssembler` and `tifem-to-vtu` since the
+  first release: the `*_cell_spr` arrays were wrong in elements at the surface of the mesh, and with
+  8-point HEX20 elements also inside it. The integration points around such a node do not determine
+  a quadratic fit, and the result was round-off noise: on a regular HEX8 mesh a field that is 1
+  everywhere came back wrong by up to 0.56 at nodes and 0.10 in `*_cell_spr` on the CPU, 1.15 and
+  0.23 on CUDA. Such a node now gets the linear fit, or the weighted mean of its points where these
+  do not determine a linear fit. The default order is now `Linear`; `--spr-order Quadratic` or
+  `SPR_order="Quadratic"` selects the other. Convert the dumps again. In files of the first public
+  beta the array of a field without `_gp` in its name, such as `stress`, holds the smoothed value
+  and is wrong in the same way (see the entry above). The simulations and the plain cell averages
+  are not affected.
+- `FastDumpManager`: a failed write, for example on a full disk, stops the run, and `manifest.json`
+  lists a step only when all its files are written; a new run printed the error and listed the step.
+- The point cloud `*_gp.vtu` puts every value at its own integration point (all points of an element
+  were at its centre) and writes element and point numbers as integers (they were declared as
+  floating-point numbers and read back as nonsense).
+
+#### Behaviour changes
+
+- `VTUAssembler` reads `nverts` and `nGP` from the dump and raises when one is missing. Only `nGP`
+  may be missing, in an old dump of 8-node hexahedra, which converts with 8 points and a warning.
+  `FastDumpManager.write_mesh_once` without cell types assumes a hexahedron for 8 and 20 nodes only.
+- A composite-boxel pair element whose side falls in two pieces (a ply thinner than the element, or
+  two boundaries in one element) is refused with the block named; it was fitted with one plane.
+
+#### New
+
+- `FastDumpManager(keep=...)` keeps folders of the given names when it clears an old dump, and a
+  resumed run keeps the dump in its folder.
+
+#### Experimental
+
+- Experimental: composite-boxel geometry from body labels with any number of phases (format version
+  2): `composite_boxel_geometry(..., body_phase=[...])` takes an image of body (ply) ids and the
+  phase of each body, so a laminate can have more than four materials and two touching plies of one
+  material meet at a pair element. The file stores the pair table of the phases that occur and the
+  two bodies of every pair element. Limits, refused by name: `MAX_PHASES` 32767 and body ids up to
+  `2**31 - 2`. Two bodies that touch on an element face without a pair element between them are
+  refused unless `allow_face_bonds=` names them. New methods `pair_region`, `multiphase_region`,
+  `phase_pair`, `pair_code_of_region` and `phase_fraction_matrix` answer for both versions. Without
+  `body_phase` the file is version 1, byte for byte as before.
+
+### tidist 0.2.0
+
+The whole package is experimental.
+
+- Experimental: `tidist.layout` and `tidist.field.DistributedField` describe a field on one rank and
+  refresh its ghosts or sum them into their owners. A layout that would pass 32-bit indices is
+  refused when it is made. `prepare_assembly` promises an exchange before local work that can fail,
+  so that a rank that fails can let its peers finish and every rank raises the same error; an
+  exception inside an exchange ends the job. `check_host` checks a host array without communicating.
+  `tidist.requirements.CapabilityRequirements` compares what the ranks declare before anything is
+  allocated.
+- Experimental: `ctx.schedules.redistribution` (`tidist.redistribution`) moves a whole grid between
+  two box decompositions, for example from x slabs to y slabs and back, with bounded staging.
+- Experimental: `allreduce_device` reduces up to 128 lanes in place on every transport. On `nccl`,
+  and on `nccl_native` with NW_Engine 0.2, they stay on the GPU; `order="rank"` gives the bits of
+  the host fold on every rank, except for lanes with a subnormal value. Contexts on these transports
+  keep `reduce_lanes` and `reduce_scalars` on the device. `python -m tidist.selftest --suite
+  allreduce` checks it.
+- Experimental: the run records of tifem, tifft and tipf have a key `reductions`, `device` or
+  `host`: where the sums of the solvers run.
+- Experimental: `tidist.checkpoint`, a checkpoint format for runs on several ranks: one file per
+  rank with checksums, and a manifest written after every rank has written its file. A stopped
+  writer leaves the earlier checkpoints usable. A run that goes on writing in the folder it
+  restarted from, and a new run in a used folder, set the checkpoints they find aside under another
+  name.
+- Experimental: the `nccl` transport refuses at its start, on every rank, two ranks on one GPU and
+  an engine whose stream it cannot follow. The `host` transport no longer takes ranks of `torchrun`
+  inside `srun` for an MPI launch; the start failed with "MPI size is 1 but the environment says 2".
+  A rank without room for its staging buffers makes every rank fail; the others waited before.
+- Closing the gloo transport no longer hangs now and then on a busy host. A gloo thread that lagged
+  behind could free the arrays of an earlier collective while the transport was being closed, and
+  both waited for each other. The arrays now stay referenced until gloo has released them.
+- Experimental: faster exchanges. Host collectives over gloo send small objects in one gather
+  instead of two (all ranks need the same version of tidist); the MPI transport sleeps at most a
+  tenth of the time it has waited and at most 10 ms, where a late rank cost its peers up to 10 ms;
+  `nccl_native` notices the end of a transfer without a sleep and reads the lanes of its host route
+  once.
+
+### nw-capabilities 0.3.0
+
+#### Behaviour changes
+
+- A document that an application refuses is no longer reported as a broken installation. A missing
+  input file, an invalid field or an unsupported backend made `normalize`, `render`, run preparation
+  and `POST /api/runs` answer HTTP 503, dropped the reason and marked the application as degraded
+  until the service restarted. The answer is HTTP 422 `document_refused` or `run_refused` with the
+  field and the provider's diagnostics, and the application stays available. Providers raise
+  `nw_capabilities.provider.DocumentRefusedError`. A NaN or infinity in a document is refused at
+  parsing. A failure of an application no longer stays on record: the next call that succeeds clears
+  it.
+- Run preparation reads the mesh and every other file a case names, next to the case file, and has a
+  limit of its own, 120 s. The voxel files of `physics.damage.initial_damage` in tifem and tifft,
+  and the label image and pair files of a composite-boxel microstructure in tifft, were skipped: a
+  missing one was found by the run, and a relative path was looked up in the run's directory.
+  `normalize` lists all of them in `resource_resolutions`.
+- Stopping a run always ends. The guard process of a run (Linux, macOS) died on the first SIGTERM, a
+  service killed during a cancellation left the run behind, and the service could wait for output
+  without a bound. A run whose output stays open after the kill ends as failed with the reason
+  `cleanup_incomplete`. The exit code of a run is that of the program: a program killed by signal 9
+  reports -9, not 247. A run does not start when its client has gone while it was prepared.
+- An artifact path with a NUL, or one that is a loop of symbolic links, is rejected like any other
+  bad path; it stopped the reading of the output. With allowed folders, a path with `..` is accepted
+  when it leads to a place inside them.
+- A malformed body of `POST /api/runs` answers an `ErrorEnvelope` with pointers into the options or
+  the document.
+
+#### New
+
+- Service protocol 1.4.0. Clients and services of 1.0 keep working; NumerixWeave Studio needs a new
+  copy of `openapi-v1.json` to use the new parts, which are:
+    - `GET /api/apps/{app_id}/run-options` and `options` of `POST /api/runs`: the backend, the
+      number of processes, the launcher and the GPUs, with a reason for each one that is not
+      available (tifem `cpu`, `cuda`, `vulkan`; tipf also `metal`, experimental). A start on a GPU
+      that another run of the same service uses answers 422 `run_option_unavailable`; a run that
+      does not say which GPUs it uses counts as using all of them, and programs outside the service
+      are not seen. A provider opts in with `run_options()`; without options everything works as
+      before. A log event can carry the `rank` that wrote it;
+    - questions on an authoring page, the answers that lead to a workflow, and the groups `identity`
+      and `starting_values` that turn an existing document into a workflow; `GET
+      /api/apps/{app_id}/workflows`;
+    - `POST /api/apps/{app_id}/documents/check`, which says whether a case can run: structure,
+      support states, input files and run preparation. It warns about studies that are not in
+      `supported_studies.json`, which lists the verified setups of the demonstration cases;
+    - a `label` for each application in `GET /api/apps`, and `allowed_roots` in `GET /api/system`.
+- An AI assistant can look up what the applications offer, check a case, write one and read its
+  results; a person runs it. `numerixweave-capabilities mcp --root <folder>` (extra `mcp`) serves
+  the tools over MCP, and the same tools are commands: `apps`, `describe`, `check`, `inspect`,
+  `new`, `patch`, `workflow`, `freeze`, `results`. They read only from the folders that the user
+  lists in `~/.config/numerixweave/case-folders.txt` and from the demonstration cases, and write
+  only below `--root`. `freeze` writes the canonical case with a lock file that holds the hash of
+  every input and the version and file hash of every NumerixWeave package, and `start_folder`, the
+  folder of `--start-in` when the case has input files. `numerixweave-capabilities run <lock file>`
+  looks for the inputs in the same folders, compares, names differences, and starts after a
+  confirmation typed in a terminal. `workflow` sets the physics of a case from the answers of the
+  guided setup. Only the engineer adds `allow_experimental`. `guard` is a Claude Code hook that
+  keeps an assistant with a shell from starting runs; `guide` prints the working rules. `--start-in
+  FOLDER` names the folder in which input files are looked up that are not beside the case, with a
+  warning that names both places. SIGTERM and SIGHUP end the server together with its processes. See
+  `docs/capabilities/assistant.md`.
+- `serve --allowed-root FOLDER` lets a client open cases by absolute path in the named folders;
+  inputs that lead outside are refused as `path_outside_allowed_root`.
+- `serve --exit-on-stdin-eof` ties the service to its client: when the pipe ends, also by a crash,
+  the service stops its runs and exits, and a lost event stream no longer cancels a run. After
+  SIGTERM the service waits at most 1 s for open requests.
+- `RunSpec.lifeline` and `python -m nw_capabilities.rank_guard` end every rank of a launcher that
+  starts sessions of its own, on Linux and macOS. `ResourceLimits.terminate_grace_seconds` sets the
+  time between SIGTERM and SIGKILL (at most 30 s, default 1 s).
+
+#### Performance
+
+- Each application runs in one long-lived process, so its import is paid once. On a 4-core Linux
+  machine, parsing and evaluating a document takes about 0.02 s after the first call; it took 7.2 s
+  for tifft, 3.9 s for tifem and 0.8 s for tipf. An idle process keeps its memory: about 590, 290
+  and 50 MB. The import has a limit of its own, 120 s; the 10 s limit covers the call alone. The
+  service reads the environment (`TI_BACKEND`) and working directory when a process starts. A slow
+  application no longer holds up requests to the others.
+- Runs of the service and of `numerixweave-capabilities run` keep their compiled kernels in the
+  user's cache folder, so a later run of the same case starts faster. The `TI_OFFLINE_CACHE*`
+  variables of the service apply to its runs; `NW_KEEP_KERNELS=0` switches this off.
+
+### Demos and tools
+
+- fem/04 and fem/04b: the round-bar mesh has the semicircular notch at z = 10 that its generator
+  describes: radius 2.5 mm there, continuous at z = 7.5 and 12.5. It had the full radius of 5 mm in
+  the notch plane and two grooves beside it down to 3.40 mm. The layer count is a multiple of 8, and
+  the mesh goes from 60 to 64 layers (44,480 HEX8). `h_mm` caps the element size, and a
+  cross-section that gmsh leaves with triangles is refused. The READMEs of these demos now give the load
+  curve, the failure sequence and the void fractions on the new mesh with the present code (#1439). fem/04b now uses `update_flag: implicit`.
+  `gmsh_options` of one generator call no longer carry over to the next.
+- `tools/gen_all_meshes.py` no longer reports the meshes of fem/02 and fem/04 as failed on x86-64.
+  gmsh builds their unstructured cross-sections differently on different processors, with other
+  elements and node numbers. `examples/meshes.json` marks the two with `processor_dependent`: outside
+  arm64 the tool keeps such a mesh, says that it is not the reference mesh and exits with 0. The
+  results in the READMEs come from the reference mesh, so expect small differences.
+- fem/04: `output.frequency` is 3000 instead of 20. The run takes about 276,000 steps, not 3000 as
+  its README said, and would have written about 250 GB; it writes about 140 dumps.
+- fem/12: the shear fracture energy `Gc` is 1.1e4 instead of 1.6e4 J/m². The demo aims at a shear
+  band at an equivalent plastic strain of about 0.31. The old value was chosen with a phase-field
+  tangent that was zero at a damage of 1; with the exact tangent it gave 0.42 to 0.44. The new one
+  gives 0.29 to 0.31, at 5.55 us instead of 6.65 us, from runs at seven values of `Gc` (table in the
+  README). Every result of the demo changes: the run to 100 us takes 12256 steps and erodes 1475
+  elements by 99 us. `variants/hex20_contact` takes the same `Gc` without a calibration of its own.
+  `refined_config.yaml` keeps 4e3: there damage jumps to full in the step in which it starts, so
+  `Gc` cannot place the band. With `mode: compression_only` the demo takes 13.5 times as many steps,
+  because eroded elements that stay flatten against the wall and shorten the stable step.
+- fem/22: the ply stiffness follows from the ply constants that the demo lists. G12 and G23 were in
+  each other's row (the rows of `C_voigt` run 11, 22, 33, 12, 13, 23), so the plies sheared in their
+  plane with 3.0 GPa and not with 4.5 GPa, and the other terms belonged to a ply with E1 = 141.5
+  GPa, E2 = 9.5 GPa, nu12 = 0.25 and nu23 = 0.40, not to the listed 140, 9, 0.30 and 0.45. The
+  stress along the load at the end changes from 142.1 to 140.8 MPa in the 0° ply, from 26.9 to 27.4
+  in the 45° ply, from 9.1 to 8.6 in the 90° ply and from 19.5 to 21.5 in the -45° ply. The README
+  gave the strain and two ply stresses a hundred times too small: they are 0.1 %, 140 MPa and 9 MPa.
+- fem/26 has a config for several GPUs, `config_3d_ranks.yaml`.
+- Experimental: new demos fem/29 (short-beam shear) and fem/30 (curved beam in four-point bending),
+  delamination between rollers with `control.type: dissipation` and `linear_solver: direct`.
+  `config_indirect.yaml` keeps the indirect control. Demo 29 snaps back from its peak of 3027 N to
+  0.75 of it; with the indirect control it stalls at the peak. Demo 30 goes from 295.7 N to 0.79 of
+  it, and its pre-cracked case, with a support pitch of 0.25 mm, to a travel of 0.65 mm with viscous
+  damage; its 136.993 N at 10.67 µJ is a regression value of this mesh and route, not a reference.
+  `run.py --control roller_travel|point|interface_mean` picks the control; `--support-subdivisions`
+  and `--load-subdivisions` of the mesh generator of demo 30 refine the roller tracks.
+  `run_info.json` lists every failed attempt with its reason.
+- Experimental: new demo fem/31, a cube under cyclic load with the `Chaboche` law, explicit and
+  quasi-static.
+- `tools/demo_vv.py` runs fem/29 and fem/30 on the CPU and on CUDA. A CUDA run whose solver is
+  missing is recorded as `blocked` with the reason, and a demo that runs on fewer hosts must say
+  why.
+
+## 2026-12-12: first public beta (`public-beta-2026.12`)
+
 - Licence: every NumerixWeave package (the libraries, the applications and the
   `numerixweave-engine` bundle) is now released under the GNU Lesser General
   Public License, version 3 only (LGPL-3.0-only), instead of MIT. Programs that
@@ -366,8 +1803,12 @@ for the release mechanics.
   stagger on 1 step instead of 71; shear damage stays within [0, 1].
 - `PF_K` takes the reaction tangent from the law's `alpha''` and `omega''` instead of a
   forward difference with `h = 1e-4`, so on every element it is the Hessian to round-off.
-  AT1 and AT2 change only at round-off; PF-CZM tangents change by about `1e-4` relative
-  (residuals and converged solutions do not change on HEX8, Tet4 and Tet10).
+  Below a damage of 1 the tangent changes by at most about `1e-4` relative, and the residual
+  does not change on HEX8, Tet4 and Tet10. **At a damage of 1 results change on every
+  element**: the forward difference stepped out of the damage range there and gave no
+  reaction stiffness for the rational degradation functions, so a node that overshot to 1
+  stayed at 1. In the first 3 us of demo fem/12 that held 242 nodes at 1 whose converged
+  damage is 0.93 to 0.97, and moved the stress by up to 20 % of its maximum.
 
 ### Added: Newton recognises a residual at its round-off floor (libs/tisolvers, apps/tifem)
 

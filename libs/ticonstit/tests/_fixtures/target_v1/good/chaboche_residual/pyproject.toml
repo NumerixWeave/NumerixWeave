@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nw-example-chaboche"
+version = "0.1.0"
+description = "Example local_residual/1 package for numerixweave-target/1: Chaboche, one unknown"
+license = "MIT"
+requires-python = ">=3.12"
+
+[project.entry-points."numerixweave.laws"]
+ChabocheResidual = "nw_example_chaboche"
+
+[tool.setuptools.package-data]
+nw_example_chaboche = ["nw_target.json", "spec/*.yaml", "reference/*.json"]

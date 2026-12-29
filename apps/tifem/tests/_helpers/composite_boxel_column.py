@@ -25,6 +25,18 @@ E = {0: 100.0e9, 1: 40.0e9}
 WEAK = {"t0n": 30.0e6, "t0t": 30.0e6, "GIc": 100.0, "GIIc": 100.0, "eta_shape": 0.99}
 
 
+def stack_labels(n: int, bounds, *, block: int = BLOCK) -> np.ndarray:
+    """Body labels of an ``n x 1 x 1`` element column: body ``k`` from x = ``bounds[k]`` on.
+
+    ``bounds`` are in element lengths (``bounds[0] = 0``); put them off the element faces so
+    every boundary cuts an element.
+    """
+    labels = np.zeros((n * block, block, block), dtype=np.int64)
+    for body, lo in enumerate(bounds):
+        labels[round(lo * block) :] = body
+    return labels
+
+
 def column_labels(n: int, cut: float, *, block: int = BLOCK) -> np.ndarray:
     """Labels of an ``n x 1 x 1`` element column: phase 0 for ``x < cut`` elements, then 1."""
     labels = np.ones((n * block, block, block), dtype=np.int64)
@@ -33,11 +45,18 @@ def column_labels(n: int, cut: float, *, block: int = BLOCK) -> np.ndarray:
 
 
 def write_specimen(
-    directory: Path, labels: np.ndarray, *, block: int = BLOCK, h: float = H, pairs=None
+    directory: Path,
+    labels: np.ndarray,
+    *,
+    block: int = BLOCK,
+    h: float = H,
+    pairs=None,
+    body_phase=None,
 ):
     """Write ``specimen.inp`` and ``geometry.npz`` under ``directory``; return (mesh, geometry).
 
-    ``pairs`` is tiprpo's ``(plus, minus)`` override per pair of phases.
+    ``pairs`` is tiprpo's ``(plus, minus)`` override per pair of phases. With ``body_phase``
+    the labels are body ids and the geometry is tiprpo's format version 2.
     """
     from tiprpo.pre.mesh.voxel_hex8 import write_voxel_hex8_mesh
     from tiprpo.pre.microstructure.composite_boxel_mesh import (
@@ -46,7 +65,7 @@ def write_specimen(
     )
 
     directory = Path(directory)
-    mesh, geom = composite_boxel_hex8_mesh(labels, block, h, pairs=pairs)
+    mesh, geom = composite_boxel_hex8_mesh(labels, block, h, pairs=pairs, body_phase=body_phase)
     write_voxel_hex8_mesh(directory / "specimen.inp", mesh)
     write_composite_boxel_geometry(directory / "geometry.npz", geom)
     return mesh, geom

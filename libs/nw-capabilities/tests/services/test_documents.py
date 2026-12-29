@@ -154,12 +154,13 @@ def test_document_policy_rejects_large_traversing_and_outside_paths(
 
 def test_provider_timeout_returns_stable_error_without_waiting_for_completion(
     registry_for: Any,
+    start_worker: Any,
 ) -> None:
     service = DocumentService(
         _registry(registry_for, "slow_registration"),
         policy=ServicePolicy(provider_timeout_seconds=0.01),
     )
-    service.registry.inventory()
+    start_worker(service.registry, "slow")
 
     started = time.monotonic()
     with pytest.raises(ServiceBoundaryError) as raised:
@@ -172,6 +173,7 @@ def test_provider_timeout_returns_stable_error_without_waiting_for_completion(
 
 def test_timed_out_provider_cannot_perform_delayed_side_effect(
     registry_for: Any,
+    start_worker: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -186,7 +188,7 @@ def test_timed_out_provider_cannot_perform_delayed_side_effect(
         ),
         policy=ServicePolicy(provider_timeout_seconds=0.02),
     )
-    service.registry.inventory()
+    start_worker(service.registry, "delayed-side-effect")
 
     started = time.monotonic()
     with pytest.raises(ServiceBoundaryError) as raised:

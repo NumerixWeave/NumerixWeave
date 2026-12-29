@@ -14,10 +14,10 @@ test also runs on CPU and Metal; no host round trips inside a solve.
 | Strength graph | `strength_of_connection`, `block_strength_of_connection` (`_block_frobenius_csr` count/fill kernels), `supernode_strength_of_connection` (numpy COO) | Taichi kernels + numpy compaction | CSR down and up |
 | Aggregation | `_aggregate_csr` (serial greedy two-pass, Python loop) | host | the whole graph |
 | Tentative prolongator | `tentative_prolongator_nullspace`, `supernode_tentative_prolongator` (one `np.linalg.qr` per aggregate in a Python loop) | host | `B` and `T` |
-| Smoothing `P = (I - w D^-1 A_f) T` | `_strength_filter_kernel` (Taichi), `D^-1` and Gershgorin `w` (numpy), `A_f @ T` (`spgemm_csr`); supernode: `estimate_jacobi_lambda_max` (numpy Lanczos, dense `n x steps` basis) | mixed | `A`, `T`, `A_f T` |
+| Smoothing `P = (I - w D^-1 A_f) T` | `_strength_filter_kernel` (Taichi), `D^-1` and Gershgorin `w` (numpy), `A_f @ T` (`spgemm_csr`); supernode and vector coarse levels: `estimate_jacobi_lambda_max` (numpy Lanczos, dense `n x steps` basis) | mixed | `A`, `T`, `A_f T` |
 | Galerkin `A_c = P^T (A P)` | `galerkin_rap` -> two `spgemm_csr` calls + host `_csr_transpose` | Taichi kernels, numpy staging | every operand and result |
 | Level staging | `AMGLevel`, `_TransferOp` (`ti.field` per level) | upload | `A_l`, `P_l`, `R_l` |
-| Coarsest inverse | `_CoarseDirectSolve` (`numpy.linalg.inv` once) | host | `A_c` (tiny) |
+| Coarsest inverse | `_CoarseDirectSolve` (`numpy.linalg.inv` per build or refresh; refused above 4000 unknowns) | host | `A_c` (tiny) |
 | Fine smoother bound | `_block_gershgorin_lambda_max` | device (S0) | one scalar |
 
 Every function boundary is an `NpCSR` on the host, so each level crosses the host

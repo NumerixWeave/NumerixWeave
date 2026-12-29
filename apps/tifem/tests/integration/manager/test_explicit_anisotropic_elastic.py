@@ -367,7 +367,9 @@ def test_explicit_anisotropic_step_estimate_is_stable_and_not_vacuous(tmp_path, 
     assert amplitudes.max() < 10.0 * amplitudes[:50].max()
 
     sim, _ = _write(tmp_path / "unstable", dt=1.0, steps=400, moving=False)
+    # Without the measured limit of the mesh, which would refuse this step.
     monkeypatch.setattr(sim.strategy, "_compute_cfl_dt", lambda: 1.1 * limit)
+    monkeypatch.setattr(sim.strategy, "_compute_stable_courant", lambda dt: np.inf)
     amplitudes = _perturbed_run(sim, 200, rng)
     assert sim.strategy.dt == pytest.approx(1.1 * limit, rel=1e-12)
     assert len(amplitudes) < 200

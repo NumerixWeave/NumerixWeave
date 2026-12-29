@@ -349,11 +349,17 @@ class HourglassAssemblerMixin:
         R = tm.eye(3)
         if detF > HG_DET_FBAR_MIN:
             R = self._hg_polar_rotation(F)
+        Ubar, Z, qhat = self._hg_tl_frame_at(element, U, F, R)
+        return R, Ubar, Z, qhat, detF
+
+    @ti.func
+    def _hg_tl_frame_at(self, element, U, F, R):
+        """Ubar, Z and qhat of ``_hg_tl_frame`` for a known mean gradient ``F`` and rotation ``R``."""
         Ubar = R.transpose() @ F
         Ubar = 0.5 * (Ubar + Ubar.transpose())
         Z = Ubar.trace() * tm.eye(3) - Ubar
         qhat = (self._hg_H[element].transpose() @ U) @ R
-        return R, Ubar, Z, qhat, detF
+        return Ubar, Z, qhat
 
     @ti.func
     def _hg_rotation_reaction(self, Z, qhat, g):
@@ -456,8 +462,8 @@ class HourglassAssemblerMixin:
         return self._hg_nodal_vector(df)
 
     @ti.func
-    def _hg_tl_add_tangent(self, element, U):
-        """Add the objective stabilisation tangent to ``Sim.Ktangent[element]`` column by column."""
+    def _hg_tl_add_tangent(self, K: ti.template(), element, U):
+        """Add the objective stabilisation tangent to the local block column by column."""
         R, Ubar, Z, qhat, g, n, _detF = self._hg_tl_state(element, U)
         Zi = Z.inverse()
         b = self._hg_H[element] @ g - self._hg_rows_cross(n, self._hg_gbar[element], 8)
@@ -466,4 +472,4 @@ class HourglassAssemblerMixin:
             dU[col // 3, col % 3] = 1.0
             df = self._hg_tl_jvp(element, R, Ubar, Zi, qhat, g, n, b, dU)
             for row in range(24):
-                self.Sim.Ktangent[element, row, col] += df[row]
+                K[row, col] += df[row]

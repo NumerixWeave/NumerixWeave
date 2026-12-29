@@ -112,6 +112,9 @@ class MacroStrainStrategy(SolveStrategyBase):
             per converged step and never after a rejected one. The damage path commits through
             ``commit_load_step_fn`` instead.
         relaxation_increment_fn: ``(max_abs, relative_l2[, kkt_over_a0])`` of ``d - d_n``.
+        slab: The :class:`~tifft.domains.slab_state.SlabState` of a run on x slabs. The increments
+            that end a stagger are then those of the whole grid, equal on every rank, and the
+            ranks compare their verdict on a load step before any of them commits it.
     """
 
     def __init__(
@@ -150,6 +153,7 @@ class MacroStrainStrategy(SolveStrategyBase):
         coupled_state_changes_fn: "Callable[[], dict] | None" = None,
         mechanical_certificate_fn: "Callable[[], dict] | None" = None,
         anderson_controller: "AndersonCoupledController | None" = None,
+        slab: Any = None,
     ) -> None:
         super().__init__(output_manager=output_manager, grid=grid)
         self.analysis_type = analysis_type
@@ -188,6 +192,7 @@ class MacroStrainStrategy(SolveStrategyBase):
         self.mechanical_certificate_fn = mechanical_certificate_fn
         self.anderson_controller = anderson_controller
         self.dt = dt
+        self._slab = slab
         self._phi_snapshot_field: Any | None = None
         self._phi_snapshot_shape: tuple[int, ...] | None = None
         self._phi_metrics: Any | None = None
@@ -353,6 +358,12 @@ class MacroStrainStrategy(SolveStrategyBase):
                 self._ensure_phi_buffers(phi_now)
             _scalar_stagger_metrics_kernel(phi_now, phi_previous, self._phi_metrics)
             delta_sq, value_sq, max_delta = (float(v) for v in self._phi_metrics.to_numpy())
+            if math.isnan(delta_sq):
+                # The device maximum drops a NaN entry; the sum keeps it.
+                max_delta = float("nan")
+            if self._slab is not None:
+                delta_sq, value_sq = self._slab.sum(delta_sq, value_sq)
+                (max_delta,) = self._slab.max(max_delta)
             return (self._relative_l2(delta_sq, value_sq), max_delta)
         now = np.asarray(phi_now)
         previous = np.asarray(phi_previous)
@@ -375,6 +386,8 @@ class MacroStrainStrategy(SolveStrategyBase):
                 self._ensure_strain_buffers(strain_now)
             _strain_stagger_metrics_kernel(strain_now, strain_previous, self._strain_metrics)
             delta_sq, value_sq = (float(v) for v in self._strain_metrics.to_numpy())
+            if self._slab is not None:
+                delta_sq, value_sq = self._slab.sum(delta_sq, value_sq)
             return self._relative_l2(delta_sq, value_sq)
         now = np.asarray(strain_now)
         previous = np.asarray(strain_previous)
@@ -437,6 +450,17 @@ class MacroStrainStrategy(SolveStrategyBase):
         if self.damage_solver_config is None:
             return "raise"
         return str(getattr(self.damage_solver_config, "on_stagger_failure", "raise"))
+
+    def _agree_on_step(self, step_idx: int, *verdict: Any) -> None:
+        """Raise on every rank when the ranks do not accept a load step with the same ``verdict``.
+
+        They decide on equal numbers, so this fails only if one of them read a value of its own.
+        Raised inside the transaction, it rolls the step back everywhere; without it some ranks
+        would commit a state that the others do not have.
+        """
+        if self._slab is not None:
+            same = repr(verdict)  # as text a NaN equals itself
+            self._slab.build(f"the decision on load step {step_idx}", lambda: None, same=same)
 
     def _check_phase_solves(
         self, step_idx: int, stagger_pass: int, pff_diag: Any, secondary_diag: Any
@@ -536,6 +560,8 @@ class MacroStrainStrategy(SolveStrategyBase):
         self._cumulative_external_work = 0.0
         # Committed macro strain (sum of accepted increments), for failure messages.
         committed_macro = np.zeros((3, 3), dtype=np.float64)
+        for step_idx in range(self.first_step):
+            committed_macro += np.asarray(self.loading_fn(step_idx), dtype=np.float64)
 
         max_stagger = self._resolve_max_stagger()
         (
@@ -577,7 +603,7 @@ class MacroStrainStrategy(SolveStrategyBase):
                 "Anderson acceleration cannot run with viscosity.relax_to_stationary."
             )
 
-        for step_idx in range(self.n_steps):
+        for step_idx in range(self.first_step, self.n_steps):
             applied_strain = self.loading_fn(step_idx)
             # The macro strain this step reaches, and the phase solves it kept unconverged.
             self._step_macro_level = committed_macro + np.asarray(applied_strain, dtype=float)
@@ -1010,6 +1036,15 @@ class MacroStrainStrategy(SolveStrategyBase):
                             "candidate rejected before commit. "
                             f"damage_kkt={damage_kkt_over_a0}, state={coupled_state_changes}"
                         )
+                    self._agree_on_step(
+                        step_idx,
+                        stagger_iters,
+                        outer_stagger_converged,
+                        phi_delta,
+                        phi_relative_l2,
+                        strain_relative_l2,
+                        damage_kkt_over_a0,
+                    )
                 except BaseException:
                     if aa_enabled and self.anderson_controller is not None:
                         self.anderson_controller.reset()

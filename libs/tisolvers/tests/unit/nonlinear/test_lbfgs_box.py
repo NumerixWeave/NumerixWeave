@@ -230,6 +230,35 @@ def test_fixed_components_never_move_and_history_reset_is_honoured():
     assert int(prob.solver.m_size[None]) == 0
 
 
+def test_a_second_tolerance_on_the_two_norm_is_a_condition_of_success():
+    """The start has a residual of 8e-5 in every entry: below the largest one allowed, but above the
+    RMS allowed."""
+    a, b, _ = _quadratic_problem()
+    prob = _Quadratic(a, b, np.full(N, -10.0))
+    A = prob.matrix(a)
+    a0 = float(np.max(np.diag(A)))
+    start = np.linalg.solve(A, b + 8e-5 * a0)
+    options = {"ub": 10.0, "residual_scale": a0, "kkt_tol": 1e-4}
+
+    def solve(**more):
+        prob.x.from_numpy(start)
+        return prob.solver.solve(prob.x, prob.g, prob.loss, prob.lb, **{**options, **more})
+
+    assert solve()["iterations"] == 0
+    l2_tol = 5e-5 * np.sqrt(N)
+    refused = solve(kkt_l2_tol=l2_tol, max_iters=0)
+    assert refused["status"] == "budget" and not refused["converged"]
+    assert refused["kkt_over_a0"] == pytest.approx(8e-5, rel=1e-6)
+    assert refused["kkt_l2_over_a0"] == pytest.approx(8e-5 * np.sqrt(N), rel=1e-6)
+    solved = solve(kkt_l2_tol=l2_tol)
+    assert solved["converged"] and solved["iterations"] > 0
+    residual = (A @ prob.x.to_numpy() - b) / a0
+    assert solved["kkt_l2_over_a0"] == pytest.approx(np.linalg.norm(residual), rel=1e-6)
+    assert solved["kkt_l2_over_a0"] < l2_tol
+    assert len(solved["kkt_l2_history"]) == len(solved["kkt_history"]) == solved["iterations"] + 1
+    assert solve(kkt_l2_tol=1e-14, dtol=1.0)["status"] == "stalled"  # a small step is no success
+
+
 def test_dtol_exit_is_reported_as_stalled_never_success():
     n = 8
     prob = _Separable(n, _e_exp, _g_exp)
@@ -599,6 +628,51 @@ def test_nan_trial_energy_is_nonfinite_when_asked():
     )
     assert out["status"] == "nonfinite" and not out["converged"]
     assert out["iterations"] == 1
+
+
+@pytest.mark.parametrize("bad", ["x", "lb", "ub"])
+def test_nan_in_start_iterate_or_bounds_is_nonfinite_before_projection(bad):
+    """The box projection must not erase a NaN in ``x``, ``lb`` or ``ub`` before finiteness
+    is checked: ``min(1, NaN)`` evaluates to 1, which then looks like a converged bound."""
+    prob = _Poisoned(4)
+    start = np.array([0.1, np.nan if bad == "x" else 0.1, 0.2, 0.3])
+    bounds = np.array([0.0, np.nan if bad == "lb" else 0.0, 0.0, 0.0])
+    prob.x.from_numpy(start)
+    prob.lb.from_numpy(bounds)
+    ub = float("nan") if bad == "ub" else 1.0
+    out = prob.solver.solve(prob.x, prob.g, prob.loss, prob.lb, ub=ub, max_iters=5, kkt_tol=1e-6)
+    assert out["status"] == "nonfinite" and not out["converged"]
+    assert out["iterations"] == 0 and out["energy_evals"] == 0
+    np.testing.assert_array_equal(prob.x.to_numpy(), start)
+
+
+def test_armijo_does_not_accept_a_zero_change_absorbed_by_a_large_f0():
+    """With ``|c1 gTd|`` below half an ulp of ``f0``, ``f0 + c1 gTd == f0``; the test must be
+    ``f_trial - f0 <= c1 gTd`` so a flat objective is not accepted as a decrease."""
+    from tisolvers.nonlinear import LBFGSBoxAdapter
+    from tisolvers.utils.layout import Layout
+
+    solver = LBFGSBoxAdapter(Layout(ndim=1, dims=(1,), kind="scalar"))
+    x = solver.build_field("x")
+    g = solver.build_field("g")
+    solver.place_fields(x, g)
+    loss = ti.field(ti.f64, shape=())
+    lb = ti.field(ti.f64, shape=1)
+    solver.finalize()
+
+    def energy():
+        loss[None] = 1.0e15
+
+    def gradient():
+        g.from_numpy(np.array([-1.0e-2]))
+
+    solver.set_objective(energy, gradient)
+    x.from_numpy(np.array([0.0]))
+    lb.from_numpy(np.array([0.0]))
+    out = solver.solve(x, g, loss, lb, ub=1.0, residual_scale=1.0, max_iters=5, kkt_tol=1e-6)
+    assert not out["converged"]
+    assert out["status"] in ("stalled", "line_search_failed")
+    assert float(x.to_numpy()[0]) == 0.0
 
 
 @pytest.mark.parametrize("dtype", [ti.f64, ti.f32])

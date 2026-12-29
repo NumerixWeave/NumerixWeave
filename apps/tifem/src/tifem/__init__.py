@@ -4,7 +4,13 @@ Solvers come from ``tisolvers`` and constitutive laws from ``ticonstit``; strain
 tensorial throughout (see ``IS_ENG_CONVENTION``) and Voigt order is ``VOIGT_ORDER``.
 """
 
-__version__ = "0.8.0"
+from importlib import metadata as _metadata
+
+try:
+    __version__ = _metadata.version("nw-tifem")
+except _metadata.PackageNotFoundError:
+    # A source tree that is only on the path has no installed metadata.
+    __version__ = "0+unknown"
 
 # Shear factor conventions: Element IS_ENG=0.5 (tensorial, default) pairs with
 # ticonstit is_eng=2; IS_ENG=1.0 (engineering) pairs with is_eng=1. Either pair

@@ -1,0 +1,149 @@
+# ============================================================================
+# Demo 04b: Notched Round Bar — GTN Ductile Damage, QUASI-STATIC
+# ============================================================================
+# Quasi-static companion to demo-04 (explicit-dynamic GTN). Same quarter-
+# symmetry notched round bar and GTN void model, but solved with an implicit
+# Newton-Krylov quasi-static load-stepping scheme instead of explicit central
+# difference.
+#
+# Material: Voce hardening + GTN void model.
+# Element:  HEX8, Total Lagrangian, quasi-static.
+# Solver:   Newton-Krylov (CG + diagonal preconditioner), Armijo line search.
+#
+# ---------------------------------------------------------------------------
+# UNITS NOTE (load-bearing — see README "Load calibration"):
+#   The Dirichlet ramp `end` value is consumed in METERS and is NOT scaled by
+#   `mesh.scale_factor` (only node coordinates are scaled). The bar is ~0.020 m
+#   long *post-scale* (scale_factor 1.0e-3), so the ramp `end` below is a
+#   post-scale displacement in meters, NOT millimetres.
+#
+# ---------------------------------------------------------------------------
+# GTN STRESS UPDATE: the implicit (Aravas) return map.
+#   Quasi-static and implicit-dynamic runs refuse GTN.update_flag: rate_tangent.
+#   The Peirce-Needleman rate tangent is an explicit-dynamic update; under a
+#   quasi-static Newton solve of a notched bar it gave equivalent plastic
+#   strains far above the implicit result (above 1 at hundreds of Gauss points,
+#   against 0.027) and a void fraction that did not converge as the load step
+#   was refined.
+#
+# ---------------------------------------------------------------------------
+# PRESCRIBED LOAD (capped): loaded_end z-displacement = 6.0e-5 m
+#   => ~0.3% nominal axial strain on the ~0.020 m bar, applied over n_steps=30
+#      => 2.0e-6 m per step. The notched throat concentrates strain far above the
+#   nominal value: it becomes fully plastic, and the void fraction there grows
+#   from 1.0e-4 to about 1.5e-4 (README.md, "Expected results").
+#
+#   Do NOT raise the prescribed displacement or the per-step increment to chase
+#   larger porosity: past the fc=0.15 coalescence onset the GTN softening is
+#   non-convex and the Newton solve may stall. Reduce the load instead.
+# ============================================================================
+
+name: gtn_round_bar_quasistatic
+
+mesh:
+  file: meshes/round_bar_quarter.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: quasi_static          # implicit quasi-static (was explicit_dynamic)
+  damage:
+    enabled: true
+    model: gtn
+
+materials:
+  - id: 0
+    regions: [0]
+    type: VoceHardening
+    Elastic:
+      E: 210.0e9
+      nu: 0.3
+      rho: 7800.0
+    Plastic:
+      sigma0: 400.0e6             # Initial yield stress [Pa]
+      Q_inf: 200.0e6              # Saturation hardening [Pa]
+      b: 10.0                     # Hardening rate
+      m: 0.0                      # Rate sensitivity (0 = rate-independent)
+      edot0: 1.0                  # Reference strain rate [1/s]
+      alpha: 0.0                  # Thermal softening
+      T_ref: 293.0                # Reference temperature [K]
+    Thermal:
+      thermal_expansion: 0.0
+      specific_heat: 460.0
+      QT_factor: 0.0
+    GTN:
+      q1: 1.5
+      q2: 1.0
+      fc: 0.15                    # Critical void fraction (onset of coalescence)
+      ff: 0.25                    # Failure void fraction
+      f_N: 0.04                   # Nucleation volume fraction
+      nucleation_strain: 0.3      # Mean nucleation strain
+      gaussian_width: 0.1         # Nucleation strain std dev
+      initial_void_fraction: 1.0e-4  # MUST be > 0: seeds VolFrc0;
+                                     # f_0=0 => no growth. Low seed (1e-4) so growth
+                                     # above it proves the GTN void path is engaged.
+      update_flag: implicit       # Aravas return map: the only GTN update a
+                                  # quasi-static run admits (see header).
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: sym_x
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: sym_y
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: fixed_end
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: loaded_end
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: 6.0e-5               # axial displacement [METERS, post-scale]
+                                  # ~0.3% nominal strain on the ~0.020 m bar (capped load);
+                                  # over n_steps=30 => 2.0e-6 m/step
+        t_start: 0.0
+        t_end: 30.0               # over the n_steps pseudo-time horizon
+
+solver:
+  time:
+    total: 30                     # pseudo-time horizon (fixed pseudo-time dt)
+    n_steps: 30                   # load steps => 2.0e-6 m/step (see the header
+                                  # "PRESCRIBED LOAD")
+    dt: 1.0                       # fixed pseudo-time increment (NOT adaptive/CFL)
+  mechanical:
+    type: newton_krylov           # implicit (was explicit_central_diff)
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-7                  # was 1e-5: with the default tangent load predictor
+                                  # 1e-5 stops after one Newton iteration (stress
+                                  # run-to-run spread ~2e-6); 1e-7 takes 2 iterations
+                                  # per step (3 before the predictor) at ~5e-9 spread
+    atol: 1.0e-9
+    maxiter: 300
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-4
+    nk_krylov_maxiter: 300
+
+output:
+  directory: results/gtn_bar_quasistatic
+  frequency: 5
+  format: vtu
+  # volfrc = GTN void volume fraction f; triaxiality = sigma_m / sigma_eq (Cauchy).
+  fields: [displacement, stress, peeq, volfrc, triaxiality]
+
+optimization:
+  ti_type: f64

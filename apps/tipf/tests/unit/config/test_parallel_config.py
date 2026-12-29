@@ -3,9 +3,9 @@
 ``parallel.decomposition: x_slab`` needs the run-level opt-in, its knobs need the
 decomposition, the device transport ``nccl`` is accepted and listed as an experimental value
 of its own, the reserved ``cuda_mpi`` is refused, binary Allen-Cahn and isotropic KKS with
-explicit_fd and binary Allen-Cahn with MINRES imex_fd are admitted, and every combination
-without a distributed implementation is refused while the config validates, naming the
-reason.
+explicit_fd and binary Allen-Cahn with imex_fd and with f64 implicit_fd are admitted, and
+every combination without a distributed implementation is refused while the config validates,
+naming the reason.
 """
 
 from __future__ import annotations
@@ -104,20 +104,26 @@ def test_host_memory_transports_are_accepted(transport: str) -> None:
     ("edit", "reason"),
     [
         (
-            lambda raw: raw["solver"].update(kind="imex_fd", imex={"linear": "gmres"}),
-            "solver.imex.linear='gmres'",
+            lambda raw: raw["solver"].update(kind="implicit_fd", implicit={"krylov": "cg"}),
+            "solver.implicit.krylov='cg': x_slab runs implicit_fd with 'gmres' and 'fgmres' only",
         ),
         (
-            lambda raw: raw["solver"].update(kind="imex_fd", imex={"linear": "fgmres"}),
-            "solver.imex.linear='fgmres'",
+            lambda raw: raw["solver"].update(kind="implicit_fd", implicit={"krylov": "bicgstab"}),
+            "solver.implicit.krylov='bicgstab'",
         ),
-        (lambda raw: raw["solver"].update(kind="implicit_fd"), "solver.kind='implicit_fd'"),
+        (
+            lambda raw: (
+                raw["solver"].update(kind="implicit_fd"),
+                raw.setdefault("optimization", {}).update(ti_type="f32"),
+            ),
+            "optimization.ti_type='f32' with solver.kind='implicit_fd'",
+        ),
         (
             lambda raw: raw["physics"].update(mechanical_coupling={"enabled": True}),
             "mechanical driving force",
         ),
     ],
-    ids=["imex_gmres", "imex_fgmres", "implicit", "mechanical"],
+    ids=["implicit_cg", "implicit_bicgstab", "implicit_f32", "mechanical"],
 )
 def test_unsupported_binary_combinations_are_refused(edit, reason: str) -> None:
     raw = _raw()
@@ -128,8 +134,11 @@ def test_unsupported_binary_combinations_are_refused(edit, reason: str) -> None:
     assert reason in str(caught.value)
 
 
-@pytest.mark.parametrize("imex", [None, {"linear": "minres"}, {"linear": "minres", "tol": 1e-9}])
-def test_binary_minres_imex_is_admitted(imex: dict[str, Any] | None) -> None:
+@pytest.mark.parametrize(
+    "imex",
+    [None, {"linear": "minres", "tol": 1e-9}, {"linear": "gmres"}, {"linear": "fgmres"}],
+)
+def test_binary_imex_is_admitted_with_every_linear_solver(imex: dict[str, Any] | None) -> None:
     from tipf.parallel.admission import x_slab_refusals
 
     raw = _raw()
@@ -140,6 +149,21 @@ def test_binary_minres_imex_is_admitted(imex: dict[str, Any] | None) -> None:
     assert x_slab_refusals(cfg) == ()
 
 
+@pytest.mark.parametrize("implicit", [None, {"krylov": "gmres"}, {"krylov": "fgmres"}])
+def test_binary_f64_implicit_is_admitted(implicit: dict[str, Any] | None) -> None:
+    from tipf.parallel.admission import x_slab_refusals
+
+    raw = _raw(check_halos=True)
+    raw["solver"] = {"kind": "implicit_fd"}
+    if implicit is not None:
+        raw["solver"]["implicit"] = implicit
+    cfg = SimConfig.model_validate(raw)
+    assert cfg.optimization.ti_type == "f64"
+    assert x_slab_refusals(cfg) == ()
+    # No marker of its own: the decomposition's covers it.
+    assert experimental_options_in_use(cfg) == ("parallel.decomposition",)
+
+
 def test_isotropic_kks_explicit_is_admitted() -> None:
     from tipf.parallel.admission import x_slab_refusals
 
@@ -148,11 +172,56 @@ def test_isotropic_kks_explicit_is_admitted() -> None:
     assert x_slab_refusals(cfg) == ()
 
 
-@pytest.mark.parametrize("kind", ["imex_fd", "implicit_fd"])
-def test_kks_without_an_explicit_step_is_refused(kind: str) -> None:
+def test_kks_imex_is_refused() -> None:
     raw = _raw(KKS)
-    raw["solver"]["kind"] = kind
-    with pytest.raises(ValidationError, match=f"solver.kind='{kind}'"):
+    raw["solver"]["kind"] = "imex_fd"
+    with pytest.raises(ValidationError, match=r"solver\.kind='imex_fd'"):
+        SimConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "implicit",
+    [
+        None,
+        {"krylov": "fgmres"},
+        {"concentration_update": "explicit"},
+        {"concentration_update": "subcycled", "subcycle": {"safety": 0.5}},
+        {"concentration_update": "linearly_implicit", "concentration_linear": {"tol": 1e-9}},
+    ],
+)
+def test_kks_implicit_is_admitted(implicit: dict[str, Any] | None) -> None:
+    from tipf.parallel.admission import x_slab_refusals
+
+    raw = _raw(KKS, check_halos=True)
+    raw["solver"]["kind"] = "implicit_fd"
+    if implicit is not None:
+        raw["solver"]["implicit"] = implicit
+    assert x_slab_refusals(SimConfig.model_validate(raw)) == ()
+
+
+@pytest.mark.parametrize(
+    ("implicit", "reason"),
+    [
+        ({"phi_gate": "live"}, "solver.implicit.phi_gate='live'"),
+        ({"lagged_prefactor": False}, "solver.implicit.lagged_prefactor=False"),
+        ({"krylov": "bicgstab"}, "solver.implicit.krylov='bicgstab'"),
+    ],
+)
+def test_kks_implicit_options_without_a_distributed_step_are_refused(
+    implicit: dict[str, Any], reason: str
+) -> None:
+    raw = _raw(KKS)
+    raw["solver"].update(kind="implicit_fd", implicit=implicit)
+    with pytest.raises(ValidationError) as caught:
+        SimConfig.model_validate(raw)
+    assert reason in str(caught.value)
+
+
+def test_cubic_anisotropy_with_the_implicit_step_is_refused() -> None:
+    raw = _raw(KKS)
+    raw["solver"]["kind"] = "implicit_fd"
+    raw["physics"]["anisotropy"] = {"kind": "cubic"}
+    with pytest.raises(ValidationError, match="anisotropy"):
         SimConfig.model_validate(raw)
 
 
@@ -163,10 +232,10 @@ def test_kks_mechanical_forcing_is_refused() -> None:
         SimConfig.model_validate(raw)
 
 
-def test_cubic_anisotropy_is_refused() -> None:
+def test_cubic_anisotropy_is_refused_for_the_binary_model() -> None:
     raw = _raw()
-    raw["physics"]["anisotropy"] = {"kind": "cubic"}
-    with pytest.raises(ValidationError, match="anisotropy"):
+    raw["physics"]["anisotropy"] = {"kind": "cubic", "zeta": 0.05, "angle_deg": 0.0}
+    with pytest.raises(ValidationError, match="does not support anisotropy"):
         SimConfig.model_validate(raw)
 
 

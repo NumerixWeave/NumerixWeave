@@ -38,6 +38,8 @@ from ticonstit.PFF.aniso_ell import DEFAULT_GRAD_EPS_REL, ell_ratio_from_structu
 from ticonstit.utils.math_utils import R4, R4_rotate, from_voigt, to_voigt
 from tifft.domains import PHYS_PFF, PHYS_PLASTIC
 from tifft.domains.mechanical_response import apply_oriented_elastic
+from tifft.IOPost.slab_averages import SlabAverages
+from tifft.Operators.spectral_modes import SpectralModes
 
 #: i32 sentinel for "no composite local-solve failure"; atomic_min keeps the smallest failing flat index.
 _COMPOSITE_NO_FAILURE = 2**31 - 1
@@ -68,6 +70,24 @@ def _live_taichi_optimizer_settings():
         )
     except Exception:  # pragma: no cover - defensive: Taichi not initialised
         return None
+
+
+def _check_slab(slab, dims, ndim, domain_manager, GOps, fft_backend) -> None:
+    """Refuse a slab run whose parts belong to other grids, or that has no slab form."""
+    if ndim != 3 or tuple(dims) != slab.dims or tuple(GOps.dims) != slab.dims:
+        raise ValueError(
+            f"SimData on x slabs needs dims and GOps of the whole grid {slab.dims}; "
+            f"got {tuple(dims)} and {tuple(GOps.dims)}"
+        )
+    if tuple(domain_manager.mat_id_ti.shape) != slab.local_dims:
+        raise ValueError(
+            f"the domain manager holds {tuple(domain_manager.mat_id_ti.shape)} voxels, the slab "
+            f"{slab.local_dims}; use SlabState.domain_manager"
+        )
+    if fft_backend is not None:
+        raise ValueError("SimData on x slabs takes no fft_backend")
+    if any(d.constitutive_kind != "standard" for d in domain_manager.domains):
+        raise NotImplementedError("composite voxels are not available on x slabs")
 
 
 class _FastMathOffForF32:
@@ -141,6 +161,18 @@ def _criterion_row(behaviour: ti.template()):
         return 0.0
 
 
+class _RefusedOnSlabs:
+    """Stands where a run on x slabs has nothing yet; any use raises and names what is missing."""
+
+    def __init__(self, what: str) -> None:
+        self._what = what
+
+    def __getattr__(self, name):
+        if name.startswith("_"):  # Taichi and Python probe objects for private names
+            raise AttributeError(name)
+        raise NotImplementedError(f"{self._what} is not available on x slabs")
+
+
 class CohesiveJumpInverses:
     """Stored jump-solve inverses of one smeared-cohesive domain.
 
@@ -203,6 +235,16 @@ class SimData:
     peeq/El_Temp/d_s/d_t on the compact plastic dof map (length-1 when ``ndof == 0``). ``res1``/``res2``
     are torch tensors on the FFT device. All Taichi fields sit on one FieldsBuilder, finalized here.
     ``materials`` is ``MaterialFactory.create``'s ``{mat_id: model}``; ``nphases``/``Constit`` raise.
+
+    On x slabs (``slab``, a :class:`tifft.domains.slab_state.SlabState`) ``dims`` is still given for
+    the whole grid. The attribute ``dims`` and every voxel field then have the extents of this
+    rank's slab, ``Xis`` and ``Xis_imag`` hold the rank's part of the transposed half spectrum in
+    the order ``(y, z, x)``, and there is no Torch scratch (``res1``, ``res2``). A kernel that needs
+    the mode of a spectral entry asks ``spectral_modes``. ``global_dims`` and ``n_global_voxels``
+    describe the whole grid.
+    Construct through ``slab.build``, since the constructor does not communicate. The serial FFT
+    route is refused on first use; ``enable_mechanical_field_fft`` gives the projection and
+    ``enable_phase_field_fft`` the phase operators. Of ``Output`` only the averages over the whole grid remain, and they are collectives.
     """
 
     def __init__(
@@ -227,6 +269,7 @@ class SimData:
         *,
         stub_dead_staging_fields: bool = False,
         cache_cohesive_jump_inverses: bool = False,
+        slab=None,
         **legacy_kwargs,
     ):
         # reject dropped legacy kwargs, all offenders in one TypeError
@@ -254,6 +297,13 @@ class SimData:
         self.safety = 1e-6  # floor for PF preconditioner denominators
         self.TwoPi = 2.0 * np.pi
         self.dx = dx
+        self.slab = slab
+        self.global_dims = dims
+        self.n_global_voxels = math.prod(int(n) for n in dims)
+        if slab is not None:
+            _check_slab(slab, dims, ndim, domain_manager, GOps, fft_backend)
+            dims = slab.local_dims
+        self.spectral_modes = SpectralModes() if slab is None else slab.modes
         self.dims = dims
         self.ndim = ndim
         self.staggered = Solver == "Implicit_Stag"
@@ -288,14 +338,17 @@ class SimData:
         self.mat9 = ti.types.matrix(9, 9, self.default_fp)
 
         self.steps = steps
-        self.Output = Output(
-            steps,
-            dims,
-            output_folder,
-            sim_name,
-            default_fp=self.default_fp,
-            delete_files=delete_files,
-        )
+        if slab is None:
+            self.Output = Output(
+                steps,
+                dims,
+                output_folder,
+                sim_name,
+                default_fp=self.default_fp,
+                delete_files=delete_files,
+            )
+        else:
+            self.Output = SlabAverages(slab)
         # full-lattice fields (FFT chain)
         self.Xis_imag = ti.Vector.field(ndim + 1, self.default_fp)
         self.xi_flag = False
@@ -314,9 +367,12 @@ class SimData:
 
         self._fields_builder = ti.FieldsBuilder()
         self.grid = self._fields_builder.dense(self.axis, dims)
+        if slab is None:
+            self.grid.place(self.Xis, self.Xis_imag)
+        else:
+            symbols = self._fields_builder.dense(self.axis, slab.spectral_dims)
+            symbols.place(self.Xis, self.Xis_imag)
         self.grid.place(
-            self.Xis,
-            self.Xis_imag,
             self.stress,
             self.strain,
             self.Ap_pf,
@@ -402,14 +458,12 @@ class SimData:
         # Finite-strain plastic history (full lattice, only with a plastic domain): be_t (elastic Finger,
         # init I), ep_t (init 0), be_new/ep_new (return-map outputs, rolled over at convergence).
         _formulation_early = getattr(GOps, "formulation", "small_strain")
-        self.has_plastic_small_strain = (
-            _formulation_early == "small_strain" and plastic_map.ndof > 0
-        )
+        # The same on every rank, also on one without a plastic voxel.
+        any_plastic = (plastic_map.ndof if slab is None else domain_manager.facts.plastic_ndof) > 0
+        self.has_plastic_small_strain = _formulation_early == "small_strain" and any_plastic
         if self.has_plastic_small_strain:
             assert self.ndim == 3, "small-strain plasticity uses 3D raw Voigt state"
-        self.has_plastic_finite_strain = (
-            _formulation_early == "finite_strain" and plastic_map.ndof > 0
-        )
+        self.has_plastic_finite_strain = _formulation_early == "finite_strain" and any_plastic
         # finite composite domains present (kind stamped by the bridge, never inferred from an id)
         self.has_composite_finite = _formulation_early == "finite_strain" and any(
             getattr(d, "constitutive_kind", "standard") != "standard"
@@ -495,8 +549,11 @@ class SimData:
             _device = torch.device(torch_device)
         else:
             _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.res1 = torch.zeros((*dims, ndim, ndim), dtype=_torch_dtype, device=_device)
-        self.res2 = torch.zeros((*dims, ndim, ndim), dtype=_torch_dtype, device=_device)
+        # The slab projection works on Taichi fields alone, which saves these 18 values per voxel.
+        self._res1 = self._res2 = None
+        if slab is None:
+            self._res1 = torch.zeros((*dims, ndim, ndim), dtype=_torch_dtype, device=_device)
+            self._res2 = torch.zeros((*dims, ndim, ndim), dtype=_torch_dtype, device=_device)
 
         self.A_avg[None] = 0.0
         self.G_over_L[None] = 0.0
@@ -518,7 +575,9 @@ class SimData:
         self.El_Temp.fill(T_ref_default)
 
         # injected backend, else the PyTorch default
-        if fft_backend is None:
+        if slab is not None:
+            self.fft = _RefusedOnSlabs("the serial FFT")
+        elif fft_backend is None:
             from tifft.Math.fft_torch import FFT3D_Torch as _FFT3D_default
 
             self.fft = _FFT3D_default(self.dims)
@@ -529,8 +588,12 @@ class SimData:
         self.fft_backend = fft_backend
 
         self.GOps = GOps
-        self.GOps.fill_Xi(self.Xis, self.Xis_imag)
-        self.prepare_pf_spectral_bound()
+        if slab is None:
+            self.GOps.fill_Xi(self.Xis, self.Xis_imag)
+            self.prepare_pf_spectral_bound()
+        else:
+            # The bound is a collective, so its first reader prepares it.
+            self.GOps.fill_Xi_modes(self.Xis, self.Xis_imag, self.spectral_modes)
 
         # formulation comes from the bound Green operator; Calc_Stress/Apply_C_deps dispatch on it
         self.formulation = getattr(GOps, "formulation", "small_strain")
@@ -571,6 +634,18 @@ class SimData:
             self.peeq_new.fill(0.0)
             self.temperature_new.copy_from(self.temperature_t)
             self.Cep_cache.fill(0.0)
+
+    @property
+    def res1(self):
+        """Real part of the Torch FFT scratch, ``(*dims, 3, 3)``; refused on x slabs."""
+        self._serial_only("the Torch FFT scratch")
+        return self._res1
+
+    @property
+    def res2(self):
+        """Imaginary part of the Torch FFT scratch; refused on x slabs."""
+        self._serial_only("the Torch FFT scratch")
+        return self._res2
 
     @ti.kernel
     def _seed_strain_identity(self):
@@ -632,8 +707,9 @@ class SimData:
 
     def zero_fields(self, Solver):
         """Zero the workspace fields. Preserves El_Temp's T_ref initialisation."""
-        self.res1.zero_()
-        self.res2.zero_()
+        if self.slab is None:
+            self.res1.zero_()
+            self.res2.zero_()
         self.stress.fill(0.0)
         self.strain.fill(0.0)
         self.damage.fill(0.0)
@@ -769,13 +845,30 @@ class SimData:
         self.fft.ifft_tensor(self.res1, self.res2)
         ti.sync()
 
-    def enable_mechanical_field_fft(self):
+    def enable_mechanical_field_fft(self, fft=None):
+        """Route the mechanical operators through a field-owned FFT projection.
+
+        On x slabs ``fft`` is the run's ``DistributedFFT``; the call is then a collective.
+        """
+        if (fft is None) != (self.slab is None):
+            raise ValueError("a DistributedFFT is needed on x slabs, and only there")
+        self._field_projector = (
+            None
+            if self.slab is None
+            else self.slab.build("the mechanical projection", lambda: self._slab_projector(fft))
+        )
         self._field_fft_enabled = True
-        self._field_projector = None
         self.mechanical_cufft_calls = 0
+
+    def _slab_projector(self, fft):
+        from tifft.Math.slab_green import SlabGreenProjector
+
+        return SlabGreenProjector(self, fft)
 
     def _mechanical_field_projector(self):
         if self._field_projector is None:
+            if self.slab is not None:
+                raise RuntimeError("the slab projection is closed")
             from tifft.Math.cufft_fields import MechanicalFieldProjector
 
             self._field_projector = MechanicalFieldProjector(self)
@@ -2963,12 +3056,25 @@ class SimData:
                     self.Xis[I], self.Xis_imag[I], res1[I], res2[I]
                 )
 
+    def _over_ranks(self, op: str, *values: float) -> tuple[float, ...]:
+        """``values`` reduced over the slabs with ``sum`` or ``max``; unchanged in a serial run."""
+        return values if self.slab is None else getattr(self.slab, op)(*values)
+
+    def _serial_only(self, what: str) -> None:
+        if self.slab is not None:
+            raise NotImplementedError(f"{what} is not available on x slabs")
+
+    def _has_pff_domain(self, n_local: int) -> bool:
+        """Whether the grid has a PFF domain, when this process holds ``n_local`` of them."""
+        return n_local > 0 if self.slab is None else self.domain_manager.facts.pff_ndof > 0
+
     def prepare_pf_spectral_bound(self) -> float:
         """Precompute ``rho_D = max_q sum_i |D_i(q)|^2`` from the live phase symbol, once."""
         self._pf_rho_D_field[None] = 0.0
         self._reduce_pf_spectral_radius()
         ti.sync()
-        rho_D = float(self._pf_rho_D_field[None])
+        # |D(-q)| = |D(q)|, so the half spectrum of the slabs has the same maximum.
+        rho_D = self._over_ranks("max", float(self._pf_rho_D_field[None]))[0]
         if not math.isfinite(rho_D) or rho_D < 0.0:
             raise RuntimeError(
                 "SimData.prepare_pf_spectral_bound produced an invalid "
@@ -2981,7 +3087,7 @@ class SimData:
     def _reduce_pf_spectral_radius(self):
         """Reduce the maximum squared norm of the live phase symbol."""
         for I in ti.grouped(self.Xis):
-            x, y, z = I
+            x, y, z = self.spectral_modes.mode(I[0], I[1], I[2])
             D_real, D_imag = self.GOps.phase_frequency(x, y, z)
             rho = D_real.norm_sqr() + D_imag.norm_sqr()
             ti.atomic_max(self._pf_rho_D_field[None], rho)
@@ -3029,12 +3135,14 @@ class SimData:
                     pf_tang_func,
                     pf_tang_func2,
                 )
-        if n_pff_domains == 0:
+        if not self._has_pff_domain(n_pff_domains):
             raise RuntimeError(
                 "SimData.compute_pf_lipschitz_bound requires at least one PFF-flagged domain."
             )
         ti.sync()
 
+        if self.slab is not None:
+            self.slab.reduce_scalars((self._pf_mass_max_field, self._pf_k0_max_field), "max")
         mass_max = float(self._pf_mass_max_field[None])
         k0_max = float(self._pf_k0_max_field[None])
         # anisotropic ell: the gradient coefficient is k0 r(x), so scale by max r
@@ -3144,12 +3252,13 @@ class SimData:
                 self._reduce_pf_residual_scale_from_gc_scale(coh.gc_scale, local)
             else:
                 scale = max(scale, local)
-        if n_pff_domains == 0:
+        if not self._has_pff_domain(n_pff_domains):
             raise RuntimeError(
                 "SimData.compute_pf_residual_scale requires at least one PFF-flagged domain."
             )
         invalid = int(self._pf_residual_scale_invalid_field[None])
         scale = max(scale, float(self._pf_residual_scale_max_field[None]))
+        scale, invalid = self._over_ranks("max", scale, invalid)
         if invalid:
             raise RuntimeError("SimData.compute_pf_residual_scale found non-finite gc_scale.")
         if not math.isfinite(scale) or scale <= 0.0:
@@ -3229,7 +3338,9 @@ class SimData:
         """Reuse the FP64 flux workspace when possible; keep the host reference precision."""
         if not getattr(self, "_phase_field_fft_enabled", False):
             raise RuntimeError("Field-native phase FFT is not enabled")
-        if self.default_fp == ti.f64 and self._phase_field_fft_heterogeneous:
+        if self.slab is not None or (
+            self.default_fp == ti.f64 and self._phase_field_fft_heterogeneous
+        ):
             projector = self._phase_field_workspace()
         else:
             projector = self._standard_phase_projector
@@ -3244,9 +3355,20 @@ class SimData:
         self.phase_cufft_calls += 2
         return out
 
-    def enable_phase_field_fft(self, *, heterogeneous=False):
+    def enable_phase_field_fft(self, fft=None, *, heterogeneous=False):
+        """Route the phase operators through field-owned FFTs.
+
+        On x slabs ``fft`` is the run's ``DistributedFFT``; the call and every phase operator
+        after it are then collectives.
+        """
+        if (fft is None) != (self.slab is None):
+            raise ValueError("a DistributedFFT is needed on x slabs, and only there")
+        self._phase_projector = (
+            None
+            if self.slab is None
+            else self.slab.build("the phase operators", lambda: self._slab_phase_operator(fft))
+        )
         self._phase_field_fft_enabled = True
-        self._phase_projector = None
         self._standard_phase_projector = None
         self._phase_ell_stats = None
         self._phase_energy_stats = None
@@ -3254,6 +3376,11 @@ class SimData:
         self._phase_coefficient = None
         self._phase_coefficient_tree = None
         self.phase_cufft_calls = 0
+
+    def _slab_phase_operator(self, fft):
+        from tifft.Math.slab_phase import SlabPhaseOperator
+
+        return SlabPhaseOperator(self, fft)
 
     def close_phase_field_fft(self):
         standard = getattr(self, "_standard_phase_projector", None)
@@ -3273,6 +3400,8 @@ class SimData:
 
     def _phase_field_workspace(self):
         if self._phase_projector is None:
+            if self.slab is not None:
+                raise RuntimeError("the slab phase operators are closed")
             from tifft.Math.cufft_fields import MechanicalFieldProjector
 
             self._phase_projector = MechanicalFieldProjector(
@@ -3468,6 +3597,7 @@ class SimData:
         Only the heterogeneous chain assembles the symmetric ``D* diag(r) D``; scaling ``k0 |q|^2`` by ``r``
         afterwards would not be symmetric, so the homogeneous assembly fails closed.
         """
+        self._serial_only("the anisotropic phase-field length")
         from ticonstit.PFF.aniso_ell import normalize_ell_axes
 
         axes = normalize_ell_axes(ell_axes, ell_ref)
@@ -3679,7 +3809,7 @@ class SimData:
                 ti.atomic_add(out[2 + 3 * a + b], stress[a, b])
 
     def reduce_native_phase_energy(self, damage, grad, elastic, pf):
-        """Read back only energy sums and the nine stress sums."""
+        """Read back only energy sums and the nine stress sums, over the whole grid also on x slabs."""
         if self._phase_energy_stats is None:
             self._phase_energy_stats = ti.ndarray(ti.f64, shape=11)
         out = self._phase_energy_stats
@@ -3698,7 +3828,8 @@ class SimData:
             stats,
             out,
         )
-        return out.to_numpy()
+        sums = out.to_numpy()
+        return sums if self.slab is None else np.array(self.slab.sum(*sums))
 
     def set_pf_ell_ratio(self, ratio_np) -> dict[str, float]:
         """Upload a host ``r(x)`` and refresh its max (Lipschitz bound) and mean (preconditioner)."""
@@ -3818,6 +3949,7 @@ class SimData:
 
         A plain array, bulk only (no interface quantities); replaces the per-domain walk in ``Mult_Q``.
         """
+        self._serial_only("the bulk phase gradient coefficient")
         k_b_np = np.ascontiguousarray(k_b_np, dtype=np.float64)
         if tuple(k_b_np.shape) != tuple(self.dims):
             raise ValueError(
@@ -4396,8 +4528,8 @@ class SimData:
 
     def get_Coeff_avg(self):
         """Set ``G_over_L = <alpha'' Gc / (c_alpha ell)>`` and ``G_times_L = <k0>`` (lattice means)."""
-        sums = self._compute_coeff_sums()
-        Npoints = self.dims[0] * self.dims[1] * self.dims[2]
+        sums = self._over_ranks("sum", *self._compute_coeff_sums())
+        Npoints = self.n_global_voxels
         self.G_over_L[None] = sums[0] / Npoints
         self.G_times_L[None] = sums[1] / Npoints
 
@@ -4411,8 +4543,8 @@ class SimData:
 
     def get_A_avg(self):
         """``A_avg = <History>`` over the full lattice (divisor ``Npoints``, not ``ndof``)."""
-        total = self._sum_history()
-        Npoints = self.dims[0] * self.dims[1] * self.dims[2]
+        total = self._over_ranks("sum", self._sum_history())[0]
+        Npoints = self.n_global_voxels
         self.A_avg[None] = total / Npoints
 
     @ti.kernel

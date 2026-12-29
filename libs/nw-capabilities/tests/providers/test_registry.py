@@ -135,19 +135,17 @@ def test_descriptor_and_provider_caches_use_full_entry_point_identity(
     registry.manifest("mockapp")
     registry.manifest("mockapp")
 
-    assert count_file.read_text(encoding="utf-8").splitlines() == ["descriptor", "provider"]
+    # The descriptor is read once for the listing and once by the process that loads the
+    # provider; the second manifest call reuses both.
+    first = ["descriptor", "descriptor", "provider"]
+    assert count_file.read_text(encoding="utf-8").splitlines() == first
     assert entry.load_calls == 0
 
     entry.version = "0.2.0"
     registry.inventory()
     registry.manifest("mockapp")
 
-    assert count_file.read_text(encoding="utf-8").splitlines() == [
-        "descriptor",
-        "provider",
-        "descriptor",
-        "provider",
-    ]
+    assert count_file.read_text(encoding="utf-8").splitlines() == first * 2
     assert entry.load_calls == 0
 
 
@@ -275,6 +273,25 @@ def test_template_contract_is_uniform_across_all_app_providers() -> None:
             not ({"validation_status", "runnable", "diagnostics"} & set(template.model_extra or {}))
             for template in templates
         )
+
+
+def test_every_application_gives_its_name_before_it_is_loaded() -> None:
+    entries = tuple(
+        FakeEntryPoint(
+            app_id,
+            _registration,
+            distribution=f"nw-{app_id}",
+            value=f"{app_id}_capability_descriptor:registration",
+        )
+        for app_id in ("tifem", "tifft", "tipf")
+    )
+    apps = ProviderRegistry(entry_points=lambda: entries).inventory().apps
+    assert {app.app_id: app.label for app in apps} == {
+        "tifem": "TiFEM",
+        "tifft": "TiFFT",
+        "tipf": "TiPF",
+    }
+    assert all(app.manifest is None for app in apps)
 
 
 def test_descriptor_time_budget_classifies_slow_factories_as_failed() -> None:

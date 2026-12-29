@@ -3,26 +3,27 @@
 :class:`SPRRecovery` fills ``nodal_out`` from ``gp_scalar`` with the :class:`SPRMethod`
 selected; all working fields are ``ti.f32``.
 
-The normal-equation methods (``NE``, ``LINEAR_NE``, ``LINEAR_NE_UNWEIGHTED`` and ``ZZ``)
-solve each patch's regularised normal equations with an f32 Cholesky factorisation. The
-solver is chosen when the kernel is compiled (:func:`cholesky_path`): NW_Engine's native
-``cholesky_factor`` and ``cholesky_solve`` for a qualified (dtype, backend) pair, else the
-hand-written reference in each kernel. The qualified set is empty, so the reference is the
-default everywhere; differentiated kernels always use the reference. A kernel keeps the
-path it was compiled with.
+The points of a patch do not always determine the fit. At a face of a regular HEX8 mesh they
+lie in two layers along the normal, where ``x*x`` is a combination of ``x`` and 1. A
+quadratic fit that is not determined is replaced by the linear fit of the same points and
+weights, and a linear fit that is not determined by the weighted mean of the patch.
+``MIN_PIVOT`` decides this for every method.
 
-The reference marks a patch failed when a diagonal value of the factorisation is at or
-below 1e-30 or not finite, and clamps that pivot to 1e-30 to finish the factorisation. The
-native factor is given ``diag_tol=1e-30``, so a pivot the reference would clamp makes the
-native status a failure and the success flag is taken from that status. A failed
-(ill-posed) patch therefore gets the method's fallback value on both paths; on the native
-path its factor and solution are zero, where the reference computes a clamped solve that
-the success flag then discards. On successful patches the two paths agree to f32 rounding
+The normal-equation methods (``NE``, ``LINEAR_NE``, ``LINEAR_NE_UNWEIGHTED`` and ``ZZ``)
+scale each patch's normal matrix to a unit diagonal and solve it with an f32 Cholesky
+factorisation (:func:`fit_patch`). The solver is chosen when the kernel is compiled
+(:func:`cholesky_path`): NW_Engine's native ``cholesky_factor`` and ``cholesky_solve`` for a
+qualified (dtype, backend) pair, else the reference written out in
+:func:`solve_leading_block`. On NW_Engine the native pair is the default on x64, arm64 and
+CUDA (``QUALIFIED``); upstream Taichi, differentiated kernels and the reference override use
+the reference. A kernel keeps the path it was compiled with.
+
+The native factor gets ``MIN_PIVOT`` as ``diag_tol``, so both paths reject the same pivots,
+except one within round-off of the limit. On determined patches they agree to f32 rounding
 scaled by the patch's condition number, not bitwise. ``WLS_QR`` has no native path.
 """
 
-from __future__ import annotations
-
+# No ``from __future__ import annotations``: it breaks ``ti.template()`` parameters.
 import warnings
 from enum import Enum
 
@@ -34,8 +35,22 @@ from ... import _nw_engine
 CHOLESKY_FACTOR = "solvers.cholesky_factor"
 CHOLESKY_SOLVE = "solvers.cholesky_solve"
 
-# (operation, dtype, backend) triples, each added only with measured qualification evidence.
-QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f32 (the only
+# working dtype here) on x64, arm64 and CUDA.
+QUALIFIED = frozenset(
+    (operation, "f32", arch)
+    for operation in (CHOLESKY_FACTOR, CHOLESKY_SOLVE)
+    for arch in ("x64", "arm64", "cuda")
+)
+
+# Smallest usable Cholesky pivot of a normal matrix scaled to a unit diagonal. The pivot of a
+# column is the share of its square sum that the columns before it do not explain; at or below
+# the limit the patch does not determine the coefficient. f32 round-off is about 1e-7, so its
+# effect on a coefficient that passes stays at about 1e-3 or less.
+MIN_PIVOT = 1.0e-3
+
+# Number of terms of the linear basis 1, x, y, z. The quadratic basis starts with the same terms.
+N_LINEAR = 4
 
 
 def cholesky_path() -> str:
@@ -56,6 +71,114 @@ def cholesky_path() -> str:
     return _nw_engine.NATIVE if paths == {_nw_engine.NATIVE} else _nw_engine.REFERENCE
 
 
+@ti.func
+def is_finite(x):
+    return not (ti.math.isinf(x) or ti.math.isnan(x))
+
+
+@ti.func
+def solve_leading_block(S: ti.template(), b: ti.template(), n: ti.template()):
+    """Solve the leading ``n`` x ``n`` block of ``S x = b``, with ``S`` of unit diagonal.
+
+    Returns ``(x, determined)``. ``determined`` is 0 when a pivot is at or below ``MIN_PIVOT``
+    or a value is not finite; ``x`` must not be used then.
+    """
+    A = ti.Matrix.zero(ti.f32, n, n)
+    rhs = ti.Vector.zero(ti.f32, n)
+    for p in ti.static(range(n)):
+        rhs[p] = b[p]
+        for q in ti.static(range(n)):
+            A[p, q] = S[p, q]
+    min_pivot = ti.f32(MIN_PIVOT)
+    determined = ti.cast(1, ti.i32)
+    x = ti.Vector.zero(ti.f32, n)
+    if ti.static(cholesky_path() == _nw_engine.NATIVE):
+        factor = ti.nw.solvers.cholesky_factor(A, diag_tol=min_pivot)
+        x = ti.nw.solvers.cholesky_solve(factor, rhs)
+        determined = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
+    else:
+        L = ti.Matrix.zero(ti.f32, n, n)
+        for j in ti.static(range(n)):
+            pivot = A[j, j]
+            for k in ti.static(range(j)):
+                pivot -= L[j, k] * L[j, k]
+            determined &= ti.cast(
+                not (pivot <= min_pivot or ti.math.isinf(pivot) or ti.math.isnan(pivot)), ti.i32
+            )
+            # The clamp only lets the factorisation finish; the result is not used then.
+            Ljj = ti.sqrt(ti.max(pivot, min_pivot))
+            L[j, j] = Ljj
+            inv_Ljj = 1.0 / Ljj
+            for i in ti.static(range(j + 1, n)):
+                t = A[i, j]
+                for k in ti.static(range(j)):
+                    t -= L[i, k] * L[j, k]
+                L[i, j] = t * inv_Ljj
+        y = ti.Vector.zero(ti.f32, n)
+        for j in ti.static(range(n)):
+            t = rhs[j]
+            for k in ti.static(range(j)):
+                t -= L[j, k] * y[k]
+            y[j] = t / L[j, j]
+        for j in ti.static(range(n - 1, -1, -1)):
+            t = y[j]
+            for k in ti.static(range(j + 1, n)):
+                t -= L[k, j] * x[k]
+            x[j] = t / L[j, j]
+    for p in ti.static(range(n)):
+        determined &= ti.cast(is_finite(x[p]), ti.i32)
+    return x, determined
+
+
+@ti.func
+def fit_patch(G: ti.template(), r: ti.template(), rows, n: ti.template()):
+    """Coefficients of the ``n``-term fit with normal equations ``G beta = r`` from ``rows`` points.
+
+    Returns ``(beta, terms)``. ``terms`` is the number of coefficients that were fitted: ``n``,
+    or ``N_LINEAR`` when the patch determines only the linear fit, or 0 when it determines
+    neither. The other entries of ``beta`` are 0.
+    """
+    inv_sqrt = ti.Vector.zero(ti.f32, n)
+    for p in ti.static(range(n)):
+        inv_sqrt[p] = 1.0 / ti.sqrt(ti.max(G[p, p], 1e-30))
+    S = ti.Matrix.zero(ti.f32, n, n)
+    b = ti.Vector.zero(ti.f32, n)
+    for p in ti.static(range(n)):
+        b[p] = r[p] * inv_sqrt[p]
+        for q in ti.static(range(n)):
+            S[p, q] = G[p, q] * inv_sqrt[p] * inv_sqrt[q]
+    beta = ti.Vector.zero(ti.f32, n)
+    terms = ti.cast(0, ti.i32)
+    if rows >= n:
+        x, determined = solve_leading_block(S, b, n)
+        if determined != 0:
+            terms = n
+            for p in ti.static(range(n)):
+                beta[p] = x[p] * inv_sqrt[p]
+    if ti.static(n > N_LINEAR):
+        use_linear = terms == 0 and rows >= N_LINEAR
+        if use_linear:
+            x_linear, linear_determined = solve_leading_block(S, b, N_LINEAR)
+            if linear_determined != 0:
+                terms = N_LINEAR
+                for p in ti.static(range(N_LINEAR)):
+                    beta[p] = x_linear[p] * inv_sqrt[p]
+    return beta, terms
+
+
+@ti.func
+def linear_value_at_node(G: ti.template(), r: ti.template(), rows):
+    """Value at the node, the origin of the basis, of the linear fit ``G beta = r``.
+
+    A patch that does not determine the fit gives its mean ``r[0] / G[0, 0]``, and one whose
+    matrix is not finite gives 0.
+    """
+    beta, terms = fit_patch(G, r, rows, N_LINEAR)
+    trace = G[0, 0] + G[1, 1] + G[2, 2] + G[3, 3]
+    mean = ti.select(is_finite(trace), r[0] / (G[0, 0] + 1e-30), 0.0)
+    return ti.select(terms > 0, beta[0], mean)
+
+
 class SPRMethod(Enum):
     """SPR variants: weighted normal equations (``NE``, recommended), linear NE
     (weighted / unweighted), weighted LS via QR (``WLS_QR``, known bugs) and
@@ -69,7 +192,7 @@ class SPRMethod(Enum):
     ZZ = "zz"
 
     @classmethod
-    def from_string(cls, s: str) -> SPRMethod:
+    def from_string(cls, s: str) -> "SPRMethod":
         """Parse a method name; ``lin_ne_unweighted`` is accepted as an alias."""
         s_lower = s.lower().strip()
         name_map = {
@@ -90,7 +213,9 @@ class SPRRecovery:
     """GP-to-nodal recovery by SPR, composed into :class:`VTUAssembler`.
 
     Args:
-        SPR_order: ``"Linear"`` (4 coefficients) or ``"Quadratic"`` (10).
+        SPR_order: ``"Linear"`` (4 coefficients) or ``"Quadratic"`` (10; linear where the
+            patch does not determine the quadratic fit). The ``LINEAR_NE`` methods are always
+            linear.
         K_R: ZZ support radius as a multiple of the element size.
         MIN_ROWS_FACTOR: Minimum fit rows as a multiple of the coefficient count.
         BLEND_C: Blend constant between the LS fit and the patch average.
@@ -165,6 +290,9 @@ class SPRRecovery:
         self.gp_xyz = ti.Vector.field(3, dtype=ti.f32, shape=(Ne, nGP))
         self.nodal_out = ti.field(dtype=ti.f32, shape=(Np,))
         self.cell_out = ti.field(dtype=ti.f32, shape=(Ne,))
+        # Largest, smallest and summed row count of the node patches (patch_stats); a buffer of
+        # its own, since cell_out has one entry per element, fewer than three on a tiny mesh.
+        self.patch_rows = ti.field(dtype=ti.i32, shape=(3,))
 
         self.first_bad = ti.field(dtype=ti.i32, shape=())
         self.bad_count = ti.field(dtype=ti.i32, shape=())
@@ -284,18 +412,22 @@ class SPRRecovery:
 
     @ti.kernel
     def patch_stats(self):
-        max_rows = 0
-        min_rows = 1 << 30
-        sum_rows = 0
+        """Fill ``patch_rows`` with the largest, smallest and summed number of fitting rows
+        (points) of the node patches; :meth:`patch_row_stats` reads them."""
+        self.patch_rows[0] = 0
+        self.patch_rows[1] = 1 << 30
+        self.patch_rows[2] = 0
         for i in range(self.Np):
-            low, high = self.node_ptr[i], self.node_ptr[i + 1]
-            rows = (high - low) * self.nGP
-            max_rows = ti.max(max_rows, rows)
-            min_rows = ti.min(min_rows, rows)
-            sum_rows += rows
-        self.cell_out[0] = ti.cast(max_rows, ti.f32)
-        self.cell_out[1] = ti.cast(min_rows, ti.f32)
-        self.cell_out[2] = ti.cast(sum_rows / ti.max(1, self.Np), ti.f32)
+            rows = (self.node_ptr[i + 1] - self.node_ptr[i]) * self.nGP
+            ti.atomic_max(self.patch_rows[0], rows)
+            ti.atomic_min(self.patch_rows[1], rows)
+            ti.atomic_add(self.patch_rows[2], rows)
+
+    def patch_row_stats(self) -> tuple[int, int, float]:
+        """``(largest, smallest, mean)`` row count of the node patches, after
+        :meth:`patch_stats`."""
+        largest, smallest, total = (int(v) for v in self.patch_rows.to_numpy())
+        return largest, smallest, total / max(1, self.Np)
 
     @ti.kernel
     def average_nodal_to_cell(self):
@@ -392,7 +524,6 @@ class SPRRecovery:
             rows = 0
             G = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
             r = ti.Vector.zero(ti.f32, self.NCOEF)
-            s = ti.Vector.zero(ti.f32, self.NCOEF)
             low = self.ele_ptr[e]
             high = self.ele_ptr[e + 1]
             for kk in range(low, high):
@@ -411,8 +542,6 @@ class SPRRecovery:
                     u = (xg - xc) / h
                     a = self.basis_func(u)
                     for p in ti.static(range(self.NCOEF)):
-                        s[p] += wi * a[p] * a[p]
-                    for p in ti.static(range(self.NCOEF)):
                         apw = wi * a[p]
                         r[p] += apw * y
                         for q in ti.static(range(self.NCOEF)):
@@ -420,60 +549,9 @@ class SPRRecovery:
                     wy += wi * y
                     ww += wi
                     rows += ti.cast(y_good and rho < 1.0, ti.i32)
-            inv_sqrt = ti.Vector.zero(ti.f32, self.NCOEF)
-            for p in ti.static(range(self.NCOEF)):
-                inv_sqrt[p] = 1.0 / ti.sqrt(ti.max(s[p], 1e-30))
-            for p in ti.static(range(self.NCOEF)):
-                for q in ti.static(range(self.NCOEF)):
-                    G[p, q] = G[p, q] * inv_sqrt[p] * inv_sqrt[q]
-                r[p] = r[p] * inv_sqrt[p]
-            tr = 0.0
-            for p in ti.static(range(self.NCOEF)):
-                tr += G[p, p]
-            lam = 1e-8 * tr / ti.cast(self.NCOEF, ti.f32)
-            for p in ti.static(range(self.NCOEF)):
-                G[p, p] += lam
-            good = ti.cast(1, ti.i32)
-            beta_s = ti.Vector.zero(ti.f32, self.NCOEF)
-            if ti.static(cholesky_path() == _nw_engine.NATIVE):
-                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
-                beta_s = ti.nw.solvers.cholesky_solve(factor, r)
-                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
-            else:
-                L = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
-                for j in ti.static(range(self.NCOEF)):
-                    ssum = G[j, j]
-                    for k2 in ti.static(range(j)):
-                        ssum -= L[j, k2] * L[j, k2]
-                    good &= ti.cast(
-                        not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
-                    )
-                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                    L[j, j] = Ljj
-                    invL = 1.0 / Ljj
-                    for i2 in ti.static(range(j + 1, self.NCOEF)):
-                        t = G[i2, j]
-                        for k2 in ti.static(range(j)):
-                            t -= L[i2, k2] * L[j, k2]
-                        L[i2, j] = t * invL
-                yv = ti.Vector.zero(ti.f32, self.NCOEF)
-                for j in ti.static(range(self.NCOEF)):
-                    ssum = r[j]
-                    for k2 in ti.static(range(j)):
-                        ssum -= L[j, k2] * yv[k2]
-                    yv[j] = ssum / (L[j, j] + 1e-30)
-                for jrev in ti.static(range(self.NCOEF)):
-                    j = self.NCOEF - 1 - jrev
-                    ssum = yv[j]
-                    for k2 in range(j + 1, self.NCOEF):
-                        ssum -= L[k2, j] * beta_s[k2]
-                    beta_s[j] = ssum / (L[j, j] + 1e-30)
-            beta = ti.Vector.zero(ti.f32, self.NCOEF)
-            for p in ti.static(range(self.NCOEF)):
-                beta[p] = beta_s[p] * inv_sqrt[p]
-            fallback = ti.Vector.zero(ti.f32, self.NCOEF)
-            fallback[0] = wy / (ww + 1e-30)
-            beta = ti.select(good != 0, beta, fallback)
+            beta, terms = fit_patch(G, r, rows, self.NCOEF)
+            if terms == 0:
+                beta[0] = wy / (ww + 1e-30)
             for p in ti.static(range(self.NCOEF)):
                 self.beta_e[e][p, 0] = beta[p]
 
@@ -485,7 +563,6 @@ class SPRRecovery:
             h = ti.select(self.h_scale[i] <= 0, 1.0, self.h_scale[i])
             G = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
             r = ti.Vector.zero(ti.f32, self.NCOEF)
-            s = ti.Vector.zero(ti.f32, self.NCOEF)
             wy_sum = 0.0
             w_sum = 0.0
             rows = 0
@@ -503,8 +580,6 @@ class SPRRecovery:
                     u = (xg - xi) / h
                     a = self.basis_func(u)
                     for p in ti.static(range(self.NCOEF)):
-                        s[p] += wi * a[p] * a[p]
-                    for p in ti.static(range(self.NCOEF)):
                         apw = wi * a[p]
                         r[p] += apw * y
                         for q in ti.static(range(self.NCOEF)):
@@ -512,65 +587,9 @@ class SPRRecovery:
                     wy_sum += wi * y
                     w_sum += wi
                     rows += 1
-            inv_sqrt = ti.Vector.zero(ti.f32, self.NCOEF)
-            for p in ti.static(range(self.NCOEF)):
-                inv_sqrt[p] = 1.0 / ti.sqrt(ti.max(s[p], 1e-30))
-            for p in ti.static(range(self.NCOEF)):
-                for q in ti.static(range(self.NCOEF)):
-                    G[p, q] = G[p, q] * inv_sqrt[p] * inv_sqrt[q]
-                r[p] = r[p] * inv_sqrt[p]
-            tr = 0.0
-            for p in ti.static(range(self.NCOEF)):
-                tr += G[p, p]
-            lam = 1e-8 * tr / ti.cast(self.NCOEF, ti.f32)
-            for p in ti.static(range(self.NCOEF)):
-                G[p, p] += lam
-            good = ti.cast(1, ti.i32)
-            beta_scaled = ti.Vector.zero(ti.f32, self.NCOEF)
-            if ti.static(cholesky_path() == _nw_engine.NATIVE):
-                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
-                beta_scaled = ti.nw.solvers.cholesky_solve(factor, r)
-                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
-            else:
-                L = ti.Matrix.zero(ti.f32, self.NCOEF, self.NCOEF)
-                for j in ti.static(range(self.NCOEF)):
-                    ssum = G[j, j]
-                    for k2 in ti.static(range(j)):
-                        ssum -= L[j, k2] * L[j, k2]
-                    good &= ti.cast(
-                        not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
-                    )
-                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                    L[j, j] = Ljj
-                    inv_Ljj = 1.0 / Ljj
-                    for i2 in ti.static(range(j + 1, self.NCOEF)):
-                        t = G[i2, j]
-                        for k2 in ti.static(range(j)):
-                            t -= L[i2, k2] * L[j, k2]
-                        L[i2, j] = t * inv_Ljj
-                yv = ti.Vector.zero(ti.f32, self.NCOEF)
-                for j in ti.static(range(self.NCOEF)):
-                    ssum = r[j]
-                    for k2 in ti.static(range(j)):
-                        ssum -= L[j, k2] * yv[k2]
-                    yv[j] = ssum / (L[j, j] + 1e-30)
-                for jrev in ti.static(range(self.NCOEF)):
-                    j = self.NCOEF - 1 - jrev
-                    ssum = yv[j]
-                    for k2 in range(j + 1, self.NCOEF):
-                        ssum -= L[k2, j] * beta_scaled[k2]
-                    beta_scaled[j] = ssum / (L[j, j] + 1e-30)
-            beta = ti.Vector.zero(ti.f32, self.NCOEF)
-            for p in ti.static(range(self.NCOEF)):
-                beta[p] = beta_scaled[p] * inv_sqrt[p]
-            ai = self.basis_func(ti.Vector([0.0, 0.0, 0.0]))
-            val = 0.0
-            for p in ti.static(range(self.NCOEF)):
-                val += ai[p] * beta[p]
-            fit_is_usable = (rows >= self.NCOEF) and (w_sum > 0.0) and (good != 0)
-            val_is_finite = not (ti.math.isinf(val) or ti.math.isnan(val))
-            fallback = wy_sum / (w_sum + 1e-30)
-            self.nodal_out[i] = ti.select(fit_is_usable and val_is_finite, val, fallback)
+            beta, terms = fit_patch(G, r, rows, self.NCOEF)
+            # The node is the origin of the basis: the fit there is its constant term.
+            self.nodal_out[i] = ti.select(terms > 0, beta[0], wy_sum / (w_sum + 1e-30))
 
     @ti.kernel
     def spr_linear_ne(self):
@@ -613,45 +632,7 @@ class SPRRecovery:
                     G[3, 2] += wi * a3 * a2
                     G[3, 3] += wi * a3 * a3
                     rows += 1
-            lam = 1e-10 * (G[0, 0] + G[1, 1] + G[2, 2] + G[3, 3]) * 0.25
-            for p in ti.static(range(4)):
-                G[p, p] += lam
-            good = ti.cast(1, ti.i32)
-            beta = ti.Vector.zero(ti.f32, 4)
-            if ti.static(cholesky_path() == _nw_engine.NATIVE):
-                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
-                beta = ti.nw.solvers.cholesky_solve(factor, r)
-                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
-            else:
-                L = ti.Matrix.zero(ti.f32, 4, 4)
-                for j in ti.static(range(4)):
-                    ssum = G[j, j]
-                    for k2 in range(j):
-                        ssum -= L[j, k2] * L[j, k2]
-                    good &= ti.cast(
-                        not (ssum <= 1e-30 or ti.math.isinf(ssum) or ti.math.isnan(ssum)), ti.i32
-                    )
-                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                    L[j, j] = Ljj
-                    invL = 1.0 / Ljj
-                    for i2 in range(j + 1, 4):
-                        t = G[i2, j]
-                        for k2 in range(j):
-                            t -= L[i2, k2] * L[j, k2]
-                        L[i2, j] = t * invL
-                yv = ti.Vector.zero(ti.f32, 4)
-                for j in ti.static(range(4)):
-                    ssum = r[j]
-                    for k2 in range(j):
-                        ssum -= L[j, k2] * yv[k2]
-                    yv[j] = ssum / (L[j, j] + 1e-30)
-                for jrev in ti.static(range(4)):
-                    j = 3 - jrev
-                    ssum = yv[j]
-                    for k2 in range(j + 1, 4):
-                        ssum -= L[k2, j] * beta[k2]
-                    beta[j] = ssum / (L[j, j] + 1e-30)
-            self.nodal_out[i] = ti.select((rows >= 4) and (good != 0), beta[0], 0.0)
+            self.nodal_out[i] = linear_value_at_node(G, r, rows)
 
     @ti.kernel
     def spr_linear_ne_unweighted(self):
@@ -690,45 +671,7 @@ class SPRRecovery:
                     G[3, 2] += a3 * a2
                     G[3, 3] += a3 * a3
                     rows += 1
-            lam = 1e-10 * (G[0, 0] + G[1, 1] + G[2, 2] + G[3, 3]) * 0.25
-            for p in ti.static(range(4)):
-                G[p, p] += lam
-            good = ti.cast(1, ti.i32)
-            beta = ti.Vector.zero(ti.f32, 4)
-            if ti.static(cholesky_path() == _nw_engine.NATIVE):
-                factor = ti.nw.solvers.cholesky_factor(G, diag_tol=1e-30)
-                beta = ti.nw.solvers.cholesky_solve(factor, r)
-                good = ti.select(factor.status == ti.nw.solvers.STATUS_OK, 1, 0)
-            else:
-                L = ti.Matrix.zero(ti.f32, 4, 4)
-                for j in ti.static(range(4)):
-                    ssum = G[j, j]
-                    for k2 in range(j):
-                        ssum -= L[j, k2] * L[j, k2]
-                    good &= ti.cast(
-                        not (ssum <= 1e-30 or ti.math.isnan(ssum) or ti.math.isinf(ssum)), ti.i32
-                    )
-                    Ljj = ti.sqrt(ti.max(ssum, 1e-30))
-                    L[j, j] = Ljj
-                    invL = 1.0 / Ljj
-                    for i2 in range(j + 1, 4):
-                        t = G[i2, j]
-                        for k2 in range(j):
-                            t -= L[i2, k2] * L[j, k2]
-                        L[i2, j] = t * invL
-                yv = ti.Vector.zero(ti.f32, 4)
-                for j in ti.static(range(4)):
-                    ssum = r[j]
-                    for k2 in range(j):
-                        ssum -= L[j, k2] * yv[k2]
-                    yv[j] = ssum / (L[j, j] + 1e-30)
-                for jrev in ti.static(range(4)):
-                    j = 3 - jrev
-                    ssum = yv[j]
-                    for k2 in range(j + 1, 4):
-                        ssum -= L[k2, j] * beta[k2]
-                    beta[j] = ssum / (L[j, j] + 1e-30)
-            self.nodal_out[i] = ti.select((rows >= 4) and (good != 0), beta[0], 0.0)
+            self.nodal_out[i] = linear_value_at_node(G, r, rows)
 
     @ti.kernel
     def spr_scalar_component_wls(self):
@@ -774,10 +717,18 @@ class SPRRecovery:
                 self.b[r] = self.b[r]
                 self.N[None] = rows
             Rloc = self.nvxnvMat(0.0)
+            fit_determined = ti.cast(1, ti.i32)
+            linear_determined = ti.cast(1, ti.i32)
             for j in range(self.NCOEF):
                 rjj = 0.0
                 for r in range(rows):
                     rjj += self.A[r, j] * self.A[r, j]
+                # The columns have unit length, so the square of the diagonal of R is the
+                # Cholesky pivot of the scaled normal matrix.
+                determined = ti.cast(rjj > ti.f32(MIN_PIVOT) and is_finite(rjj), ti.i32)
+                fit_determined &= determined
+                if j < N_LINEAR:
+                    linear_determined &= determined
                 rjj = ti.sqrt(ti.max(rjj, 1e-30))
                 Rloc[j, j] = rjj
                 inv = 1.0 / rjj
@@ -796,18 +747,20 @@ class SPRRecovery:
                 for r in range(rows):
                     ssum += self.A[r, j] * self.b[r]
                 b_hat[j] = ssum
+            # The leading block of R and b_hat is the QR solution of the linear fit.
+            terms = ti.cast(0, ti.i32)
+            if rows >= self.NCOEF and fit_determined != 0:
+                terms = self.NCOEF
+            elif rows >= N_LINEAR and linear_determined != 0:
+                terms = N_LINEAR
             beta = self.v_type(0.0)
-            for jj in range(self.NCOEF):
-                j = self.NCOEF - 1 - jj
+            for jj in range(terms):
+                j = terms - 1 - jj
                 ssum = b_hat[j]
-                for k in range(j + 1, self.NCOEF):
+                for k in range(j + 1, terms):
                     ssum -= Rloc[j, k] * beta[k]
                 beta[j] = ssum / (Rloc[j, j] + 1e-30)
-            for p in range(self.NCOEF):
-                beta[p] /= col_norm[p] + 1e-30
-            ai = self.basis_func(ti.Vector([0.0, 0.0, 0.0]))
-            val = 0.0
-            for p in range(self.NCOEF):
-                val += ai[p] * beta[p]
+            # The node is the origin of the basis: the fit there is its constant term.
+            val = beta[0] / (col_norm[0] + 1e-30)
             fallback = wy_sum / (w_sum + 1e-30)
-            self.nodal_out[i] = ti.select(rows >= self.NCOEF, val, fallback)
+            self.nodal_out[i] = ti.select(terms > 0 and is_finite(val), val, fallback)

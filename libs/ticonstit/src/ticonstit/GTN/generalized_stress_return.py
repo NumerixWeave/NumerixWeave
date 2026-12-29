@@ -130,10 +130,18 @@ def _positive_finite(name, value):
 
 _LU_FACTOR_OPERATION = "solvers.lu_factor"
 _LU_SOLVE_OPERATION = "solvers.lu_solve"
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-_LU_QUALIFIED = frozenset()
-# LU of order 9 exists from this engine capabilities version on.
-_LU_MIN_CAPABILITIES_VERSION = 7
+# (operation, dtype, backend) triples that take the native path by default: f32 and f64 on
+# x64, arm64 and CUDA.
+_LU_QUALIFIED = frozenset(
+    (operation, dtype, arch)
+    for operation in (_LU_FACTOR_OPERATION, _LU_SOLVE_OPERATION)
+    for dtype in ("f32", "f64")
+    for arch in ("x64", "arm64", "cuda")
+)
+# Capabilities version 8 fixes the CUDA alignment of an f64 LU factor that is used across
+# a parallel loop (here the factor members outlive the factor call: lu9_solve rebuilds the
+# factor from them); earlier engines (LU of order 9 exists from 7) take the reference.
+_LU_MIN_CAPABILITIES_VERSION = 8
 
 
 def _element_type(value):

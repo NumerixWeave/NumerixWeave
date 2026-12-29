@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nw-example-residual"
+version = "0.1.0"
+description = "Example local_residual/1 package for numerixweave-target/1"
+license = "MIT"
+requires-python = ">=3.12"
+
+[project.entry-points."numerixweave.laws"]
+J2SwiftResidual = "nw_example_residual"
+
+[tool.setuptools.package-data]
+nw_example_residual = ["nw_target.json", "spec/*.yaml", "reference/*.json"]

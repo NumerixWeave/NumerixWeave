@@ -32,6 +32,15 @@ class ErrorCode:
     INCOMPATIBLE_RUN_EVENT_MAJOR = "incompatible_run_event_major"
     CAPABILITY_UNAVAILABLE = "capability_unavailable"
     RUN_FAILED = "run_failed"
+    #: The provider works and refuses this document; ``details["diagnostics"]`` says why.
+    DOCUMENT_REFUSED = "document_refused"
+    #: The provider works, but this document cannot run; ``details.diagnostics`` say why.
+    RUN_REFUSED = "run_refused"
+    RUN_OPTIONS_INVALID = "run_options_invalid"
+    RUN_OPTIONS_UNSUPPORTED = "run_options_unsupported"
+    #: Valid options that this machine cannot serve; the message is the reason in the
+    #: run options descriptor.
+    RUN_OPTION_UNAVAILABLE = "run_option_unavailable"
 
 
 #: Codes that must stop a client *before* it opens or edits a document

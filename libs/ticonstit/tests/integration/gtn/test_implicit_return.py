@@ -239,14 +239,18 @@ def gtn_env():
     ti.reset()
 
 
-def _run_inner(model, out_scalars, *, p_tr, q_tr, eps_M0, f0, dt, do_rate):
-    """One Aravas return map from a (p_tr, q_tr) trial; returns the oracle's keys."""
-    stress_np = stage(q_tr, p_tr)
+def _inner_kernel(model, out_scalars):
+    """The return map kernel of ``model``, compiled once: the drivers below call it at every step."""
 
     @ti.kernel
-    def run():
+    def run(
+        s0: ti.types.vector(6, ti.f64),
+        eps_M0: ti.f64,
+        f0: ti.f64,
+        dt: ti.f64,
+        do_rate: ti.i32,
+    ):
         D = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-        s0 = ti.Vector([stress_np[i] for i in ti.static(range(6))])
         inp = model._make_input(D, s0, eps_M0, f0, 300.0, dt)
         inp.do_rate = do_rate
         # Oracle inner tolerance (1e-12) so the increments agree to rtol 1e-10.
@@ -264,7 +268,14 @@ def _run_inner(model, out_scalars, *, p_tr, q_tr, eps_M0, f0, dt, do_rate):
         out_scalars[6] = ti.cast(out.converged, ti.f64)
         out_scalars[7] = out.edot
 
-    run()
+    return run
+
+
+def _run_inner(model, out_scalars, *, p_tr, q_tr, eps_M0, f0, dt, do_rate):
+    """One Aravas return map from a (p_tr, q_tr) trial; returns the oracle's keys."""
+    if not hasattr(model, "_test_inner_kernel"):
+        model._test_inner_kernel = _inner_kernel(model, out_scalars)
+    model._test_inner_kernel(ti.Vector(stage(q_tr, p_tr).tolist()), eps_M0, f0, dt, do_rate)
     s = out_scalars.to_numpy()
     return {
         "dEp": s[0],
@@ -339,10 +350,10 @@ def _integrate_taichi(
             p_prev_outer, g_prev = p_tr, g
             p_tr = p_next
 
-        sigbar, _ = o.matrix_flow_stress(eps_M, prm)
         p_cur, q_cur = res["p"], res["q"]
         eps_M = res["eps_M"]
         f = res["f"]
+        sigbar, _ = o.matrix_flow_stress(eps_M, prm)
 
         rows["dEp"].append(res["dEp"])
         rows["dEq"].append(res["dEq"])
@@ -484,78 +495,60 @@ class TestImplicitReturn:
         np.testing.assert_allclose(ours_shear["p"], 0.0, atol=1e-3)
         np.testing.assert_array_equal(ours_shear["dEp"], 0.0)
 
-    def test_residual_jacobian_match_oracle(self, gtn_env):
-        """In-kernel residual and analytic 2x2 Jacobian match the oracle at a non-converged iterate."""
+    @pytest.mark.parametrize("sign", [1.0, -1.0], ids=["positive_work", "negative_work"])
+    def test_residual_jacobian_match_oracle(self, gtn_env, sign):
+        """The return's residual and 2x2 Jacobian match the oracle at a non-converged iterate."""
         prm = gtn_env["prm"]
         model = gtn_env["make_model"](do_rate=0)
         pin = gtn_env["pin"]
         probe = gtn_env["probe"]
+        closure_solved = ti.field(ti.i32, shape=())
 
         @ti.kernel
         def probe_kernel():
-            p_tr = pin[0]
-            q_tr = pin[1]
-            eps_M0 = pin[2]
-            f0 = pin[3]
-            dEp = pin[4]
-            dEq = pin[5]
-            mu = ti.cast(model.StressModel.elastic.mu, ti.f64)
-            K_b = ti.cast(model.StressModel.elastic.K, ti.f64)
-            p = p_tr - K_b * dEp
-            q = q_tr - 3.0 * mu * dEq
+            p_tr, q_tr, dEp, dEq = pin[0], pin[1], pin[4], pin[5]
+            zero6 = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
             gp = model._gtn_params_scalar()
-            sb, _sd = model._matrix_flow_stress(eps_M0, 0.0, 300.0, 1.0, gp)
-            one_m_f = 1.0 - f0
-            deM = (p * dEp + q * dEq) / (one_m_f * sb)
-            A_val, _a = model.nucleation.strain_rate(eps_M0)
-            B_val, _b = model.nucleation.stress_rate(sb, p, 1)
-            dfg = model.void_growth.void_growth(
-                f0,
-                dEp,
-                ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                q,
-                ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            inp = model._make_input(zero6, zero6, pin[2], pin[3], 300.0, 1.0)
+            p, q, sb, deM, f, solved = model._implicit_state(
+                dEp, dEq, p_tr, q_tr, zero6, zero6, 0.0, inp, gp
             )
-            f = f0 + dfg + A_val * deM + B_val * (q - q_tr)
-
             dpdq, dpdp, _c, _d = model.porous_potential.dPhi(q, p, sb, f)
             probe[0] = dEp * dpdq - dEq * dpdp
             probe[1] = model.porous_potential.Phi(q, p, sb, f)
-
-            fst = model.fstar.value(f)
-            dfst_df = model.fstar.deriv(f)
-            _arg, cosh_arg, sinh_arg = model._gtn_cosh_sinh_arg(p, sb)
-            sb2 = sb * sb
-            darg_dp = 1.5 * ti.cast(model.q2, ti.f64) / sb
-            dp_dEp = -K_b
-            dq_dEq = -3.0 * mu
-            a_qq = 2.0 / sb2
-            a_pp = 2.0 * model.q1 * fst * cosh_arg * (darg_dp * darg_dp)
-            a_pf = 2.0 * model.q1 * sinh_arg * darg_dp
-            a_qf = 0.0
-            dPhi_dfst = 2.0 * model.q1 * cosh_arg - 2.0 * model.q1 * model.q1 * fst
-            denom_w = one_m_f * sb
-            ddeM_dEp = (p + dEp * dp_dEp) / denom_w
-            ddeM_dEq = (q + dEq * dq_dEq) / denom_w
-            df_dEp = one_m_f + A_val * ddeM_dEp
-            df_dEq = A_val * ddeM_dEq + B_val * dq_dEq
-            dfst_dEp = dfst_df * df_dEp
-            dfst_dEq = dfst_df * df_dEq
-            d_dpdq_dEp = a_qf * dfst_dEp
-            d_dpdp_dEp = a_pp * dp_dEp + a_pf * dfst_dEp
-            d_dpdq_dEq = a_qq * dq_dEq + a_qf * dfst_dEq
-            d_dpdp_dEq = a_pf * dfst_dEq
-            probe[2] = dpdq + dEp * d_dpdq_dEp - dEq * d_dpdp_dEp
-            probe[3] = -dpdp + dEp * d_dpdq_dEq - dEq * d_dpdp_dEq
-            probe[4] = dpdp * dp_dEp + dPhi_dfst * dfst_dEp
-            probe[5] = dpdq * dq_dEq + dPhi_dfst * dfst_dEq
+            sb_n, _h = model._matrix_flow_stress(pin[2], 0.0, 300.0, 1.0, gp)
+            J11, J12, J21, J22, _t1, _t2, _t3, _t4, _t5, _t6, _t7 = model._implicit_jacobian(
+                dEp,
+                dEq,
+                f,
+                deM / inp.dt,
+                p_tr,
+                q_tr,
+                0.0,
+                sb_n,
+                pin[2],
+                pin[3],
+                300.0,
+                inp.dt,
+                1.0,
+                1,
+                inp.chi_n,
+                gp,
+                0.0,
+                0.0,
+            )
+            probe[2] = J11
+            probe[3] = J12
+            probe[4] = J21
+            probe[5] = J22
+            closure_solved[None] = solved
 
         # A plastic state with (dEp, dEq) deliberately off the solution.
         eps_M0, f0 = 0.05, 0.05
         sigbar0, _ = o.matrix_flow_stress(eps_M0, prm)
         q_tr = 1.2 * sigbar0
         p_tr = 1.0 * q_tr
-        dEp, dEq = 3.0e-4, 5.0e-4
+        dEp, dEq = sign * 3.0e-4, sign * 5.0e-4
 
         st = o.AravasState(p_tr=p_tr, q_tr=q_tr, eps_M0=eps_M0, f0=f0, prm=prm, isnuc=1)
         R_ref = o.residual(dEp, dEq, st)
@@ -565,6 +558,7 @@ class TestImplicitReturn:
         pin.from_numpy(np.array([p_tr, q_tr, eps_M0, f0, dEp, dEq], dtype=np.float64))
         probe_kernel()
         pv = probe.to_numpy()
+        assert closure_solved[None] == 1
 
         assert abs(R_ref[1]) > 1e-3, "probe state should be off the yield surface"
         np.testing.assert_allclose(pv[0], R_ref[0], rtol=1e-10, atol=1e-14)
@@ -917,10 +911,7 @@ def isnuc_rate_env():
 @pytest.mark.parametrize("state", list(_STATES))
 @pytest.mark.parametrize("gate", [0, 1])
 def test_rate_dependent_tangent_fd_matches_step(isnuc_rate_env, gate, state):
-    """do_rate=1: the tangent carries the rate-factor sigbar sensitivity and matches the FD.
-
-    A frozen-sigbar tangent is ~0.8 % off for either isnuc gate.
-    """
+    """do_rate=1: the tangent carries the slopes of sigbar in strain and rate and matches the FD."""
     sigma, D0 = _loading(isnuc_rate_env, state)
     Cep = isnuc_rate_env["eval_cep"](gate, sigma, D0)
     C = isnuc_rate_env["C"]

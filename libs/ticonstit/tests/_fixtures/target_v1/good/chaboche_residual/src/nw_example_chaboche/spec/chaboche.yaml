@@ -1,0 +1,22 @@
+# Hand-written stand-in for the MechDSL input of the example package.
+kind: local_residual/1
+name: ChabocheResidual
+version: "1"
+licence: MIT
+parameters:
+  sigma0: {units: Pa, min: 0.0, min_open: true}
+  Q: {units: Pa, min: 0.0}
+  b: {units: "1", min: 0.0}
+  C1: {units: Pa, min: 0.0}
+  gamma1: {units: "1", min: 0.0}
+  C2: {units: Pa, min: 0.0}
+  gamma2: {units: "1", min: 0.0}
+state:
+  p: {kind: scalar, initial: 0.0, units: "1"}
+  X1: {kind: sym_tensor, initial: [0, 0, 0, 0, 0, 0], units: Pa}
+  X2: {kind: sym_tensor, initial: [0, 0, 0, 0, 0, 0], units: Pa}
+unknowns: [delta_p]
+eliminated: X_i = a_i (X_i_n + 2/3 C_i delta_p N), a_i = 1 / (1 + gamma_i delta_p)
+trial: sigma_tr = sn + C_el : de; active = q_mises(dev(sigma_tr) - sum X_i_n) > R(p_n)
+residual: (q(dev(sigma_tr) - sum a_i X_i_n) - 3 G delta_p - delta_p sum a_i C_i - R(p_n + delta_p)) / sigma0
+radius: sigma0 + Q * (1 - exp(-b * p))

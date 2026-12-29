@@ -1,0 +1,31 @@
+{
+  "id": "L20261207-z7bp",
+  "date_found": "2026-12-08",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-08",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.parallel.runtime",
+    "file": "apps/tifem/src/tifem/parallel/runtime.py",
+    "symbol": "ParallelRun.step",
+    "line_hint": "deferred shared-node assembly"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "Tracing failure recovery after an explicit damage sweep returns early."
+  },
+  "symptom": "If all ranks skip a damage sweep and one rank then raises, its recovery path can wait for a Force_phi exchange while its peers enter the status check.",
+  "root_cause": "The step registered the scalar exchange from the presence of the phase operator, before checking the sweep's field and operator prerequisites.",
+  "fix": "Check status when entering an assembly and register only that assembly. Consume the registration at the exchange so an exception can replay only work peers actually entered.",
+  "prevention": "The two-rank explicit cut tests inject failures during mechanical assembly, during damage residual assembly, and after skipping the damage sweep. Both ranks must report the same failure.",
+  "references": {
+    "commit": "04787dfc4",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The commit reference identifies the reviewed implementation."
+}

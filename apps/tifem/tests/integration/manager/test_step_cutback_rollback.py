@@ -11,7 +11,8 @@ deterministic), the mechanical solve of one step is forced to report non-converg
 A complete rollback makes the two runs bitwise identical, and both reach the end time on the
 uncut grid. With every retry failing, the cut budget runs out and the run raises with the
 last accepted state. Routes: the staggered thermo-mechanical pass with implicit-dynamic
-mechanics (demo 11's), the plain implicit-dynamic strategy and the quasi-static Newton.
+mechanics (demo 11's), the plain implicit-dynamic strategy, the quasi-static Newton and the
+quasi-static thermo-mechanical stagger, whose finished trial is rejected before its archive.
 """
 
 import dataclasses
@@ -28,9 +29,11 @@ T0 = 293.15  # [K]
 H_MM = 1.0
 EPS_END = 0.02
 STATE = ("Displacement", "Velocity", "Acceleration", "Stress", "PEEQ", "Temperature", "El_Temp")
+STATE += ("Temperature0", "El_Temp0", "Heat_Source", "T_GP")
 ROUTES = (
     ("implicit_dynamic", True),
     ("implicit_dynamic", False),
+    ("quasi_static", True),
     ("quasi_static", False),
 )
 
@@ -143,6 +146,7 @@ def _run(tmp, monkeypatch, route, thermal, mode, *, fail_always=False, cutback=N
     from then on). Returns ``(record, sim)``."""
     from tifem.Sim_managers.config.schema import SimConfig
     from tifem.Sim_managers.strategies.quasi_static import QuasiStaticStrategy
+    from tifem.Sim_managers.strategies.staggered import StaggeredMultiPhysicsStrategy
     from tifem.Sim_managers.strategies.sub_solvers.mechanical import MechanicalSubSolver
     from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
@@ -166,7 +170,24 @@ def _run(tmp, monkeypatch, route, thermal, mode, *, fail_always=False, cutback=N
             rec["state_before_failure"] = sim.Displacement.to_numpy()
         return fail
 
-    if route == "quasi_static":
+    if route == "quasi_static" and thermal:
+        real_stagger = StaggeredMultiPhysicsStrategy._step
+
+        def stagger(self):
+            if not must_fail():
+                return real_stagger(self)
+
+            def rejected(*, step, t):
+                return self._rejected_step("forced failure", step=step, t=t)
+
+            if mode == "clean":
+                return rejected(step=self._step_count, t=self._step_end_time())
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(self, "_refuse_failed_returns", rejected)
+                return real_stagger(self)
+
+        monkeypatch.setattr(StaggeredMultiPhysicsStrategy, "_step", stagger)
+    elif route == "quasi_static":
         real_newton = QuasiStaticStrategy._newton_solve
 
         def newton(self, r_ref=None):
@@ -225,7 +246,7 @@ def test_rollback_makes_a_corrupted_attempt_leave_no_trace(tmp_path, monkeypatch
     assert clean["state"]["PEEQ"].max() > 0.005  # the bar flowed
 
 
-@pytest.mark.parametrize(("route", "thermal"), ROUTES[:2], ids=lambda v: str(v))
+@pytest.mark.parametrize(("route", "thermal"), ROUTES[:3], ids=lambda v: str(v))
 def test_exhausted_cut_budget_raises_with_the_last_accepted_state(
     tmp_path, monkeypatch, route, thermal
 ):
@@ -247,6 +268,180 @@ def test_exhausted_cut_budget_raises_with_the_last_accepted_state(
     dts = [dt for s, _t, dt in rec["calls"] if s == FAIL_STEP]
     assert dts == pytest.approx([DT, DT / 2, DT / 4], rel=1e-12)
     np.testing.assert_array_equal(sim.Displacement.to_numpy(), rec["state_before_failure"])
+
+
+# --- the quasi-static thermo-mechanical stagger ----------------------------------------------
+
+
+def _thermal_manager(tmp, name, *, route="quasi_static", cutback=None, restart=None):
+    from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    mesh = tmp / "bar.inp"
+    _write_mesh(mesh)
+    gc.collect()
+    ti.reset()
+    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=True, log_level=ti.WARN)
+    raw = _raw(route, True, mesh, tmp / f"out_{name}", cutback or {})
+    if restart is not None:
+        raw["restart"] = restart
+    return UnifiedSimManager(config=SimConfig(**raw))
+
+
+def _state(manager):
+    sim = manager.strategy._get_sim()
+    return {name: getattr(sim, name).to_numpy() for name in STATE if hasattr(sim, name)}
+
+
+def _assert_equal_to_rounding(state, expected):
+    assert set(state) == set(expected)
+    for name, value in expected.items():
+        atol = 1.0e-9 * np.abs(value).max()
+        np.testing.assert_allclose(state[name], value, rtol=0.0, atol=atol, err_msg=name)
+
+
+def _reject_trials(strategy, fails):
+    """Reject each finished trial for which ``fails(step, dt)`` holds; list all of them."""
+    refuse, trials = strategy._refuse_failed_returns, []
+
+    def refused(*, step, t):
+        trials.append((step, strategy._dt))
+        if fails(step, strategy._dt):
+            return strategy._rejected_step("forced failure", step=step, t=t)
+        return refuse(step=step, t=t)
+
+    strategy._refuse_failed_returns = refused
+    return trials
+
+
+def _advance_by(manager, dts):
+    strategy = manager.strategy
+    strategy.initialize()
+    for number, dt in enumerate(dts):
+        strategy.dt = dt
+        result = strategy._advance_execution_step(number)
+        assert result.converged
+        strategy._time = result.time
+
+
+def test_a_cut_stagger_step_equals_the_same_sub_steps_taken_directly(tmp_path):
+    manager = _thermal_manager(tmp_path, "cut")
+    trials = _reject_trials(manager.strategy, lambda step, dt: step == 3 and dt > 0.75 * DT)
+    _advance_by(manager, [DT] * 4)
+    assert [dt for step, dt in trials if step == 3] == pytest.approx([DT, DT / 2, DT / 2])
+    cut = _state(manager)
+
+    manager = _thermal_manager(tmp_path, "direct")
+    _advance_by(manager, [DT, DT, DT / 2, DT / 2, DT])
+    _assert_equal_to_rounding(cut, _state(manager))
+    assert cut["Temperature"].min() > T0 + 0.1 and cut["Heat_Source"].min() > 0.0
+
+
+def test_an_uncut_stagger_run_does_not_depend_on_the_cutback(tmp_path):
+    states = []
+    for enabled in (True, False):
+        manager = _thermal_manager(tmp_path, str(enabled), cutback={"enabled": enabled})
+        manager.run()
+        states.append(_state(manager))
+    for name, value in states[1].items():
+        np.testing.assert_array_equal(states[0][name], value, err_msg=name)
+
+
+def test_a_restart_after_a_cut_equals_the_uninterrupted_stagger_run(tmp_path):
+    """The cut dt is carried over the later steps, so the restart has to know it."""
+    cutback, saved = {"grow_after": 100}, tmp_path / "checkpoint"
+    manager = _thermal_manager(
+        tmp_path,
+        "whole",
+        cutback=cutback,
+        restart={"checkpoint_frequency": 1, "checkpoint_directory": str(saved)},
+    )
+    whole = _reject_trials(manager.strategy, lambda step, dt: step == 3 and dt > 0.75 * DT)
+    manager.run()
+    expected = _state(manager)
+
+    # Checkpoints are numbered from 0: this one is written after step 4.
+    manager = _thermal_manager(
+        tmp_path,
+        "resumed",
+        cutback=cutback,
+        restart={"restart_from": str(saved), "restart_step": 3},
+    )
+    resumed = _reject_trials(manager.strategy, lambda step, dt: False)
+    manager.run()
+    assert [step for step, _dt in resumed] == [5, 5, 6, 6]
+    assert [dt for _step, dt in resumed] == pytest.approx([DT / 2] * 4)
+    assert [dt for step, dt in whole if step > 4] == pytest.approx([DT / 2] * 4)
+    _assert_equal_to_rounding(_state(manager), expected)
+
+
+def test_a_checkpoint_without_cutback_state_still_loads_on_the_stagger(tmp_path, caplog):
+    """A run without cut-back writes the checkpoint this route wrote before it could cut."""
+    saved = tmp_path / "checkpoint"
+    manager = _thermal_manager(
+        tmp_path,
+        "old",
+        cutback={"enabled": False},
+        restart={"checkpoint_frequency": 1, "checkpoint_directory": str(saved)},
+    )
+    manager.run()
+    expected = _state(manager)
+    manager = _thermal_manager(
+        tmp_path, "new", restart={"restart_from": str(saved), "restart_step": 3}
+    )
+    with caplog.at_level("WARNING"):
+        manager.run()
+    assert "cutback state starts fresh" in caplog.text
+    assert manager.strategy._step_count == NSTEPS
+    _assert_equal_to_rounding(_state(manager), expected)
+
+
+@pytest.mark.parametrize("route", ["quasi_static", "implicit_dynamic"])
+def test_a_failed_thermal_solve_is_cut_or_stops_the_run(tmp_path, route):
+    for enabled in (True, False):
+        manager = _thermal_manager(
+            tmp_path, str(enabled), route=route, cutback={"enabled": enabled}
+        )
+        strategy, solver = manager.strategy, manager.components.solvers.thermal
+        strategy.initialize()
+        before, solve = _state(manager), solver.solve
+
+        def fails_at_the_whole_step(*args, _solve=solve, _strategy=strategy, **kwargs):
+            outcome = _solve(*args, **kwargs)
+            return (1, 7, 1.0) if _strategy._dt > 0.75 * DT else outcome
+
+        solver.solve = fails_at_the_whole_step
+        if enabled:
+            result = strategy._advance_execution_step(0)
+            cutback = result.metadata["cutback"]
+            assert result.converged and (cutback["cuts"], cutback["substeps"]) == (1, 2)
+            continue
+        with pytest.raises(RuntimeError, match="Thermal backward-Euler linear solve") as info:
+            strategy._advance_execution_step(0)
+        assert "solver.time.cutback.enabled: true" in str(info.value)
+        np.testing.assert_array_equal(_state(manager)["Temperature0"], before["Temperature0"])
+
+
+def test_a_pass_with_a_nan_ends_the_stagger_and_cuts_the_step(tmp_path, caplog):
+    manager = _thermal_manager(tmp_path, "nan")
+    strategy = manager.strategy
+    strategy.initialize()
+    solve, passes = strategy._solve_thermal, []
+
+    def breaks_at_the_whole_step(time=None):
+        outcome = solve(time)
+        if strategy._dt > 0.75 * DT:
+            passes.append(strategy._dt)
+            strategy._sim.Temperature.fill(float("nan"))
+        return outcome
+
+    strategy._solve_thermal = breaks_at_the_whole_step
+    with caplog.at_level("WARNING"):
+        result = strategy._advance_execution_step(0)
+    assert result.converged and result.metadata["cutback"]["cuts"] == 1
+    assert len(passes) == 1
+    assert "gave a non-finite field after 1 passes" in caplog.text
+    assert np.isfinite(manager.strategy._sim.Temperature.to_numpy()).all()
 
 
 def test_group_failure_restores_live_and_archived_material_state(tmp_path, monkeypatch):
@@ -392,7 +587,8 @@ def test_failed_local_return_without_cutback_stops_the_run(tmp_path, route, stal
             result = strategy._advance_execution_step(step)
             strategy._time = result.time
     message = str(excinfo.value)
-    assert "Implicit step failed at step" in message
+    # ``step`` counts from 0 and is the step that failed.
+    assert f"Implicit step failed at step {step + 1} (t=" in message
     assert "local return(s) did not converge" in message
     assert "solver.time.cutback.enabled: true" in message
     assert "the local return map failed" in caplog.text
@@ -464,8 +660,10 @@ def test_cut_back_retry_starts_with_a_cleared_local_failure_flag(tmp_path, monke
 
 def test_failed_local_return_fails_the_quasi_static_stagger_step(tmp_path, stalling_law, caplog):
     """The staggered strategy with quasi-static mechanics (one projected solve per pass)
-    reads the flag after each mechanical pass: the step is unconverged and not archived."""
+    reads the flag after each mechanical pass. With the cut-back off the step is unconverged
+    and not archived; on, it is cut until the cuts are used up."""
     from tifem.Sim_managers.config.schema import SimConfig
+    from tifem.Sim_managers.strategies.base import CutbackBudgetExhausted
     from tifem.Sim_managers.strategies.staggered import StaggeredMultiPhysicsStrategy
     from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
@@ -474,7 +672,7 @@ def test_failed_local_return_fails_the_quasi_static_stagger_step(tmp_path, stall
     gc.collect()
     ti.reset()
     ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=True, log_level=ti.WARN)
-    raw = _raw("quasi_static", True, mesh, tmp_path / "out", {})
+    raw = _raw("quasi_static", True, mesh, tmp_path / "out", {"enabled": False, "max_cuts": 2})
     material = raw["materials"][0]
     material["type"] = stalling_law
     material["Plastic"] = dict(SWIFT_VOCE)
@@ -494,6 +692,11 @@ def test_failed_local_return_fails_the_quasi_static_stagger_step(tmp_path, stall
         assert "local return(s) did not converge" in result.metadata["material_failure"]
     assert "the local return map failed" in caplog.text
     assert manager.PEEQ0.to_numpy().max() == 0.0  # nothing archived from a failed step
+
+    manager.config.solver.time.cutback.enabled = True
+    with pytest.raises(CutbackBudgetExhausted, match=r"local return\(s\) did not converge"):
+        strategy._advance_execution_step(NSTEPS)
+    assert manager.PEEQ0.to_numpy().max() == 0.0
 
 
 def test_failed_local_return_stops_the_ungrouped_explicit_run(tmp_path, stalling_law):

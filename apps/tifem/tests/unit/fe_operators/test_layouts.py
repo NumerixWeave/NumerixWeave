@@ -1,11 +1,10 @@
-"""LayoutSpec/BlockLayout field construction and the gather/scatter kernels."""
+"""LayoutSpec field construction and the gather/scatter kernels."""
 
 import numpy as np
 import pytest
 import taichi as ti
 
 from tifem.fe_operators.layouts import (
-    BlockLayout,
     LayoutSpec,
     gather_kernel,
     scatter_add_kernel,
@@ -69,33 +68,6 @@ class TestGatherScatterKernels:
 
         for result in results[1:]:
             np.testing.assert_array_equal(results[0], result)
-
-
-@pytest.mark.taichi
-class TestBlockLayout:
-    def test_from_fields_preserves_order_and_kinds(self):
-        layout = BlockLayout.from_fields(
-            {
-                "u": LayoutSpec(ndim=1, dims=(10,), kind="vector", vec_dim=3),
-                "d": LayoutSpec(ndim=1, dims=(10,), kind="scalar"),
-            }
-        )
-
-        assert layout.field_names() == ["u", "d"]
-        assert layout.layout("u").kind == "vector"
-        assert layout.layout("d").kind == "scalar"
-
-    def test_build_fields_allocates_each_block(self):
-        layout = BlockLayout.from_fields(
-            {
-                "u": LayoutSpec(ndim=1, dims=(5,), kind="vector", vec_dim=2),
-                "d": LayoutSpec(ndim=1, dims=(5,), kind="scalar"),
-            }
-        )
-
-        fields = layout.build_fields()
-        assert fields["u"].shape == (5,)
-        assert fields["d"].shape == (5,)
 
 
 @pytest.mark.taichi

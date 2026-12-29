@@ -15,14 +15,16 @@ from typing import Any
 import numpy as np
 import pytest
 import taichi as ti
+import torch
 from composite_boxel_decks import combo_params_payload
 from pydantic import ValidationError
 
 from nw_capabilities.experimental import ExperimentalOptionWarning
+from tifft.capabilities import runner
 from tifft.Sim_managers.config.schema import SimConfig
 from tifft.Sim_managers.unified_manager import UnifiedSimManager
 
-pytest.importorskip("yaml")
+yaml = pytest.importorskip("yaml")
 
 # Weak enough to open under the test load (the x-normal traction is about 0.2 MPa).
 INTERFACE = {"t0n_MPa": 0.05, "t0t_MPa": 0.05, "GIc_N_per_mm": 1.0e-3, "GIIc_N_per_mm": 1.0e-3}
@@ -194,6 +196,25 @@ def test_route_refuses_fast_math(tmp_path: Path) -> None:
     deck = _deck(tmp_path / "f", eps_xx=1e-3, n_steps=1, energy={"profile": "V0_bulk_variational"})
     with pytest.raises(ValueError, match="fast_math=False"):
         UnifiedSimManager(config=SimConfig.model_validate(deck))
+
+
+def test_the_capability_runner_runs_the_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    energy = {"profile": "V0_bulk_variational"}
+    deck = _deck(Path("results"), eps_xx=1e-3, n_steps=1, energy=energy)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(deck), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("TI_BACKEND", "cpu")
+    gc.collect()
+    ti.reset()
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ExperimentalOptionWarning)
+            assert runner.main(["config.yaml", "--backend", "cpu", "--default-fp", "f64"]) == 0
+    finally:
+        torch.use_deterministic_algorithms(False)
+    assert (tmp_path / "results/manifest.json").is_file()
 
 
 @pytest.mark.gpu

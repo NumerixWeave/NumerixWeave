@@ -7,7 +7,7 @@ COHESIVE_QUAD4_TOP top); the config-aware loader (MeshFactory.create ->
 populate_cohesive_block) concatenates them column-wise into the (n_elem, 2*nface)
 bottom-then-top paired connectivity CohesiveInterface expects. The quad4 face
 elements are routed to mesh.surfaces and kept OUT of el_type_names / NELM
-(bulk-exclusion invariant, P4-3 "Top risk #4").
+(they are not bulk elements).
 *NODE
 1, 0.0, 0.0, -1.0
 2, 1.0, 0.0, -1.0

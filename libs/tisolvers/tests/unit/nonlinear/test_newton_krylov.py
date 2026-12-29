@@ -990,6 +990,32 @@ def test_analytic_jvp_masked_wrapper_is_registered_for_injected_fgmres():
     assert calls == []
 
 
+@pytest.mark.parametrize("line_search", [True, False])
+@pytest.mark.parametrize("method", ["gmres", "fgmres"])
+def test_a_nonfinite_base_residual_is_a_failed_solve(method, line_search):
+    solver = NewtonKrylov(
+        NonlinLayout.scalar(ndim=1, dims=(3,)),
+        method=method,
+        krylov_restart=4,
+        line_search=line_search,
+    )
+    x = solver.build_field("nk_nan_x")
+    F = solver.build_field("nk_nan_F")
+    solver.place_fields(x, F)
+    solver.finalize()
+    x.fill(2.0)
+
+    def residual():
+        F.from_numpy(np.array([1.0, np.nan, 1.0]))
+
+    solver.set_residual(residual)
+    result = solver.solve(x, F, max_iters=5, tol=1e-10)
+    assert (result["status"], result["iters"]) == ("failed", 1)
+    assert result["last_step"]["krylov_info"] == 2
+    assert math.isnan(result["F_norm"])
+    np.testing.assert_array_equal(x.to_numpy(), 2.0)
+
+
 def test_fgmres_inner_work_is_bounded_by_convergence_not_by_krylov_maxiter():
     # Through the finite-difference path every scheduled Arnoldi slot costs one
     # residual evaluation, inactive or not. Without the per-block host stop the
@@ -2345,6 +2371,34 @@ def test_newton_checks_status_from_candidate_residual(line_search):
     assert solver._tol_current is None
     if line_search:
         np.testing.assert_array_equal(x.to_numpy(), 0.0)
+
+
+def test_a_flagged_trial_is_shortened_when_asked_for():
+    """The product is half the derivative, so the full step ends at 0.8, beyond the flagged 0.5,
+    and half of it at the root 0.4."""
+    solver, x, residual = _make_scalar_solver(_make_minimal_layout(), line_search=True)
+    flag = ti.field(ti.i32, shape=())
+
+    @ti.kernel
+    def evaluate():
+        for i in x:
+            residual[i] = x[i] - 0.4
+        if x[0] > 0.5:
+            flag[None] = 1
+
+    @ti.kernel
+    def product(out: ti.template(), v: ti.template()):
+        for i in v:
+            out[i] = 0.5 * v[i]
+
+    solver.set_residual(evaluate)
+    solver.set_jacobian_vector_product(product)
+    solver.set_residual_failure_flags((flag,), retry_flagged_trials=True)
+    result = solver.solve(x, residual, tol=1e-6, collect_history=True)
+    assert result["status"] == "converged"
+    assert [step["ls_backtracks"] for step in result["history"]] == [1]
+    np.testing.assert_allclose(x.to_numpy(), 0.4, rtol=1e-6)
+    assert flag[None] == 0
 
 
 @pytest.mark.parametrize(

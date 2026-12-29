@@ -4,6 +4,7 @@ convergence, KKT checks and the initial residual.
 """
 
 import numpy as np
+import pytest
 import taichi as ti
 
 from tisolvers.damage import (
@@ -754,7 +755,7 @@ def test_init_residual_vector():
     # Initialize data
     b_np = np.random.rand(10, vdim).astype(np.float32)
     tmp_np = np.random.rand(10, vdim).astype(np.float32)
-    mask_np = np.random.randint(0, 2, size=(10,)).astype(np.uint8)
+    mask_np = np.random.randint(0, 2, size=(10, vdim)).astype(np.uint8)
 
     b.from_numpy(b_np)
     tmp.from_numpy(tmp_np)
@@ -765,13 +766,7 @@ def test_init_residual_vector():
 
     # Verify
     r_np = solver.r.to_numpy()
-
-    expected_r = np.zeros_like(b_np)
-    for i in range(10):
-        if mask_np[i] == 1:
-            expected_r[i] = b_np[i] - tmp_np[i]
-        else:
-            expected_r[i] = 0.0
+    expected_r = np.where(mask_np == 1, b_np - tmp_np, 0.0)
 
     assert np.allclose(r_np, expected_r, atol=1e-6)
 
@@ -888,8 +883,8 @@ def _solve_box_vector():
 def _assert_box_vector_solution(result, mask, d, lb, b, x_star, active):
     assert result["converged"], result
     assert result["iterations"] < _BOX_MAX_PDAS, result
-    # Masks are 1 = free, 0 = active; a point is active when any component is.
-    np.testing.assert_array_equal(mask, (~active).astype(np.uint8))
+    # Masks are 1 = free, 0 = active, per component.
+    np.testing.assert_array_equal(mask, np.repeat(~active[..., None], _BOX_VDIM, axis=-1))
     # Active DOFs are clamped into [lb, ub]; here they sit exactly on lb.
     assert np.all(d[active] >= lb[active]) and np.all(d[active] <= 1.0)
     np.testing.assert_array_equal(d[active], lb[active])
@@ -908,7 +903,8 @@ def test_pdas_cg_vector_layout_solve_recovers_known_active_set():
 
 def test_pdas_cg_vector_component_zero_matches_scalar_layout():
     """With components 1 and 2 kept free (lb = -1, far below the iterates), the
-    vector-layout mask equals the scalar-layout mask of component 0 alone."""
+    vector-layout mask of component 0 equals the scalar-layout mask, and the other two are
+    solved at the points where component 0 is active."""
     lb0, b0, x0, active = _box_scalar_problem()
     dims = (_BOX_N,) * 3
 
@@ -923,13 +919,16 @@ def test_pdas_cg_vector_component_zero_matches_scalar_layout():
 
     assert res_s["converged"] and res_v["converged"]
     np.testing.assert_array_equal(mask_s, (~active).astype(np.uint8))
-    np.testing.assert_array_equal(mask_v, mask_s)
+    np.testing.assert_array_equal(mask_v[..., 0], mask_s)
+    np.testing.assert_array_equal(mask_v[..., 1:], 1)
     np.testing.assert_allclose(d_v[..., 0], d_s, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(d_v[..., 1], x_free, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(d_v[..., 2], 0.5 * x_free, rtol=0, atol=1e-8)
     np.testing.assert_allclose(d_s, x0, rtol=0, atol=1e-8)
 
 
-def test_pdas_cg_classify_vector_point_active_if_any_component_is():
-    """``_classify_active_set`` vector branch: one active component makes the point active."""
+def test_pdas_cg_classifies_each_component_of_a_vector_point():
+    """``_classify_active_set`` vector branch: an active component leaves the others free."""
     vdim = 3
     n = 6
     layout = DamageLayout(ndim=1, dims=(n,), kind="vector", vec_dim=vdim)
@@ -952,12 +951,58 @@ def test_pdas_cg_classify_vector_point_active_if_any_component_is():
     solver.g.from_numpy(g_np)
     solver._ub_scalar[None] = 0.9
     solver._eps_scalar[None] = 1e-8
+    solver._grad_scale[None] = 1.0
 
     solver._classify_active_set(
-        solver.mask_free, d, solver.g, lb, solver._ub_scalar, solver._eps_scalar
+        solver.mask_free,
+        d,
+        solver.g,
+        lb,
+        solver._ub_scalar,
+        solver._eps_scalar,
+        solver._grad_scale,
     )
 
-    np.testing.assert_array_equal(solver.mask_free.to_numpy(), [1, 0, 0, 1, 0, 1])
+    expected = np.ones((n, vdim))
+    expected[1, 0] = expected[2, 2] = 0
+    expected[4] = 0
+    np.testing.assert_array_equal(solver.mask_free.to_numpy(), expected)
+
+
+def test_pdas_cg_classifies_by_the_sign_of_a_tiny_gradient():
+    """On a bound the sign of the gradient decides, however small it is. Next to a bound the
+    gradient must exceed the operator scale times the distance."""
+    cases = [  # d, g, free
+        (0.0, -1e-20, 1),  # pushed into the box by a tiny drive
+        (0.0, 1e-20, 0),
+        (0.0, 0.0, 1),
+        (1.0, 1e-20, 1),
+        (1.0, -1e-20, 0),
+        (1e-9, 1e-12, 1),  # a gradient of the size of the CG error
+        (1e-9, 1e-6, 0),
+        (0.5, 1e3, 1),
+    ]
+    d_np, g_np, free = (np.array(column) for column in zip(*cases, strict=True))
+    n = len(cases)
+    solver = PDASCGSolver(DamageLayout.scalar(ndim=1, dims=(n,)), dtype=ti.f64)
+    d, lb = solver.build_and_place("d_sign", "lb_sign")
+    solver.finalize()
+    d.from_numpy(d_np)
+    solver.g.from_numpy(g_np)
+    solver._ub_scalar[None] = 1.0
+    solver._eps_scalar[None] = 1e-8
+    solver._grad_scale[None] = 4.0
+
+    solver._classify_active_set(
+        solver.mask_free,
+        d,
+        solver.g,
+        lb,
+        solver._ub_scalar,
+        solver._eps_scalar,
+        solver._grad_scale,
+    )
+    np.testing.assert_array_equal(solver.mask_free.to_numpy(), free)
 
 
 # Child process: an abort (LLVM verifier) would kill the interpreter.
@@ -1012,3 +1057,180 @@ def test_pdas_cg_vector_solve_compiles_without_cfg_or_advanced_optimization():
     assert "TaichiSyntaxError" not in output, output[-4000:]
     assert proc.returncode == 0, output[-4000:]
     assert "PDAS_VECTOR_OK" in proc.stdout, output[-4000:]
+
+
+def test_pdas_cg_does_not_depend_on_the_units_of_the_operator():
+    """The same problem in units a million times larger: same iterates, same solution.
+
+    ``<p, A p>`` falls with the square of the residual, so a fixed bound on it would end the
+    inner CG of the small problem before it converged.
+    """
+    n = 24
+    stiffness = 2.0 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1) + 0.05 * np.eye(n)
+    load = 0.04 * np.sin(np.linspace(0.0, 3.0 * np.pi, n))
+    lower = np.where(np.arange(n) < 4, 0.3, 0.0)
+
+    def solve(unit):
+        matrix = ti.field(ti.f64, shape=(n, n))
+        matrix.from_numpy(unit * stiffness)
+
+        @ti.kernel
+        def apply_A(y: ti.template(), x: ti.template()):
+            for i in y:
+                total = ti.f64(0.0)
+                for j in range(n):
+                    total += matrix[i, j] * x[j]
+                y[i] = total
+
+        d, d_old, rhs = (ti.field(ti.f64, shape=n) for _ in range(3))
+        d.from_numpy(lower)
+        d_old.from_numpy(lower)
+        rhs.from_numpy(unit * load)
+        solver = PDASCGSolver(DamageLayout(kind="scalar", ndim=1, dims=(n,)), dtype=ti.f64)
+        solver.set_operator(apply_A)
+        solver.set_rhs(rhs)
+        result = solver.solve(
+            d, d_old, max_cg_iter=200, tol_pdas=1e-9 * unit, tol_cg=1e-11, verbose=0
+        )
+        assert result["converged"], result
+        return d.to_numpy(), result["iterations"]
+
+    small, small_iterations = solve(1.0e-6)
+    large, large_iterations = solve(1.0)
+    assert small_iterations == large_iterations
+    np.testing.assert_allclose(small, large, rtol=0.0, atol=1e-9)
+    assert (large == lower).any() and (large > lower).any()
+
+
+# ============================================================================
+# PDASCGSolver on a chain: second-difference stiffness plus a reaction, f64
+# ============================================================================
+
+
+def _chain_apply_np(x, reaction):
+    y = (2.0 + reaction) * x
+    y[1:] -= x[:-1]
+    y[:-1] -= x[1:]
+    return y
+
+
+def _solve_chain(load, reaction, unit=1.0, **options):
+    """Solve with ``A = unit * tridiag(-1, 2 + reaction, -1)`` and ``b = unit * load`` on
+    ``0 <= d <= 1`` from ``d = 0``, with the default outer tolerance."""
+    n = load.size
+    diagonal, d, d_old, rhs = (ti.field(ti.f64, shape=n) for _ in range(4))
+    neighbour = ti.field(ti.f64, shape=())
+    diagonal.fill(unit * (2.0 + reaction))
+    neighbour[None] = unit
+    rhs.from_numpy(unit * load)
+
+    @ti.kernel
+    def apply_A(y: ti.template(), x: ti.template()):
+        for i in y:
+            total = diagonal[i] * x[i]
+            if i > 0:
+                total -= neighbour[None] * x[i - 1]
+            if i < n - 1:
+                total -= neighbour[None] * x[i + 1]
+            y[i] = total
+
+    solver = PDASCGSolver(DamageLayout.scalar(ndim=1, dims=(n,)), dtype=ti.f64)
+    solver.set_operator(apply_A)
+    solver.set_rhs(rhs)
+    options = {"max_cg_iter": 5000, "tol_cg": 1e-11, "verbose": 0, **options}
+    result = solver.solve(d, d_old, **options)
+    return result, d.to_numpy()
+
+
+def _assert_chain_solution(d, load, reaction, atol=1e-7):
+    """Feasible, and the natural map ``d - P(d - grad)`` is zero everywhere."""
+    assert d.min() >= 0.0 and d.max() <= 1.0
+    grad = _chain_apply_np(d, reaction) - load
+    natural = d - np.clip(d - grad, 0.0, 1.0)
+    assert np.abs(natural).max() < atol
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1.0, 1e6])
+def test_pdas_cg_frees_a_wide_region_of_tiny_drive_at_once(unit):
+    """A positive load that decays over 3000 unknowns: the whole chain is free.
+
+    The load falls below 1e-8 near unknown 1150 and to 1e-16 at the end. A fixed gradient
+    tolerance of 1e-8 calls the tail active and frees it one unknown per outer iteration.
+    """
+    n, reaction = 3000, 0.01
+    load = 1e-3 * np.exp(-np.arange(n) / 100.0)
+    result, d = _solve_chain(load, reaction, unit)
+    assert result["converged"], result
+    assert result["iterations"] <= 2
+    assert result["outer_residual"] <= result["outer_tolerance"]
+
+    # Thomas algorithm for the unconstrained chain, whose solution is positive.
+    pivot, forward = np.empty(n), np.empty(n)
+    pivot[0], forward[0] = 2.0 + reaction, load[0]
+    for i in range(1, n):
+        pivot[i] = 2.0 + reaction - 1.0 / pivot[i - 1]
+        forward[i] = load[i] + forward[i - 1] / pivot[i - 1]
+    exact = np.empty(n)
+    exact[-1] = forward[-1] / pivot[-1]
+    for i in range(n - 2, -1, -1):
+        exact[i] = (forward[i] + exact[i + 1]) / pivot[i]
+    assert exact.min() > 0.0 and np.count_nonzero(exact < 1e-8) > n // 3
+    assert d.min() >= 0.0
+    np.testing.assert_allclose(d, exact, rtol=0.0, atol=1e-10)
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1.0, 1e6])
+def test_pdas_cg_with_both_bounds_active(unit):
+    n, reaction = 400, 0.05
+    load = 0.2 * np.sin(np.linspace(0.0, 4.0 * np.pi, n))
+    result, d = _solve_chain(load, reaction, unit, max_pdas_iter=100)
+    assert result["converged"], result
+    _assert_chain_solution(d, load, reaction)
+    assert np.count_nonzero(d == 0.0) > n // 10
+    assert np.count_nonzero(d == 1.0) > n // 10
+    assert np.count_nonzero((d > 0.0) & (d < 1.0)) > 10
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1.0, 1e6])
+def test_pdas_cg_with_a_threshold_leaves_most_unknowns_at_the_bound(unit):
+    """AT1 has a constant term against the drive: damage starts only where the drive exceeds it."""
+    n, reaction = 2000, 0.01
+    position = np.arange(n) - n // 2
+    load = 0.02 * np.exp(-((position / 40.0) ** 2)) - 0.005
+    result, d = _solve_chain(load, reaction, unit, max_pdas_iter=200)
+    assert result["converged"], result
+    _assert_chain_solution(d, load, reaction)
+    assert np.count_nonzero(d == 0.0) > 0.8 * n
+    assert d.max() > 0.1
+
+
+def test_pdas_cg_stops_when_only_weakly_active_unknowns_change():
+    """An unknown on its bound with a gradient of round-off size may change set for ever.
+
+    ``A = 2 I`` and the start is the solution. On the left half the multiplier is 1e-14, so the
+    first iteration makes these unknowns active: the set changes, and the solve still stops.
+    With a multiplier of 1e-3 the change is not weak, and one iteration is not enough.
+    """
+    n = 200
+    left = np.arange(n) < n // 2
+    target = np.where(left, 0.0, 0.5)
+
+    @ti.kernel
+    def apply_A(y: ti.template(), x: ti.template()):
+        for i in y:
+            y[i] = 2.0 * x[i]
+
+    def solve(multiplier):
+        d, d_old, rhs = (ti.field(ti.f64, shape=n) for _ in range(3))
+        d.from_numpy(target)
+        rhs.from_numpy(np.where(left, -multiplier, 1.0))
+        solver = PDASCGSolver(DamageLayout.scalar(ndim=1, dims=(n,)), dtype=ti.f64)
+        solver.set_operator(apply_A)
+        solver.set_rhs(rhs)
+        result = solver.solve(d, d_old, max_pdas_iter=1, verbose=0)
+        assert result["outer_active_set_changes"] == n // 2
+        np.testing.assert_array_equal(d.to_numpy(), target)
+        return result["converged"]
+
+    assert solve(1e-14)
+    assert not solve(1e-3)

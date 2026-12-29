@@ -122,6 +122,15 @@ def test_dependent_columns_are_whitened_and_reported_in_the_numerical_rank():
 
 
 @pytest.mark.unit
+def test_columns_of_unequal_energy_are_independent():
+    """Nine decades between the energies of two orthogonal columns do not make them dependent."""
+    matrix = np.diag(np.where(np.arange(N) == 0, 1.0e-9, 1.0))
+    coarse = _coarse(matrix, 2)
+    report = coarse.assemble(_fill(coarse, np.eye(N)[:, :2]))
+    assert report["numerical_rank"] == report["kept"] == 2, report
+
+
+@pytest.mark.unit
 def test_the_hybrid_form_has_eigenvalue_one_on_the_coarse_space_and_additive_does_not():
     """``M A z = z`` exactly for ``z`` in ``range(Z)`` is what the extra ``A`` application buys; the additive form returns ``z + P A z`` instead."""
     matrix, _ = _well_conditioned()

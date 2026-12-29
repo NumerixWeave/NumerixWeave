@@ -1,0 +1,101 @@
+# cfg on/off production-size stand-in deck for tools/bench/prod_cfg/run_prod.py.
+#
+# Built from two existing pieces, with no new physics:
+#   * the problem and solver path of examples/fem/demos/10_qs_tl_powerlaw_plastic
+#     (25 mm HEX8 block, total-Lagrangian quasi-static, displacement ramp on `top`,
+#     Newton-Krylov + CG + diagonal preconditioner + Armijo, demo 10's settings verbatim);
+#   * the material card of apps/tifem/tests/integration/elements/
+#     test_tl_finite_strain_behaviour_assembly.py (_YLD2004_CARD, _PLASTIC_CARD, K, mu,
+#     local tolerances 1e-12): the card on which the CFG defect (L126) was found and
+#     on which the yld test passes with cfg forced on.
+# Mesh: examples/fem/demos/00_elastic_smoke/gen_mesh.py build(n), an n x n x n HEX8 cube
+# (the generator of demo 00/10's block family), written by run_prod.py.
+# Differences from demo 10, all made by run_prod.py or here: the material card above;
+# the bottom face is clamped in x, y, z (demo 10 fixes only z and leaves the rigid
+# in-plane modes free; the clamp makes the field heterogeneous); the ramp end, n_steps
+# and paths are set by run_prod.py; output only at step 0 (field I/O kept out of the
+# solve; final fields are saved by run_prod.py).
+# Units are those of the test card (consistent, not calibrated; length in mm, scale 1).
+name: prodcfg_yld2004_block
+
+mesh:
+  file: SET_BY_RUN_PROD
+  element_type: hex8
+  dim: 3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    regions: [0]
+    type: HyperElastic
+    Physical: {rho: 7800.0}
+    HyperElastic:
+      model: log_strain_associative
+      K: 120.0
+      mu: 80.0
+      Plastic: {type: PowerLawModel, sigma0: 8.0, eps0: 1.0e-3, n: 0.1, edot0: 1.0, m: 0.0, k: 0.0, T_melt: 1800.0}
+      Criterion:
+        model: yld2004_18p
+        exponent: 8.0
+        # AA2090-T3, reference source order (c12 c13 c21 c23 c31 c32 c44 c55 c66) x 2
+        coefficients: [-0.069888, 0.936408, 0.079143, 1.003060, 0.524741, 1.363180,
+                       0.954322, 1.069060, 1.023770, 0.981171, 0.476741, 0.575316,
+                       0.866827, 1.145010, -0.079294, 1.404620, 1.147100, 1.051660]
+      max_iter: 60
+      line_search_steps: 30
+      rel_tol: 1.0e-12
+      abs_tol: 1.0e-12
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: bottom
+      components: [x, y, z]
+      value: 0.0
+    - field: displacement
+      region: top
+      components: [z]
+      value:
+        type: ramp
+        start: 0.0
+        end: SET_BY_RUN_PROD        # strain * 25 mm
+        t_start: 0.0
+        t_end: SET_BY_RUN_PROD      # = n_steps
+
+solver:
+  time:
+    total: SET_BY_RUN_PROD          # = n_steps
+    n_steps: SET_BY_RUN_PROD
+    dt: 1.0
+  mechanical:                       # demo 10 verbatim
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-6
+    atol: 1.0e-9
+    maxiter: 350
+    line_search: armijo
+    armijo_c1: 1.0e-4
+    armijo_rho: 0.5
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-4
+    nk_krylov_maxiter: 300
+
+output:
+  directory: SET_BY_RUN_PROD
+  frequency: 1000000000             # step 0 only
+  format: npz
+  fields: [displacement, stress]
+
+debug:
+  print_solver_diagnostics: false
+  solver_iteration_csv: SET_BY_RUN_PROD
+  step_diagnostics_csv: SET_BY_RUN_PROD
+
+optimization:
+  ti_type: f64

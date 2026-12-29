@@ -1,0 +1,31 @@
+{
+  "id": "L20261215-k9pb",
+  "date_found": "2026-12-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Cohesive",
+    "file": "libs/ticonstit/src/ticonstit/Cohesive.py",
+    "symbol": "CohesiveLaw.update",
+    "line_hint": "the opening history (delta_max_in / delta_max_out) and the damage floor; committed by tifem CohesiveInterface._force_pass1 / _promote_history"
+  },
+  "found_by": {
+    "type": "verification run",
+    "trigger": "A mode-I DCB verification case (Spark arm64 CPU, f64, K 1e14 Pa/m, 400 increments) stopped at increment 242; about 1030 of 1280 cohesive points sat at zero normal opening and about 600 on the unloading branch."
+  },
+  "symptom": "Cohesive points that had never reached onset carried damage (0.508 for sigma_s/K_s = 2 sigma_n/K_n) as soon as they opened in mode I, and Newton failed with most of the interface on the secant branch.",
+  "root_cause": "CohesiveLaw.update floored the scalar opening history by the onset opening delta_m0(B) of the current mode mixity and returned the floored value as delta_max_out, which the element committed. A point in compression with round-off shear has B = 1 and stored sigma_s/K_s; read later against the mode-I onset sigma_n/K_n it was already past onset. Any history stored at one mixity and read at another had the same problem (real shear below onset, then mode I), and at fixed history a mixity change could also lower the damage.",
+  "fix": "The committed history is delta_n0 times the largest delta_m/delta_m0(B) reached, read as that ratio times delta_m0(B) at the current mixity; the onset floor is applied locally and never stored. Damage is max(d_law, damage_in), and at zero opening it keeps damage_in. On the advancing front delta_max equals delta_m, so the consistent tangent is unchanged.",
+  "prevention": "A floor or clamp used to evaluate a law must not be written back into its irreversible state; mixity-dependent thresholds need a mixity-normalised history and a monotone damage variable. Regression tests: libs/ticonstit/tests/unit/cohesive/test_cohesive_history_mixity.py (round-off shear in compression then mode I, sub-onset mixity paths, monotone damage under a mixity change, zero opening keeps damage, central-difference loading tangent in modes I, II and mixed for both law kinds, pure-mode load/unload/reload against the closed form).",
+  "references": {
+    "commit": "2dab42075",
+    "issue": "1418",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The same pattern is absent from CohesiveChen2021, CohesiveVariational and the composite cohesive modules (they keep damage z = max(z_n, zhat) of a normalised q directly). The quasi-static operator passes dt = 0.0 to the cohesive element, so eta_visc is inert there."
+}

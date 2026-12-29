@@ -462,13 +462,20 @@ def test_native_nonfinite_input_gives_nan():
 # Wiring in ElasticSpectralDamage and StrainEnergyDecomposition
 
 
-def test_default_paths_are_the_reference_bitwise(reference_results):
-    """With the switch off both classes compile the reference, on any Taichi. The comparison
-    is exact: it is one path against itself on one machine."""
+def test_default_paths_are_the_selected_path_bitwise(models, cases, reference_results):
+    """Without an override both classes compile the path the selection picks: the native
+    adapters on an engine that provides them in f64 here, the reference otherwise. The
+    comparison is exact: it is one path against itself on one machine."""
     ref = reference_results
+    brick, se = ref["brick"], ref["se"]
+    if ts.spectral_damage_selected_path(ti.f64) == _nw_engine.NATIVE:
+        model, decomposition = models
+        _cases_list, A = cases
+        brick = _brick(_nw_engine.NATIVE, model, A)
+        se = _se_energies(_nw_engine.NATIVE, decomposition, A)
     for key in ("sigma", "C", "psi"):
-        np.testing.assert_array_equal(ref["brick_default"][key], ref["brick"][key])
-    np.testing.assert_array_equal(ref["se_default"], ref["se"])
+        np.testing.assert_array_equal(ref["brick_default"][key], brick[key])
+    np.testing.assert_array_equal(ref["se_default"], se)
 
 
 def test_brick_native_matches_reference(cases, reference_results, native_results):
@@ -508,13 +515,26 @@ def test_se_energies_native_match_reference(cases, reference_results, native_res
 # Path selection
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == ts.SPECTRAL_DAMAGE_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype):
+    """On an engine that provides every operation the default is native in f64 on x64, arm64
+    and CUDA and the reference elsewhere; the reference override and upstream Taichi always
+    give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(
+        _nw_engine, "engine", lambda: _FakeEngine(ts.SPECTRAL_MIN_CAPABILITIES_VERSION)
+    )
     previous = _nw_engine.set_path_override(None)
     try:
-        for dtype in (ti.f32, ti.f64):
-            assert ts.spectral_damage_selected_path(dtype) == _nw_engine.REFERENCE
-        assert not ts.use_native_spectral_damage()
+        native = dtype == ti.f64 and arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert ts.spectral_damage_selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert ts.spectral_damage_selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert ts.spectral_damage_selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 

@@ -5,7 +5,8 @@ A tiny JC bar pulled along z cracks in spall. The integrator keeps a per-GP crac
 (the return map sees ``d_t = 0``) only along it: ``sigma_eff - sigma = k (lam I + 2 mu n(x)n)``
 with ``k >= 0`` (zero for a closed crack), on the standard and the F-bar HEX8. ``CrackN`` is
 route-gated (``allocation_route.crack_normal``): the default closure does not allocate it. The
-factory refuses the closure off the explicit route, with hourglass control and with an EOS.
+schema refuses the closure off the explicit route, with hourglass control and with an EOS
+(``tests/unit/config/test_run_start_refusals_schema.py``); the factory check behind it is here.
 """
 
 from __future__ import annotations
@@ -190,35 +191,45 @@ def test_crack_normal_route_flag():
     assert allocation_route(SimConfig(**_config(None))).crack_normal is False
 
 
-def _refused(raw, match):
+def _with_crack_normal(raw):
+    """A valid config of another closure, changed to ``crack_normal`` after its validation.
+
+    The schema refuses these combinations; the operator factory refuses them again.
+    """
     from tifem.Sim_managers.config.schema import SimConfig
+
+    config = SimConfig(**raw)
+    config.materials[0].PF_model.deviatoric_spall_closure = "crack_normal"
+    return config
+
+
+def _refused(raw, match):
     from tifem.Sim_managers.factories.operator_factory import FEOperatorFactory
 
     with pytest.raises(NotImplementedError, match=match):
-        FEOperatorFactory.create(SimConfig(**raw), sim=None)
+        FEOperatorFactory.create(_with_crack_normal(raw), sim=None)
 
 
-def test_crack_normal_is_refused_with_hourglass_control():
-    raw = _config("crack_normal")
+def test_the_operator_factory_refuses_crack_normal_with_hourglass_control():
+    raw = _config(None)
     raw["mesh"] |= {"integration": "reduced", "hourglass_control": "deviatoric_fluctuation"}
     _refused(raw, "hourglass_control")
 
 
-def test_crack_normal_is_refused_with_an_eos():
-    raw = _config("crack_normal")
+def test_the_operator_factory_refuses_crack_normal_with_an_eos():
+    raw = _config(None)
     raw["materials"][0]["EOS"] = {"eos_type": "Gruneisen", "C0": 4570.0, "S1": 1.49, "gamma0": 1.93}
     _refused(raw, "EOS")
 
 
-def test_crack_normal_is_rejected_off_the_explicit_route():
+def test_the_operator_factory_refuses_crack_normal_off_the_explicit_route():
     from tifem.Sim_managers.config.predicates import (
         allocation_route,
         uses_crack_normal_spall_closure,
     )
-    from tifem.Sim_managers.config.schema import SimConfig
     from tifem.Sim_managers.factories.operator_factory import FEOperatorFactory
 
-    raw = _config("crack_normal", analysis="quasi_static")
+    raw = _config(None, analysis="quasi_static")
     raw["solver"]["mechanical"] = {"type": "newton_krylov", "linear_solver": "cg"}
     raw["solver"]["time"] = {"total": 1.0, "dt": 0.5, "n_steps": 2}
     # A quasi-static solve has no velocity, so the bar's end velocities become displacements.
@@ -226,7 +237,7 @@ def test_crack_normal_is_rejected_off_the_explicit_route():
         if dbc["field"] == "velocity":
             dbc["field"] = "displacement"
             dbc["value"] = 1.0e-3 if dbc["value"] > 0 else (-1.0e-3 if dbc["value"] < 0 else 0.0)
-    config = SimConfig(**raw)
+    config = _with_crack_normal(raw)
     assert uses_crack_normal_spall_closure(config)
     # Off the explicit phase-field mechanics nothing reads it: the route gate drops CrackN.
     assert allocation_route(config).crack_normal is False

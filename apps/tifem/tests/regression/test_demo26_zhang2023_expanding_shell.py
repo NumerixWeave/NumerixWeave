@@ -142,6 +142,20 @@ class TestDemo26ZhangExpandingShell:
             else:
                 assert not ero.enabled
 
+    def test_the_config_for_several_ranks_is_the_3d_one_cut_along_x(self) -> None:
+        from tifem.Sim_managers.config.schema import SimConfig
+
+        ranks, single = (
+            yaml.safe_load((_DEMO_DIR / name).read_text(encoding="utf-8"))
+            for name in ("config_3d_ranks.yaml", "config_3d.yaml")
+        )
+        cfg = SimConfig.model_validate(ranks)
+        assert (cfg.parallel.decomposition, cfg.parallel.axis) == ("centroid_slab", "x")
+        assert ranks["output"].pop("directory") != single["output"].pop("directory")
+        assert ranks.pop("name") != single.pop("name")
+        del ranks["parallel"], ranks["allow_experimental"]
+        assert ranks == single
+
     def test_follower_pressure_resultant(self, demo26_run: dict[str, Any]) -> None:
         """Nodal pressure forces sum to p(t) H rot(B - A): (r_90, r_0) for the arc A = (r_0, 0) -> B = (0, r_90)."""
         (p1, f1, r1), (p2, f2, r2) = demo26_run["loads"]

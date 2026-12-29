@@ -8,15 +8,27 @@ from typing import Any
 
 import taichi as ti
 
-from ..utils.collective import resolve_reductions
-from .base import DamageLayout
+from ..utils.backend import resolve_reduce_dtype
+from ..utils.collective import admit_space, agree_solve_options
+from .base import DamageLayout, check_verbosity, integer_budgets
 from .fista import FISTASolver
 from .pdas_cg import PDASCGSolver
+
+# FISTA's residual is a change of ``d``, so this bound for skipping PDAS is dimensionless.
+_SKIP_PDAS_TOL = 1e-6
 
 
 @ti.data_oriented
 class HybridDamageSolver:
-    """FISTA warmup followed by PDAS+CG refinement on a shared operator and RHS."""
+    """FISTA warmup followed by PDAS+CG refinement on a shared operator and RHS.
+
+    With a ``space`` (:class:`~tisolvers.utils.collective.CollectiveSpace`) both stages run on
+    it, and whether PDAS is skipped follows from the global residual of FISTA. ``global_index`` goes
+    to both.
+    """
+
+    #: See :class:`~tisolvers.damage.base.ConstrainedDamageBase`.
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -26,9 +38,11 @@ class HybridDamageSolver:
         name: str = "Hybrid(FISTA+PDAS)",
         *,
         reductions=None,
+        space=None,
+        global_index=None,
     ):
-        # Not routed: a provider spanning more than one rank is refused here.
-        self.reductions = resolve_reductions(reductions, solver=type(self).__name__, routed=False)
+        self.reductions, self._deferred_error = admit_space(self, layout, dtype, reductions, space)
+        self.space = space
         self.layout = layout
         self.dtype = dtype
         self.reduction_mode = reduction_mode
@@ -39,6 +53,8 @@ class HybridDamageSolver:
             dtype=dtype,
             reduction_mode=reduction_mode,
             name=f"{name}_FISTA",
+            space=space,
+            global_index=global_index,
         )
 
         self.pdas = PDASCGSolver(
@@ -46,6 +62,8 @@ class HybridDamageSolver:
             dtype=dtype,
             reduction_mode=reduction_mode,
             name=f"{name}_PDAS",
+            space=space,
+            global_index=global_index,
         )
 
         self.fista.finalize()
@@ -62,6 +80,7 @@ class HybridDamageSolver:
             "fista_time": 0.0,
             "pdas_time": 0.0,
             "lipschitz_clamped": False,
+            "stop_reason": None,
         }
 
     def set_operator(self, apply_A):
@@ -81,7 +100,7 @@ class HybridDamageSolver:
         fista_iters: int = 50,
         fista_lipschitz: float | None = None,
         pdas_max_iter: int = 20,
-        pdas_tol: float = 1e-6,
+        pdas_tol: float | None = None,
         cg_max_iter: int = 100,
         cg_tol: float = 1e-8,
         ub_scalar: float = 1.0,
@@ -97,14 +116,59 @@ class HybridDamageSolver:
         Args:
             d_old: lower bound (irreversibility).
             fista_lipschitz: Lipschitz constant; estimated when None.
+            pdas_tol: given, both the ``tol_pdas`` of the PDAS stage (units of the right-hand
+                side) and the FISTA residual below which that stage is skipped (step units,
+                those of ``d``). None: the PDAS default, relative to the load, and 1e-6.
             cg_tol: relative CG tolerance per PDAS step.
             verbose: 0 silent, 1 summary, 2 detailed.
             atol_state: gradient-unit state-aware tolerance for BOTH stages; the
                 skip-PDAS decision then uses it instead of ``pdas_tol``.
             inner_atol: absolute floor of the PDAS masked CG.
             stop_units: FISTA stop units, ``"step"`` or ``"gradient"``.
+
+        ``stop_reason`` is the one of the stage that ended the solve; a ``"nonfinite"``
+        FISTA stage ends it unconverged without running PDAS.
+
+        With a ``space`` every rank passes the same options (``verbose`` may differ); a
+        difference raises ``CollectiveFailure`` on every rank before the first stage.
         """
         t_start = time.time()
+        problem = self._deferred_error
+        try:
+            fista_iters, pdas_max_iter, cg_max_iter = integer_budgets(
+                {
+                    "fista_iters": fista_iters,
+                    "pdas_max_iter": pdas_max_iter,
+                    "cg_max_iter": cg_max_iter,
+                }
+            )
+            check_verbosity(verbose)
+        except Exception as exc:
+            problem = problem or exc
+        if self.space is not None:
+            # The stages compare their own options; this covers which stages run.
+            agree_solve_options(
+                self.space,
+                type(self).__name__,
+                resolve_reduce_dtype(self.dtype),
+                problem,
+                {
+                    "fista_iters": fista_iters,
+                    "fista_lipschitz": fista_lipschitz,
+                    "pdas_max_iter": pdas_max_iter,
+                    "pdas_tol": pdas_tol,
+                    "cg_max_iter": cg_max_iter,
+                    "cg_tol": cg_tol,
+                    "ub_scalar": ub_scalar,
+                    "skip_fista": skip_fista,
+                    "skip_pdas": skip_pdas,
+                    "atol_state": atol_state,
+                    "inner_atol": inner_atol,
+                    "stop_units": stop_units,
+                },
+            )
+        elif problem is not None:
+            raise problem
         # Per-solve counts start at zero: a stage this solve skips must not report the
         # iterations of an earlier solve.
         self.diagnostics.update(
@@ -114,6 +178,7 @@ class HybridDamageSolver:
             fista_time=0.0,
             pdas_time=0.0,
             lipschitz_clamped=False,
+            stop_reason=None,
         )
 
         if not skip_fista:
@@ -149,8 +214,13 @@ class HybridDamageSolver:
                 "lipschitz_clamped"
             ] or fista_result.get("lipschitz_clamped", False)
 
+            # A non-finite start, bound, load or gradient is not handed to PDAS, whose
+            # projection would replace it by a feasible value.
+            if fista_result.get("stop_reason") == "nonfinite":
+                skip_pdas = True
+
             fista_metric = fista_result["residual_norm"]
-            fista_thresh = pdas_tol
+            fista_thresh = _SKIP_PDAS_TOL if pdas_tol is None else pdas_tol
             if atol_state is not None:
                 fista_metric = float(fista_result.get("state_residual", float("inf")))
                 fista_thresh = atol_state
@@ -162,7 +232,8 @@ class HybridDamageSolver:
         if not skip_pdas:
             if verbose >= 1:
                 print(f"\n{'=' * 60}")
-                print(f"[{self.name}] Phase 2: PDAS+CG Refinement (tol={pdas_tol:.1e})")
+                tol_text = "relative" if pdas_tol is None else f"{pdas_tol:.1e}"
+                print(f"[{self.name}] Phase 2: PDAS+CG Refinement (tol={tol_text})")
                 print(f"{'=' * 60}")
 
             t_pdas_start = time.time()
@@ -195,7 +266,9 @@ class HybridDamageSolver:
             self.diagnostics["converged"] = pdas_result["converged"]
             self.diagnostics["residual_norm"] = pdas_result["residual_norm"]
             self.diagnostics["constraint_violations"] = pdas_result["constraint_violations"]
+            self.diagnostics["stop_reason"] = pdas_result.get("stop_reason")
         else:
+            self.diagnostics["stop_reason"] = fista_result.get("stop_reason")
             self.diagnostics["converged"] = fista_result.get("converged", False)
             self.diagnostics["residual_norm"] = fista_result.get("residual_norm", 0.0)
             self.diagnostics["constraint_violations"] = fista_result.get("constraint_violations", 0)

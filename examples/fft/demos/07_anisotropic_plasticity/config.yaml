@@ -39,7 +39,7 @@ loading:
     - {field: eps_zx, value: 0.0}
 solver:
   time: {total: 0.25, n_steps: 1, dt: 0.25}
-  fft: {backend: pytorch, scheme: standard}
+  fft: {backend: pytorch, mechanical_scheme: standard}
   mechanical:
     type: newton_krylov
     linear_solver: cg

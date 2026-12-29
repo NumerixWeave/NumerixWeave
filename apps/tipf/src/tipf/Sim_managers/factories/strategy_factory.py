@@ -49,9 +49,10 @@ class StrategyFactory:
         ``halo_exchange``, ``step_boundary``, ``context`` and ``check_halos`` are the hooks of
         a distributed run: ``explicit_fd`` takes ``halo_exchange`` and ``step_boundary``,
         ``imex_fd`` takes ``context``, ``step_boundary`` and ``check_halos`` (its operator
-        builds its own exchange), and every other combination is refused. ``explicit_fd``
-        gets check mode through its ``halo_exchange``, so ``check_halos`` is refused there
-        and on a serial run, which has no exchange to check.
+        builds its own exchange), ``implicit_fd`` takes ``halo_exchange``, ``step_boundary``
+        and ``context`` together, and every other combination is refused. ``explicit_fd`` and
+        ``implicit_fd`` get check mode through their ``halo_exchange``, so ``check_halos`` is
+        refused there and on a serial run, which has no exchange to check.
         """
         import taichi as ti
 
@@ -61,8 +62,8 @@ class StrategyFactory:
         if check_halos and (kind != "imex_fd" or context is None):
             raise ValueError(
                 f"check_halos applies only to an x-slab imex_fd run (got solver.kind={kind!r}"
-                f"{'' if context is not None else ' without a context'}); explicit_fd takes "
-                "check mode from its halo_exchange."
+                f"{'' if context is not None else ' without a context'}); explicit_fd and "
+                "implicit_fd take check mode from their halo_exchange."
             )
 
         # None only for runtime-free test models: explicit/implicit then skip writeback, imex rejects it.
@@ -95,11 +96,13 @@ class StrategyFactory:
                 check_halos=check_halos,
             )
 
-        if halo_exchange is not None or step_boundary is not None or context is not None:
+        hooks = (halo_exchange, step_boundary, context)
+        given = sum(hook is not None for hook in hooks)
+        if given and (kind != "implicit_fd" or given != len(hooks)):
             raise ValueError(
                 f"solver.kind={kind!r} has no distributed implementation with these hooks; "
-                "explicit_fd takes halo_exchange/step_boundary and imex_fd "
-                "context/step_boundary."
+                "explicit_fd takes halo_exchange/step_boundary, imex_fd "
+                "context/step_boundary and implicit_fd halo_exchange/step_boundary/context."
             )
 
         if kind == "implicit_fd":
@@ -146,6 +149,9 @@ class StrategyFactory:
                 concentration_update=opts.concentration_update,
                 subcycle=subcycle,
                 concentration_linear=concentration_linear,
+                context=context,
+                halo_exchange=halo_exchange,
+                step_boundary=step_boundary,
             )
 
         raise ValueError(  # pragma: no cover

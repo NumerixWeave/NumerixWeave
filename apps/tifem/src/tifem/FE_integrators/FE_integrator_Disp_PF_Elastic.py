@@ -74,8 +74,30 @@ class MechanicalPFIntegrator(
         self._require_split_kinematics()
         if not self._owned:
             self.Sim.GlobalDiag.fill(0.0)
+        # The total-Lagrangian tangent fills both triangles for either value of ``mirror``.
+        if self._tl_split_route():
+            self._tl_assemble_split(self._owned_count, pk1=False)
+            return
         mirror = not self.Sim.debug.assemble_full_K
         self._calc_element_stiffness_kernel(self._owned_count, mirror)
+
+    @ti.func
+    def _tl_pk2_at(self, element, GPi):
+        """Degraded St. Venant-Kirchhoff stress and tangent of one point, as in ``get_E_tangent``."""
+        C_el = self._constitutive.StressModel.elastic.get_Lmat(self._constitutive.is_eng)
+        PhiVec = self._gather_phase(element, self._phase_element_row(element), self.Sim.Phi)
+        g_phi = self._degradation(self.Sim.element.val_at_GP(GPi, PhiVec))
+        C_deg = g_phi * self._eig_svk_tangent(element, GPi, C_el)
+        S_pk2 = ti.Matrix.zero(self.float_ti, 3, 3)
+        if ti.static(self._geometric_stiffness):
+            E, F, _J = self.Sim.element.get_E(
+                GPi, self.Sim.get_el_pos(element), self.Sim.getU(element)
+            )
+            S = g_phi * (C_el @ E)
+            if ti.static(self._eig_on):
+                S = g_phi * self._eig_svk_pk2(element, GPi, F, C_el)
+            S_pk2 = self.Sim.element.from_voigt(S)
+        return S_pk2, C_deg, True
 
     @ti.kernel
     def _calc_element_stiffness_kernel(self, stop: ti.i32, mirror: ti.template()):
@@ -208,34 +230,25 @@ class MechanicalPFIntegrator(
         # Constant elastic stiffness, hoisted out of the GP loop.
         C_el = self._constitutive.StressModel.elastic.get_Lmat(self._constitutive.is_eng)
 
+        K_local = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, self.nverts * self.dim)
         if ti.static(self._formulation == "total_lagrangian"):
-            # Degraded SVK tangent accumulated straight into Ktangent: a local (ndof, ndof) matrix
-            # or a chained matmul hangs the Taichi 1.7.4 compile at HEX8/HEX20.
-            for _zi, _zj in ti.ndrange(self.nverts * self.dim, self.nverts * self.dim):
-                self.Sim.Ktangent[element, _zi, _zj] = 0.0
             dU = self.Sim.getU(element)
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 vol0 = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
                 phi_at_gp = self.Sim.element.val_at_GP(GPi, PhiVec)
                 g_phi = self._degradation(phi_at_gp)
 
-                B = self.Sim.element.get_B(GPi, Nodes_xyz)
-                BNL = self.Sim.element.get_BNL(GPi, Nodes_xyz, dU)
+                _J, grad = self.Sim.element.Jacobian_mat(GPi, Nodes_xyz)
                 C_deg = g_phi * self._eig_svk_tangent(element, GPi, C_el)
-                self._tl_accumulate_material(element, C_deg, B, BNL, vol0)
+                self._tl_accumulate_material(K_local, C_deg, grad, dU, vol0)
                 if ti.static(self._geometric_stiffness):
-                    # Off-toggle path skips get_E, the PK2 conversion and get_G (#338).
                     E, F_gp, _J = self.Sim.element.get_E(GPi, Nodes_xyz, dU)
                     S = g_phi * (C_el @ E)
                     if ti.static(self._eig_on):
                         S = g_phi * self._eig_svk_pk2(element, GPi, F_gp, C_el)
                     S_pk2 = self.Sim.element.from_voigt(S)
-                    G = self.Sim.element.get_G(GPi, Nodes_xyz)
-                    self._tl_accumulate_geometric(element, S_pk2, G, vol0)
+                    self._tl_accumulate_geometric(K_local, S_pk2, grad, vol0)
         else:
-            K_local = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, self.nverts * self.dim)
-            # Fold the Voigt metric into C_el so the tangent is work-conjugate under tensorial-Voigt B.
-            GC_el = self._constitutive._voigt_metric() @ C_el
             dU_split = self.Sim.getU(element)
 
             for GPi in ti.ndrange(self.Sim.element.nGP):
@@ -244,7 +257,7 @@ class MechanicalPFIntegrator(
 
                 phi_at_gp = self.Sim.element.val_at_GP(GPi, PhiVec)
                 g_phi = self._degradation(phi_at_gp)
-                GC_gp = g_phi * GC_el
+                C_gp = g_phi * C_el
                 if ti.static(self._mechanical_split):
                     # Fixed-phi split tangent on symmetric strain increments (tensorial-Voigt strain to
                     # stress); the Miehe C_alg is not minor-symmetric in its last pair.
@@ -252,37 +265,8 @@ class MechanicalPFIntegrator(
                     _s, C_alg, _psi_p, _psi_m = self._constitutive.eval_spectral_pf(
                         self.Sim.element.from_voigt(strain_gp), phi_at_gp
                     )
-                    GC_gp = self._constitutive._voigt_metric() @ r4_to_voigt6_minor_sym(C_alg)
+                    C_gp = r4_to_voigt6_minor_sym(C_alg)
 
-                BTC = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, 6)
-                for i in range(self.nverts * self.dim):
-                    for k in ti.static(range(6)):
-                        for l in ti.static(range(6)):
-                            BTC[i, l] += B[k, i] * GC_gp[k, l]
+                self._small_strain_point(K_local, C_gp, B, Vwgt, mirror)
 
-                if ti.static(mirror):
-                    for i in range(self.nverts * self.dim):
-                        for j in range(i):
-                            temp_sum = 0.0
-                            for l in ti.static(range(6)):
-                                temp_sum += BTC[i, l] * B[l, j]
-
-                            val = temp_sum * Vwgt
-                            K_local[i, j] += val
-                            K_local[j, i] += val
-
-                        diag_sum = 0.0
-                        for l in ti.static(range(6)):
-                            diag_sum += BTC[i, l] * B[l, i]
-                        K_local[i, i] += diag_sum * Vwgt
-                else:
-                    for i in range(self.nverts * self.dim):
-                        for j in range(self.nverts * self.dim):
-                            temp_sum = 0.0
-                            for l in ti.static(range(6)):
-                                temp_sum += BTC[i, l] * B[l, j]
-                            K_local[i, j] += temp_sum * Vwgt
-
-            for _i in range(self.nverts * self.dim):
-                for _j in range(self.nverts * self.dim):
-                    self.Sim.Ktangent[element, _i, _j] = K_local[_i, _j]
+        self._store_tangent(element, K_local)

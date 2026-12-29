@@ -134,7 +134,7 @@ boundary_conditions:
 solver:
   time:
     total: 1.0e-6                    # ~1 us: t_spall ~ 2*specimen/c = 2*0.82e-3/3910 ~ 0.42 us + margin
-    dt: auto                         # P1-6 min(dt_mech, dt_damage); ~0.06 ns at h_z=2um here
+    dt: auto                         # min(dt_mech, dt_damage); ~0.06 ns at h_z=2um here
     cfl_factor: 0.6
     integrator:
       type: central_difference

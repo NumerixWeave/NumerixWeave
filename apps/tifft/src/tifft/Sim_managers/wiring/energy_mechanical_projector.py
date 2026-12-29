@@ -68,6 +68,24 @@ class SymmetricCompatibleProjector:
                 projected_imag[i, j] = 0.5 * (left_imag + right_imag)
         return projected_real, projected_imag
 
+    @ti.func
+    def displacement_mode(self, index, v_real, v_imag):
+        """``u = (D*D)^-1 v`` at one mode, for ``v = D* B``."""
+        xr, xi = self.sd.Xis[index], self.sd.Xis_imag[index]
+        xi_real = ti.Vector([xr[0], xr[1], xr[2]])
+        xi_imag = ti.Vector([xi[0], xi[1], xi[2]])
+        inv_norm_sq = xr[3]  # 0 at the null modes
+        scalar_real = xi_real.dot(v_real) + xi_imag.dot(v_imag)
+        scalar_imag = xi_real.dot(v_imag) - xi_imag.dot(v_real)
+        inv_norm_fourth = inv_norm_sq * inv_norm_sq
+        u_real = ti.f64(2.0) * inv_norm_sq * v_real - inv_norm_fourth * (
+            scalar_real * xi_real - scalar_imag * xi_imag
+        )
+        u_imag = ti.f64(2.0) * inv_norm_sq * v_imag - inv_norm_fourth * (
+            scalar_imag * xi_real + scalar_real * xi_imag
+        )
+        return u_real, u_imag
+
     @ti.kernel
     def _project_fourier(
         self,
@@ -91,13 +109,16 @@ class SymmetricCompatibleProjector:
                 spec[3 * i + j, x, y, z, 1] = projected_imag[i, j]
 
     def project(self, out, vector) -> None:
-        """Apply the projector using the live device FFT workspaces."""
+        """Apply the projector using the live device FFT workspaces. Collective on x slabs."""
         from tifft.Sim_managers.wiring.sim_data_bridge import (
             _copy_field_to_torch_kernel,
             _copy_torch_to_field_kernel,
         )
 
         sd = self.sd
+        if getattr(sd, "slab", None) is not None:
+            sd._mechanical_field_projector().apply_compatible(out, vector, self)
+            return
         if getattr(sd, "_energy_field_fft_enabled", False):
             sd._mechanical_field_projector().apply_compatible(out, vector, self)
             sd.energy_cufft_calls += 2

@@ -1,9 +1,38 @@
+import operator
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+import numpy as np
 import taichi as ti
 
 Kind = Literal["scalar", "vector", "matrix"]
+
+
+def float_dtype(dtype: Any):
+    """``ti.f32`` or ``ti.f64`` for a Taichi or NumPy single or double float type.
+
+    Accepts ``ti.f32``, ``ti.f64``, ``np.float32``, ``np.float64`` and their
+    ``np.dtype`` objects or names. Anything else raises: half precision, integers and
+    complex types have no solver arithmetic here.
+
+    Raises:
+        TypeError: ``dtype`` is not a 32- or 64-bit float type.
+    """
+    if dtype is None:
+        raise TypeError("expected a 32- or 64-bit float dtype, got None")
+    if dtype == ti.f32:
+        return ti.f32
+    if dtype == ti.f64:
+        return ti.f64
+    try:
+        np_dtype = np.dtype(dtype)
+    except TypeError:
+        np_dtype = None
+    if np_dtype == np.float32:
+        return ti.f32
+    if np_dtype == np.float64:
+        return ti.f64
+    raise TypeError(f"expected a 32- or 64-bit float dtype, got {dtype!r}")
 
 
 @dataclass
@@ -22,6 +51,31 @@ class Layout:
     ) -> "Layout":
         """Layout with ``kind="scalar"``."""
         return cls(ndim=ndim, dims=dims, kind="scalar", vec_dim=vec_dim, mat_dim=mat_dim)
+
+    @classmethod
+    def from_components(cls, dims: tuple[int, ...], components: tuple[int, ...]) -> "Layout":
+        """Layout for a grid of shape ``dims`` with per-point component shape ``components``.
+
+        ``()`` is a scalar, ``(n,)`` a vector of ``n`` and ``(n, n)`` a square matrix;
+        every ``n`` must be at least 1. ``dims`` has 1 to 3 positive extents.
+
+        Raises:
+            ValueError: an unsupported component shape (rank 3 or more, a rectangular
+                matrix, an extent below 1) or bad ``dims``.
+        """
+        dims = tuple(operator.index(d) for d in dims)
+        if not 1 <= len(dims) <= 3 or any(d < 1 for d in dims):
+            raise ValueError(f"dims must have 1 to 3 positive extents, got {dims}")
+        comps = tuple(operator.index(c) for c in components)
+        if any(c < 1 for c in comps):
+            raise ValueError(f"component extents must be >= 1, got {comps}")
+        if comps == ():
+            return cls(ndim=len(dims), dims=dims, kind="scalar")
+        if len(comps) == 1:
+            return cls(ndim=len(dims), dims=dims, kind="vector", vec_dim=comps[0])
+        if len(comps) == 2 and comps[0] == comps[1]:
+            return cls(ndim=len(dims), dims=dims, kind="matrix", mat_dim=comps[0])
+        raise ValueError(f"components must be (), (n,) or (n, n), got {comps}")
 
     def axes(self):
         """Return appropriate Taichi axes for this layout."""

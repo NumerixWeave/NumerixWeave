@@ -934,3 +934,17 @@ def test_solve_rebinds_fields(boxed):
         for left, right in zip(actual[1:], expected[1:], strict=True):
             np.testing.assert_allclose(left, right, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(first_device, first_host, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("at_minimum", [False, True])
+def test_a_solve_without_iterations_returns_the_start(at_minimum):
+    problem = create_quadratic_problem_adapter(6)
+    start = problem.x_opt if at_minimum else np.ones(6)
+    problem.set_x(start)
+    result = problem.solver.solve(problem.x, problem.g, problem.loss, max_iters=0, tol=1e-6)
+    gradient = problem.A @ start - problem.b
+    assert (result["status"], result["iters"]) == ("converged" if at_minimum else "max_iters", 0)
+    energy = 0.5 * start @ problem.A @ start - problem.b @ start
+    assert result["f"] == pytest.approx(energy, rel=1e-12)
+    assert result["grad_norm"] == pytest.approx(np.linalg.norm(gradient), rel=1e-12, abs=1e-12)
+    assert np.array_equal(problem.get_x(), start)

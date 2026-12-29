@@ -1944,7 +1944,11 @@ def test_checked_fourier_default_raw_writer_appends_same_root_restart(
 
     step = root / "step_000003"
     meta = json.loads((step / "meta.json").read_text())
-    assert meta["fields"]["temperature_gp"] == {"shape": [len(owners), 8], "dtype": "float32"}
+    assert meta["fields"]["temperature_gp"] == {
+        "shape": [len(owners), 8],
+        "dtype": "float32",
+        "location": "point",
+    }
     gp = FastDumpManager.load_field(step, "temperature_gp", meta)
     temperature = FastDumpManager.load_field(step, "temperature", meta)
     np.testing.assert_array_equal(gp, reader.T_GP.to_numpy().astype(np.float32))

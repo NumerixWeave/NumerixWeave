@@ -6,6 +6,7 @@ from importlib import import_module
 from typing import Any
 
 __all__ = [
+    "CohesiveInsertion",
     "CompositeBoxelBundleParams",
     "DamagePattern",
     "DamagePatterns3D",
@@ -30,15 +31,25 @@ __all__ = [
     "damage_profile",
     "draw_gaussians_with_poisson",
     "evaluate_time_varying",
+    "insert_cohesive_interface",
     "order_parameter_voxel",
+    "point_set_box",
     "poisson_disk_3d",
     "random_spheres",
     "seed_damage_with_gaussians",
     "voxel_file",
     "voxel_file_spacing",
+    "write_cohesive_mesh",
 ]
 
 _EXPORTS = {
+    "CohesiveInsertion": ("tiprpo.pre.mesh.cohesive_insertion", "CohesiveInsertion"),
+    "insert_cohesive_interface": (
+        "tiprpo.pre.mesh.cohesive_insertion",
+        "insert_cohesive_interface",
+    ),
+    "point_set_box": ("tiprpo.pre.mesh.cohesive_insertion", "point_set_box"),
+    "write_cohesive_mesh": ("tiprpo.pre.mesh.cohesive_insertion", "write_cohesive_mesh"),
     "CompositeBoxelBundleParams": (
         "tiprpo.pre.microstructure",
         "CompositeBoxelBundleParams",

@@ -1,0 +1,36 @@
+{
+  "id": "L20261215-bnvp",
+  "date_found": "2026-12-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Cohesive",
+    "file": "libs/ticonstit/src/ticonstit/Cohesive.py",
+    "symbol": "CohesiveLaw.update / CohesiveLaw._check_params",
+    "line_hint": "d_trial = (R/(R-1))(1 - 1/x) with x = delta_m/delta_m0 and R = delta_mf/delta_m0, clamped; d = max(damage_in, d_trial) and the one loading comparison; scaled mixity; G_c clamped between the toughnesses; _check_softening (interval bound with bisection); damage committed by tifem CohesiveInterface._force_pass1 / _promote_history"
+  },
+  "found_by": {
+    "type": "verification run and review",
+    "trigger": "A mode-I DCB verification case (Spark arm64 CPU, f64, K 1e14 Pa/m, 400 increments) stopped at increment 242 with about 1030 of 1280 cohesive points at zero normal opening; four reviews of intermediate fixes found tangent, contact, precision, overflow and admissibility-check defects."
+  },
+  "symptom": "Cohesive points that had never reached onset carried damage (0.508 for sigma_s/K_s = 2 sigma_n/K_n) as soon as they opened in mode I, and Newton failed with most of the interface on the secant branch. Intermediate fixes that kept an opening history (normalised by delta_m0(B)) still showed a fixed-history tangent with a slope of the wrong sign inside a round-off band, a zero-slip shear tangent mismatch in penetration, and full damage on the first opening for parameters admissible only at the pure modes.",
+  "root_cause": "The irreversible state was a scalar opening history, while onset and final opening depend on the mode mixity. Floored by delta_m0(B) and committed, it was past onset when read at another mixity; normalised, it still made damage a function of the current mixity at fixed history, which needs its own tangent branch and a switch against the committed damage, and it disagrees with the mode-II reading at zero slip. Separately, B = ds^2/(dm2 + 1e-30) drifted toward mode I at tiny openings, the tangent used dm2^2 + 1e-30, temporaries took default_fp, and the constructor did not check delta_mf(B) > delta_m0(B) at intermediate B. At extreme parameters: the trial damage was not clamped, the tangent formed products of openings that underflow in f32, BK exponents below 1 make the toughness slope infinite at pure mode I, a plain 2001-point grid misses narrow softening minima, and untyped literals followed default_fp. A sample-based admissibility check (grid minimum minus the largest neighbour change) both refused ordinary materials and admitted a narrow dip; large finite R overflowed x (R - 1); pow(0, 0) at bk_eta = 1 is undefined on GLSL backends.",
+  "fix": "Damage is the history (Turon et al. 2006): d_trial = (R/(R-1)) (1 - 1/x) with x = delta_m/delta_m0(B) and R = delta_mf(B)/delta_m0(B) at the current mixity, clamped to [0, 1]; d = max(damage_in, d_trial), and the single comparison d_trial > damage_in selects traction and tangent. delta_max is only a post-processing output. B and delta_m come from scaled components; temporaries and constants are in the law's dtype; G_c is clamped between the toughnesses; bk_eta = 1 takes dG_c/dB directly. The constructor refuses non-positive parameters, bk_eta outside [1, 10] (tifem's schema too), onsets whose square is not normal, R too large for the dtype, and any B with R <= 1 + 64 ulps, verified by interval lower bounds (G_c monotone, A/K_eff positive linear-fractional) with bisection down to adjacent B in the dtype.",
+  "prevention": "Keep damage as the irreversible variable of a mixity-dependent law, choose traction and tangent with the same comparison, clamp computed damage and blends, write tangents in factored dimensionless ratios, and verify admissibility with rigorous interval bounds rather than sampled minima. Regression tests: libs/ticonstit/tests/unit/cohesive/test_cohesive_history_mixity.py (119 cases, including a 675-material realistic sweep per law variant and dtype against a dense reference) and apps/tifem/tests/unit/manager/test_config_schema.py::TestCohesiveSchema::test_bk_exponent_range.",
+  "references": {
+    "commit": "ea19d328f",
+    "issue": "1418",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261215-k9pb",
+    "L20261215-1zrp",
+    "L20261215-63r5",
+    "L20261215-y2yj"
+  ],
+  "notes": "Supersedes L20261215-y2yj (4bddc2648), whose sampled admissibility check refused ordinary materials. tifem symmetrizes the local tangent, so in mixed-mode softening its element tangent is an approximation. The Duvaut-Lions branch (eta_visc > 0) weights the target by eta/(eta + dt) instead of dt/(eta + dt) and its tangent mixes in the undamaged stiffness; the quasi-static operator passes dt = 0, which makes it inert there. That is a separate defect."
+}

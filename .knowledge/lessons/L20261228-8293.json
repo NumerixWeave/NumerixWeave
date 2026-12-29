@@ -1,0 +1,33 @@
+{
+  "id": "L20261228-8293",
+  "date_found": "2026-12-27",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.damage.base",
+    "file": "libs/tisolvers/src/tisolvers/damage/base.py and libs/tisolvers/src/tisolvers/nonlinear/base.py and libs/tisolvers/src/tisolvers/utils/collective.py",
+    "symbol": "agreement of the ranks at the start of a solve",
+    "line_hint": "argument checks and callbacks that can fail on one rank"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Tests that give one rank of a solver a wrong argument or a failing callback."
+  },
+  "symptom": "When one rank of a parallel solve refused an argument, or a callback raised on it, the other ranks waited in the next collective until the timeout. One case was a vector field of one component passed as a scalar field: the check counted numbers per point, so it passed, and Taichi refused the field on that rank alone in the first kernel.",
+  "root_cause": "An exception is local to a rank, a collective is not. A check that raises before the ranks have exchanged its outcome takes one rank out of the sequence of collectives, while its peers go on to the next one.",
+  "fix": "Each rank keeps its failure, also one from its constructor, and enters an agreement; all ranks then raise together, before the first operator call. Operations that can fail later settle their outcome on all ranks before the next collective starts. Field checks compare kind and component shape.",
+  "prevention": "In code that runs on several ranks nothing may raise between two collectives without an exchange of the outcome. For every argument and every callback, test with it wrong or failing on one rank only and require that every rank raises, with a short timeout. Checks must be as strict as the kernels behind them. Examples: libs/tisolvers/tests/integration/damage/test_damage_space_ranks.py and libs/tisolvers/tests/integration/nonlinear/test_minimiser_space_ranks.py.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261207-z7bp"
+  ],
+  "notes": "Commit on branch feat/mgpu-implicit-damage, not on main when this was recorded: 'tisolvers: damage solvers agree on arguments and inner results; start vectors differ between ranks', 'tisolvers: a field of another kind on one rank of a damage solver fails every rank', 'tisolvers: a wrong argument on one rank of an energy minimiser fails every rank', 'tisolvers: failures and different options of the coarse correction reach every rank'. The test files named here are on that branch."
+}

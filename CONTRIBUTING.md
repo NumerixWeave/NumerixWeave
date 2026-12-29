@@ -30,10 +30,17 @@ Pull requests from outside therefore work like this:
    merged**, with a comment that points to the release that contains it.
 
 A closed pull request is the normal outcome of an accepted contribution. It does
-not mean the change was rejected. There is no contributor license agreement and
-no sign-off requirement: the project is under the GNU Lesser General Public
-License, version 3 only (LGPL-3.0-only), and by contributing you license your
-work under the same terms (inbound = outbound).
+not mean the change was rejected.
+
+Before a contribution can be accepted, you sign the
+[Contributor License Agreement](CLA.md) once. On your first pull request the
+CLA Assistant bot posts a link; you sign in with your GitHub account and accept
+the agreement, and that covers your later pull requests too. You keep the
+copyright in your work. The agreement lets the Maintainer it names distribute
+your work under the project's licence, the GNU Lesser General Public License,
+version 3 only (LGPL-3.0-only), and also under other terms, for example a
+commercial licence alongside the LGPL. If your employer may own what you write,
+make sure you are allowed to sign.
 
 For anything larger than a small fix, open an issue or a discussion first so
 that the maintainers can say whether it fits.

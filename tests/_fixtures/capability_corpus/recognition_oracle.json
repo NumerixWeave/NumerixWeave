@@ -1834,6 +1834,36 @@
       "path_agrees_with_winner": true
     },
     {
+      "id": "tifem__fem__demos__26_zhang2023_expanding_shell__config_3d_ranks",
+      "path": "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_ranks.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
       "id": "tifem__fem__demos__26_zhang2023_expanding_shell__config_3d_subcycled",
       "path": "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_subcycled.yaml",
       "package_path_app": "tifem",
@@ -1896,6 +1926,246 @@
     {
       "id": "tifem__fem__demos__28_composite_boxel_chen_interface__config",
       "path": "examples/fem/demos/28_composite_boxel_chen_interface/config.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__29_ilss_short_beam__config",
+      "path": "examples/fem/demos/29_ilss_short_beam/config.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__29_ilss_short_beam__config_indirect",
+      "path": "examples/fem/demos/29_ilss_short_beam/config_indirect.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__29_ilss_short_beam__config_precrack",
+      "path": "examples/fem/demos/29_ilss_short_beam/config_precrack.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__30_curved_beam_four_point__config",
+      "path": "examples/fem/demos/30_curved_beam_four_point/config.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__30_curved_beam_four_point__config_indirect",
+      "path": "examples/fem/demos/30_curved_beam_four_point/config_indirect.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__30_curved_beam_four_point__config_precrack",
+      "path": "examples/fem/demos/30_curved_beam_four_point/config_precrack.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__31_chaboche_cyclic_cube__config",
+      "path": "examples/fem/demos/31_chaboche_cyclic_cube/config.yaml",
+      "package_path_app": "tifem",
+      "expected_winner": "tifem",
+      "ambiguity_margin": 11.2,
+      "scores": {
+        "tifem": 13.5,
+        "tifft": 2.3,
+        "tipf": 0.4
+      },
+      "reason": "highest schema-shape score 13.50 (margin 11.20)",
+      "authority_signals": {
+        "tifem": [
+          "top-level mesh (tifem-required)",
+          "top-level boundary_conditions (tifem-required)",
+          "materials is list",
+          "required-key coverage 5/5"
+        ],
+        "tifft": [
+          "materials is list",
+          "required-key coverage 2/5"
+        ],
+        "tipf": [
+          "required-key coverage 1/4"
+        ]
+      },
+      "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+      "path_agrees_with_winner": true
+    },
+    {
+      "id": "tifem__fem__demos__31_chaboche_cyclic_cube__config_quasi_static",
+      "path": "examples/fem/demos/31_chaboche_cyclic_cube/config_quasi_static.yaml",
       "package_path_app": "tifem",
       "expected_winner": "tifem",
       "ambiguity_margin": 11.2,

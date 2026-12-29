@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -95,6 +99,106 @@ def test_active_run_does_not_block_health_and_cancel_is_independent(tmp_path: Pa
         assert cancelled.status_code == 200
         assert cancelled.json()["terminal_kind"] == "cancelled"
         assert client.get(f"{RUNS_PATH}/{run_id}").json()["terminal_kind"] == "cancelled"
+
+
+async def _start_and_leave(app: FastAPI, left: asyncio.Event) -> int:
+    """Send a start as a client whose connection is gone as soon as ``left`` is set."""
+    body = json.dumps({"app_id": "mockapp", "document": _document().model_dump(mode="json")})
+    waiting = [{"type": "http.request", "body": body.encode(), "more_body": False}]
+    status: list[int] = []
+
+    async def receive() -> dict[str, Any]:
+        if waiting:
+            return waiting.pop()
+        await left.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": RUNS_PATH,
+        "raw_path": RUNS_PATH.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 80),
+    }
+    await app(scope, receive, send)
+    return status[0]
+
+
+def test_a_client_that_leaves_during_the_preparation_starts_nothing(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app, supervisor = _app(tmp_path, "sleep")
+        left = asyncio.Event()
+
+        def slow(_app_id: str, _document: DocumentEnvelope) -> RunSpec:
+            time.sleep(0.3)
+            return RunSpec(argv=(sys.executable, str(HOSTILE_PROCESS), "sleep"))
+
+        app.state.run_spec_resolver = slow
+        asyncio.get_running_loop().call_later(0.05, left.set)
+        try:
+            assert await _start_and_leave(app, left) == 409
+            assert supervisor._runs == {}
+            assert list(supervisor.run_root.iterdir()) == []
+        finally:
+            await supervisor.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_a_client_that_leaves_during_the_staging_leaves_no_folder_and_no_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        app, supervisor = _app(tmp_path, "sleep")
+        left = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        stage = supervisor._stage
+
+        def stage_and_leave(record: Any) -> None:
+            stage(record)
+            assert record.run_directory.is_dir()
+            loop.call_soon_threadsafe(left.set)
+
+        monkeypatch.setattr(supervisor, "_stage", stage_and_leave)
+        try:
+            await _start_and_leave(app, left)
+            (record,) = supervisor._runs.values()
+            assert record.process is None
+            assert record.done.is_set()  # a run that is done holds no GPU
+            assert supervisor.status(record.run_id).terminal_kind == "cancelled"
+            assert list(supervisor.run_root.iterdir()) == []
+        finally:
+            await supervisor.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_a_client_that_waits_through_a_slow_preparation_gets_its_run(tmp_path: Path) -> None:
+    app, _ = _app(tmp_path, "events")
+
+    def slow(_app_id: str, _document: DocumentEnvelope) -> RunSpec:
+        time.sleep(0.3)
+        return RunSpec(argv=(sys.executable, str(HOSTILE_PROCESS), "events"))
+
+    app.state.run_spec_resolver = slow
+    with TestClient(app) as client:
+        started = client.post(
+            RUNS_PATH,
+            json={"app_id": "mockapp", "document": _document().model_dump(mode="json")},
+        )
+        assert started.status_code == 202
+        assert _wait_terminal(client, started.json()["run_id"])["terminal_kind"] == "completed"
 
 
 def test_invalid_provider_result_and_unknown_run_use_structured_errors(tmp_path: Path) -> None:

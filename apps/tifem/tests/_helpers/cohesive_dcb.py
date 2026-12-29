@@ -417,13 +417,16 @@ def build_dcb(
     }
 
 
-def make_dcb_body(geom: dict, *, with_cohesive: bool = True) -> dict:
-    """Assemble the sim + real cohesive element + real operator for a DCB geom."""
+def make_dcb_body(geom: dict, *, with_cohesive: bool = True, params: dict | None = None) -> dict:
+    """Assemble the sim + real cohesive element + real operator for a DCB geom.
+
+    ``params`` replaces ``cohesive_params()`` for the bilinear law.
+    """
     sim = _Sim(geom["X"], geom["icon"])
     coh = None
     if with_cohesive:
         face = FaceQuad4(rule="newton_cotes")
-        law = CohesiveLaw(params=cohesive_params(), law_kind="bilinear")
+        law = CohesiveLaw(params=params or cohesive_params(), law_kind="bilinear")
         coh = CohesiveInterface(n_elements=geom["coh_conn"].shape[0], face=face, law=law)
         coh.set_connectivity(geom["coh_conn"])
         sim.cohesive_element = coh

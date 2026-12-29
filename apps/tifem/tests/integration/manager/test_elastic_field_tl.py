@@ -87,6 +87,7 @@ def _config(
     formulation="total_lagrangian",
     precond="diagonal",
     hp_opts=None,
+    rtol=1.0e-8,
 ):
     dirichlet = [
         {"field": "displacement", "region": "x0", "components": ["x"], "value": 0.0},
@@ -105,7 +106,7 @@ def _config(
         "solver": {"time": {"total": 1.0, "n_steps": 1, "dt": 1.0},
                    "mechanical": {"type": "newton_krylov", "linear_solver": "cg", "preconditioner": precond,
                                   **({"hp_multigrid": dict(hp_opts or {})} if precond == "hp_multigrid" else {}),
-                                  "rtol": 1.0e-8, "atol": 1.0e-30, "maxiter": 10, "line_search": "none",
+                                  "rtol": rtol, "atol": 1.0e-30, "maxiter": 10, "line_search": "none",
                                   "nk_eta_choice": "constant", "nk_eta_constant": 1.0e-13,
                                   "nk_krylov_maxiter": 20000}},
         "output": {"directory": str(out_dir), "frequency": 1, "format": "npz", "fields": ["displacement"]},
@@ -162,7 +163,19 @@ def test_two_region_series_bar_and_refill(tmp_path):
     from tifem.Sim_managers.elastic_field import elastic_field_law
 
     E1, E2 = 100e9, 40e9
-    m = _manager(tmp_path, {"model": "field", "C_voigt": _iso_nu0_C(E1).tolist(), "rho": 1.0})
+    # Newton tolerance above the round-off floor of the residual. The strains are about 1e-8,
+    # so F = I + H keeps only about 8 digits of H, and the TL stress is resolved to about
+    # eps |C| = 2.2e-16 * 1e11 = 2e-5 Pa. Times about 1e-6 m^2 of face area per node, that is
+    # about 2e-11 N per nodal force: the measured floor is 2.2e-11. The initial residual is
+    # 1.5e-3, so rtol 1e-8 gives tol = 1.5e-11, below the floor. One rounding then decides
+    # between 'converged' and 'stagnated' (reference: converged; engine paths: stagnated at
+    # 2.2e-11 after 3 iterations). rtol 1e-6 gives tol = 1.5e-9, about 70 times the floor.
+    # Since eta = 1e-13, the first Newton step already solves the nearly linear problem to
+    # the TL non-linearity (about 1e-8 relative), far inside the 1e-6 checks below. The
+    # repeated solves start from zero along the same path, so their 1e-10 comparisons hold.
+    m = _manager(
+        tmp_path, {"model": "field", "C_voigt": _iso_nu0_C(E1).tolist(), "rho": 1.0}, rtol=1.0e-6
+    )
     law = elastic_field_law(m)
     ngp = m.element.nGP
     assert (law.n_elem, law.n_gp) == (m.NELM, ngp) == (NX * NY * NZ, 8)

@@ -32,6 +32,8 @@ or be removed in any minor release; see the Experimental tier of
 | `materials[].PF_model.params.ell_axes` | **Experimental** field |
 | `composite_boxel.pf.model` | **Experimental** value `smeared_cohesive` |
 | `composite_boxel.bulk_pf` | **Experimental** block |
+| `composite_boxel.interface[].pair` | **Experimental** per-pair list form of the interface card |
+| `composite_boxel.interface[].bodies` | Reserved body-pair key of a list card: tifft refuses it at validation, also with `allow_experimental: true`, because its bundle has no body labels |
 | `solver.mechanical.nonlinear_mode` | **Experimental** value `anderson_fixed_point` |
 | `solver.fft.backend`, `mechanical_backend`, `phase_backend` | **Experimental in FP32** when selecting `cufft` or `cufft_fields` |
 | `solver.mechanical.fixed_point` | **Experimental** block |
@@ -42,6 +44,8 @@ or be removed in any minor release; see the Experimental tier of
 | `physics.damage.a1_latch` | **Experimental** value `monotone` |
 | `solver.route` | **Experimental** value `variational_energy` |
 | `solver.variational_energy` | **Experimental** block |
+| `parallel.decomposition` | **Experimental** field |
+| `restart.checkpoint_frequency`, `restart.restart_from` | **Experimental** fields |
 
 ```yaml
 allow_experimental: true
@@ -63,7 +67,11 @@ legacy field storage unless a field backend is requested separately.
 
 Automatic selection logs a single fallback reason and uses PyTorch when CUDA
 or a required library is unavailable. Explicit cuFFT requests fail in that
-case. Set `NW_TIFFT_CUFFT_LIB` to select a cuFFT shared library.
+case. `backend: cufft` with `optimization.torch_device: cpu` or `mps` is refused at validation.
+The Taichi backend is chosen per run and is not in the config: the capability provider refuses
+an explicit cuFFT request on another backend than `cuda` before it starts the run, and
+`UnifiedSimManager` refuses it when the run is built. Set `NW_TIFFT_CUFFT_LIB` to select a cuFFT
+shared library.
 FP32 defaults to PyTorch. Explicit FP32 cuFFT options need
 `allow_experimental: true`; finite-strain and variational field mechanics require FP64.
 
@@ -237,7 +245,7 @@ manager test (peak damage 0.24) matches the Krylov run to about 3e-9 in damage a
 
 ## `grid.spacing` and `solver.fft` — voxel spacing and frequency schemes
 
-`grid.spacing` is a scalar (cubic voxels) or a triple `(dx, dy, dz)`.
+`grid.spacing` is a scalar (cubic voxels) or a triple `(dx, dy, dz)`, positive and finite.
 
 | key | values | default | meaning |
 |---|---|---|---|
@@ -254,6 +262,32 @@ operator always differentiates with the standard symbol `D_i = i q_i`, whatever
 the mechanical scheme. On a grid with unequal spacing, choose the phase-field
 length so that it spans two to three voxels along the coarsest axis, or declare
 `ell_axes` (below).
+
+### Layers with an odd number of voxels
+
+With `nyquist: component` or `plane`, a strain that alternates from voxel to voxel along an even
+axis is left out. Layers with an odd number of voxels can need it, and the stiffness across the
+layers then comes out too high. For a soft layer in a material ten times stiffer in shear, on 8 or
+16 voxels, the error is 15 to 39 % when the layer is one voxel thick and 2.2 to 7.1 % for 3 and 5
+voxels. It is zero when every layer has an even number of voxels, on an odd grid, and with
+`nyquist: native`. Not every stack with odd layers is affected, because the contributions of the
+layers can cancel: a 0/45/90/-45 laminate with one voxel per ply has no error, 0/90 has one.
+
+A run estimates this error from the phase map and the elastic constants, and logs one warning when
+it is above 1 % on an axis. The number is the error of the elastic stiffness at the start across
+the layers, the largest over tension and shear. Damage, plastic flow and large strains are not in
+it. For a voxel file of at most 256³ voxels, the case check shows the same warning at
+`/solver/fft/nyquist`. Three changes help: an even number of voxels in each layer, an odd number of
+voxels along that axis, or `nyquist: native` with `mechanical_scheme: rotated` or `fd`.
+
+The check covers only layers that fill the cell: in every plane normal to the axis, one phase holds
+at least 90 % of the voxels. Phases that differ only in their orientation count as different. Other
+cells are not checked, for example cells with layers in only a part of them, although their result
+can be affected too: for half a soft layer in 8³ voxels, ten times softer than the rest, the
+`component` and `native` rules differ by about 9 %. So no warning does not mean that such a cell is resolved; compare with
+`nyquist: native`. There is also no warning for composite boxels, for layers of `HyperElasticHGO`,
+for `formulation: displacement_jfft` (which keeps this strain) or when override callables are
+passed.
 
 ## `loading.components[].value` — `TimeVaryingValue`
 
@@ -319,6 +353,37 @@ implemented mode.
 Relative CSV paths resolve against the working directory, like
 `output.directory`.
 
+## `materials[].Elastic` and `materials[].Anisotropic` — anisotropic elasticity
+
+An anisotropic elastic phase has `type: Elastic` and this block:
+
+```yaml
+- id: 0
+  type: Elastic
+  Elastic:
+    model: anisotropic
+    C_voigt: [[...6 rows of 6...]]
+  orientation:          # optional
+    palette: [{input_form: axis_angle, axis: [0, 0, 1], angle: 0.5}]
+```
+
+| key | meaning |
+|---|---|
+| `C_voigt` | 6×6 stiffness in the frame of the material, in the order 11 22 33 12 13 23. The shear diagonal holds the shear moduli. Symmetric and positive definite |
+| `E`, `nu` | optional; they calibrate the PF-CZM strength (`model: wu_pfczm`) and have no effect on the elastic stress |
+
+The card works with both formulations. With `formulation: small_strain` the stress is `C : eps`. With
+`finite_strain` it is the Saint Venant-Kirchhoff law `S = C : E_GL` with the Green-Lagrange strain
+`E_GL`. At finite strain there is a second way to write the same law: `type: ElasticAnisotropic` with the
+block under `Anisotropic`. Both ways are equal: they give the same stress and tangent, and a
+mechanical feature that refuses one refuses the other. `ElasticAnisotropic` does not run at small strain.
+
+Plastic materials take isotropic elasticity only. A card with a `Plastic` block, or of type
+`LogStrainHill` or `J2FiniteStrain`, is refused when its `Elastic` block is anisotropic. So are
+`HyperElasticHGO`, `HyperElasticNeoHookeanLogJ` and `ElasticAnisotropic` cards, whose constants are in
+their own blocks. An x slab
+run and finite-strain composite boxels refuse anisotropic elastic phases too.
+
 ## `materials[].PF_model` — `PFModelParams`
 
 ### Crack drive and mechanical degradation
@@ -329,6 +394,9 @@ Relative CSV paths resolve against the working directory, like
 | `mechanical_degradation` | `isotropic` \| `spectral` \| `modal_amor` | `isotropic` |
 | `allow_split_mismatch` | `bool` | `False` |
 | `combo_scalar_fallback` | `bool` | `False` |
+
+`mechanical_degradation: spectral` and `modal_amor` need
+`physics.mechanics.formulation: small_strain` (refused at validation otherwise).
 
 `physics.damage.pf_type` is deprecated: it is accepted with a
 `DeprecationWarning`, never read, and will be removed in the next minor
@@ -388,7 +456,7 @@ g_dev(phi)     = kappa + (1 - kappa) * omega(phi) ** beta
 
 | Field | Type | Default | Constraint |
 |---|---|---|---|
-| `dev_degradation_beta` | `float` | `1.0` | `> 0`; requires the matched `modal_amor` pair |
+| `dev_degradation_beta` | `float` | `1.0` | finite, `> 0`; requires the matched `modal_amor` pair |
 
 `beta > 1` degrades the deviatoric branch faster than the traceful one,
 `beta < 1` slower, and `beta = 1.0` switches the second function off entirely —
@@ -510,8 +578,9 @@ only across one crack plane through the ticonstit mixed-mode cohesive law. `xi` 
 Fences: `pf_type: spall` and `mechanical_degradation: isotropic` on the
 `PF_model`; `type: Elastic` with an `Elastic` block (isotropic or
 `model: anisotropic`), no `Plastic`, no `orientation` palette (bake the frame
-into `C_voigt`); `formulation: green` (rejected by `displacement_jfft`); the
-heterogeneous PF assembly at runtime. The crack normal reaches the kernels
+into `C_voigt`); `formulation: green` (rejected by `displacement_jfft`). The
+yarns may be the only phase-field materials, in an elastic matrix, and may share
+`(Gc, ell)` with each other or with the matrix. The crack normal reaches the kernels
 through a per-voxel provider (`YarnCohesiveDomainData.normal_at`), fixed per
 material today. Capability catalog: `tifft.pf.material-families`.
 
@@ -702,7 +771,7 @@ below `newton_inner_tol`. Each solver is judged by its own measure:
 | `pdas_vi` | stable active set, no KKT violation and the projected-gradient metric below its threshold; the iterate left by the last solve is tested as well | `max_iters`, `inner_failed`, `infeasible` |
 | `hybrid` | the FISTA warm-up's own stop or the PDAS stage converged | `maxiter` |
 | `cg` | the linear CG converged (`info = 0`) | `maxiter`, `breakdown` |
-| `lbfgs_b` | the KKT residual is below `kkt_tol` | `budget`, `nonfinite`, `line_search_failed`, `stalled` without `dtol` |
+| `lbfgs_b` | the KKT residual is below `kkt_tol`, and its RMS below `kkt_rms_tol` where set | `budget`, `nonfinite`, `line_search_failed`, `stalled` without `dtol` |
 
 A solver that meets its tolerance on its last allowed iteration has converged. The relief
 exits a deck opts into do not fail a pass: FISTA's `active_frac_cap`, and the `dtol` /
@@ -740,7 +809,7 @@ goldens byte-identical).
 | `line_search` | `none` \| `armijo` | `none` | `armijo`: the solved QP iterate is a trial direction `s`; `θ s` (θ = 1, ½, …) is accepted on the channel energy `Σ[gc Gc/(c_α ℓ) α(d) + H ω(d; a1)] + ½⟨d, K_grad d⟩` (+ `½ μ‖d − d_n‖²` under the `step_start` anchor) once `E(d + θ s) ≤ E(d) + c1 θ ⟨R, s⟩`; a trial whose directional derivative `⟨R, s⟩` is not negative (or not finite) is reverted outright — Armijo's threshold would admit an increase there — and a descent direction with no accepted θ is reverted too; both count in `line_search_failures` with `reason` (`not_descent`, `nonfinite`, `budget`) in `line_search_history` |
 | `line_search_c1` | float in `(0, 1)` | `1e-4` | Armijo sufficient-decrease constant |
 | `line_search_max_halvings` | int `≥ 0` | `8` | backtracking budget (`θ` down to `2^-n`) |
-| `phi_solver.type = lbfgs_b` | — | — | the true-energy bounded minimiser: every channel minimises its physical energy on `[d_n, 1]` at frozen mechanics/History with box-constrained L-BFGS — no linearised QP, no curvature floor; ONE bounded minimisation per channel per stagger. `phi_solver.maxiter` is its iteration budget, `phi_solver.dtol` its stall detector; requires `kkt_tol` (its only success test); `line_search`, `pff_lhs_mode = newton`, `tangent_floor_over_a0` and `viscosity` are refused on this path. Stop reasons `converged` / `kkt_converged` (certified at entry, zero iterations) / `stalled` / `budget` / `line_search_failed` |
+| `phi_solver.type = lbfgs_b` | — | — | the true-energy bounded minimiser: every channel minimises its physical energy on `[d_n, 1]` at frozen mechanics/History with box-constrained L-BFGS — no linearised QP, no curvature floor; ONE bounded minimisation per channel per stagger. `phi_solver.maxiter` is its iteration budget, `phi_solver.dtol` its stall detector; requires `kkt_tol`, its success test, together with `kkt_rms_tol` where that is set; `line_search`, `pff_lhs_mode = newton`, `tangent_floor_over_a0` and `viscosity` are refused on this path. Stop reasons `converged` / `kkt_converged` (certified at entry, zero iterations) / `stalled` / `budget` / `line_search_failed` |
 | `tangent_floor_over_a0` | float `> 0` \| `null` | `null` | positive floor of every channel's Picard/Newton tangent mass, `K_mass = max(K_raw [+ mu], f · a0_c)` with each channel's own residual scale (`null` = the legacy `1e-10`, byte-identical). On the softening range the raw tangent is negative (down to `−3600 a0` on the campaign deck's fiber channel) and the `1e-10`-floored dofs make a QP no first-order solver resolves within budget (k1: fiber m2 stopping on `dtol` / `maxiter` at a residual of ~0.9 a0). `O(1)` is the modified-Newton remedy: same fixed points, a well-conditioned model, damping only the negative-curvature dofs (unlike viscosity). Set before any tangent kernel is compiled (the manager does). |
 
 Diagnostics (payload keys only when the knobs are set): `kkt_start_over_a0`,
@@ -750,6 +819,30 @@ Diagnostics (payload keys only when the knobs are set): `kkt_start_over_a0`,
 sub-solver payload of every channel; `stagger_criterion`, `damage_kkt_over_a0`,
 `damage_kkt_converged` on the strategy payload / acceptance diagnostics; CSV `damage_kkt_*`, `phase_<key>`,
 `secondary_<key>_<channel>`.
+
+## `composite_boxel.interface` — one Chen card per phase pair (**experimental** list form)
+
+`composite_boxel.interface` is one Chen (2021) card for every pair boxel, or a list of cards that
+each add `pair`: an unordered pair of phase ids (`[0, 2]` and `[2, 0]` are the same pair) or
+`default` for the pairs the list does not name. Each pair record solves with its pair's card. The
+list form needs `allow_experimental: true`; the
+cards are tifem's, key for key, but tifft refuses a card keyed by `bodies` (a pair of body ids) at
+validation: its pairwise bundle holds phase labels 0-3 and no body labels. A same-phase `[p, p]` card and a pair with a
+phase id above 3 can validate but are refused when the pair records are built (see below).
+
+```yaml
+composite_boxel:
+  interface:
+    - {pair: [0, 1], t0n: 53.0, t0t: 105.0, GIc: 0.5, GIIc: 0.9}
+    - {pair: default, t0n: 80.0, t0t: 120.0, GIc: 0.8, GIIc: 1.2}
+```
+
+Refused at validation: a pair or `default` listed twice, a card with both or neither of `pair` and
+`bodies`, any `bodies` card, a phase id outside `0..32766` (tiprpo's `MAX_PHASES`), an empty list,
+and cards that disagree on `residual` or `bulk_coupling` (the run couples bulk damage and the
+pairs one way). Refused when the pair records are built, with the pair named: a pair boxel whose
+pair has no card and no `default`, and a listed pair that no pair boxel joins (same-phase pairs
+and phase ids above 3 are named as not possible in tifft yet).
 
 ## `composite_boxel.bulk_pf` — bulk phase field beside the interface CZM (**experimental**)
 
@@ -775,7 +868,7 @@ records the closure, the drive per phase and the work under `composite_bulk_pf`.
 | `max_relinearizations` / `fista_maxiter` | int | `40` / `4000` | frozen-drive relinearizations per phase solve, FISTA iterations per relinearization |
 | `anderson` | block \| `null` | `null` | safeguarded Anderson trials on the outer passes (below) |
 | `coupling` | `picard` \| `schur` \| `monolithic` | `picard` | how a pass updates `d` (below) |
-| `newton` | block | defaults | Newton knobs of `schur` / `monolithic` (below) |
+| `newton` | block | defaults | Newton knobs of `schur` / `monolithic` (below); with `picard` only the defaults are accepted |
 | `fiber_modal` | block \| `null` | `null` | fiber-modal rupture fields on pure tow voxels (below) |
 
 Requires `composite_boxel.interface` with `bulk_coupling: constituent_degradation` (hence
@@ -825,8 +918,18 @@ the pair solves export the drive derivative that `B` and `D` read; the Picard co
 (its phase mass stays the frozen-drive one).
 `newton`: `linear_solver` (`gmres`, `fgmres` for `schur` only), `krylov_rtol` 1e-6,
 `krylov_maxiter` 240, `krylov_restart` 30, `inner_atol` 1e-10, `trust_radius` 0.05,
-`alpha_min` 1/64, `alpha_min_unconverged` 0.25. No preconditioner is wired, and `anderson`
-is refused with these couplings.
+`alpha_min` 1/64, `alpha_min_unconverged` 0.25, `fallback`. No preconditioner is wired, and
+`anderson` is refused with these couplings.
+
+`newton.fallback` (`kind`, `max_passes`, `tol`, `order`, `resume`) is the block of the staggered
+fallback of tisolvers (`docs/libs/tisolvers/block_newton.md`), with the same keys and defaults as
+in tifem. Only `kind: none` runs here; `staggered` is refused at validation. A trial of these
+routes restores a checkpoint, sets the damage and equilibrates the mechanics again with the
+history of the interface, so there is no residual of both fields that could be solved for one with
+the other held. `coupling: picard` is the staggered solve of the same pair. The other coupled
+solves of tifft do not have the key: `solver.damage.coupled_correction` corrects the damage at
+fixed strain inside a stagger, `solver.route: variational_energy` minimises an energy, and
+`composite_boxel.local_solver` solves for the unknowns of one boxel.
 
 Known limitation: both routes converge in a few passes before the peak (on the `planar_x` test
 deck, a step from gate 1.9e5 certifies in three Newton steps) but not past it. Once the cell
@@ -892,7 +995,8 @@ Requires a composite-boxel lattice of pure and pair boxels (multiphase boxels ar
 build), small strain, f64, `loading.control: strain`, enabled phase-field damage, `Elastic`
 materials with canonical AT1 `PF_model.params` (`xi: 1`, `a1: 2`, `a2: -0.5`; no `ell_axes` / `yarn_cohesive`) and one
 shared `kappa` / `m`, and **`ti.init(fast_math=False)`** (refused at build otherwise: the
-certificate compares objective and gradient repeats at 1e-12). Refused: any `composite_boxel`
+certificate compares objective and gradient repeats at 1e-12). Runs of the capability provider
+start Taichi that way for this route. Refused: any `composite_boxel`
 block (the route owns the pair mechanics), frozen damage, `coupled_correction`, `viscosity`,
 enabled `anderson` and `nonlinear_mode: anderson_fixed_point`. `solver.mechanical` and
 `solver.damage` solver settings are not read. Step diagnostics carry `energy` (solver status,
@@ -921,7 +1025,7 @@ exactly otherwise; a later pass still has to certify the state.
 | `reduced_cohesive.support_enter` / `support_exit` | float \| `null` | `null` | hysteretic support band, set together |
 | `reduced_cohesive.mechanics_only` | bool | `false` | skip the damage update, re-equilibrate only |
 | `reduced_fiber.channels` | list of str \| `null` | `null` (all) | fiber channels to correct |
-| `reduced_fiber.every` / `max_evaluations` / `fd_epsilon` / `rms_tolerance` | int / int / float / float \| `null` | `1` / `90` / `1e-5` / `null` | cadence, budget, finite-difference JVP step, optional RMS gate |
+| `reduced_fiber.every` / `max_evaluations` / `fd_epsilon` / `rms_tolerance` | int / int / float / float \| `null` | `1` / `90` / `1e-5` / `null` | cadence, residual-evaluation budget (one per finite-difference JVP), finite-difference JVP step, optional RMS gate |
 
 Requires `kkt_tol`, `phi_solver.type: fista`, irreversibility `bounds`, no `viscosity`, no
 enabled `anderson` (both need the single candidate checkpoint), `cohesive_phase_mass: frozen`
@@ -1028,6 +1132,247 @@ field can be fetched later without reading a whole snapshot. Fields keep their
 native dtypes and there is no post-convert step — unlike `vti`, which stages
 binary chunks during the run and converts to `.vti` plus a `.pvd` time series
 at the end.
+
+## `parallel` — one x slab per rank (**experimental**)
+
+`parallel.decomposition: x_slab` cuts the grid along x into one slab per process. The rank count
+and the GPUs come from the launcher:
+
+```bash
+python -m tidist.loopback -n 2 tifft.parallel config.yaml       # CPU, for a check
+TI_BACKEND=cuda torchrun --standalone --nproc-per-node=2 -m tifft.parallel config.yaml
+python -m tifft.parallel.export results/my_run                  # the files of a serial run
+```
+
+`python -m tifft.parallel --help` lists the launchers. Started without it, a config with a
+decomposition is refused.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `decomposition` | `none` \| `x_slab` | `none` | `x_slab`: planes of x are shared out, the first ranks take one more where the count does not divide. Needs `allow_experimental: true`. |
+| `transport` | `auto` \| `host` \| `nccl` \| `nccl_native` | `auto` | How the blocks of the transform travel. `host`: mpi4py or gloo through host memory. `nccl`: Torch tensors on the GPUs over NCCL. `nccl_native`: Taichi arrays on the GPUs over NCCL without Torch, started by `mpiexec`. `auto`: the connection of `tidist.loopback` there, else the transport that `NW_TIDIST_TRANSPORT` names, else `host`. |
+| `check_exchanges` | bool | `false` | Debug mode: a sequence word in every message, and NaN in every storage whose contents are undefined. |
+
+`transport` and `check_exchanges` are valid only with `x_slab`.
+
+**Which transport.** On GPUs set `nccl`. `auto` does not choose it, and `host` copies every block
+through host memory: one round trip of a 192³ grid with three channels between two A100 took 84 ms
+over `host`, 2.2 ms over `nccl` and 2.8 ms over `nccl_native`, and a Krylov iteration makes at least
+three of them. These are times of the transform alone. Which runs have matched one GPU is in
+[API stability](stability.md#runs-on-several-gpus). Times of a load step on A100 with 40 GB, over
+`nccl`:
+
+| Run | 1 GPU | 2 GPUs | 4 GPUs |
+|---|---:|---:|---:|
+| elastic, 128³, 30 CG iterations | 164 ms | 183 ms | — |
+| elastic, 256³, 30 CG iterations | 1267 ms | 878 ms | — |
+| elastic, 384³, 30 CG iterations | does not fit | 3163 ms | — |
+| J2, 320³, 42 GMRES iterations | does not fit | — | 2.07 s |
+
+In the J2 run every voxel was plastic; one GPU took 1.81 s for a quarter of its voxels.
+
+```bash
+TI_BACKEND=cuda mpiexec --bind-to none -n 2 python -m mpi4py -m tifft.parallel config.yaml   # nccl_native
+```
+
+**What still uses the host.** Data that the GPUs exchange in an iteration goes from GPU to GPU: the
+blocks of the transform, and the sums in the inner products and norms of the solvers. What a decision
+on the host needs is read after the sum, for CG one number per iteration, `r.r` for the stopping test;
+MINRES, BiCGSTAB and GMRES read more, because the host computes their coefficients. A host connection
+beside NCCL, gloo with `nccl` and MPI with `nccl_native`, carries what comes once per step, stagger
+pass or solve: the check that the ranks agree, the status of a step, the averages and the measures of
+the stagger loop, set-up and the manifest. Each rank writes its own output. The manifest says under
+`parallel.reductions` whether the sums ran on the `device` or on the `host`. They run on the host over
+`transport: host`, and over `nccl_native` with an engine that cannot fold the values of the ranks in
+order, which the log reports once. Results have the same bits either way.
+
+Before anything is allocated, a run
+over NCCL is refused, with the reason, without `TI_BACKEND=cuda`, when two ranks have the same
+GPU, when NCCL cannot be loaded, or when the engine does not report field addresses
+(`runtime.device_buffer`) or launches its kernels on a CUDA stream that the transport cannot follow.
+
+**What runs.** A periodic grid in f64, `small_strain`, `loading.control: strain`, isotropic
+`Elastic` materials (`E`, `nu` or `K`, `G`; yarns with crack planes may be anisotropic),
+`random_spheres` or `voxel_file`, every `mechanical_scheme` with every `nyquist` rule, one linear
+solve per step (`nonlinear_mode: auto` or `linear`; one per stagger pass with damage) with
+`linear_solver` `cg`, `minres`, `bicgstab`, `gmres` or `fgmres`. The `preconditioner` is `none` or,
+except with `minres`, `reference_green`; its reference medium is the mean tangent of the whole grid,
+as in a serial run, and it adds 24 values per spectral mode of the slab. `nonlinear_mode: newton`
+and `type: newton_krylov` run too, under the rules of the next paragraph. Output in `npz` or `vti`
+of `stress`, `strain`, `damage` (zero without fracture) and `phase_indicator`; the default
+`output.fields` is `[stress, strain]`, and `[P, F]` at finite strain.
+
+**Plasticity and finite strain** take Newton steps, with `linear_solver` `gmres` or `fgmres` and
+`preconditioner: none` only, and with every `nk_*` knob except `nk_armijo_c1_adapt`:
+
+- `small_strain` with `type: PowerLawSimp` materials, with the J2 criterion or with
+  `Criterion.model: hill48`, which may have an `orientation`;
+- `finite_strain` with `loading.control: deformation_gradient` (both schedules), and with isotropic
+  `Elastic` (Saint Venant-Kirchhoff) and `J2FiniteStrain` materials. The output fields are `F`, `P` and
+  `phase_indicator`.
+
+Isotropic `Elastic` materials may be mixed in, and a slab may have no plastic voxel. A plastic
+material in the config is enough for Newton steps, also when no voxel has it. The increments, the
+residual norms and the line search use norms of the whole grid. When the line search rejects a
+direction, the linear system is solved again with a wider restart and the tangent of the last
+accepted iterate; a serial run takes the tangent of the last trial there, so the Newton counts of
+the two can differ after such a retry. A return map that fails on one rank
+rejects the increment on every rank; the plastic history then stays that of the last accepted step.
+A finite-strain plastic run holds 81 tangent values per voxel, and the Krylov basis
+`krylov_max_restart` + 1 tensors per voxel (twice that with `fgmres`), so choose the restart for the
+memory of a rank.
+
+**Fracture** runs in the staggered loop: `physics.damage` enabled with `model: phase_field`, and
+materials with `pf_type: spall` and `mechanical_degradation: isotropic`. Materials without a
+`PF_model` may be mixed in, and a slab may have no voxel that can break. Two families of phase solvers
+keep the damage from healing:
+
+- `solver.damage.phi_solver.type: cg` through the retained history, for AT2 (`model: at2_miehe` or its
+  coefficients). `phi_solver.preconditioner` is `none`, `diagonal` or `history_spectral`; the last one
+  needs a `PF_model` on every material;
+- `fista`, `pdas_cg`, `pdas_vi`, `hybrid` and `lbfgs_b` through the bounds from the damage of the last
+  accepted step to one, for AT1, AT2 and Wu's law (`model: canonical`, `at2_miehe`, `wu_pfczm`). Their
+  own options act as in a serial run, and so do `kkt_tol`, `kkt_rms_tol`, `phi_inner_gate_ratio`,
+  `line_search` and `pff_lhs_mode: newton`.
+
+`tangent_floor_over_a0` acts with both. The stagger tolerances, `stagger_norm`, `max_stagger` and
+`require_inner_convergence` act as in a serial run, on norms of the whole grid. So do the KKT certificate
+(maximum, RMS over all voxels), the energies of the line search and `enable_energy_diagnostics`. A run
+takes the passes and iterations of the serial run up to round-off; the long solves of `lbfgs_b` react
+to that round-off and can take a few iterations more or less. A phase solve that does not converge, or a step
+that misses `kkt_tol` within `max_stagger` passes, rolls the step back and ends the run on every
+rank. Before a step is committed the ranks compare their verdict on it.
+
+**Yarns with crack planes** (`model: smeared_cohesive` with `yarn_cohesive`, with or without
+`fiber_rupture` in either `formulation`) run next to any other materials with a `spall` phase field or
+without one. The five solvers with bounds and all their options above serve them; the same solver takes
+the phase field and every fiber channel, whose certificate and RMS cover the voxels of the yarn. The
+yarns may have an anisotropic stiffness (`C_voigt`), and `output.fields` may name
+`damage_fiber_m<id>_full`. A channel couples the voxels of its yarn across the cuts and across the
+periodic wrap. Per matvec a rank fetches one value for each voxel of a neighbour slab that touches a
+yarn voxel of its own, from GPU to GPU over `nccl` and `nccl_native`. A rank without a voxel of a
+yarn takes part in the solve of its channel. The coverage, the check for isolated voxels and all
+measures of a channel are those of the whole grid. With `kkt_tol` a step also needs the crack planes to
+keep their open or closed state, on every slab. Where yarns have been
+tested is in [API stability](stability.md#runs-on-several-gpus).
+
+Refused are `reduction_mode: pairwise`, `anderson`, `coupled_correction`, `viscosity`,
+`relinearise_coefficients`, `hybrid_history`, `on_stagger_failure: accept_last`, `initial_damage`,
+`frozen` and `ell_axes`. `ell_axes` averages over the neighbouring voxels, which a slab does not hold.
+
+**What is refused**, by name, on every rank and before anything is allocated: every other damage
+route, damage together with plasticity, finite strain or Newton steps, every other plastic,
+hyperelastic or anisotropic law, a `Behaviour` block, `peeq` in `output.fields`, composite voxels, f32, the `diagonal`
+preconditioner, `reference_green` with `minres` or with Newton steps, the
+fixed-point, displacement and energy routes, explicit FFT backends, an
+`optimization.torch_device` other than `auto`, `fastdump`, `check_nan_inf` with
+`nan_inf_raise: false`, callables passed to `UnifiedSimManager`, more ranks than x planes or y planes, and an
+`output.directory` that holds the shards of another run.
+
+**The transform** follows from Taichi's backend: cuFFT on CUDA, which needs an engine with
+`runtime.device_buffer`, and NumPy on the CPU. There is no fallback, and Torch is not used,
+so `optimization.torch_device` has nothing to choose.
+Norms, tolerances and averages are sums over all ranks with the same bits on each, so every rank
+takes the same decisions. A rank that fails between two exchanges is reported on every rank; one
+that fails inside an exchange ends the job.
+
+**Output.** Each rank writes its own planes to
+`shards/step_<step>/<field>.rank<rank>.bin` (raw, C order; x is the first axis, so the shards one
+after the other are the array). Rank 0 writes `shards_index.json` with the grid, the planes of
+each rank and, per step, the time, the shapes and the average of `stress`, `strain` and `damage`
+over the whole grid; `manifest.json` has a `parallel` entry. The export command writes the `npz` or
+`vti` files of a serial run next to the shards. For `vti` it holds one step of all written fields in
+host memory. No rank holds a field of the whole grid in the load steps; the phase array is built
+whole on each rank at the start and cut.
+
+`shards_index.json` also says whose shards the directory holds. A run whose `name` differs is
+refused, and so is any run when this version cannot read the index: give it another
+`output.directory`, or move the shards and the index away. The default is `results/`, which
+all configs share, so set it for every run. A run with the same `name` replaces the index at its
+first dump and removes the shards that the old index names. Until then the old results stay. A run
+that ends without a dump, for example because no step meets `output.time_interval`, does the same at
+its end and leaves an index without steps, from which the export writes nothing. No other file is removed: exported and serial files and `_chunks` stay until this run, or its export,
+writes a file of the same name. Files of steps that the new run does not write are therefore still
+those of the old one.
+
+## `restart` — `RestartConfig` (**experimental**)
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `checkpoint_frequency` | int `≥ 0` | `0` | Write a checkpoint after every N completed load steps; `0` writes none. Needs `allow_experimental: true`. |
+| `checkpoint_directory` | path \| `null` | `null` | Folder of the checkpoint files, reachable by every rank. `null`: a folder beside `output.directory`, named after it with `_checkpoints`. |
+| `keep_last` | int `≥ 1` | `3` | Number of recent checkpoints to keep; older ones are deleted. |
+| `restart_from` | path \| `null` | `null` | The checkpoint folder to continue from. Needs `allow_experimental: true`. |
+| `restart_step` | int `≥ 1` \| `null` | `null` | The completed steps of the checkpoint to use; `null` takes the latest. Valid only with `restart_from`. |
+
+```yaml
+allow_experimental: true
+output:
+  directory: results/my_run
+restart:
+  checkpoint_frequency: 10
+  restart_from: results/my_run_checkpoints   # add this line to continue
+```
+
+A checkpoint holds the state after an accepted load step: the strain (at finite strain the
+deformation gradient), the stress, the damage with its history field, the plastic history, and the
+reference medium of `preconditioner: reference_green`, which a run fixes at its first solve. The
+solvers keep nothing else between load steps. The restarted run gives the bits of the uninterrupted
+one on the same machine and number of ranks: fields, dumps, averages and iteration counts. A serial
+run and a one-rank `x_slab` run can continue each other's checkpoints, and a run may continue on
+another device or with another transform. These differ in round-off, so the result then agrees to the
+solver tolerances only. The checkpoint records its device and transform, and a restart on others logs
+a warning that names them.
+
+**What can be checkpointed**, serially and on slabs: everything that runs with
+`parallel.decomposition: x_slab` except fracture with a bounded phase solver, `tangent_floor_over_a0`
+or `enable_energy_diagnostics`, and serially also anisotropic `Elastic` materials. Refused by name
+when the config is validated: composite voxels, `solver.route: variational_energy`, displacement
+formulations, `anderson_fixed_point`, every other law (a `Behaviour`, `Hill`, `HGO` or
+`NeoHookeanLogJ` block, or another `type`), stress control, damage with plasticity, finite strain or
+Newton steps, the bounded phase solvers and what needs them, `modal_amor`, `viscosity`,
+`tangent_floor_over_a0`, `coupled_correction`, `relinearise_coefficients`, `hybrid_history`,
+`enable_energy_diagnostics`, `frozen`, `a1_latch: monotone`, and `output.format: fastdump`. Of
+`initial_damage`, a serial run may use seeds of `type: pattern` with `family: at2`; the others are
+refused. Callables passed to `UnifiedSimManager` are refused too, on every rank if one rank has them.
+
+**What may change.** `solver.time.n_steps` and `total`, `name`, `output`, `debug`,
+`parallel.transport` and the `restart` block. The grid, the phase map, the materials, `physics`,
+`loading`, the other `solver` settings, the precision and the number of ranks must be the same. The
+restart stops with an error that names what differs. It also stops for a missing or damaged file, and
+when no step is left to run. All this is checked before a field or an output file changes, and the files
+of the earlier run change only after every rank has loaded its fields. The run does not go back to an
+older checkpoint by itself; `restart_step` does that. `loading` is compared as a whole, so a load table
+made longer counts as a change: write the whole load history in the first run and stop it early with
+`n_steps`.
+
+**Folders.** A serial run empties `output.directory` when it starts, except when it restarts. Both
+checkpoint folders must therefore lie outside `output.directory`; one inside is refused. A run that
+writes checkpoints into the folder it restarted from sets the later ones there aside: they are renamed
+to `step_<step>.abandoned_<token>.json` and logged, not deleted. The next restart does not take one of
+them as the latest, and `keep_last` does not count them. A new run that writes checkpoints sets all that
+it finds in its folder aside in the same way, before its first step. A restart that writes to another
+folder, or writes no checkpoints, leaves all of them as they are; give it a folder without checkpoints
+of another run, because the latest one there may be of that run.
+
+**Output.** In the same output folder the restarted run continues the dumps. The ones from before the
+checkpoint stay in the `.pvd` series or the shard index, also when `output.frequency` is another one,
+and later ones are written again. `manifest.json` lists all steps; `UnifiedSimManager.run` returns the
+new ones. While `restart` is in use, the folder records which run its dumps are of: `x_slab` in
+`shards_index.json`, a serial run in `dumps_manifest.json` (`format: tifft.fields`,
+`format_version: 1`, `sim_name`, `output_format`, `identity`, and the step, time and file of each dump).
+The restart is refused, with nothing changed, when the dumps are of a run with other settings or
+another `name`, when they were written without `restart` in use, when one of them is missing, when a
+shard or a staged `vti` field has the wrong size, or when `output.format`, or for `x_slab` also
+`output.fields`, differs: set another `output.directory` then. The content of the dumps is not read. A
+folder without dumps is taken as a new one. The `debug` CSV files keep the rows from before the
+checkpoint. They do not record their run, so give each run its own paths.
+
+A case started through the capability service may name a checkpoint folder in the allowed folders. The
+checkpoints of such a run always go into `checkpoints` in its run folder.
+
+The files are described under "Sharded checkpoints" in the tidist documentation. The checkpoints of
+`solver.route: variational_energy` are other files, which a config does not reach.
 
 ## `materials[]` values and compiled kernels
 

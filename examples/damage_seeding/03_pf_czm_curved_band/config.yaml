@@ -1,7 +1,7 @@
 # PF-CZM curved-band demo — explicit FFT equilibrium (default engine).
 #
-# `seeding` round-trips through tiprpo.pre.damage_seeding.schema.DamageSeedingConfig
-# (Task P3-1); `run` is this demo's own loader convention (grid/voxel-query
+# `seeding` round-trips through tiprpo.pre.damage_seeding.schema.DamageSeedingConfig;
+# `run` is this demo's own loader convention (grid/voxel-query
 # geometry the schema does not own — see run.py). Compare against
 # config_implicit.yaml for the injected-tisolvers swap.
 version: "1.0"

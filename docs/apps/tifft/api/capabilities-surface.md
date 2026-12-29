@@ -25,6 +25,7 @@ Torch are imported only when the host selects the provider.
 | `/api/apps/tifft/templates` | `templates()` | discovered from `examples/fft/demos/` |
 | `/api/apps/tifft/operations` | `operations()` | `capabilities/operations.py` |
 | `/api/apps/tifft/documents/*` | parse / evaluate / normalize / render / migrate | `capabilities/documents.py` |
+| `/api/apps/tifft/run-options` | `run_options()` | `capabilities/runs.py` |
 | `/api/runs/*` | `prepare_run()` | `capabilities/runs.py` |
 
 Only one of these tracks the schema automatically.
@@ -52,7 +53,18 @@ files. Adding a knob to `SimConfig` is not the whole job.
   generated schema, and the expert view must cover every top-level section.
 
 It does not check that a schema field *has* an authoring field: a new knob is
-still invisible in the guided pages until it is added there.
+still invisible in the guided pages until it is added there. A new field also needs a name
+in `capabilities/field_titles.py`, and a new demo a title in `DEMO_TITLES` of
+`capabilities/catalogs.py`; a test fails without them. The label of a field on a guided page is
+its name in the schema.
+
+**The questions of the physics page are hand-written too**, in
+`capabilities/guided_setup.py`, with the answers that lead to each demo workflow.
+Every demo needs either answers or a reason for having none, and no combination of
+answers may lead to two demos. What a workflow sets (`identity`) and suggests
+(`starting_values`) is read from its demo document.
+`apps/tifft/tests/capabilities/test_guided_setup.py` fails for a new demo without an
+entry; until it has one, the service lists its workflow with a general reason.
 
 ## Catalogs
 
@@ -115,6 +127,7 @@ Beyond the core document capabilities, the tifft manifest declares:
 | `phase_field.anisotropic_ell` | available (experimental) — `materials[].PF_model.params.ell_axes` |
 | `phase_field.frozen_damage` | available (experimental) — `physics.damage.frozen` |
 | `mechanics.anderson_fixed_point` | available (experimental) — Anderson-accelerated reference-medium fixed point for the mechanical solve |
+| `parallel.x_slab` | available (experimental) — `parallel.decomposition: x_slab`, run by `python -m tifft.parallel`, also with yarn crack planes and fiber rupture; the local run of the service starts one process and cannot run it |
 | `phase_field.composite_bulk_pf` | available (experimental) — bulk phase field on pure and pair composite boxels beside the interface CZM |
 | `solver.variational_energy` | available (experimental) — incremental-energy route on composite boxel lattices |
 | `phase_field.coupled_corrections` | available (experimental) — fixed-strain reduced cohesive and fiber damage corrections between stagger passes |

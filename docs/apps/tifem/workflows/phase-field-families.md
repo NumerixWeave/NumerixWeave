@@ -231,6 +231,8 @@ and implicit dynamics (explicit VPF), plastic, GTN, EOS, hyperelastic, anisotrop
 materials, and `pf_type: coupled`. Since tifem's anisotropic `Elastic` is total-Lagrangian only,
 the anisotropic modal-Amor split (supported in tifft) is not reachable in tifem.
 
+The splits also run on several ranks; see `entrypoints.md`, "Fracture on several GPUs".
+
 Verification (`apps/tifem/tests/integration/pff/test_pf_split_references.py`): Gauss-point
 stress, element tangent and drive against NumPy implementations of Amor and Miehe written from
 the textbook energies (tension-, compression- and shear-dominated strains, with and without

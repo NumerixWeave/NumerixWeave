@@ -1,0 +1,34 @@
+{
+  "id": "L20261228-exck",
+  "date_found": "2026-12-27",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "approximate",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_forward_euler_pff",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_forward_euler_pff.py and apps/tifem/src/tifem/Sim_managers/strategies/checkpoint.py",
+    "symbol": "ExplicitForwardEulerPFFStrategy._checkpoint_controls",
+    "line_hint": "_reaction_k2_spall, _reaction_k2_shear"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Comparing restarted explicit phase-field runs with uninterrupted ones, step by step."
+  },
+  "symptom": "The first step after a restart of an explicit phase-field run could be too long, six times in one case, while the damage reaction limited the step. All restored fields were right and no error was raised.",
+  "root_cause": "The step limit of the next step uses the reaction tangent that the last damage sweep measured. It is a number on the host and not a field, so the checkpoint did not hold it, and the restarted run began with the mechanical limit. It cannot be recomputed exactly: the sweep measured it before it advanced the damage.",
+  "fix": "The checkpoint holds the tangent of each damage driver with the other step controls. An older checkpoint loads with a warning and takes the tangent of the restored state.",
+  "prevention": "List what the next step reads, not which fields exist: step limits, counters and lagged tangents on the host are state too. Compare a restarted run with the uninterrupted one bit for bit, including the sequence of time steps, from a checkpoint taken while the limit in question governs, and assert that it governs: apps/tifem/tests/e2e/test_forward_euler_subcycling_spall_column.py and test_forward_euler_subcycling_coupled.py.",
+  "references": {
+    "commit": "0875c96ec",
+    "issue": "",
+    "pr": "1532",
+    "plan": ""
+  },
+  "related": [
+    "L20261111-3tkx",
+    "L20261111-6k72"
+  ],
+  "notes": ""
+}

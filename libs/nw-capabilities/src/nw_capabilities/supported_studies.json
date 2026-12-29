@@ -1,0 +1,246 @@
+{
+  "studies": [
+    {
+      "app_id": "tifem",
+      "study": "Quasi-static total-Lagrangian solid without damage or heat",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["quasi_static"],
+        "/physics/damage": [null],
+        "/physics/thermal": [null],
+        "/materials/*/type": ["Elastic", "PowerLawSimp", "HyperElastic"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 00, 02, 10, 22 and 23 are the current release cases for this setup."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Explicit dynamic GTN ductile damage",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["explicit_dynamic"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["gtn"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 04 is the current release case for explicit GTN damage."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Quasi-static GTN ductile damage",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["quasi_static"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["gtn"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 04b is the current release case for quasi-static GTN damage."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Implicit dynamic thermo-mechanical coupling",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["implicit_dynamic"],
+        "/physics/thermal/enabled": [true],
+        "/physics/thermal/coupling": ["staggered"],
+        "/physics/damage": [null]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 05 and 11 are the current release cases for staggered thermal coupling."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Explicit dynamic spall phase-field fracture, history route",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["explicit_dynamic"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["phase_field"],
+        "/physics/damage/pf_type": ["spall"],
+        "/physics/damage/solver_approach": ["history"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 01 is the current release case for explicit spall fracture on the history route."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Explicit dynamic spall phase-field fracture, explicit route",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["explicit_dynamic"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["phase_field"],
+        "/physics/damage/pf_type": ["spall"],
+        "/physics/damage/solver_approach": ["explicit"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 20 and 25 are the current release cases for explicit spall fracture."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Explicit dynamic coupled phase-field fracture, damage solver",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["explicit_dynamic"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["phase_field"],
+        "/physics/damage/pf_type": ["coupled"],
+        "/physics/damage/solver_approach": ["damage_solver"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 12 is the current release case for coupled tension and shear fracture."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Explicit dynamic coupled phase-field fracture, explicit route",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["explicit_dynamic"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["phase_field"],
+        "/physics/damage/pf_type": ["coupled"],
+        "/physics/damage/solver_approach": ["explicit"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 21 and 26 are the current release cases for explicit coupled fracture."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Quasi-static small-strain cohesive interface",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/mechanics/analysis_type": ["quasi_static"],
+        "/physics/damage": [null],
+        "/materials/*/type": ["Elastic", "Cohesive"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 24_cohesive_interface is the current release case for a cohesive interface."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Quasi-static small-strain composite boxel lattice",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/mechanics/analysis_type": ["quasi_static"],
+        "/physics/damage": [null],
+        "/materials/*/type": ["Elastic"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 27 and 28 are the current release cases for composite boxel lattices."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Quasi-static total-Lagrangian cohesive interface",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["total_lagrangian"],
+        "/physics/mechanics/analysis_type": ["quasi_static"],
+        "/physics/damage": [null],
+        "/materials/*/type": ["Elastic", "Cohesive"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 29 and 30 are the current release cases for cohesive beams."
+    },
+    {
+      "app_id": "tifem",
+      "study": "Small-strain material law with its own state",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/mechanics/analysis_type": ["explicit_dynamic", "quasi_static"],
+        "/physics/damage": [null],
+        "/materials/*/type": ["Law"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 31 is the current release case for a Chaboche law card."
+    },
+    {
+      "app_id": "tifft",
+      "study": "Small-strain linear-elastic homogenization",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/damage/enabled": [false],
+        "/materials/*/type": ["Elastic"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 03 and 04 agree with the elastic homogenization references."
+    },
+    {
+      "app_id": "tifft",
+      "study": "Finite-strain hyperelastic homogenization",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["finite_strain"],
+        "/physics/damage/enabled": [false],
+        "/materials/*/type": ["Elastic", "HyperElasticHGO"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 05 and 06 are the current release cases for finite-strain elasticity."
+    },
+    {
+      "app_id": "tifft",
+      "study": "Finite-strain Hill plasticity",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["finite_strain"],
+        "/physics/damage/enabled": [false],
+        "/materials/*/type": ["LogStrainHill"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 06 with Hill tows is the current release case for this plasticity route."
+    },
+    {
+      "app_id": "tifft",
+      "study": "Small-strain anisotropic plasticity",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/damage/enabled": [false],
+        "/materials/*/type": ["PowerLawSimp"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 07_anisotropic_plasticity is the current release case for this route."
+    },
+    {
+      "app_id": "tifft",
+      "study": "Small-strain phase-field crack growth",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["phase_field"],
+        "/physics/damage/frozen": [false]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 01 (Wu PF-CZM), 02 and 07_seeded_damage_npz are the current crack-growth cases."
+    },
+    {
+      "app_id": "tifft",
+      "study": "Small-strain frozen phase-field crack",
+      "applies_when": {
+        "/physics/mechanics/formulation": ["small_strain"],
+        "/physics/damage/enabled": [true],
+        "/physics/damage/model": ["phase_field"],
+        "/physics/damage/frozen": [true]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demo 01 with a frozen crack is the current release case for a held crack."
+    },
+    {
+      "app_id": "tipf",
+      "study": "Binary Allen-Cahn interface",
+      "applies_when": {
+        "/physics/model": ["binary_allen_cahn"]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 01a binary variants and 05 are the current Allen-Cahn cases."
+    },
+    {
+      "app_id": "tipf",
+      "study": "Three-phase KKS with one dissolved species",
+      "applies_when": {
+        "/physics/model": ["multiphase_kks"],
+        "/materials/n_phases": [3],
+        "/materials/n_species": [1]
+      },
+      "decided_on": "2026-12-26",
+      "reason": "Demos 01a, 01b, 02a and 02b are the current three-phase KKS cases."
+    }
+  ]
+}

@@ -7,17 +7,17 @@ name: sim06_woven_fibre_orientation
 # 24^3 voxel grid. Three phases: an isotropic Neo-Hookean matrix, warp tows, and
 # weft tows. The warp and weft tows are the SAME oriented HGO fibre material —
 # they differ ONLY by their local orientation (a palette entry per tow family),
-# which is the whole point of the per-voxel orientation wiring (Phase 4).
+# which is the whole point of the per-voxel orientation wiring.
 #
 # Orientation source (documented in README.md):
 #   PER-TOW PHASES. The weave geometry (microstructure.npz) carries integer phase
 #   ids only (0 matrix / 1 warp / 2 weft). The per-tow fibre ORIENTATION is the
-#   per-phase orient_id == f(mat_id) mechanism from P4-1: each tow material owns
+#   per-phase orient_id == f(mat_id) mechanism: each tow material owns
 #   an `orientation` palette whose single entry is that tow's material->global
 #   rotation R. This reuses the shipped palette/orient_id field (a small R_palette
 #   + an int32 per-voxel index) with NO dense per-voxel quaternion plumbing.
 #
-# Load OFF the rotation axis (README + Phase-3 lesson #8): the macroscopic
+# Load OFF the rotation axis (see README.md): the macroscopic
 # deformation is a SHEAR (F_xy) plus a transverse stretch, so the in-plane-tilted
 # warp/weft fibres are NOT aligned with a principal load direction and the
 # oriented anisotropy is visible (warp and weft carry different stress).

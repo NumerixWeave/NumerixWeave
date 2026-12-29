@@ -57,8 +57,10 @@ in either mode. Use `get_domains_by_key` to retrieve every matching run.
 
 The normal manager exposes `optimization.enable_permutation` and
 `optimization.enable_morton_sort`, both defaulting to `true`. Disabling
-permutation also disables Morton sorting. Persistent homogeneous element fields
-remain in original mesh order; binding views distinguish original, permuted,
+permutation also disables Morton sorting. Both orders reach the compact thermal and
+phase-field storage and the sparse assembly. The other element loops run in the order
+of the mesh file, so a mesh with scattered element numbers gains from being renumbered
+before the run. Persistent homogeneous element fields remain in original mesh order; binding views distinguish original, permuted,
 and per-type indices explicitly.
 
 `mesh.element_type: mesh` selects one of two disconnected bulk pairs from the
@@ -154,6 +156,17 @@ identity before any live upload. Restart between global and compact mechanical
 layouts remains refused. `FieldSet.payload_bytes()` gives the stored bytes per
 field category.
 
+A checkpoint records the nodes and components of each displacement and velocity
+condition, the nodes of each nodal load and the faces of each pressure
+(`boundary_bindings`; the standalone thermal routes record their own node and
+face lists). A node set with other members under the same name is refused, and
+the message names the condition. A checkpoint written before these records
+existed loads with one warning; one of a Law card does not. The nodes of
+`contact.rollers` and `initial_velocity` regions are recorded in the same way under
+`roller_and_start_bindings`; a checkpoint without that entry loads with the warning.
+`control_names` lists the step controls the checkpoint holds, and a checkpoint
+that has lost one of them is refused.
+
 Standalone Fourier transport supports partial thermal activation on full 3D
 HEX8 with f64 and fixed positive steps, using explicit stepping or backward
 Euler with CG, GMRES or BiCGSTAB and diagonal or no preconditioning. Set `Thermal.enabled: false` on
@@ -246,13 +259,43 @@ the writer's standard float32 representation. Choose `output.format: npz` to
 retain the NumPy output path and its field precision. Raw output stores data for
 subsequent conversion to VTU.
 
-One FastDump writer owns an output directory until it closes. For checked
-standalone Fourier, a restart can append later steps in the same raw directory
-while preserving previous steps and nested checkpoints. The writer validates
-manifest structure, payload lengths and exact stored mesh bytes before
-appending. Existing NumPy output requires an explicit NumPy format or a new
-output directory. If an interrupted writer leaves a lock or uncommitted step,
-inspect the output before reuse or choose a new directory.
+One FastDump writer owns an output directory until it closes. A run resumed from
+a checkpoint (every analysis type) adds its steps to the raw output in the same
+directory and preserves previous steps and nested checkpoints. A step after the
+checkpoint that the earlier run had already written is replaced when the resumed
+run writes it again; one that it does not write again stays, and the log names
+the first such step. Before the first step is computed the writer validates
+manifest structure, payload lengths and exact stored mesh bytes, and the run
+stops if the directory holds a damaged dump or that of another mesh. Existing
+NumPy output requires an explicit NumPy format or a new output directory. An
+unfinished step from before the checkpoint is refused: inspect the output or
+choose a new directory. A run that is not resumed clears a previous dump from
+the directory at its first output, except on checked standalone Fourier, which
+always appends. Its diagnostics CSV files, `roller_history.csv`, `run_metadata.json`
+and the checkpoint folder stay when they lie there; of a file in a subfolder the
+whole subfolder stays.
+
+A resumed run appends to `debug.step_diagnostics_csv`, `debug.solver_iteration_csv`
+and `roller_history.csv` after dropping the rows past the checkpoint; a file with
+other columns is started anew, with a warning. The checkpoint, the output directory
+(also one whose `manifest.json` is lost) and these files are checked first, and the
+trimmed files replace the originals together, so a refused restart leaves them and
+`run_metadata.json` as they were. So does a restart from a checkpoint at the end
+time, which has no step left. A run that fails after its first new step does not
+bring the dropped rows back.
+
+A run restarted from an earlier checkpoint (`restart.restart_step`) that writes its own
+into the same folder first renames the later ones from `step_<step>` to
+`superseded_<step>` and logs it. A new run that writes checkpoints does so with all that
+its folder holds. No restart takes them and `keep_last` does not count
+them; to use one again, give it its old name back. Both rename the checkpoints of a decomposed
+run in the folder too, as that run would, and a decomposed run renames those of a serial one.
+
+A decomposed run writes one file per rank and a manifest instead
+([Checkpoints and restart on several ranks](../workflows/entrypoints.md#checkpoints-and-restart-on-several-ranks)).
+`tifem.parallel.checkpoint.RankCheckpoints` takes the place of the checkpoint manager there: it
+stores the owned rows of the nodal fields and all rows of the element fields that the manager
+names, and checks the same step controls.
 
 A checked coupled path advances two or more PowerLaw/J2 material owners with
 small-strain implicit Newmark mechanics and full-support Fourier backward
@@ -335,7 +378,8 @@ bitwise, every Taichi field of the state and of the mechanical operator that it 
 plastic strain, porosity, damage drive, history, erosion or hourglass state is committed. Its
 copies are device clones in one SNode tree freed after the restore, or host copies when no tree
 slot is free or, on CUDA, when the clones would leave less free device memory than the larger
-of 10 % of the device and 1 GiB. On
+of 10 % of the device and 1 GiB (on an integrated GPU, which shares the system memory, the file
+cache counts as free). On
 displacement-prescribed DOFs `a_0` is the boundary value's start acceleration (as for implicit
 dynamics), on velocity-prescribed DOFs zero. The start reads the failure status the step reads
 (grouped material flags, the stateless-TL kinematic status, a nonfinite force) before the guard
@@ -346,7 +390,8 @@ Every explicit route subtracts the nodal loads (traction, body force) and the fo
 pressure loads from the internal force each step. Most routes take the internal force from
 the operator's residual, which already subtracts the nodal loads; the explicit GTN
 integrators (classical and single-material generalized) assemble it in their own
-`Force_update` kernel, and the strategy subtracts the nodal loads after it.
+`Force_update` kernel, and the strategy subtracts the nodal loads after it. With element erosion
+a pressure load drops the faces of deleted elements (`PressureLoad.end_with_element`).
 
 Partial MCV remains guarded. Implicit MCV also refuses unequal relaxation
 times across active material domains during setup. Physical heat conservation
@@ -417,7 +462,9 @@ against one-card runs of each owner); elastic moduli and hardening, rate and the
 exponents may differ between them, and so may strain nucleation (`GTN.f_N`,
 `nucleation_strain`, `gaussian_width`) and stress nucleation
 (`GTN.stress_nucleation`, see [GTN stress nucleation](#gtn-stress-nucleation)).
-A parameter palette and per-point nucleation are refused. The explicit central-difference route
+Regions with different GTN values need one card each: `GTN.palette`, `GTN.per_gp_f_N_strain`
+and `GTN.per_gp_f_N_stress` are refused when the configuration is validated, for classical and
+generalized GTN, because no route reads them. The explicit central-difference route
 requires f64 total-Lagrangian full HEX8 and a positive nominal step with optional cutback.
 With cards without a GTN law beside the GTN cards the mesh may also be 3D HEX20 (2x2x2
 stress and state points, HRZ mass on 27 points, a force-snapshot row per node).
@@ -633,8 +680,9 @@ original-order orientation gathers on a separate quasi-static or explicit
 total-Lagrangian route in f64 on full-integration HEX8 with held constraints,
 with a Newton–Krylov or Newton–Raphson solve, free Krylov and preconditioner
 options and geometric stiffness on or off. Orientation assignments must belong to the card's elements;
-valid ELSET subregions and repeated identical assignments are allowed. Uncovered
-owners retain identity orientation. Isotropic `Elastic` cards may sit beside the
+valid ELSET subregions and repeated identical assignments are allowed. This holds for every deck
+with several bulk cards that own elements: an element that no assignment covers takes entry 0 of its
+own card's palette, or the identity if that card has no orientation. Isotropic `Elastic` cards may sit beside the
 anisotropic ones on this route: each owner keeps its own TL stress path, the
 St.-Venant–Kirchhoff kernel of its constant stiffness or its `eval_pk2` in the material
 frame. Unsupported distinct-stiffness fallback routes raise instead of selecting the
@@ -661,15 +709,66 @@ stiffness can be refilled during the run). There is no fallback step. Cohesive c
 interface elements and are not part of this estimate.
 
 `solver.time.cfl_factor` sets the explicit step at the start and after each deformed-mesh
-rescale: `dt = cfl_factor * h / c`, `h` the smallest live element length `V / A_max` and `c`
-the largest P-wave speed. On the total-Lagrangian route the strategy measures `h` on the
-current mesh every 10 steps and cuts `dt` back to `cfl_factor * h / c` only once the running
-step would exceed a Courant number `dt * c / h` of 0.9. Between cuts the Courant number
-therefore rises from `cfl_factor` up to 0.9 as elements shrink; this is the intended margin
-below the limit 1, not a violation. The small-strain route measures `h` on the reference mesh
+rescale: `dt = C h / c`, `h` the smallest live element length `V / A_max`, `c`
+the largest P-wave speed and `C = min(cfl_factor, 0.9 r)`. `r` is the largest Courant number
+`dt c / h` at which the mesh is stable, `2 / omega_max` over `h / c`. It depends on the mesh:
+0.73 for one free HEX8 cube at `nu = 0.3` (0.62 at 0.45), 0.80 to 0.89 for bars and plates one
+element thick, about 0.96 (0.86) for a thick block. The strategy measures it at the start:
+64 matrix-free products with the elastic stiffness of the unconstrained mesh (a Lanczos
+recurrence from a random vector fixed by the node positions) and an upper bound of the largest
+eigenvalue that fails with probability below 1e-6 (`strategies/_stable_courant.py`). For a
+block of 8 million HEX8 elements this takes 22 s on a GB10 (CUDA, f64). With
+element erosion `r` is at most the value of one free element: the smaller of the worst element of
+the start mesh in its own shape (an upper bound of the eigenvalue of every element, one device pass
+without fields) and the cube, which other bricks may become as they deform. Strongly sheared
+elements lie below the cube: a parallelepiped with extents 1, 0.75, 0.5 and shears -1, -0.5, -1
+allows 0.64 at `nu = 0.3`. The same value replaces `r`, with a warning, when `r` cannot be measured
+(no device memory, or on CUDA free memory that cannot be read). If only the moduli of a card cannot
+be read, its elements are bounded at both extremes of the Poisson ratio, 0 and 1/2. Without its
+density there is no element bound, and the value of the cube at `nu = 1/2` (0.58) remains. Hourglass control keeps its own
+element bound instead. Cohesive interface stiffness is not part of any of these limits.
+
+On the total-Lagrangian route the strategy measures `h` on the
+current mesh every 10 steps and cuts `dt` back to `C h / c` only once the running
+step would exceed a Courant number of `min(0.9, 0.97 r)`. Between cuts the Courant number
+therefore rises from `C` up to that value as elements shrink; this is the intended margin, not
+a violation.
+
+`r` falls when flat elements deform towards cubes, which the length `h` does not show. The largest
+stable Courant number of a mesh of bricks of height 0.5, and after they have become cubes:
+
+| mesh | `nu = 0.3` | `nu = 0.45` |
+|---|---|---|
+| plate one element thick (6 x 6 x 1) | 0.99, then 0.88 | 0.96, then 0.77 |
+| bar one element wide (1 x 1 x 12) | 0.99, then 0.80 | 0.95, then 0.69 |
+| thick block (5 x 5 x 5) | 1.00, then 0.95 | 0.99, then 0.86 |
+
+The same check therefore compares the shape of every live element with its shape at the last
+measurement. The change is the largest ratio of the stretches `s1 / s3` at the Gauss points, or
+`s / s3` where an element shrank by more than the ratio `s` of the smallest element lengths; it is 1
+for any rigid motion and uniform scaling. In numpy scans `r` never fell by a larger factor than this
+change, so the step is stable while its Courant number times the change stays below the last measured
+`r`. Otherwise `r` is measured again on the current positions and `dt` is cut if it needs to be. At a
+step of `0.9 r` this happens at a shape change of 11 percent, closer to the limit sooner (3 percent
+at `0.97 r`), and at `cfl_factor: 0.6` on a thick mesh only at 50 to 60 percent. A numeric
+`solver.time.dt` follows the same rule: a step far below the limit is hardly ever measured. The new
+value may be larger than the last one, never larger than that of the start mesh, and `dt` itself does
+not rise. Each measurement logs a line with the change and the old and new values.
+
+The measurement uses the moduli of the start with the gradients of the deformed mesh, and the masses
+and Gauss weights of the start mesh, so that the P-wave speed is the one of `C h / c`. The geometric
+stiffness of the stress, and the stiffening of an equation of state under compression, are in neither;
+the distance to the limit (0.9 and 0.97) has to cover them. With element erosion the live elements are
+bounded one by one, without matrix products. The first measurement on a deformed mesh allocates 73
+bytes per node, kept to the end of the run. Without that memory the element bound of the deformed mesh
+replaces `r`, with a warning. Checkpoints hold `r` and the displacement of the last measurement; one
+from an earlier version restarts from the values of the start mesh. Runs with hourglass control keep
+the element bound of the start mesh.
+
+The small-strain route measures `h` on the reference mesh
 only and keeps its step. After a collapse erosion (`damage.erosion.min_cfl_ratio`) the step is
 raised back to the limit of the remaining mesh, never above the initial step. The
-forward-Euler phase-field progress line prints the P-wave bound with `cfl_factor` applied and
+forward-Euler phase-field progress line prints the P-wave bound with `C` applied and
 closes with the Courant number of the step taken, so a step that sits at Courant 0.9 with
 `cfl_factor: 0.5` shows a P-wave bound 1.8 times below the step and `Courant number 0.900`.
 With damage subcycling (see `workflows/forward-euler-damage-subcycling.md`) the mechanical
@@ -839,8 +938,11 @@ committed copy `History0` (`History0_shear`) holds the value of the last accepte
   displacement before the PF update; with a thermal eigenstrain the drive is the mechanical
   part (`eps - eps*`, or `ln J - tr eps*` under TL) at the temperature that solve used.
 - **Commit and rollback.** Step acceptance copies `History` into `History0` with the other
-  old-state pairs. A rejected step (cutback, failed trial, the grouped device snapshot) restores both, and
-  a phase-field solve that fails restores the live `Phi` and `History` it started from. The forward-Euler sweep (`solver_approach: explicit` with `initial_damage`) evaluates the
+  old-state pairs. A rejected step (cutback, failed trial, the grouped device snapshot) restores both.
+  The quasi-static thermal stagger rejects a step whose stagger, linear solve or local return
+  fails, and the cut-back loop of the other implicit routes retries it. A phase-field
+  solve that fails restores the live `Phi` and `History` it started from. The forward-Euler
+  sweep (`solver_approach: explicit` with `initial_damage`) evaluates the
   drive once per accepted step and has no step archives: `History0` is the live field there, and
   the update is the running maximum.
 - **Seeding and erosion.** `initial_damage` writes the seeded floor into both fields; erosion
@@ -852,16 +954,44 @@ committed copy `History0` (`History0_shear`) holds the value of the last accepte
 
 `GTN.local_tol_res` and `GTN.local_tol_inc` set the stopping tolerances of the classical
 `GTN_Uni` local return, per material card, for both `update_flag` values. `local_tol_res`
-bounds the residuals of the return (in SI units effectively the dimensionless yield function
-$\Phi$) and is the plastic-onset threshold $\Phi_{tr} > $ `local_tol_res`; `local_tol_inc`
-bounds the norm of the implicit return's Newton increment and is the band below zero within
-which a porosity is taken as zero. Both must be finite and positive. Omitted, the law keeps its
-precision defaults (1e-6 and 1e-10 in f64, 1e-4 and 1e-7 in f32), so existing decks compute
-exactly what they did. They are compile-time constants of the law, fixed when the material is
-built. With `physics.mechanics.tl_tangent: consistent` the assembled tangent is exact only to
+bounds the dimensionless yield function $\Phi$ and is the plastic-onset threshold
+$\Phi_{tr} > $ `local_tol_res`. The residual of the flow rule has a unit, so it is bounded
+relative to its own terms: by 100 `local_tol_res`, at most 1e-4 in f64 and 1e-3 in f32.
+`local_tol_inc` bounds the norm of the implicit return's Newton increment and is the band below
+zero within which a porosity is taken as zero. Both must be finite and positive. Omitted, the
+law keeps its precision defaults (1e-6 and 1e-10 in f64, 1e-4 and 1e-7 in f32). They are
+compile-time constants of the law, fixed when the material is built. With `physics.mechanics.tl_tangent: consistent` the assembled tangent is exact only to
 about `local_tol_res` (about 5e-7 at the default, 6e-10 at `local_tol_res: 1.0e-13` with
 `local_tol_inc: 1.0e-16`); tighter values cost local iterations. The generalized GTN behaviour
 does not take these keys and refuses them.
+
+## GTN strength after coalescence
+
+On the quasi-static and implicit routes a coalesced point flows on the yield surface of
+`f* = 0.9/q1` and then loses that strength over the plastic strain
+`GTN.coalescence_drop_strain` (default 0.05; the formula is in the ticonstit page). `tifem`
+owns only the history: the plastic strain since coalescence is the Gauss-point pair
+`CoalStrain` (trial) and `CoalStrain0` (committed).
+
+- The residual and the tangent read `CoalStrain0`; each residual evaluation writes
+  `CoalStrain`. Step acceptance copies it to `CoalStrain0`, and cut-back and the thermal
+  stagger restore both like the porosity pair.
+- The pair is allocated for the classical GTN law on these routes only. Explicit dynamics and
+  the generalized GTN laws do not have it. Explicit dynamics reads the key without using it,
+  and the generalized laws refuse a value other than the default.
+- Checkpoints carry both fields. A checkpoint that does not list them (written before they
+  existed) restarts from 0 with a warning: a point that had already coalesced starts to lose
+  strength there. One that lists them in its metadata but lacks the arrays is incomplete and
+  refused. The material hash leaves the key out at its default, so older checkpoints of a deck
+  without the key are accepted.
+- `gtn_strength` is the remaining share `g` as an output field: 1 before coalescence, 1e-5
+  (1e-3 in single precision) when the drop is complete.
+- The continuum tangent of the element dump gives a coalesced point the elastic stiffness, not
+  the small one it has. The assembled tangent and the solve do not use that operator.
+- The value is a compile-time constant of the law.
+
+A softening band is one element wide, so the load curve past the first coalesced elements
+depends on the mesh.
 
 ## GTN stress nucleation
 

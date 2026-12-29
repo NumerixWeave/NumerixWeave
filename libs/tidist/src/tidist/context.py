@@ -37,6 +37,7 @@ or ``NW_TIDIST_TRANSPORT``). ``cuda_mpi`` is a reserved name and refuses selecti
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -66,6 +67,9 @@ TRANSPORT_ENV = "NW_TIDIST_TRANSPORT"
 or ``nccl`` or ``nccl_native``."""
 
 _ENV_TRANSPORTS = ("serial", "host", "nccl", "nccl_native")
+_GPU_TRANSPORTS = ("nccl", "nccl_native")
+
+_LOG = logging.getLogger("tidist")
 
 __all__ = [
     "TRANSPORT_ENV",
@@ -149,8 +153,9 @@ class DistributedContext:
     moves the bytes. The remaining fields are the services layered on the transport, built
     for every context, however it was made:
 
-    * ``reductions``: host scalar SUM/MIN/MAX/bit-OR by allgather and rank-order fold, the
-      object injected into tisolvers as its reduction provider;
+    * ``reductions``: SUM/MIN/MAX/bit-OR folded in rank order, the object injected into
+      tisolvers as its reduction provider. Host numbers are gathered over the host; the values
+      of Taichi fields stay on the device where :attr:`reduction_route` is ``device``;
     * ``status``: the per-boundary collective status check and abort routing;
     * ``schedules``: the factory that builds and validates exchange schedules.
     """
@@ -172,6 +177,13 @@ class DistributedContext:
     def transport_name(self) -> str:
         """The transport name recorded with a run."""
         return self.transport.name()
+
+    @property
+    def reduction_route(self) -> str:
+        """Where the values of fields are reduced over the ranks, ``device`` or ``host``; for
+        the record of a run. ``host`` on one rank."""
+        on_device = getattr(self.reductions, "reduces_on_device", None)
+        return "device" if on_device is not None and on_device() else "host"
 
     def close(self) -> None:
         """Close the transport. A context from the test harness is closed by the harness."""
@@ -300,11 +312,19 @@ def _attach_services(ctx: DistributedContext) -> DistributedContext:
     """Return ``ctx`` with ``reductions``, ``status`` and ``schedules`` built on its transport.
 
     Every way a context is made (:func:`init`, :func:`serial_context`, the test harness) goes
-    through here.
+    through here. A device transport whose allreduce cannot run on the device reduces over the
+    host, with the same results; rank 0 logs that once.
     """
+    on_device = ctx.size > 1 and CommReductions(ctx.transport).allreduce_on_device()
+    if ctx.size > 1 and not on_device and ctx.rank == 0 and ctx.transport.name() in _GPU_TRANSPORTS:
+        _LOG.warning(
+            "transport %s has no device allreduce in rank order here: the sums of the solvers "
+            "go through the host, which costs time in every iteration",
+            ctx.transport.name(),
+        )
     return replace(
         ctx,
-        reductions=CommReductions(ctx.transport),
+        reductions=CommReductions(ctx.transport, device_lanes=on_device, check_lanes=not on_device),
         status=StatusService(ctx.transport),
         schedules=ScheduleFactory(ctx.transport),
     )

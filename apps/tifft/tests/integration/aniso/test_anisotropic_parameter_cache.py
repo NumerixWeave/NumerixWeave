@@ -69,6 +69,7 @@ def _deck(route, criterion):
                 for b in "xyz"
             ],
         }
+        raw["output"]["fields"] = ["P", "F"]
         # The finite-strain plastic tangent is symmetric indefinite.
         raw["solver"]["mechanical"]["linear_solver"] = "minres"
         for card in raw["materials"]:

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://numerixweave.github.io/schemas/numerixweave-target-1/reference_hardening.schema.json",
+  "title": "Reference file of hardening/1, numerixweave-target/1, revision 1",
+  "type": "object",
+  "required": ["item", "version", "evaluator", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "item": {"type": "string", "description": "a name of letters, digits and underscores that does not start with a digit", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?!\\n)"},
+    "version": {"type": "string", "minLength": 1},
+    "evaluator": {"$ref": "#/$defs/evaluator"},
+    "cases": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["parameters", "p", "R", "dR"],
+        "additionalProperties": false,
+        "properties": {
+          "parameters": {"$ref": "#/$defs/parameters"},
+          "p": {"$ref": "#/$defs/series"},
+          "R": {"$ref": "#/$defs/series"},
+          "dR": {"$ref": "#/$defs/series"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "evaluator": {
+      "type": "object",
+      "required": ["name", "precision"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "precision": {"type": "integer", "description": "the number of decimal digits the evaluator works with", "minimum": 1}
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "propertyNames": {"description": "a name of letters, digits and underscores that does not start with a digit", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?!\\n)"},
+      "additionalProperties": {"type": "number"}
+    },
+    "series": {"type": "array", "minItems": 20, "items": {"type": "number"}}
+  }
+}

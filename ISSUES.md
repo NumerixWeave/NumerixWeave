@@ -188,7 +188,7 @@ Status: open. Package: tisolvers, tipf. Cited in the code: no.
 
 `MINRESSolver.last_rhs_norm` exposes the right-hand-side norm that MINRES already computes for its stopping rule, and the tipf IMEX integrators read it to record the relative residual of each linear solve at no extra cost. GMRES and FGMRES (and their fast and fused variants) expose nothing similar, so tipf IMEX runs with `linear_solver: gmres` or `fgmres` compute one more norm per step, which costs a dot-product kernel and a host synchronisation. Results are not affected. Requested: a read-only `last_rhs_norm` on those solvers with the same contract as MINRES (`None` before the first solve), and tipf reading it. Routing the GMRES and FGMRES reductions through the reduction provider for more than one rank is a separate matter; they still refuse more than one rank.
 
-### tifem (44)
+### tifem (47)
 
 #### #333 — Corotational TL: optional spin-consistent tangent correction
 
@@ -332,7 +332,7 @@ The grouped (multi-material) cohesive route is admitted only for a prescribed fi
 
 Status: open. Package: tifem. Cited in the code: yes.
 
-On five routes the checkpoint archive lacks state the solver needs: explicit dynamics with time-varying prescribed motion (boundary-condition history buffers), rigid-wall contact after the ramp, erosion on the single-material route (deletion latch, lumped mass, energy ledger), the cohesive interface block (damage and maximum separation) and TL explicit phase field with hourglass control. Writing a checkpoint works with a warning; `restart_from` is refused, because restarting would continue from wrong values.
+On five routes the checkpoint archive lacks state the solver needs: explicit dynamics with time-varying prescribed motion (boundary-condition history buffers), rigid-wall contact after the ramp, erosion on the single-material route (deletion latch, lumped mass, energy ledger), the cohesive interface block (damage and maximum separation) and TL explicit phase field with hourglass control. Writing a checkpoint works with a warning; `restart_from` is refused, because restarting would continue from wrong values. With a `type: Law` card the explicit route evaluates time-varying prescribed displacements and velocities again at the checkpoint's time, releases included, so the first of these does not refuse a restart there.
 
 #### #1004 — More than about ten managers exceed Taichi's 512 SNode-tree limit
 
@@ -454,6 +454,24 @@ Status: open. Package: tifem. Cited in the code: yes.
 
 On HEX20 the lumped reaction term of the phase-field residual `PF_R` was evaluated at the Gauss-point damage and distributed with the weights `N_i^2 / sum N^2`, so `dR_i/dphi_j` was not symmetric and `PF_R` was not the gradient of any energy; an energy line search could not be made consistent with it. The residual now evaluates the reaction at the nodes with the same weights, which is the gradient of a lumped energy with a diagonal reaction Hessian, and `PF_K` takes the law's second derivatives for every element type (`apps/tifem/tests/unit/pff/test_pf_reaction_lumping_hex20.py`). Still open: the energy-based phase-field solve on HEX20, which needs the matching nodal energy kernel.
 
+#### #1438 — GTN rate_tangent update depended on the load step outside explicit dynamics
+
+Status: open. Package: tifem. Cited in the code: no.
+
+On quasi-static and implicit-dynamic routes the GTN `update_flag: rate_tangent` (Peirce-Needleman rate tangent) gave a void fraction that did not converge with the load step on a notched bar (0.00314 / 0.00161 / 0.00109 at 30 / 60 / 120 increments, against 0.00217 / 0.00199 / 0.00191 with the implicit update). The schema now refuses it unless `analysis_type` is `explicit_dynamic`, and demo 04b uses `update_flag: implicit`. The demo's README gives the results of the implicit update, and its two regression run tests pass with it.
+
+#### #1424 — TL reference force pass rounds strain and deformation gradient at the size of 1 and of the coordinates
+
+Status: open. Package: tifem. Cited in the code: yes.
+
+The reference total-Lagrangian St. Venant-Kirchhoff force pass forms `F = I + H` and then `E = (F^T F - I) / 2`, so H is rounded at the size of 1 and the strain loses about `1 / |E|` in relative accuracy: at `|H|` of about 1e-6 its error against the exact E was about 8.4e5 eps in f64 (relative 2e-10) and 9.4e5 eps in f32 (relative 0.11). It also forms `J = X^T dN` and `F = U^T dN_dX + I` from coordinates and displacements as stored, so on a mesh far from the origin J and H are rounded at the size of X and u. The native force pass on `ti.nw.elements` forms `E = (H + H^T + H^T H) / 2` and takes X and u relative to node 0, and is the more accurate at small strain and, ten cells from the origin, in the force; at the origin under a large rotation the two are about equally accurate. Wanted: the same two changes in the reference body. `apps/tifem/tests/integration/elements/test_svk_force_native_elements.py` reports the reference's error without asserting on it.
+
+#### #1486 — Move a pressure load to the face exposed by element erosion
+
+Status: open. Package: tifem. Cited in the code: yes.
+
+A pressure load ends when element erosion deletes the element that carries it. The face exposed behind that element then has no load, which is right for a pressure plate and wrong for a gas or a fluid. Wanted: an option, off by default, that moves the load to the exposed faces that can be reached from the loaded side, with its work in the erosion energy ledger, for HEX8 and then HEX20, on one and on several GPUs.
+
 ### tifft (4)
 
 #### #799 — launch_kernel segfaults in the aniso and wiring integration tiers
@@ -500,13 +518,19 @@ Status: open. Package: tipf, ticonstit. Cited in the code: yes.
 
 `ImplicitFDStrategy` solves phi implicitly, but the KKS concentration update stays forward-Euler. Above about `dt * D_liq / dx^2 = 1.5` (several times `dt_c = dx^2 / (4 D_max)`) `c` develops a growing checkerboard oscillation, the undamped partition Newton overshoots `c_l = 1`, `log(1 - c_l)` gives NaN, and the fields blow up. Now guarded: `dt > dt_c` raises a "concentration update is explicit" error and non-finite state is reported. Open: sub-stepping `c` or a backward-Euler concentration update through `tisolvers` for large steps; documentation of the limit; and stagnation of the outer phi Newton at 12 to 50 times `dt_c`.
 
-### tools/docs (1)
+### tools/docs (2)
 
 #### #1102 — Regenerate the tifem and tisolvers reference docs
 
 Status: open. Package: tifem, tisolvers. Cited in the code: no.
 
 The generation manifests of the `tifem` and `tisolvers` reference pages record a base from 2026-05-19. The generated API pages of both members are fact-checked against the current code and corrected by hand for the beta; a full regeneration, which also brings the manifests up to date, is still to do. No tool rewrites the manifest alone, so it needs a full documentation-generator run per member.
+
+#### #1439 — Round-bar mesh of demos 04 and 04b had no notch at z = 10
+
+Status: open. Package: tools, examples. Cited in the code: yes.
+
+`tools/gen_fem_meshes.py` warped the quarter round bar so that the notch plane kept the full radius 5 mm and two grooves beside it ended in one-layer steps back to 5 mm. The generator now builds the documented semicircular groove (radius 2.5 mm centred at z = 10, root radius 2.5 mm), the demo mesh has a new digest, and a geometry test checks the profile. Both demos have been run on the corrected mesh, and their READMEs give those results.
 
 ## Closed
 

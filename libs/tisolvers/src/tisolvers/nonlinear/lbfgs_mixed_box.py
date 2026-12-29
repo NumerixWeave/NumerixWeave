@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from tisolvers.utils import EnergyBlockNorms, EnergyBlockVector, transfer_guard
+from tisolvers.utils.collective import refuse_distributed_solver
 from tisolvers.utils.energy_block_ti import TaichiEnergyBlockVector
 
 from ._lbfgs_backend import resolve_lbfgs_backend
@@ -220,6 +221,15 @@ class MixedLBFGSHistory:
             raise ValueError("mixed L-BFGS inverse scales must be finite, positive and ordered")
         self._scale = self.initial_scale
         self._q = self.vector_factory()
+        collective = getattr(self._q, "collective", None)
+        if collective is not None:
+            world = collective.provider.world_size()
+            if world > 1 or collective.excludes_entries:
+                refuse_distributed_solver(
+                    "MixedProjectedLBFGS",
+                    world,
+                    "its secant history does not take the ownership of its vectors",
+                )
         self.history_backend = resolve_lbfgs_backend(
             self.history_backend,
             getattr(self._q, "_reduce_dtype", None),
@@ -370,7 +380,12 @@ class MixedLBFGSHistory:
 
 
 class MixedProjectedLBFGS:
-    """Projected energy L-BFGS with one bounded steepest-descent restart."""
+    """Projected energy L-BFGS with one bounded steepest-descent restart.
+
+    Runs on one rank only: it takes no reduction provider, so on fields split
+    between ranks its curvature pairs, line-search slopes and residual norms are
+    rank-local and the result is wrong.
+    """
 
     def __init__(
         self,

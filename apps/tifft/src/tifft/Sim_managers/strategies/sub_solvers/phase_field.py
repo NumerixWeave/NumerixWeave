@@ -18,6 +18,8 @@ import taichi as ti
 from tifft.Sim_managers.config.schema import DamageSolverConfig
 from tifft.Sim_managers.factories.solver_factory import SolverBundle
 from tifft.Sim_managers.wiring.damage_majorizer import DamageMajorizer
+from tisolvers.utils import native_field
+from tisolvers.utils.reductions import finite_as, isnan_as
 
 OperatorKernel = Callable[[Any, Any], None]
 OperatorBuilder = Callable[[Any, Any, Any], OperatorKernel]
@@ -33,6 +35,11 @@ def _field_ndof(phi: Any) -> int:
             n *= int(size)
         return int(n)
     return int(np.asarray(phi).size)
+
+
+def _any_nonfinite(*arrays: np.ndarray) -> bool:
+    """Whether an array holds a NaN or an infinity (``np.clip`` hides an infinity)."""
+    return not all(bool(np.all(np.isfinite(a))) for a in arrays)
 
 
 def _float_or_none(value: Any) -> float | None:
@@ -130,12 +137,6 @@ def _stamp_inner_exit(
 
 
 @ti.kernel
-def _copy_snapshot_kernel(dst: ti.template(), src: ti.template()):
-    for I in ti.grouped(src):
-        dst[I] = src[I]
-
-
-@ti.kernel
 def _max_abs_delta_kernel(a: ti.template(), b: ti.template(), out: ti.template()):
     """``out[0] = max |a - b|``; ``out[1]`` (raw delta sum) goes nonfinite on NaN/inf entries.
 
@@ -149,6 +150,11 @@ def _max_abs_delta_kernel(a: ti.template(), b: ti.template(), out: ti.template()
         ti.atomic_add(out[1], delta)
 
 
+@ti.func
+def _finite_at(x: ti.template(), I):
+    return finite_as(x[I], x.dtype)
+
+
 @ti.kernel
 def _natural_map_kernel(
     phi: ti.template(),
@@ -159,20 +165,35 @@ def _natural_map_kernel(
     ub: float,
     out: ti.template(),
 ):
-    """``N = phi - proj_[lb, ub](phi - (A phi - b) / a0)``; ``out = (max|N|, sum N^2, poison)``.
+    """``N = phi - proj_[lb, ub](phi - (A phi - b) / a0)``; ``out = (max|N|, sum N^2, n_bad)``.
 
     Zeros of the fixed-step natural map are the KKT points of the bounded problem.
+
+    ``n_bad`` counts the entries whose inputs are not finite; the other two slots mean
+    nothing unless it is zero. It cannot be read off ``N``: ``ti.max`` and ``ti.min`` return
+    the finite operand when the other is NaN, so a NaN residual at a bound gives ``N = 0``,
+    and an infinite one is clipped to the bound. The stored values are tested, not their
+    difference, so large finite values that overflow in ``r`` are not counted.
     """
     out[0] = 0.0
     out[1] = 0.0
     out[2] = 0.0
     for I in ti.grouped(phi):
         r = Ad[I] - rhs[I]
-        target = ti.min(ti.max(phi[I] - r * inv_a0, lb[I]), ub)
+        trial = phi[I] - r * inv_a0
+        target = ti.min(ti.max(trial, lb[I]), ub)
         n = phi[I] - target
         ti.atomic_max(out[0], ti.abs(n))
         ti.atomic_add(out[1], n * n)
-        ti.atomic_add(out[2], n)
+        usable = (
+            _finite_at(phi, I)
+            and _finite_at(lb, I)
+            and _finite_at(Ad, I)
+            and _finite_at(rhs, I)
+            and not isnan_as(trial, phi.dtype)
+        )
+        if not usable:
+            ti.atomic_add(out[2], 1.0)
 
 
 @ti.kernel
@@ -191,11 +212,21 @@ def _natural_map_field_ub_kernel(
     out[2] = 0.0
     for I in ti.grouped(phi):
         r = Ad[I] - rhs[I]
-        target = ti.min(ti.max(phi[I] - r * inv_a0, lb[I]), ub[I])
+        trial = phi[I] - r * inv_a0
+        target = ti.min(ti.max(trial, lb[I]), ub[I])
         n = phi[I] - target
         ti.atomic_max(out[0], ti.abs(n))
         ti.atomic_add(out[1], n * n)
-        ti.atomic_add(out[2], n)
+        usable = (
+            _finite_at(phi, I)
+            and _finite_at(lb, I)
+            and _finite_at(ub, I)
+            and _finite_at(Ad, I)
+            and _finite_at(rhs, I)
+            and not isnan_as(trial, phi.dtype)
+        )
+        if not usable:
+            ti.atomic_add(out[2], 1.0)
 
 
 @ti.kernel
@@ -219,19 +250,38 @@ def _natural_map_both_kernel(
     out[2] = 0.0
     for I in ti.grouped(phi):
         r = Ad[I] - rhs[I]
-        target = ti.min(ti.max(phi[I] - r * inv_a0, lb[I]), ub)
+        trial = phi[I] - r * inv_a0
+        target = ti.min(ti.max(trial, lb[I]), ub)
         n = phi[I] - target
         ti.atomic_max(out[0], ti.abs(n))
         ti.atomic_add(out[1], n * n)
-        ti.atomic_add(out[2], n)
+        usable = (
+            _finite_at(phi, I)
+            and _finite_at(lb, I)
+            and _finite_at(Ad, I)
+            and _finite_at(rhs, I)
+            and not isnan_as(trial, phi.dtype)
+        )
+        if not usable:
+            ti.atomic_add(out[2], 1.0)
     out[3] = 0.0
     out[4] = 0.0
     for I in ti.grouped(phi):
         r = Ad[I] - rhs[I] - mu * (phi[I] - anchor[I])
-        target = ti.min(ti.max(phi[I] - r * inv_a0, lb[I]), ub)
+        trial = phi[I] - r * inv_a0
+        target = ti.min(ti.max(trial, lb[I]), ub)
         n = phi[I] - target
         ti.atomic_max(out[3], ti.abs(n))
-        ti.atomic_add(out[4], n)
+        usable = (
+            _finite_at(phi, I)
+            and _finite_at(lb, I)
+            and _finite_at(anchor, I)
+            and _finite_at(Ad, I)
+            and _finite_at(rhs, I)
+            and not isnan_as(trial, phi.dtype)
+        )
+        if not usable:
+            ti.atomic_add(out[4], 1.0)
 
 
 @ti.kernel
@@ -252,11 +302,21 @@ def _natural_map_prox_kernel(
     out[2] = 0.0
     for I in ti.grouped(phi):
         r = Ad[I] - rhs[I] - mu * (phi[I] - anchor[I])
-        target = ti.min(ti.max(phi[I] - r * inv_a0, lb[I]), ub)
+        trial = phi[I] - r * inv_a0
+        target = ti.min(ti.max(trial, lb[I]), ub)
         n = phi[I] - target
         ti.atomic_max(out[0], ti.abs(n))
         ti.atomic_add(out[1], n * n)
-        ti.atomic_add(out[2], n)
+        usable = (
+            _finite_at(phi, I)
+            and _finite_at(lb, I)
+            and _finite_at(anchor, I)
+            and _finite_at(Ad, I)
+            and _finite_at(rhs, I)
+            and not isnan_as(trial, phi.dtype)
+        )
+        if not usable:
+            ti.atomic_add(out[2], 1.0)
 
 
 @ti.kernel
@@ -331,17 +391,31 @@ def _blend_kernel(phi: ti.template(), base: ti.template(), s: ti.template(), the
         phi[I] = base[I] + theta * s[I]
 
 
+@ti.kernel
+def _copy_lane_kernel(dst: ti.template(), i: int, src: ti.template(), j: int):
+    dst[i] = src[j]
+
+
 class PFFSubSolver:
     """Phase-field staggered sub-solver around a :class:`SolverBundle` damage solver.
 
     The owner registers ``builder(stress, strain, phi)`` callables for the operator and RHS
     (and optional providers); they are invoked once per re-linearisation.
+
+    ``slab`` is the :class:`~tifft.domains.slab_state.SlabState` of a run on x slabs. :meth:`solve`
+    and :meth:`evaluate_kkt` are then collectives, and every number they decide on or report covers
+    the whole grid: the increment, the certificate, the energies and the slope of the line search.
+    ``n_dof`` is the number of unknowns on all ranks, for a channel that does not live on every voxel;
+    the RMS of the certificate divides by it.
     """
 
     def __init__(
         self,
         solver_bundle: SolverBundle,
         cfg: DamageSolverConfig,
+        *,
+        slab: Any = None,
+        n_dof: int | None = None,
     ) -> None:
         if cfg.phi_solver.type != solver_bundle.solver_kind:
             raise ValueError(
@@ -354,6 +428,8 @@ class PFFSubSolver:
         self._solver = solver_bundle.solver
         self._bundle_kwargs = dict(solver_bundle.solve_kwargs)
         self._cfg = cfg
+        self._slab = slab
+        self._global_n_dof = n_dof
         self._operator_builder: OperatorBuilder | None = None
         self._rhs_builder: RhsBuilder | None = None
         self._coefficient_refresh: Callable[[], None] | None = None
@@ -388,6 +464,7 @@ class PFFSubSolver:
         self._ls_base_field: Any = None
         self._ls_dir_field: Any = None
         self._scalar_out: Any = None
+        self._square_out: Any = None
         self._ws_shape: tuple[int, ...] | None = None
 
     def set_preconditioner(self, preconditioner: Any) -> None:
@@ -481,6 +558,45 @@ class PFFSubSolver:
             raise TypeError("PFFSubSolver.set_sync_fn requires a callable.")
         self._sync_fn = fn
 
+    def _allocate(self, what: str, factory: Callable[[], Any]) -> Any:
+        """``factory()``; on x slabs a rank without room for it fails every rank."""
+        return factory() if self._slab is None else self._slab.build(what, factory)
+
+    def _read_lanes(self, field: Any, lanes: int, op: str) -> list[float]:
+        """The first ``lanes`` entries of ``field``, reduced over the slabs with ``op`` before the
+        host reads them."""
+        if self._slab is not None:
+            self._slab.reduce_lanes(field, lanes, op)
+        return [float(value) for value in field.to_numpy()[:lanes]]
+
+    def _read_map(self, lanes: int) -> list[float]:
+        """The lanes of a natural-map kernel over the whole grid: maximum, sum of squares and count of
+        bad entries, then with five lanes another maximum and count.
+
+        A count is only compared with zero, so over the slabs its maximum serves as well as its sum.
+        """
+        out = self._scalar_out
+        if self._slab is None:
+            return self._read_lanes(out, lanes, "max")
+        _copy_lane_kernel(self._square_out, 0, out, 1)
+        self._slab.reduce_lanes(self._square_out, 1, "sum")
+        self._slab.reduce_lanes(out, lanes, "max")
+        _copy_lane_kernel(out, 1, self._square_out, 0)
+        return [float(value) for value in out.to_numpy()[:lanes]]
+
+    @staticmethod
+    def _map_norms(maximum: float, square: float, n_bad: float) -> tuple[float, float]:
+        """Maximum and L2 norm of a natural map; NaN with a bad entry."""
+        if n_bad != 0.0:
+            return float("nan"), float("nan")
+        return maximum, math.sqrt(square)
+
+    def _n_dof(self, phi: Any) -> int:
+        """Entries of ``phi`` over the whole grid."""
+        if self._slab is None:
+            return _field_ndof(phi)
+        return math.prod(self._slab.dims) if self._global_n_dof is None else self._global_n_dof
+
     @staticmethod
     def _is_device_scalar_field(phi: Any) -> bool:
         """True for non-empty scalar Taichi fields (numpy doubles fall through)."""
@@ -494,8 +610,18 @@ class PFFSubSolver:
     def _ensure_delta_buffers(self, phi: Any, *, newton: bool) -> None:
         # see lesson L235 (no root-placed fields mid-session)
         shape = tuple(int(v) for v in phi.shape)
+        snapshot = self._phi_snapshot_shape == shape and self._phi_snapshot_field is not None
+        if snapshot and not (newton and self._phi_newton_snapshot_field is None):
+            return
+        self._allocate(
+            "the phase increment", lambda: self._place_delta_buffers(phi, shape, newton, snapshot)
+        )
+
+    def _place_delta_buffers(
+        self, phi: Any, shape: tuple[int, ...], newton: bool, snapshot: bool
+    ) -> None:
         axes = ti.axes(*range(len(shape)))
-        if self._phi_snapshot_shape != shape or self._phi_snapshot_field is None:
+        if not snapshot:
             self._phi_snapshot_field = ti.field(dtype=phi.dtype)
             # ``phi.dtype``: Metal/Vulkan have no f64.
             self._phi_delta_out = ti.field(dtype=phi.dtype)
@@ -512,12 +638,12 @@ class PFFSubSolver:
             builder.finalize()
 
     def _device_delta(self, phi: Any, snapshot: Any) -> float:
-        """``max |phi - snapshot|`` on device; NaN if any delta is nonfinite."""
+        """``max |phi - snapshot|`` on device, over the whole grid; NaN if any delta is nonfinite."""
         _max_abs_delta_kernel(phi, snapshot, self._phi_delta_out)
-        max_abs, delta_sum = (float(v) for v in self._phi_delta_out.to_numpy())
-        if not math.isfinite(delta_sum):
-            return float("nan")
-        return max_abs
+        # Over the slabs the largest of the sums is NaN if one of them is. An infinite entry shows
+        # in the maximum itself, also where the sum of its slab is the smaller, ``-inf``.
+        max_abs, delta_sum = self._read_lanes(self._phi_delta_out, 2, "max")
+        return max_abs if math.isfinite(max_abs) and math.isfinite(delta_sum) else float("nan")
 
     def set_identity(self, *, channel: str | None = None, material: Any = None) -> None:
         """Tag diagnostics with the channel and material (telemetry only)."""
@@ -582,9 +708,11 @@ class PFFSubSolver:
         prev_snapshot: np.ndarray | None = None
         if use_device_delta:
             self._ensure_delta_buffers(phi, newton=use_newton)
-            _copy_snapshot_kernel(self._phi_snapshot_field, phi)
+            native_field.copy(self._phi_snapshot_field, phi)
             if probe_on or ls_on:
                 self._ensure_workspace(phi)
+        elif self._slab is not None:
+            raise TypeError("a phase solve on x slabs needs a Taichi field")
         else:
             prev_snapshot = _to_numpy_copy(phi)
         raw_history: list[dict[str, Any]] = []
@@ -634,7 +762,7 @@ class PFFSubSolver:
 
             if use_device_delta:
                 final_delta = self._device_delta(phi, self._phi_snapshot_field)
-                _copy_snapshot_kernel(self._phi_snapshot_field, phi)
+                native_field.copy(self._phi_snapshot_field, phi)
             else:
                 assert prev_snapshot is not None and current is not None
                 final_delta = _max_abs_delta(prev_snapshot, current)
@@ -863,6 +991,8 @@ class PFFSubSolver:
             self._minimiser_prepare(stress, strain, phi)
         a0 = self._residual_scale(stress, strain, phi)
         ps = cfg.phi_solver
+        rms_tol = cfg.kkt_rms_tol
+        root_n = math.sqrt(max(1, self._n_dof(phi)))
         out = solver.solve(
             phi,
             self._minimiser_g,
@@ -872,6 +1002,7 @@ class PFFSubSolver:
             residual_scale=a0,
             max_iters=int(ps.maxiter),
             kkt_tol=float(cfg.kkt_tol),
+            kkt_l2_tol=None if rms_tol is None else float(rms_tol) * root_n,
             dtol=(float(ps.dtol) if ps.dtol is not None else None),
             reset_history=True,
         )
@@ -880,6 +1011,7 @@ class PFFSubSolver:
         status = str(out["status"])
         converged = status == "converged"
         history = [float(v) for v in out["kkt_history"]]
+        rms_history = [float(v) / root_n for v in out["kkt_l2_history"]]
         kkt_start = history[0] if history else float("nan")
         skipped_at_entry = out["iterations"] == 0 and converged
         stop_reason = "kkt_converged" if skipped_at_entry else status
@@ -915,11 +1047,15 @@ class PFFSubSolver:
             "kkt_start_over_a0": kkt_start,
             "kkt_end_over_a0": float(out["kkt_over_a0"]),
             "kkt_unreg_start_over_a0": None,
-            "kkt_converged_at_start": bool(kkt_start < float(cfg.kkt_tol)),
+            "kkt_converged_at_start": bool(
+                kkt_start < float(cfg.kkt_tol)
+                and (rms_tol is None or rms_history[0] < float(rms_tol))
+            ),
             "kkt_converged": converged,
             "kkt_stalled": status == "stalled",
             "kkt_history": [
-                {"kkt_over_a0": v, "relinearisation": i + 1} for i, v in enumerate(history)
+                {"kkt_over_a0": v, "kkt_rms_over_a0": rms, "relinearisation": i + 1}
+                for i, (v, rms) in enumerate(zip(history, rms_history, strict=True))
             ],
             "relinearisations": int(out["iterations"]),
             "bounded_solves": 1,
@@ -932,6 +1068,8 @@ class PFFSubSolver:
         normalized["tested_residual"] = float(out["kkt_over_a0"])
         normalized["tolerance"] = float(cfg.kkt_tol)
         normalized["test"] = "KKT residual / a0 against kkt_tol"
+        if rms_tol is not None:
+            normalized["test"] += f", and its RMS {rms_history[-1]:.3e} against kkt_rms_tol"
         # A dtol stop is a configured relief exit, as on the bounded QP solvers.
         relief = status == "stalled" and ps.dtol is not None
         failure = None if (converged or relief) else _failure_record(cfg, normalized, 1)
@@ -957,7 +1095,7 @@ class PFFSubSolver:
             "frozen_subproblem": float(cfg.kkt_tol),
             "frozen_subproblem_atol_state": None,
             "channel_max": float(cfg.kkt_tol),
-            "channel_rms": None,
+            "channel_rms": None if rms_tol is None else float(rms_tol),
             "requested_kkt_tol": float(cfg.kkt_tol),
             "policy": "scalar",
             "acceptance_gate_injected": False,
@@ -984,6 +1122,9 @@ class PFFSubSolver:
         shape = tuple(int(v) for v in phi.shape)
         if self._ws_shape == shape and self._Ad_field is not None:
             return
+        self._allocate("the certificate workspace", lambda: self._place_workspace(phi, shape))
+
+    def _place_workspace(self, phi: Any, shape: tuple[int, ...]) -> None:
         axes = ti.axes(*range(len(shape)))
         self._Ad_field = ti.field(dtype=phi.dtype)
         self._ls_base_field = ti.field(dtype=phi.dtype)
@@ -991,10 +1132,12 @@ class PFFSubSolver:
         from tisolvers.utils.backend import resolve_reduce_dtype
 
         self._scalar_out = ti.field(dtype=resolve_reduce_dtype(phi.dtype))
+        self._square_out = ti.field(dtype=resolve_reduce_dtype(phi.dtype))
         builder = ti.FieldsBuilder()
         builder.dense(axes, shape).place(self._Ad_field, self._ls_base_field, self._ls_dir_field)
-        # 5 slots: regularised natural map in 0-2, unregularised (max, poison) in 3-4.
+        # 5 slots: regularised natural map in 0-2, unregularised (max, n_bad) in 3-4.
         builder.dense(ti.i, 5).place(self._scalar_out)
+        builder.dense(ti.i, 1).place(self._square_out)
         builder.finalize()
         self._ws_shape = shape
 
@@ -1058,7 +1201,7 @@ class PFFSubSolver:
         out = self._natural_map_norms(phi, phi_prev, Ad, rhs, a0, use_device)
         rms_tol = getattr(self._cfg, "kkt_rms_tol", None)
         if rms_tol is not None:
-            n_dof = max(1, int(np.prod(getattr(phi, "shape", np.shape(phi)))))
+            n_dof = max(1, self._n_dof(phi))
             out["kkt_rms_over_a0"] = out["kkt_l2_over_a0"] / math.sqrt(n_dof)
             out["kkt_rms_tolerance"] = float(rms_tol)
             out["kkt_max_tolerance"] = float(self._cfg.kkt_tol)
@@ -1067,7 +1210,10 @@ class PFFSubSolver:
     def _natural_map_norms(
         self, phi: Any, phi_prev: Any, Ad: Any, rhs: Any, a0: float, use_device: bool
     ) -> dict[str, float]:
-        """Max and L2 norms of the natural map (see :meth:`_natural_map`)."""
+        """Max and L2 norms of the natural map (see :meth:`_natural_map`).
+
+        NaN when an input is not finite, on the device and on the host path alike.
+        """
         mu, anchor = self._proximal_term()
         ub_field = self.effective_upper_bound
         out: dict[str, float] = {}
@@ -1077,19 +1223,18 @@ class PFFSubSolver:
                 _natural_map_field_ub_kernel(
                     phi, phi_prev, Ad, rhs, 1.0 / a0, ub_field, self._scalar_out
                 )
-                m, s2, poison = (float(v) for v in self._scalar_out.to_numpy()[:3])
-                out["kkt_over_a0"] = m if math.isfinite(poison) else float("nan")
-                out["kkt_l2_over_a0"] = math.sqrt(s2) if math.isfinite(poison) else float("nan")
+                out["kkt_over_a0"], out["kkt_l2_over_a0"] = self._map_norms(*self._read_map(3))
             else:
                 d = self._as_array(phi)
                 lb = self._as_array(phi_prev)
                 ub = self._as_array(ub_field)
-                r = self._as_array(Ad) - self._as_array(rhs)
+                Ad, rhs = self._as_array(Ad), self._as_array(rhs)
+                r = Ad - rhs
                 n = d - np.clip(d - r / a0, lb, ub)
                 out["kkt_over_a0"] = float(np.max(np.abs(n))) if n.size else 0.0
                 out["kkt_l2_over_a0"] = float(np.sqrt(np.sum(n * n)))
-                if not np.all(np.isfinite(n)):
-                    out["kkt_over_a0"] = float("nan")
+                if _any_nonfinite(d, lb, ub, Ad, rhs) or np.any(np.isnan(n)):
+                    out["kkt_over_a0"] = out["kkt_l2_over_a0"] = float("nan")
             return out
         if use_device:
             unreg: float | None = None
@@ -1097,29 +1242,33 @@ class PFFSubSolver:
                 _natural_map_both_kernel(
                     phi, phi_prev, Ad, rhs, anchor, mu, 1.0 / a0, 1.0, self._scalar_out
                 )
-                m, s2, poison, m_u, poison_u = (float(v) for v in self._scalar_out.to_numpy()[:5])
-                unreg = m_u if math.isfinite(poison_u) else float("nan")
+                m, s2, n_bad, m_u, n_bad_u = self._read_map(5)
+                unreg = self._map_norms(m_u, 0.0, n_bad_u)[0]
             else:
                 _natural_map_kernel(phi, phi_prev, Ad, rhs, 1.0 / a0, 1.0, self._scalar_out)
-                m, s2, poison = (float(v) for v in self._scalar_out.to_numpy()[:3])
+                m, s2, n_bad = self._read_map(3)
             # Key insertion order feeds the diagnostics CSV column order.
-            out["kkt_over_a0"] = m if math.isfinite(poison) else float("nan")
-            out["kkt_l2_over_a0"] = math.sqrt(s2) if math.isfinite(poison) else float("nan")
+            out["kkt_over_a0"], out["kkt_l2_over_a0"] = self._map_norms(m, s2, n_bad)
             if unreg is not None:
                 out["kkt_unreg_over_a0"] = unreg
         else:
             d = self._as_array(phi)
             lb = self._as_array(phi_prev)
-            r = self._as_array(Ad) - self._as_array(rhs)
+            Ad, rhs = self._as_array(Ad), self._as_array(rhs)
+            r = Ad - rhs
             n = d - np.clip(d - r / a0, lb, 1.0)
             out["kkt_over_a0"] = float(np.max(np.abs(n))) if n.size else 0.0
             out["kkt_l2_over_a0"] = float(np.sqrt(np.sum(n * n)))
+            bad = _any_nonfinite(d, lb, Ad, rhs)
             if anchor is not None and mu > 0.0:
-                ru = r - mu * (d - self._as_array(anchor))
+                anchor = self._as_array(anchor)
+                ru = r - mu * (d - anchor)
                 nu = d - np.clip(d - ru / a0, lb, 1.0)
                 out["kkt_unreg_over_a0"] = float(np.max(np.abs(nu))) if nu.size else 0.0
-            if not np.all(np.isfinite(n)):
-                out["kkt_over_a0"] = float("nan")
+                if bad or _any_nonfinite(anchor) or np.any(np.isnan(nu)):
+                    out["kkt_unreg_over_a0"] = float("nan")
+            if bad or np.any(np.isnan(n)):
+                out["kkt_over_a0"] = out["kkt_l2_over_a0"] = float("nan")
         return out
 
     def _energy(self, stress: Any, strain: Any, phi: Any, Ad: Any, use_device: bool) -> float:
@@ -1136,10 +1285,12 @@ class PFFSubSolver:
             _energy_quadratic_kernel(phi, Ad, anchor if has_anchor else phi, has_anchor, out)
             if self._local_energy_accumulates:
                 self._local_energy_provider(stress, strain, phi, out, 2)
-                quad, sq, e_loc = (float(v) for v in out.to_numpy()[:3])
+                quad, sq, e_loc = self._read_lanes(out, 3, "sum")
             else:
                 e_loc = float(self._local_energy_provider(stress, strain, phi))
-                quad, sq = (float(v) for v in out.to_numpy()[:2])
+                if self._slab is not None:
+                    (e_loc,) = self._slab.sum(e_loc)
+                quad, sq = self._read_lanes(out, 2, "sum")
         else:
             d = self._as_array(phi)
             quad = float(np.dot(d.ravel(), self._as_array(Ad).ravel()))
@@ -1218,7 +1369,7 @@ class PFFSubSolver:
         if ls_on:
             energy_before = self._energy(stress, strain, phi, Ad, use_device)
             if use_device:
-                _copy_snapshot_kernel(self._ls_base_field, phi)
+                native_field.copy(self._ls_base_field, phi)
             else:
                 base_host = self._as_array(phi)
         raw, normalized = self._solve_once(apply_A, rhs, phi, phi_prev, call_kwargs)
@@ -1286,7 +1437,7 @@ class PFFSubSolver:
             Ad = self._apply_operator(apply_A, phi, use_device)
             a0 = self._residual_scale(stress, strain, phi)
             kkt = self._natural_map(phi, phi_prev, Ad, rhs, a0, use_device)
-        ndof = _field_ndof(phi)
+        ndof = self._n_dof(phi)
         l2 = float(kkt.get("kkt_l2_over_a0", float("nan")))
         rms = (
             l2 / math.sqrt(ndof)
@@ -1340,7 +1491,7 @@ class PFFSubSolver:
         if use_device:
             _sub_kernel(self._ls_dir_field, phi, self._ls_base_field)
             _residual_dot_kernel(Ad_base, rhs, self._ls_dir_field, self._scalar_out)
-            g = float(self._scalar_out[0])
+            (g,) = self._read_lanes(self._scalar_out, 1, "sum")
         else:
             assert base_host is not None
             s_host = self._as_array(phi) - base_host
@@ -1373,7 +1524,7 @@ class PFFSubSolver:
                 break
         if not accepted:
             if use_device:
-                _copy_snapshot_kernel(phi, self._ls_base_field)
+                native_field.copy(phi, self._ls_base_field)
             else:
                 phi.assign(base_host)
             theta = 0.0
@@ -1403,6 +1554,8 @@ class PFFSubSolver:
         (1) frozen QP with and without ``dtol``, independently re-measured; (2) re-linearisation
         certificates; (3) their Armijo records. Requires ``kkt_tol``.
         """
+        if self._slab is not None:
+            raise NotImplementedError("the frozen probe is not available on x slabs")
         if self._cfg.kkt_tol is None:
             raise RuntimeError("frozen_probe requires damage_solver.kkt_tol to be set.")
         use_device = self._is_device_scalar_field(phi)
@@ -1420,7 +1573,7 @@ class PFFSubSolver:
             Ad = self._apply_operator(apply_A, phi, True)
             return self._natural_map(phi, phi_prev, Ad, rhs, a0, True)
 
-        report: dict[str, Any] = {"label": label, "ndof": int(np.asarray(entry).size)}
+        report: dict[str, Any] = {"label": label, "ndof": self._n_dof(phi)}
 
         a0 = self._residual_scale(stress, strain, phi)
         apply_A = self._operator_builder(stress, strain, phi)
@@ -1507,7 +1660,7 @@ class PFFSubSolver:
         """
         if use_device_delta:
             snap = self._phi_newton_snapshot_field
-            _copy_snapshot_kernel(snap, phi)
+            native_field.copy(snap, phi)
         else:
             prev_newton = _to_numpy_copy(phi)
             current = prev_newton
@@ -1533,7 +1686,7 @@ class PFFSubSolver:
                 break
             if use_device_delta:
                 moved = self._device_delta(phi, snap)
-                _copy_snapshot_kernel(snap, phi)
+                native_field.copy(snap, phi)
             else:
                 current = _to_numpy_copy(phi)
                 moved = _max_abs_delta(prev_newton, current)
@@ -1595,13 +1748,16 @@ class PFFSubSolver:
             solve_kwargs["ub_field"] = ub_field
         if self._cfg.phi_solver.diagonal_preconditioner:
             if not hasattr(self, "_diagonal_assembly"):
-                self._diagonal_assembly = DamageMajorizer(phi)
+                self._diagonal_assembly = self._allocate(
+                    "the damage majorizer", lambda: DamageMajorizer(phi, slab=self._slab)
+                )
             solve_kwargs = dict(solve_kwargs)
             solve_kwargs["diagonal_majorizer"] = self._diagonal_assembly.build(
                 apply_A, solve_kwargs["lipschitz"], self._cfg.phi_solver.lipschitz_safety
             )
         result = self._solver.solve(phi, phi_prev, **solve_kwargs)
-        if self._cfg.phi_solver.diagonal_preconditioner:
+        reports = self._slab is None or self._slab.geometry.x_range[0] == 0
+        if self._cfg.phi_solver.diagonal_preconditioner and reports:
             print(
                 f"[damage:{self._solver.name}] iterations={result.get('iterations')} "
                 f"pg_inf={result.get('projected_residual_inf')} "

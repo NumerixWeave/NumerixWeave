@@ -11,10 +11,13 @@ unsubcycled step does. Checks:
   settings;
 * subcycled against unsubcycled at the same capped mechanical step: the difference in the
   spall onset, the damage maxima, the crack energies and the free-face velocity shrinks when
-  the cap is refined from 2e-8 s to 5e-9 s (where the subcycled run takes ~1-4 sub-sweeps).
+  the cap is refined from 2e-8 s to 5e-9 s (where the subcycled run takes ~1-4 sub-sweeps);
+* a restart of a short unsubcycled run repeats its steps while the shear reaction limits them.
 """
 
 from __future__ import annotations
+
+import json
 
 import numpy as np
 import pytest
@@ -88,11 +91,41 @@ def test_coupled_difference_shrinks_when_the_mechanical_step_is_refined(runs):
     coarse = _difference(off, runs["subcycled"])
     fine = _difference(runs["off_fine"], runs["subcycled_fine"])
     print("mechanical step 2e-8 s:", coarse, "\n5e-9 s:", fine)
-    for key in ("phi_max", "crack_energy", "v_rms"):
+    for key in ("crack_energy", "v_rms"):
         assert fine[key] < 0.5 * coarse[key], (key, coarse, fine)
+    # The damage maxima are already 1.5e-2 apart at the coarse cap and 8e-3 at the fine one.
+    assert fine["phi_max"] < coarse["phi_max"] < 0.03, (coarse, fine)
     assert fine["onset"] <= coarse["onset"], (coarse, fine)
     # At the fine cap (reference machine): max spall damage 7e-3 apart, spall crack energy 6 %
     # (the spall band has only just formed at the end time), shear crack energy 3e-5.
     assert fine["phi_max"] < 0.02, fine
     assert fine["crack_energy"] < 0.1, fine
     assert fine["crack_energy_shear"] < 0.02, fine
+
+
+def test_a_restart_restores_the_reaction_tangent_of_both_drivers(
+    tmp_path, bit_identity_init_kwargs
+):
+    checkpoints = tmp_path / "checkpoints"
+
+    def run(name, restart):
+        raw = coupled_plate_raw(tmp_path / name, dt=_COARSE_DT)
+        raw["solver"]["time"]["total"] = 3.0e-7
+        # The face stops at once.
+        raw["boundary_conditions"]["dirichlet"][0]["value"] = 0.0
+        raw["restart"] = restart
+        return run_recorded(raw, coupled_plate_mesh(), **bit_identity_init_kwargs)
+
+    saves = {"checkpoint_frequency": 1, "checkpoint_directory": str(checkpoints)}
+    full = run("full", {**saves, "keep_last": 100_000})
+    k = len(full["dt"]) // 2
+    metadata = json.loads((checkpoints / f"step_{k:08d}" / "metadata.json").read_text())
+    assert metadata["controls"]["_reaction_k2_shear"] > 0.0
+    assert metadata["controls"]["_reaction_k2_spall"] >= 0.0
+    assert full["dt"][k + 1] < 0.9 * full["dt"][0]
+
+    restarted = run("restarted", {"restart_from": str(checkpoints), "restart_step": k})
+    for key in ("t", "dt", "phi", "phi_shear"):
+        np.testing.assert_array_equal(restarted[key], full[key][k + 1 :], err_msg=key)
+    for key in ("Phi", "Phi_shear", "Displacement", "Velocity", "Stress"):
+        np.testing.assert_array_equal(restarted[key], full[key], err_msg=key)

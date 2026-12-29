@@ -9,6 +9,7 @@ the tisolvers operator contract.
 # No ``from __future__ import annotations``: ``@ti.kernel`` rejects stringified annotations.
 
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover — typing-only.
@@ -62,7 +63,11 @@ from tifft.domains.irreversibility import (
     IRREVERSIBILITY_HYBRID_HISTORY,
     IRREVERSIBILITY_MODE_CODE,
 )
-from tifft.domains.material_domain_manager import PHYS_PFF, PHYS_PLASTIC
+from tifft.domains.material_domain_manager import (
+    PHYS_PFF,
+    PHYS_PLASTIC,
+    _compute_phys_bitmask,
+)
 from tifft.SimManager.SimData import SimData, _compact_field_size
 from tifft.SimManager.SimManager import SimManager
 from tisolvers.utils.snode_trees import finalize_tree
@@ -204,7 +209,18 @@ class SimDataBridge:
         composite_pf: Homogenized-boxel PF parameters for composite boxels (small strain only).
             Next to ``composite_interface`` it needs ``bulk_coupling='constituent_degradation'``
             and then degrades only the multiphase boxels.
+        slab: Cut the run into x slabs (:class:`tifft.domains.slab_state.SlabState`); the
+            constructor is then a collective. ``grid`` and ``microstructure_phases`` still
+            describe the whole grid, every field holds this rank's slab, and only the parts of the
+            phases that belong to it are kept. For undamaged materials, or elastic ones with an
+            isotropically degrading phase field; the caller admits the run first and passes no
+            ``fft_backend``.
+        keep_output: Leave the files in ``output_folder``, for a run that continues them. By
+            default a serial run empties the folder here.
     """
+
+    _slab: Any = None
+    _keep_output: bool = False
 
     def __init__(
         self,
@@ -240,8 +256,12 @@ class SimDataBridge:
         cohesive_phase_mass: str = "reduced",
         stub_dead_staging_fields: bool = False,
         cache_cohesive_jump_inverses: bool = False,
+        slab: Any = None,
+        keep_output: bool = False,
     ) -> None:
         self._grid = grid
+        self._slab = slab
+        self._keep_output = bool(keep_output)
         self._materials = dict(materials) if materials is not None else {}
         self._material_configs = list(material_configs)
         self._microstructure_phases = np.asarray(microstructure_phases, dtype=np.int32)
@@ -478,6 +498,9 @@ class SimDataBridge:
         # so it must be fixed before that kernel first compiles.
         self._has_orientation: bool = False
 
+        if slab is not None:
+            self._build_on_slab(slab)
+            return
         self._build_step_1_domain_manager()
         self._build_step_2_dof_maps()
         self._build_step_3_sim_data()
@@ -486,6 +509,41 @@ class SimDataBridge:
         self._install_mech_lhs_adapter()
         # Bridge fields after step 4 so the SimData/SimManager SNode trees are sealed first.
         self._build_bridge_fields()
+
+    @property
+    def _voxel_dims(self) -> tuple[int, int, int]:
+        """Extents of the voxel fields of this process."""
+        return self._grid.dims if self._slab is None else self._slab.local_dims
+
+    def _build_on_slab(self, slab: Any) -> None:
+        """The construction steps on x slabs. Collective.
+
+        A step that fails on one rank raises on every rank. Of the attachments of step 1, those of
+        composite voxels have no slab form.
+        """
+        seeded = self._damage_enabled and self._initial_damage_cfg is not None
+        if self._composite_bundle is not None or seeded:
+            raise NotImplementedError(
+                "composite voxels and initial damage are not available on x slabs"
+            )
+        self._dm = slab.domain_manager(
+            self._microstructure_phases, self._material_configs, self._ti_type
+        )
+        # A copy: a view would keep the whole grid.
+        self._microstructure_phases = self._microstructure_phases[
+            slice(*slab.geometry.x_range)
+        ].copy()
+        self._attach_yarn_planes()
+        self._step1_done = self._step2_done = True
+
+        def rest() -> None:
+            self._build_fiber_channels()
+            self._build_step_3_sim_data()
+            self._build_step_4_sim_manager()
+            self._install_mech_lhs_adapter()
+            self._build_bridge_fields()
+
+        slab.build("the voxel state", rest)
 
     def _build_step_1_domain_manager(self) -> None:
         """Step 1: MaterialDomainManager, voxel domains and composite/cohesive/fiber attachments."""
@@ -590,24 +648,8 @@ class SimDataBridge:
                         cohesive_phase_mass=self._cohesive_phase_mass,
                     )
                 self._assert_composite_pf_registered(dm)
-        # Yarn transverse cohesive plane on pure PFF domains with ``yarn_cohesive``; no-op
-        # otherwise.
-        from tifft.domains.yarn_cohesive_fields import attach_yarn_cohesive_fields
-
-        attach_yarn_cohesive_fields(
-            dm,
-            self._materials,
-            self._material_configs,
-            tuple(float(v) for v in self._grid.spacing),
-            self._ti_type,
-            formulation=self._formulation,
-            a1_latch=self._a1_latch,
-            snapback_fence_policy=self._snapback_fence,
-            cohesive_phase_mass=self._cohesive_phase_mass,
-        )
-        # Fiber-rupture planes: one damage channel per yarn domain with a ``fiber_rupture`` block.
-        from tifft.Sim_managers.wiring.damage_channels import FiberDamageChannel
-
+        self._dm = dm
+        self._attach_yarn_planes()
         # Pair boxels whose constituent is in a fiber family join that family's channel.
         families = getattr(dm, "fiber_families", {})
         if families and self._composite_bundle is not None:
@@ -617,11 +659,36 @@ class SimDataBridge:
             attach_composite_fiber_slices(
                 dm, self._materials, physical_c4s_from_models(self._materials), families
             )
+        self._build_fiber_channels()
+        self._step1_done = True
+
+    def _attach_yarn_planes(self) -> None:
+        """Yarn transverse cohesive plane on pure PFF domains with ``yarn_cohesive``; no-op
+        otherwise. Collective on x slabs.
+        """
+        from tifft.domains.yarn_cohesive_fields import attach_yarn_cohesive_fields
+
+        attach_yarn_cohesive_fields(
+            self._dm,
+            self._materials,
+            self._material_configs,
+            tuple(float(v) for v in self._grid.spacing),
+            self._ti_type,
+            formulation=self._formulation,
+            a1_latch=self._a1_latch,
+            snapback_fence_policy=self._snapback_fence,
+            cohesive_phase_mass=self._cohesive_phase_mass,
+            slab=self._slab,
+        )
+
+    def _build_fiber_channels(self) -> None:
+        """One damage channel per yarn material with a ``fiber_rupture`` block."""
+        from tifft.Sim_managers.wiring.damage_channels import FiberDamageChannel
+
+        families = getattr(self._dm, "fiber_families", {})
         self._fiber_channels = [
             FiberDamageChannel(state) for _mat_id, state in sorted(families.items())
         ]
-        self._dm = dm
-        self._step1_done = True
 
     def _assert_composite_pf_registered(self, dm: MaterialDomainManager) -> None:
         """Assert composite domains carry the carrier's exact ``(Gc, ell, xi, c_alpha)``."""
@@ -745,7 +812,7 @@ class SimDataBridge:
             GOps=self._gops,
             output_folder=self._output_folder,
             sim_name=self._sim_name,
-            delete_files=True,
+            delete_files=None if self._keep_output else True,
             default_fp=self._ti_type,
             fft_backend=self._fft_backend,
             # res1/res2 on the FFT backend's device.
@@ -753,6 +820,7 @@ class SimDataBridge:
             pf_lipschitz_safety=self._lipschitz_safety,
             stub_dead_staging_fields=self._stub_dead_staging_fields,
             cache_cohesive_jump_inverses=self._cache_cohesive_jump_inverses,
+            slab=self._slab,
         )
         # No public 'finalized' flag; an allocated ``stress`` stands in for it.
         if not hasattr(sim_data, "stress") or sim_data.stress is None:
@@ -811,6 +879,7 @@ class SimDataBridge:
             nk_eta_choice=str(getattr(self._mech_solver_cfg, "nk_eta_choice", "constant")),
             nk_eta_constant=float(getattr(self._mech_solver_cfg, "nk_eta_constant", 1e-8)),
             nk_krylov_maxiter=(None if nk_krylov_maxiter is None else int(nk_krylov_maxiter)),
+            nk_inner=getattr(self._mech_solver_bundle, "newton_inner", None),
         )
         # SimManager must expose ``_correction_snode`` (its own FieldsBuilder).
         if not hasattr(sim_manager, "_correction_snode"):
@@ -843,11 +912,15 @@ class SimDataBridge:
                 != "strain_galerkin"
             ):
                 raise ValueError("reference_green is a strain_galerkin preconditioner")
-            from tifft.Sim_managers.wiring.reference_green import ReferenceGreenPreconditioner
+            from tifft.Sim_managers.wiring import reference_green
 
+            if self._slab is None:
+                preconditioner = reference_green.ReferenceGreenPreconditioner
+            else:
+                preconditioner = reference_green.SlabReferenceGreenPreconditioner
             # Reference derived once from six probes, then pinned; a Poisson sweep found no better
             # choice.
-            sim_manager.mechanical_preconditioner = ReferenceGreenPreconditioner(
+            sim_manager.mechanical_preconditioner = preconditioner(
                 self._sim_data, pin_reference=True
             )
         self._step4_done = True
@@ -907,8 +980,12 @@ class SimDataBridge:
 
         Surrogate ``composite_jacobian_policy`` values (``floor``/``undamaged``) force Newton, and
         so does ``type='newton_krylov'`` (the schema refuses it together with ``linear``).
+
+        On x slabs every material of the config counts, also one without a voxel: a slab can lack
+        a material, and all ranks have to take the same mode.
         """
         assert self._dm is not None
+        domains = self._dm.domains if self._slab is None else self._configured_materials()
         requested = str(getattr(self._mech_solver_cfg, "nonlinear_mode", "auto"))
         if requested == "auto" and getattr(self._mech_solver_cfg, "type", None) == "newton_krylov":
             requested = "newton"
@@ -923,7 +1000,7 @@ class SimDataBridge:
             reasons.append(f"formulation={self._formulation!r} is not small_strain")
 
         config_by_id = {int(cfg.id): cfg for cfg in self._material_configs}
-        for domain in self._dm.domains:
+        for domain in domains:
             kind = getattr(domain, "constitutive_kind", "standard")
             if domain.phys_flags & PHYS_PLASTIC:
                 reasons.append(f"material {domain.mat_id} carries plastic/history state")
@@ -999,6 +1076,22 @@ class SimDataBridge:
         if requested != "auto":  # schema normally makes this unreachable.
             raise ValueError(f"unknown mechanical nonlinear_mode {requested!r}")
         return "linear" if eligible else "newton"
+
+    def _configured_materials(self) -> list[Any]:
+        """The physics of every configured material, as domains without voxels."""
+        return [
+            SimpleNamespace(mat_id=int(config.id), phys_flags=_compute_phys_bitmask(config))
+            for config in self._material_configs
+        ]
+
+    def _any_yarn_scale_moves(self) -> bool:
+        """Whether some configured yarn has ``G_IIc != G_Ic``, so that its ``gc_scale`` varies."""
+        params = (getattr(c.PF_model, "params", None) for c in self._material_configs)
+        yarns = [(p, getattr(p, "yarn_cohesive", None)) for p in params]
+        return any(
+            yarn is not None and yarn.G_IIc is not None and float(yarn.G_IIc) != float(p.Gc)
+            for p, yarn in yarns
+        )
 
     # Modes that can solve at pinned accepted history (only the transaction commit promotes it).
     _FROZEN_HISTORY_MECHANICAL_MODES = frozenset({"linear", "newton", "fixed_point"})
@@ -1150,8 +1243,8 @@ class SimDataBridge:
         damage_prev_full = ti.field(self._ti_type)
         damage_prev = ti.field(self._ti_type)
         history_prev = ti.field(self._ti_type)
-        builder.dense(ti.ijk, self._grid.dims).place(damage_full)
-        builder.dense(ti.ijk, self._grid.dims).place(damage_prev_full)
+        builder.dense(ti.ijk, self._voxel_dims).place(damage_full)
+        builder.dense(ti.ijk, self._voxel_dims).place(damage_prev_full)
         ndof = self._dm.pff_dof_map.ndof if self._dm.pff_dof_map is not None else 0
         compact_size = _compact_field_size(ndof)
         builder.dense(ti.i, compact_size).place(damage_prev, history_prev)
@@ -1161,8 +1254,8 @@ class SimDataBridge:
         if self._formulation == "finite_strain":
             F_field = ti.Matrix.field(3, 3, self._ti_type)
             P_field = ti.Matrix.field(3, 3, self._ti_type)
-            builder.dense(ti.ijk, self._grid.dims).place(F_field)
-            builder.dense(ti.ijk, self._grid.dims).place(P_field)
+            builder.dense(ti.ijk, self._voxel_dims).place(F_field)
+            builder.dense(ti.ijk, self._voxel_dims).place(P_field)
         # Viscous scratch exists on every bridge (a template arg of the PF RHS kernels) and must
         # never be root-placed mid-session (arm64 SNode). see lesson L235
         visc_scratch = ti.field(self._ti_type)
@@ -1303,12 +1396,14 @@ class SimDataBridge:
         """
         # ``Mech_RHS`` never writes ``sd.stress``; snapshot it for every domain (idempotent).
         self.snapshot_stress_all_domains()
-        # History update for PFF domains; idempotent within a load step (``max(H_old, psi)``).
+        # History update for PFF domains; idempotent within a load step (``max(H_old, psi)``). On
+        # slabs a rank without such a domain takes part: the update marks the residual scale as out
+        # of date, and its next reader is a collective.
         if (
             refresh_history
             and self._damage_enabled
             and self._dm is not None
-            and any(bool(d.phys_flags & PHYS_PFF) for d in self._dm.domains)
+            and self._pf_assembly_tags()
         ):
             self.update_history_for_domain()
             # ``damage_prev`` is pinned per load step (:meth:`snapshot_damage_prev_for_load_step`),
@@ -1359,12 +1454,17 @@ class SimDataBridge:
         updates).
 
         Restores the FFT/residual scratch on device and reuses the last solve's L2 threshold.
+        On x slabs this is a collective with the same result on every rank.
         see lesson L243
         """
         sd, manager = self.sim_data, self.sim_manager
-        if self._formulation != "small_strain" or any(
-            d.phys_flags & PHYS_PLASTIC for d in self.domain_manager.domains
-        ):
+        # The flag of SimData speaks for the whole grid; the domains of a slab do not.
+        plastic = (
+            any(d.phys_flags & PHYS_PLASTIC for d in self.domain_manager.domains)
+            if self._slab is None
+            else sd.has_plastic_small_strain
+        )
+        if self._formulation != "small_strain" or plastic:
             return {
                 "converged": False,
                 "evaluated": False,
@@ -1372,23 +1472,34 @@ class SimDataBridge:
             }
         saved = getattr(self, "_certificate_scratch", None)
         if saved is None:
-            builder = ti.FieldsBuilder()
-            residual = ti.Matrix.field(sd.ndim, sd.ndim, dtype=sd.default_fp)
-            builder.dense(ti.axes(*range(sd.ndim)), sd.b_mech.shape).place(residual)
-            builder.finalize()
-            saved = (residual, sd.res1.detach().clone(), sd.res2.detach().clone())
+
+            def place() -> Any:
+                builder = ti.FieldsBuilder()
+                field = ti.Matrix.field(sd.ndim, sd.ndim, dtype=sd.default_fp)
+                builder.dense(ti.axes(*range(sd.ndim)), sd.b_mech.shape).place(field)
+                builder.finalize()
+                return field
+
+            residual = (
+                place()
+                if self._slab is None
+                else self._slab.build("the scratch of the certificate", place)
+            )
+            # On x slabs there is no Torch scratch to restore.
+            torch_scratch = () if self._slab is not None else (sd.res1, sd.res2)
+            saved = (residual, [(live, live.detach().clone()) for live in torch_scratch])
             self._certificate_scratch = saved
-        residual, fft_real, fft_imag = saved
+        residual, copies = saved
         residual.copy_from(sd.b_mech)
-        fft_real.copy_(sd.res1)
-        fft_imag.copy_(sd.res2)
+        for live, copy in copies:
+            copy.copy_(live)
         try:
             sd.Mech_RHS()
             value = float(manager._field_norm(sd.b_mech))
         finally:
             sd.b_mech.copy_from(residual)
-            sd.res1.copy_(fft_real)
-            sd.res2.copy_(fft_imag)
+            for live, copy in copies:
+                live.copy_(copy)
         threshold = float(getattr(manager, "_last_residual_threshold", float("nan")))
         reference_scale = float(getattr(manager, "_last_residual_reference_scale", float("nan")))
         reference_source = str(getattr(manager, "_last_residual_reference_source", "unknown"))
@@ -1443,6 +1554,9 @@ class SimDataBridge:
     _SIMDATA_TRANSACTION_EXCLUDED_FIELDS = frozenset(
         {"Xis", "Xis_imag", "A_avg", "G_over_L", "G_times_L"}
     )
+    # Service objects of SimData without state of their own; on x slabs they refuse any use, the
+    # question whether they are fields included.
+    _SIMDATA_SERVICE_OBJECTS = frozenset({"fft", "Output"})
 
     def _load_step_state_fields(self) -> list[tuple[str, Any]]:
         """Return the unique Taichi fields owned by one PFF load transaction."""
@@ -1465,7 +1579,7 @@ class SimDataBridge:
         candidates.extend(
             (f"sim.{name}", value)
             for name, value in vars(sd).items()
-            if name not in self._SIMDATA_TRANSACTION_EXCLUDED_FIELDS
+            if name not in self._SIMDATA_TRANSACTION_EXCLUDED_FIELDS | self._SIMDATA_SERVICE_OBJECTS
         )
         # Pair-domain cohesive/fiber/local-CZM history lives on the domain record, not SimData.
         if self._dm is not None:
@@ -1530,7 +1644,7 @@ class SimDataBridge:
             for name, field in self._load_step_state_fields()
         ]
         tensor_states = []
-        for name in ("res1", "res2"):
+        for name in ("res1", "res2") if self._slab is None else ():
             tensor = getattr(self._sim_data, name, None)
             if tensor is not None and hasattr(tensor, "detach"):
                 tensor_states.append((name, tensor, tensor.detach().clone()))
@@ -2476,9 +2590,9 @@ class SimDataBridge:
     ):
         """Write the post-Newton degraded elastic stress into ``sim_data.stress``.
 
-        ``Mech_RHS`` never updates ``stress``, so it is recomputed here as
-        ``g(d) * elastic.apply_C(eps)`` with the domain's degradation (same residual stiffness
-        the FFT residual saw); the law comes from ticonstit (INV-IMP-4). Plastic domains use
+        ``Mech_RHS`` never updates ``stress``, so it is recomputed here with the action that the
+        FFT residual uses: the domain's degradation with its residual stiffness, and the local
+        orientation of an oriented phase. Plastic domains use
         :meth:`_snapshot_stress_domain_plastic`.
         """
         for k in range(idx_list.shape[0]):
@@ -2487,8 +2601,7 @@ class SimDataBridge:
             # Staggered solver: the post-Newton iterate is ``strain_nr``, not ``strain``.
             if ti.static(sim_data.staggered):
                 eps = sim_data.strain_nr[I]
-            d = sim_data._read_damage_at(I)
-            sim_data.stress[I] = sim_data._degrade_at(degr_func, d, I) * elastic.apply_C(eps)
+            sim_data.stress[I] = sim_data._elastic_action(I, eps, elastic, degr_func)
 
     @ti.kernel
     def _snapshot_stress_domain_spectral(
@@ -3656,6 +3769,10 @@ class SimDataBridge:
                 )
         if _diag_pre_contact is not None:
             self._solver_diag_record_history_update(_diag_pre_contact)
+        if self._slab is not None:
+            # The next reader reduces the scale over the ranks, so they have to agree that it is
+            # out of date, also those without a yarn voxel or without any PFF voxel.
+            pf_a0_inputs_may_change = self._any_yarn_scale_moves()
         if pf_a0_inputs_may_change:
             self._invalidate_pf_a0_cache()
 
@@ -3685,11 +3802,22 @@ class SimDataBridge:
         assert self._F is not None
         self._copy_F_field(self._sim_data.strain, self._F)
 
+    def restore_derived_state(self) -> None:
+        """Fill the copies of the committed strain after a restart has loaded it."""
+        sd = self.sim_data
+        if sd.finite_strain:
+            self._sync_F_from_sim_data()
+            if sd.has_plastic_finite_strain:
+                self._copy_F_field(sd.strain, sd.F_t)
+        elif sd.staggered:
+            self.sim_manager._sync_staggered_state()
+
     @ti.func
     def _unflatten_voxel(self, flat_idx: ti.i32):
         """Map a C-order flat voxel index (``x*ny*nz + y*nz + z``) to ``ti.Vector([x, y, z])``.
 
         Uses the bridge's own grid so the finite-strain snapshot does not depend on ``SimData``.
+        An x slab has the ``ny`` and ``nz`` of the whole grid.
         """
         ny = ti.static(int(self._grid.dims[1]))
         nz = ti.static(int(self._grid.dims[2]))
@@ -3816,9 +3944,12 @@ class SimDataBridge:
         """Return the voxel-mean ``<P>`` (3×3) over the uniform lattice.
 
         Host-side mean (once-per-output diagnostic); call :meth:`snapshot_P_all_domains` first.
+        On x slabs the mean is that of the whole grid and the call a collective.
         """
         self._require_finite_strain("homogenize_P")
         assert self._P is not None
+        if self._slab is not None:
+            return self.sim_data.Output.homogenize_tensor(self._P)
         P_np = self._P.to_numpy()  # (nx, ny, nz, 3, 3), ti.f64
         return P_np.mean(axis=(0, 1, 2))
 
@@ -3826,6 +3957,8 @@ class SimDataBridge:
         """Return the voxel-mean ``<F>`` (3×3), same convention as :meth:`homogenize_P`."""
         self._require_finite_strain("homogenize_F")
         assert self._F is not None
+        if self._slab is not None:
+            return self.sim_data.Output.homogenize_tensor(self._F)
         F_np = self._F.to_numpy()  # (nx, ny, nz, 3, 3), ti.f64
         return F_np.mean(axis=(0, 1, 2))
 
@@ -3837,11 +3970,14 @@ class SimDataBridge:
             F_field[I] = Fmat
 
     def set_deformation_gradient(self, F: Any) -> None:
-        """Set the per-voxel ``F`` from a ``(3, 3)`` (broadcast) or ``(nx, ny, nz, 3, 3)`` array."""
+        """Set the per-voxel ``F`` from a ``(3, 3)`` (broadcast) or ``(nx, ny, nz, 3, 3)`` array.
+
+        On x slabs the array holds the planes of this rank.
+        """
         self._require_finite_strain("set_deformation_gradient")
         assert self._F is not None
         F_arr = np.ascontiguousarray(np.asarray(F, dtype=np.float64))
-        dims = tuple(int(v) for v in self._grid.dims)
+        dims = tuple(int(v) for v in self._voxel_dims)
         if F_arr.shape == (3, 3):
             f_in = ti.Matrix.field(3, 3, self._ti_type, shape=())
             f_in[None] = F_arr
@@ -4064,7 +4200,7 @@ class SimDataBridge:
 
         ``E = ∫ 0.5 g(phi) eps:C:eps + gamma(phi, grad phi) dV`` for one standard elastic material
         with exactly one ``UniPF_Frac`` mechanism; any other configuration returns
-        ``available=False``.
+        ``available=False``. On x slabs the sums cover the whole grid and the call is a collective.
         """
         del step_idx
         if self._sim_data is None or self._dm is None or self._damage_full is None:
@@ -4084,7 +4220,13 @@ class SimDataBridge:
             }
         domains = list(self._dm.domains)
         expected_voxels = int(np.prod(self._grid.dims))
-        if len(domains) != 1 or int(domains[0].n_voxels) != expected_voxels:
+        # A slab of a grid with two materials can hold one of them only.
+        homogeneous = (
+            len(domains) == 1 and int(domains[0].n_voxels) == expected_voxels
+            if self._slab is None
+            else len(self._dm.facts.mat_ids) == 1
+        )
+        if not homogeneous:
             return {
                 "available": False,
                 "reason": "Energy diagnostics require one homogeneous material domain.",
@@ -4131,9 +4273,8 @@ class SimDataBridge:
         self._scatter_damage_to_full()
         sd = self._sim_data
         spacing = tuple(float(v) for v in self._grid.spacing)
-        if tuple(self._damage_full.shape) != tuple(self._grid.dims) or tuple(
-            sd.strain.shape
-        ) != tuple(self._grid.dims):
+        voxels = tuple(self._voxel_dims)
+        if tuple(self._damage_full.shape) != voxels or tuple(sd.strain.shape) != voxels:
             return {
                 "available": False,
                 "reason": "The accepted damage/strain fields do not match the configured grid.",
@@ -4273,10 +4414,7 @@ class SimDataBridge:
         # up to ``newton_inner_maxiter`` times per stagger under 'newton'.
         self._last_pf_ell_ratio_stats = self.refresh_pf_ell_ratio(phi)
         # Gathered per domain although the manager currently assigns one tag to the whole PFF set.
-        pf_assemblies: set[str] = set()
-        for domain in self._dm.domains:
-            if domain.phys_flags & PHYS_PFF:
-                pf_assemblies.add(domain.pf_assembly)
+        pf_assemblies = self._pf_assembly_tags()
         if not pf_assemblies:
             raise RuntimeError(
                 "SimDataBridge.pff_operator_builder: no PFF-flagged "
@@ -4304,11 +4442,21 @@ class SimDataBridge:
 
         return apply_A
 
+    def _pf_assembly_tags(self) -> set[str]:
+        """Assembly tags of the PFF domains of the whole grid.
+
+        A slab may have no PFF voxel, and its rank must still enter the transforms of the operator.
+        """
+        if self._slab is not None:
+            tag = self._dm.facts.pf_assembly
+            return set() if tag == "none" else {tag}
+        return {d.pf_assembly for d in self._dm.domains if d.phys_flags & PHYS_PFF}
+
     def pf_assembly_tag(self) -> str:
         """The phase-field assembly (``'hom'`` or ``'het'``) shared by every PFF domain."""
         if self._dm is None:
             raise RuntimeError("SimDataBridge.pf_assembly_tag: bridge not fully constructed.")
-        tags = {d.pf_assembly for d in self._dm.domains if d.phys_flags & PHYS_PFF}
+        tags = self._pf_assembly_tags()
         if len(tags) != 1:
             raise ValueError(
                 f"SimDataBridge.pf_assembly_tag: expected one PFF assembly tag; got {sorted(tags)}."
@@ -4737,9 +4885,7 @@ class SimDataBridge:
         sd.set_pf_mass_scale(0.0)
         try:
             if self._min_tags is None:  # the assembly dispatch is fixed for the run
-                self._min_tags = sorted(
-                    {d.pf_assembly for d in self._dm.domains if d.phys_flags & PHYS_PFF}
-                )
+                self._min_tags = sorted(self._pf_assembly_tags())
             for tag in self._min_tags:
                 (sd.PF_LHS_Hom if tag == "hom" else sd.PF_LHS_Het)(x)
             self._copy_scalar_field(y, sd.Ap_pf)
@@ -4835,18 +4981,33 @@ class SimDataBridge:
     def bind_energy_minimiser(self, pff_subsolver: Any, solver_obj: Any) -> None:
         """Wire channel 0's energy/gradient closures into an ``lbfgs_b`` sub-solver (before any
         stagger).
+
+        On x slabs this is a collective. The energy closure then gives this rank's share, the
+        voxels of its slab, and the solver sums the shares.
         """
         if self._damage_full is None:
             raise RuntimeError(
                 "SimDataBridge.bind_energy_minimiser: bridge field-stage incomplete."
             )
         self._min_phi = self._damage_full
-        self._min_g = solver_obj.build_field("g")
-        solver_obj.place_fields(self._min_g)
-        # the loss in the adapter's backend-aware reduction dtype (no f64 on Metal)
-        self._min_loss = ti.field(dtype=solver_obj._reduce_dtype, name="pff_minimiser_loss")
-        solver_obj.builder.place(self._min_loss)
-        solver_obj.finalize()
+
+        def place() -> None:
+            self._min_g = solver_obj.build_field("g")
+            solver_obj.place_fields(self._min_g)
+            # the loss in the adapter's backend-aware reduction dtype (no f64 on Metal)
+            self._min_loss = ti.field(dtype=solver_obj._reduce_dtype, name="pff_minimiser_loss")
+            solver_obj.builder.place(self._min_loss)
+            solver_obj.finalize()
+
+        if self._slab is None:
+            place()
+        else:
+            self._slab.build("the energy minimiser", place)
+            # Here and not at the first evaluation, where a rank without room would fail alone.
+            self._slab.build(
+                "the scratch of the energy minimiser",
+                lambda: self._ensure_minimiser_scratch(self._damage_full),
+            )
         self._min_walk = None
         self._min_tags = None
         pff_subsolver.set_energy_minimiser(
@@ -4886,7 +5047,8 @@ class SimDataBridge:
         sd._legacy_mech_lhs = sd.Mech_LHS
 
         # Torch inbox for ``x``: legacy kernels need an ``element_dim=2`` ``(*dims, 3, 3)`` ndarray.
-        sd._lhs_x_torch = torch.zeros_like(sd.res1)
+        # On x slabs the operator reads the field itself.
+        sd._lhs_x_torch = torch.zeros_like(sd.res1) if self._slab is None else None
 
         # Weak capture avoids a bridge -> sd -> adapter -> bridge cycle; a dead bridge raises.
         import weakref
@@ -4930,7 +5092,7 @@ class SimDataBridge:
         assert self._dm is not None
         if self._dm.pff_dof_map is None:
             return True
-        nx, ny, nz = self._grid.dims
+        nx, ny, nz = self._voxel_dims
         return self._dm.pff_dof_map.ndof < int(nx) * int(ny) * int(nz)
 
     def _scatter_damage_to_full(self) -> None:
@@ -5751,11 +5913,41 @@ class SimDataBridge:
 
     def _ensure_coupled_state_shadows(self) -> None:
         """Lazily allocate the ``contact_state`` / ``a1`` / ``gc_scale`` shadows on one
-        FieldsBuilder.
+        FieldsBuilder. Collective on x slabs.
         """
         if self._coupled_shadows is not None:
             return
-        records = list(self._solver_diag_family_records())
+        if self._slab is None:
+            self._place_coupled_state_shadows(list(self._solver_diag_family_records()))
+        else:
+            self._slab.build(
+                "the marks of the cohesive state",
+                lambda: self._place_coupled_state_shadows(self._coupled_records_on_slabs()),
+            )
+
+    def _coupled_records_on_slabs(self) -> "list[tuple[str, Any]]":
+        """The records of the whole grid, in the order of the serial run.
+
+        A slab without a voxel of a yarn has no record of its crack plane; ``None`` keeps the place, so
+        that the rows of the counts are the same on every rank.
+        """
+        own = {
+            int(domain.mat_id): domain.yarn_cohesive
+            for domain in self._dm.domains
+            if getattr(domain, "yarn_cohesive", None) is not None
+        }
+        yarns = {
+            int(config.id)
+            for config in self._material_configs
+            if getattr(getattr(config.PF_model, "params", None), "yarn_cohesive", None) is not None
+        }
+        families = getattr(self._dm, "fiber_families", None) or {}
+        present = [m for m in self._dm.facts.mat_ids if m in yarns]
+        return [("yarn_transverse", own.get(m)) for m in present] + [
+            (str(families[m].name), families[m]) for m in sorted(families)
+        ]
+
+    def _place_coupled_state_shadows(self, records: "list[tuple[str, Any]]") -> None:
         shadows: list[tuple[str, Any, Any, Any, Any, Any, Any]] = []
         builder = ti.FieldsBuilder()
         from tisolvers.utils.backend import resolve_reduce_dtype
@@ -5763,6 +5955,9 @@ class SimDataBridge:
         out = ti.field(resolve_reduce_dtype(self.sim_data.default_fp))
         builder.dense(ti.ij, (max(len(records), 1), 11)).place(out)
         for family, rec in records:
+            if rec is None:
+                shadows.append((family, None, None, None, None, None, None))
+                continue
             n = int(rec.contact_state.shape[0])
             sc = ti.field(ti.i32)
             sa = ti.field(rec.a1.dtype)
@@ -5786,7 +5981,7 @@ class SimDataBridge:
         self._ensure_coupled_state_shadows()
         assert self._coupled_shadows is not None
         for _family, rec, sc, sa, sg, sb, branch in self._coupled_shadows:
-            if rec.contact_state.shape[0] == 0:
+            if rec is None or rec.contact_state.shape[0] == 0:
                 continue
             sc.copy_from(rec.contact_state)
             sa.copy_from(rec.a1)
@@ -5797,14 +5992,14 @@ class SimDataBridge:
 
     def coupled_state_changes(self) -> dict[str, Any]:
         """Compare contact/coefficient inputs with the previous mark, re-mark, and return the
-        counts.
+        counts, over the whole grid also on x slabs. Collective there.
         """
         self._ensure_coupled_state_shadows()
         assert self._coupled_shadows is not None and self._coupled_out is not None
         out = self._coupled_out
         out.fill(0.0)
         for row, (_family, rec, sc, sa, sg, sb, branch) in enumerate(self._coupled_shadows):
-            if rec.contact_state.shape[0]:
+            if rec is not None and rec.contact_state.shape[0]:
                 _coupled_change_metrics(
                     rec.contact_state, rec.a1, rec.gc_scale, sc, sa, sg, out, row
                 )
@@ -5812,14 +6007,29 @@ class SimDataBridge:
                     assert sb is not None
                     _coupled_branch_change_metrics(branch, sb, out, row)
         packed = out.to_numpy()
+        # ``n_dof``: a slab without a voxel of a fiber family still holds one unused entry of it.
+        n_of = [
+            0 if rec is None else int(getattr(rec, "n_dof", rec.contact_state.shape[0]))
+            for _family, rec, *_ in self._coupled_shadows
+        ]
+        if self._slab is not None:
+            maxima = [4, 5, 7, 8]
+            sums = [c for c in range(packed.shape[1]) if c not in maxima]
+            n_values = packed[:, sums].size
+            summed = self._slab.sum(*packed[:, sums].ravel(), *n_of)
+            packed[:, maxima] = np.reshape(
+                self._slab.max(*packed[:, maxima].ravel()), (len(packed), len(maxima))
+            )
+            packed[:, sums] = np.reshape(summed[:n_values], (len(packed), len(sums)))
+            n_of = [round(value) for value in summed[n_values:]]
         totals = packed[:, :4].sum(axis=0)
         flips, a1c, gcc, nonfinite = (round(float(v)) for v in totals)
         has_axial = any(item[6] is not None for item in self._coupled_shadows)
         branch_flips = round(float(packed[:, 10].sum())) if has_axial else 0
         families = []
         n_records = 0
-        for row, (family, rec, _sc, _sa, _sg, _sb, branch) in enumerate(self._coupled_shadows):
-            n = int(rec.contact_state.shape[0])
+        for row, (family, _rec, _sc, _sa, _sg, _sb, branch) in enumerate(self._coupled_shadows):
+            n = n_of[row]
             n_records += n
             v = packed[row]
             item = {

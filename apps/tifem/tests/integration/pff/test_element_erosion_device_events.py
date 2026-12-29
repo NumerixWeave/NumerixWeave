@@ -11,8 +11,8 @@ full-field numpy transfers. Checked here, on one CPU thread:
   the host reference after every event and at the end, for every volumetric mode and both
   ``mode: delete`` and ``mode: compression_only``; the host mirrors (``orphans``, ``_deleted``,
   ``m_kin``, the corrector mass and frozen dofs, the previous-step copies) and the events agree,
-  the mirrors equal their device fields, and the ledger agrees to 1e-12 (its booked kinetic work
-  and ``C`` are device sums);
+  the mirrors equal their device fields, and the ledger counts agree exactly and its energies to
+  rounding (1e-12 for the booked kinetic work and ``C``, the f64 tolerance for the rest);
 * the same with event buffers too small for the events (the full-array fall-backs);
 * the transfers of one eroding step, counted by size class, for both paths: the device event
   reads back short lists only (no nodal or element array), and the steps after it nothing.
@@ -154,6 +154,7 @@ def _run(mode, erosion_mode, tmp_path, *, oracle, capacity=None, silent=()):
 
 
 _SUMMED = ("E_kin_eroded", "C", "balance", "balance_rel")
+_COUNTS = ("step", "n_eroded", "n_new", "n_frozen_nodes")
 
 
 def _assert_same(a, b):
@@ -165,19 +166,27 @@ def _assert_same(a, b):
             np.testing.assert_array_equal(snap_a[name], snap_b[name], err_msg=name)
     assert events_a == events_b
     # The kinetic work of a mass rebuild and C's restatement are device sums (their last bits
-    # differ from numpy's); every other ledger value follows the state and is bitwise.
+    # differ from numpy's). The counts are exact. The other energies (KE, the internal energies,
+    # the accumulated works) are device reductions of a bitwise-equal state: one CPU thread sums
+    # them in a fixed order, but under TI_ARCH=cuda (which overrides the CPU pin) their atomic
+    # order is not fixed and the last bits vary from run to run, so they get the f64 tolerance.
+    # Like the device sums, they are judged on the ledger's scale KE0: W_loads and W_R are
+    # differences of energies of that size and carry its rounding.
     _, _, _, driver = b
     assert len(rows_a) == len(rows_b)
     for row_a, row_b in zip(rows_a, rows_b, strict=True):
         assert row_a.keys() == row_b.keys()
         for key in row_a:
+            if key in _COUNTS:
+                assert row_a[key] == row_b[key], key
+                continue
             if key in _SUMMED:
                 bound = 1e-12 * max(abs(row_a[key]), abs(row_b[key]), driver.KE0)
                 if key == "balance_rel":
                     bound = 1e-12
-                assert abs(row_a[key] - row_b[key]) <= bound, (key, row_a[key], row_b[key])
             else:
-                assert row_a[key] == row_b[key], key
+                bound = 1e-10 * max(abs(row_a[key]), abs(row_b[key]), driver.KE0)
+            assert abs(row_a[key] - row_b[key]) <= bound, (key, row_a[key], row_b[key])
 
 
 @pytest.mark.parametrize("erosion_mode", ["delete", "compression_only"])

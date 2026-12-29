@@ -68,6 +68,24 @@ def isnan_as(value, dtype: ti.template()):
     return nan
 
 
+@ti.func
+def nonzero_as(value, dtype: ti.template()):
+    """Whether ``value`` is not zero, from its bits; true for NaN and infinity.
+
+    For counts of nonzero entries. ``if x != 0.0: n = 1.0`` with ``n = 0.0`` before it is not
+    safe when ``x`` can be NaN: under fast math the compiler may use ``x`` itself where the
+    compare says it is zero, and the count then became NaN on an arm64 CPU.
+    """
+    nonzero = False
+    if ti.static(dtype == ti.f32):
+        bits = ti.bit_cast(ti.cast(value, ti.f32), ti.u32) & ti.u32(0x7FFFFFFF)
+        nonzero = bits != ti.u32(0)
+    else:
+        bits = ti.bit_cast(ti.cast(value, ti.f64), ti.u64) & ti.u64(0x7FFFFFFFFFFFFFFF)
+        nonzero = bits != ti.u64(0)
+    return nonzero
+
+
 def fast_math_enabled():
     """Whether the active ``ti.init`` compiles with fast math (Taichi's default)."""
     return bool(ti.lang.impl.current_cfg().fast_math)

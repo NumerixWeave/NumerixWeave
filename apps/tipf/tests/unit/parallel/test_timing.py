@@ -73,3 +73,23 @@ def test_timed_reductions_forward_count_and_keep_the_protocol() -> None:
     assert timed.min_floats((4.0,)) == (4.0,)
     assert timed.or_bits(5) == 5
     assert timer.count("reductions") == 4
+    assert timed.reduces_on_device() is False
+
+
+def test_a_reduction_on_the_device_is_timed_between_two_syncs() -> None:
+    calls: list[object] = []
+    provider = SimpleNamespace(
+        reduces_on_device=lambda: True,
+        reduce_lanes=lambda *args: calls.append(args),
+        reduce_scalars=lambda *args: calls.append(args),
+        sum_floats=lambda values: values,
+    )
+    timer = timing.PhaseTimer(sync=lambda: calls.append("sync"))
+    timed = timing.TimedReductions(provider, timer)
+    assert timed.reduces_on_device() is True
+    timed.reduce_scalars(("a", "b"), "sum")
+    timed.reduce_lanes("lanes", 3, "max")
+    assert calls == ["sync", (("a", "b"), "sum"), "sync", "sync", ("lanes", 3, "max"), "sync"]
+    calls.clear()
+    assert timed.sum_floats((1.0,)) == (1.0,)
+    assert calls == [] and timer.count("reductions") == 3

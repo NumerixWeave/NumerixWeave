@@ -50,7 +50,9 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="deformed",
         action="store_false",
         default=True,
-        help="Plot on the reference (undeformed) configuration instead of the deformed one.",
+        help="Keep the points where they are even when the dump has a nodal field 'U'. "
+        "Only that field moves the points; tifem runs write 'displacement' instead, so their "
+        "files keep the undeformed shape and carry the displacement as a field.",
     )
 
     p.add_argument(
@@ -91,9 +93,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--spr-order",
-        default="Quadratic",
+        default="Linear",
         choices=["Linear", "Quadratic"],
-        help="Polynomial order used in SPR fitting.",
+        help="Polynomial order used in SPR fitting. 'Quadratic' falls back to the linear fit "
+        "at nodes whose patch does not determine it, such as those on the surface of a HEX8 mesh.",
     )
     p.add_argument(
         "--patch-size",

@@ -149,7 +149,8 @@ class CoupledBulkNewton:
         ]
         for nm in (fiber or {}).values():
             values += [float(nm["max"]) / tol_max, float(nm["rms"]) / tol_rms]
-        return max(values)
+        # max() keeps a NaN only when it comes first.
+        return max(values) if all(math.isfinite(v) for v in values) else math.inf
 
     def pass_once(
         self, *, step_idx: int, dt: float, d_c: np.ndarray, local_base: int, phi_c=None

@@ -52,7 +52,9 @@ def _spd_1d(n, contrast=8.0, seed=0):
 def _scipy_rap_golden_recipe(A, P):
     """The original scipy Galerkin recipe, reproduced for regeneration.
 
-    ``R = P^T``; ``A_c = R @ (A @ P)``; symmetrise; ``eliminate_zeros``.  This is
+    ``R = P^T``; ``A_c = R @ (A @ P)``; symmetrise; ``eliminate_zeros``. ``galerkin_rap``
+    keeps exact zeros, so the two patterns agree only on fixtures without exact
+    cancellation, which random values do not produce.  This is
     the exact recipe the frozen golden below was captured from, kept so the
     golden is regenerable.  NOT used in the asserting tests (those compare the
     live SpGEMM path against the frozen literals).
@@ -405,8 +407,8 @@ class TestGalerkinRapSpgemm:
         A.data = rng.standard_normal(A.nnz)
         A = (0.5 * (A + A.T)).tocsr()
         A.sort_indices()
-        # A piecewise-constant-ish prolongator (n x n_coarse), some zeros to test
-        # eliminate_zeros / structural handling.
+        # A random sparse prolongator (n x n_coarse); its random values never cancel to
+        # an exact zero, so the zero-dropping reference has the same pattern.
         n_coarse = 4
         P = sp.random(n, n_coarse, density=0.5, random_state=rng, format="csr")
         P.data = rng.standard_normal(P.nnz)
@@ -426,6 +428,29 @@ class TestGalerkinRapSpgemm:
         num = float(np.sqrt((asym.data**2).sum())) if asym.nnz else 0.0
         den = float(np.sqrt((Ac.data**2).sum()))
         assert (num / den if den > 0 else 0.0) <= 1e-10
+
+    def test_galerkin_rap_keeps_exact_zeros(self):
+        # The coupling between the two aggregates is a[1, 2] + a[0, 3]. When it
+        # cancels to exactly zero the coarse entry stays stored, so the coarse
+        # pattern depends on the patterns of A and P only, not on their values.
+        P = sp.csr_matrix(np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]))
+
+        def fine(a03):
+            A = np.diag([4.0, 4.0, 4.0, 4.0])
+            A[0, 1] = A[1, 0] = A[2, 3] = A[3, 2] = -1.0
+            A[1, 2] = A[2, 1] = 1.0
+            A[0, 3] = A[3, 0] = a03
+            return sp.csr_matrix(A)
+
+        Ac = galerkin_rap(fine(-0.5), P)
+        Ac0 = galerkin_rap(fine(-1.0), P)
+        Ac.sort_indices()
+        Ac0.sort_indices()
+        np.testing.assert_allclose(Ac.toarray(), [[6.0, 0.5], [0.5, 6.0]], rtol=1e-12)
+        np.testing.assert_allclose(Ac0.toarray(), [[6.0, 0.0], [0.0, 6.0]], rtol=1e-12)
+        assert Ac0.nnz == 4
+        assert np.array_equal(Ac0.indptr, Ac.indptr)
+        assert np.array_equal(Ac0.indices, Ac.indices)
 
     def test_spgemm_edge_cases(self):
         # 1) Zero-row output (n_rows == 0) -> valid empty CSR.

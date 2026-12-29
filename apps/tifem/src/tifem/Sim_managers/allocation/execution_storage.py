@@ -54,7 +54,8 @@ class TLAssemblyScratch:
     """Original-order material tangent and PK2 stress at every bulk Gauss point.
 
     Grouped operators share these fields during serialized assembly. Each group
-    must read and write only its own element rows.
+    must read and write only its own element rows. ``cmat`` is None where the tangent is kept
+    elsewhere and only the residual reads the stress.
     """
 
     shape: tuple[int, int]
@@ -63,12 +64,14 @@ class TLAssemblyScratch:
     spk2: Any
 
     @classmethod
-    def allocate(cls, shape: tuple[int, int], dtype: Any) -> TLAssemblyScratch:
-        """Allocate the two scratch fields before assembly kernels materialize."""
+    def allocate(
+        cls, shape: tuple[int, int], dtype: Any, *, tangent: bool = True
+    ) -> TLAssemblyScratch:
+        """Allocate the scratch before assembly kernels materialize; ``cmat`` only for ``tangent``."""
         return cls(
             shape=shape,
             dtype=dtype,
-            cmat=ti.Matrix.field(6, 6, dtype, shape=shape),
+            cmat=ti.Matrix.field(6, 6, dtype, shape=shape) if tangent else None,
             spk2=ti.Matrix.field(3, 3, dtype, shape=shape),
         )
 
@@ -82,7 +85,44 @@ class TLAssemblyScratch:
         """Logical field payload, excluding Taichi allocator overhead."""
         scalar_bytes = {ti.f32: 4, ti.f64: 8}[self.dtype]
         nelm, ngp = self.shape
-        return nelm * ngp * (6 * 6 + 3 * 3) * scalar_bytes
+        values = 3 * 3 + (0 if self.cmat is None else 6 * 6)
+        return nelm * ngp * values * scalar_bytes
+
+
+@dataclass(frozen=True)
+class SplitTangentWorkspace:
+    """Per-point gradients and weighted stress columns for a fixed number of elements.
+
+    ``grads[slot, q, a]`` is dN_a/dX at point q and ``columns[slot, b, q]`` the 9x3 column
+    dP/du_b weighted by the point volume. One pass of the split assembly fills ``rows`` slots
+    and reduces them before the next pass reuses them, so grouped operators share it, whether
+    their tangents come from dP/dF or from dS/dE.
+    """
+
+    rows: int
+    nverts: int
+    ngp: int
+    dtype: Any
+    grads: Any
+    columns: Any
+
+    @classmethod
+    def allocate(cls, rows: int, nverts: int, ngp: int, dtype: Any) -> SplitTangentWorkspace:
+        """Allocate both fields before the assembly kernels materialize."""
+        return cls(
+            rows=rows,
+            nverts=nverts,
+            ngp=ngp,
+            dtype=dtype,
+            grads=ti.Vector.field(3, dtype, shape=(rows, ngp, nverts)),
+            columns=ti.Matrix.field(9, 3, dtype, shape=(rows, nverts, ngp)),
+        )
+
+    @property
+    def payload_bytes(self) -> int:
+        """Logical field payload, excluding Taichi allocator overhead."""
+        scalar_bytes = {ti.f32: 4, ti.f64: 8}[self.dtype]
+        return self.rows * self.ngp * self.nverts * (3 + 27) * scalar_bytes
 
 
 @dataclass(frozen=True)
@@ -120,6 +160,7 @@ class ExecutionStorageRegistry:
         self._tl_scratch: TLAssemblyScratch | None = None
         self._tl_pk1_tangent: Any = None
         self._thermal_trial: ThermalTrialScratch | None = None
+        self._split: SplitTangentWorkspace | None = None
         self._load_force_ref: Any = None
         self._load_scratch: Any = None
 
@@ -132,18 +173,23 @@ class ExecutionStorageRegistry:
             sim._execution_storage = storage
         return storage
 
-    def tl_scratch(self, shape: tuple[int, int], dtype: Any) -> TLAssemblyScratch:
+    def tl_scratch(
+        self, shape: tuple[int, int], dtype: Any, *, tangent: bool = True
+    ) -> TLAssemblyScratch:
         """Allocate on first request and reuse the same fields for the simulation."""
         if self._tl_scratch is None:
-            self._tl_scratch = TLAssemblyScratch.allocate(shape, dtype)
+            self._tl_scratch = TLAssemblyScratch.allocate(shape, dtype, tangent=tangent)
         self._tl_scratch.require_layout(shape, dtype)
+        if tangent and self._tl_scratch.cmat is None:
+            raise ValueError("TL assembly scratch was allocated without its tangent")
         return self._tl_scratch
 
     def tl_pk1_tangent(self, shape: tuple[int, int], dtype: Any) -> Any:
         """Per-Gauss-point dP/dF (81 components, original element order), allocated on first request.
 
-        Only the consistent TL tangent asks for it. Grouped integrators share the field and
-        write disjoint element rows, so its size does not depend on the number of groups.
+        Only the consistent TL tangent with stored element matrices asks for it. Grouped
+        integrators share the field and write disjoint element rows, so its size does not
+        depend on the number of groups.
         """
         if self._tl_pk1_tangent is None:
             self._tl_pk1_tangent = ti.Vector.field(81, dtype, shape=shape)
@@ -151,6 +197,17 @@ class ExecutionStorageRegistry:
         if tuple(field.shape) != tuple(shape) or field.dtype != dtype:
             raise ValueError("TL PK1 tangent scratch does not match the GP layout or dtype")
         return field
+
+    def split_workspace(
+        self, rows: int, nverts: int, ngp: int, dtype: Any
+    ) -> SplitTangentWorkspace:
+        """Allocate the split-assembly workspace on first request and reuse it for the simulation."""
+        if self._split is None:
+            self._split = SplitTangentWorkspace.allocate(rows, nverts, ngp, dtype)
+        ws = self._split
+        if (ws.rows, ws.nverts, ws.ngp, ws.dtype) != (rows, nverts, ngp, dtype):
+            raise ValueError("split assembly workspace does not match the batch, element or dtype")
+        return ws
 
     def thermal_trial_scratch(self, ndof: int, dtype: Any) -> ThermalTrialScratch:
         """Allocate once and reuse the same checked thermal trial for the simulation."""

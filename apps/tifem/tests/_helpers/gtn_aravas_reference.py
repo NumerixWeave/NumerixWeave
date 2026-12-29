@@ -6,7 +6,8 @@ to the Gurson–Tvergaard–Needleman surface along the normal, solved as one sc
 ``finite`` the increment is the midpoint rate of the axial stretch (total-Lagrangian
 corotational update, no rotation on this path) and the reported strain is Green–Lagrange;
 without it the increment is the small-strain difference and the strain is the axial strain.
-Linear hardening in the matrix strain, no nucleation, below coalescence.
+Linear hardening in the matrix strain, taken at the end of the step, no nucleation, below
+coalescence.
 """
 
 from __future__ import annotations
@@ -38,35 +39,61 @@ def reference(card, previous, old_axial, axial, dt, *, finite=True):
     p_trial = previous["Hydro"] + bulk * strain
     q_trial = previous["q"] + 2 * shear * strain
     f0, peeq0 = previous["VolFrc"], previous["PEEQ"]
-    strength = plastic.sigma0 * (1 + peeq0 / plastic.eps0)
+    hardening = plastic.sigma0 / plastic.eps0
+    start = plastic.sigma0 + hardening * peeq0
 
-    def yield_value(p, q, f):
+    def matrix_increment(work):
+        """Root ``x`` of ``(1 - f0) x (start + hardening x) = work``."""
+        w = work / (1 - f0)
+        return 2 * w / (start + np.sqrt(start**2 + 4 * hardening * w))
+
+    def yield_value(p, q, f, strength):
         a = 1.5 * gtn.q2 * p / strength
         return (q / strength) ** 2 + 2 * gtn.q1 * f * np.cosh(a) - 1 - (gtn.q1 * f) ** 2
 
     def state(volume):
         p = p_trial - bulk * volume
         f = f0 + (1 - f0) * volume
-        a = 1.5 * gtn.q2 * p / strength
-        dphi_dp = 3 * gtn.q1 * gtn.q2 * f * np.sinh(a) / strength
-        # Normality eliminates the deviatoric increment for positive mean stress.
-        q = q_trial * dphi_dp / (dphi_dp + 6 * shear * volume / strength**2)
-        return p, q, f
+
+        def mises(strength):
+            a = 1.5 * gtn.q2 * p / strength
+            dphi_dp = 3 * gtn.q1 * gtn.q2 * f * np.sinh(a) / strength
+            # Normality eliminates the deviatoric increment for positive mean stress.
+            return q_trial * dphi_dp / (dphi_dp + 6 * shear * volume / strength**2)
+
+        def work(q):
+            return p * volume + q * (q_trial - q) / (3 * shear)
+
+        # The flow stress is that of the matrix strain at the end of the step.
+        def mismatch(strength):
+            return strength - start - hardening * matrix_increment(work(mises(strength)))
+
+        largest = start + hardening * matrix_increment(p * volume + q_trial**2 / (12 * shear))
+        # Widened on both sides: without plastic work the root is at ``start`` up to round-off.
+        strength = brentq(
+            mismatch,
+            start * (1 - 1e-9),
+            largest * (1 + 1e-9),
+            xtol=1e-14 * start,
+            rtol=1e-15,
+            maxiter=200,
+        )
+        return p, mises(strength), f, strength
 
     def residual(volume):
         return yield_value(*state(volume))
 
     volume = deviator = 0.0
     p, q, f = p_trial, q_trial, f0
-    if yield_value(p_trial, q_trial, f0) > 1e-6:
+    if yield_value(p_trial, q_trial, f0, start) > 1e-6:
         assert p_trial > 0 and q_trial > 0
         assert 0 < f0 < f0 + (1 - f0) * p_trial / bulk < gtn.fc
         volume = brentq(residual, 0.0, p_trial / bulk, xtol=1e-15)
-        p, q, f = state(volume)
+        p, q, f, _strength = state(volume)
         deviator = (q_trial - q) / (3 * shear)
         assert 0 < f < gtn.fc and q > 0 and volume >= 0 and deviator >= 0
     work = p * volume + q * deviator
-    peeq = peeq0 + work / ((1 - f0) * strength)
+    peeq = peeq0 + matrix_increment(work)
     peak = plastic.sigma0 * (1 + peeq / plastic.eps0) + p
     return {
         "Stress": [p - q / 3, p - q / 3, p + 2 * q / 3, 0.0, 0.0, 0.0],

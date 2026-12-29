@@ -40,8 +40,8 @@ field the schedule moves).
 
 `components` is the per-row shape of the field: `()` scalar, `(n,)` vector, `(n, m)` matrix.
 `dtype` is float32, float64, int32 or int64. Building is collective (one `allgather_object`,
-two for `nodes` without `rank_of_label`); a planning error on one rank is reported on every
-rank as `ScheduleError`, so no rank is left waiting.
+two for `nodes` without `rank_of_label`); a planning error on one rank, or no room there
+for the staging buffers, is reported on every rank as `ScheduleError`, so no rank is left waiting.
 
 ### What the validation checks
 

@@ -1,6 +1,6 @@
 # numerixweave-engine
 
-The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+The beta uses NW_Engine 0.2 (`nw-engine` on PyPI), which supplies the `taichi` import package.
 Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
 arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 

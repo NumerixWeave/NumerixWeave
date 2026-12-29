@@ -95,21 +95,33 @@ class GOps:
         """
         for I in ti.grouped(Xi_real):
             x, y, z = I
-            xr, xim = self.mechanical_frequency(x, y, z)
-            xi_dot_xi = xr.norm_sqr() + xim.norm_sqr()
-            is_nyquist = x == 0 and y == 0 and z == 0
-            is_zero = ti.abs(xi_dot_xi) < self.zero_guard
-            cond = is_nyquist or is_zero
-            mask = ti.select(cond, 0.0, 1.0)
+            self._write_symbol(Xi_real, Xi_imag, I, x, y, z)
 
-            Xi_real[I][0] = xr[0] * mask
-            Xi_real[I][1] = xr[1] * mask
-            Xi_real[I][2] = xr[2] * mask
-            Xi_real[I][3] = ti.select(is_zero, 0.0, 1.0 / xi_dot_xi)
-            Xi_imag[I][0] = xim[0] * mask
-            Xi_imag[I][1] = xim[1] * mask
-            Xi_imag[I][2] = xim[2] * mask
-            Xi_imag[I][3] = ti.select(is_zero, 0.0, xi_dot_xi)
+    @ti.kernel
+    def fill_Xi_modes(self, Xi_real: ti.template(), Xi_imag: ti.template(), modes: ti.template()):
+        """:meth:`fill_Xi_complex` for storage in another order; ``modes`` is a ``SpectralModes``."""
+        for I in ti.grouped(Xi_real):
+            x, y, z = modes.mode(I[0], I[1], I[2])
+            self._write_symbol(Xi_real, Xi_imag, I, x, y, z)
+
+    @ti.func
+    def _write_symbol(self, Xi_real: ti.template(), Xi_imag: ti.template(), I, x, y, z):
+        """Store the mechanical symbol of the global mode ``(x, y, z)`` in entry ``I``."""
+        xr, xim = self.mechanical_frequency(x, y, z)
+        xi_dot_xi = xr.norm_sqr() + xim.norm_sqr()
+        is_nyquist = x == 0 and y == 0 and z == 0
+        is_zero = ti.abs(xi_dot_xi) < self.zero_guard
+        cond = is_nyquist or is_zero
+        mask = ti.select(cond, 0.0, 1.0)
+
+        Xi_real[I][0] = xr[0] * mask
+        Xi_real[I][1] = xr[1] * mask
+        Xi_real[I][2] = xr[2] * mask
+        Xi_real[I][3] = ti.select(is_zero, 0.0, 1.0 / xi_dot_xi)
+        Xi_imag[I][0] = xim[0] * mask
+        Xi_imag[I][1] = xim[1] * mask
+        Xi_imag[I][2] = xim[2] * mask
+        Xi_imag[I][3] = ti.select(is_zero, 0.0, xi_dot_xi)
 
     @ti.kernel
     def fill_Xi_real(self, Xi_real: ti.template()):

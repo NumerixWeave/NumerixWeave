@@ -71,6 +71,97 @@ def test_run_with_experimental_options_warns_once_and_writes_metadata(tmp_path: 
     assert metadata["config_name"] == "experimental_opt_in"
 
 
+@pytest.mark.parametrize("counters_fail", [False, True])
+def test_a_failed_run_keeps_its_error_and_records_its_counters(
+    tmp_path: Path, counters_fail: bool
+) -> None:
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    def execute() -> None:
+        raise ArithmeticError("the run failed")
+
+    def run_counters() -> dict:
+        if counters_fail:
+            raise KeyError("no counters")
+        return {"steps": 3}
+
+    raw = _config("crack_normal", opt_in=True)
+    raw["output"]["directory"] = str(tmp_path)
+    manager = object.__new__(UnifiedSimManager)
+    manager.config = SimConfig(**raw)
+    manager.strategy = SimpleNamespace(execute=execute, run_counters=run_counters, _step_count=4)
+    with (
+        pytest.warns(ExperimentalOptionWarning),
+        pytest.raises(ArithmeticError, match="the run failed"),
+    ):
+        manager.run()
+    metadata = json.loads((tmp_path / "run_metadata.json").read_text())
+    assert metadata["experimental_options"] == [CRACK_NORMAL]
+    assert metadata.get("steps") == (None if counters_fail else 3)
+    assert metadata["failure"] == {"step": 4, "error": "ArithmeticError: the run failed"}
+
+    # A later run in the same directory that ends well has no failure.
+    manager.strategy = SimpleNamespace(execute=lambda: None, run_counters=lambda: {"steps": 5})
+    with pytest.warns(ExperimentalOptionWarning):
+        manager.run()
+    metadata = json.loads((tmp_path / "run_metadata.json").read_text())
+    assert metadata["steps"] == 5 and "failure" not in metadata
+
+
+def test_an_error_without_a_text_is_not_replaced(tmp_path: Path) -> None:
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    class Unprintable(Exception):
+        def __str__(self) -> str:
+            raise ValueError("no text")
+
+    def execute() -> None:
+        raise Unprintable
+
+    raw = _config("crack_normal", opt_in=True)
+    raw["output"]["directory"] = str(tmp_path)
+    manager = object.__new__(UnifiedSimManager)
+    manager.config = SimConfig(**raw)
+    manager.strategy = SimpleNamespace(execute=execute, _step_count=4)
+    with pytest.warns(ExperimentalOptionWarning), pytest.raises(Unprintable):
+        manager.run()
+
+
+def test_a_failed_run_without_a_metadata_file_writes_none(tmp_path: Path) -> None:
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    def execute() -> None:
+        raise ArithmeticError("the run failed")
+
+    raw = _config()
+    raw["output"]["directory"] = str(tmp_path)
+    del raw["allow_pfczm_nonconvex_onset"]
+    raw["materials"][0]["PF_model"]["params"].update({"a1": 2.0, "a2": -0.5})
+    manager = object.__new__(UnifiedSimManager)
+    manager.config = SimConfig(**raw)
+    manager.strategy = SimpleNamespace(execute=execute)
+    with pytest.raises(ArithmeticError, match="the run failed"):
+        manager.run()
+    assert not (tmp_path / "run_metadata.json").exists()
+
+
+def test_a_write_that_fails_leaves_the_old_metadata(tmp_path: Path, monkeypatch) -> None:
+    from tifem.parallel import local_mesh
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    path = tmp_path / "run_metadata.json"
+    UnifiedSimManager._write_run_metadata(path, {"steps": 1})
+
+    def broken(_source, _target) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(local_mesh.os, "replace", broken)
+    with pytest.raises(OSError, match="disk full"):
+        UnifiedSimManager._write_run_metadata(path, {"steps": 2})
+    assert json.loads(path.read_text()) == {"steps": 1}
+    assert [entry.name for entry in tmp_path.iterdir()] == ["run_metadata.json"]
+
+
 def test_run_without_experimental_options_neither_warns_nor_writes(tmp_path: Path) -> None:
     raw = _config()
     raw["output"]["directory"] = str(tmp_path)

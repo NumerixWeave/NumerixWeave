@@ -78,6 +78,24 @@ async def _wait_for_running(supervisor: ProcessSupervisor, run_id: str, timeout:
     pytest.fail(f"TiPF run did not reach its manager-owned time loop within {timeout:.0f} s")
 
 
+async def _assert_group_is_gone(group_id: int) -> None:
+    """The pid of a run leads its process group, and signal 0 reaches any member left in it.
+
+    Killed members count until the system has reaped them, which may follow the end of the run.
+    """
+
+    deadline = time.monotonic() + 2.0
+    while True:
+        try:
+            os.killpg(group_id, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass  # macOS, for a group whose members are all waiting to be reaped.
+        assert time.monotonic() < deadline, f"process group {group_id} survived its run"
+        await asyncio.sleep(0.02)
+
+
 def test_neutral_service_contains_no_tipf_model_or_taichi_initialization_branch() -> None:
     for relative in (
         "libs/nw-capabilities/src/nw_capabilities/services/runs.py",
@@ -149,7 +167,7 @@ async def _binary_allen_cahn_cpu_handoffs_cancellation_and_backend_restart(
         assert cancelled.terminal_kind == RunEventKind.CANCELLED
         assert cancelled.pid is not None
         if os.name != "nt":
-            assert not supervisor._posix_group_exists(cancelled.pid)
+            await _assert_group_is_gone(cancelled.pid)
 
         restarted = await supervisor.start(smoke_spec)
         restarted_terminal = await supervisor.wait(restarted.run_id, timeout=cold_start_seconds)

@@ -31,6 +31,17 @@ class OperationSafety(str, Enum):
     MUTATES_WORKSPACE = "mutates_workspace"
 
 
+#: The operation with which an application summarizes one of its own runs. Its input is
+#: ``{"path": <run folder>}``; the answer is an inspection with facts and tables.
+SUMMARIZE_RUN_OPERATION_ID = "resource.run.summarize"
+
+
+#: Operations with this prefix write the input files of a new case and return the case itself:
+#: a template with parameters. The input is ``{"path": <case file>, "parameters": {...}}``; the
+#: output holds the document as ``authored`` and the names of the written ``files``.
+GENERATE_CASE_PREFIX = "case.generate."
+
+
 class ResourceKind:
     """What a handle refers to. Producer-extensible, like
     :class:`~nw_capabilities.contracts.runs.RunEventKind`.

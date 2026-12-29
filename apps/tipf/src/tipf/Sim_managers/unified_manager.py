@@ -15,6 +15,7 @@ entry point passes (:mod:`tipf.parallel.launch`).
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -204,6 +205,18 @@ class UnifiedSimManager:
             # The strategy owns stability for both fields: phi implicitly, c by the chosen
             # concentration update. The model would otherwise clamp dt to the explicit limits.
             model_kwargs["clamp_dt"] = ()
+        if config.physics.anisotropy.kind == "cubic":
+            from ticonstit.Microstructure.anisotropy import CubicAnisotropy
+
+            # One strength and one crystal angle for all phases: the law reads only the first
+            # phase of a pair, so unequal values would make a_ab != a_ba. The temperature stays
+            # uniform, as physics.temperature promises.
+            phases = config.materials.n_phases
+            model_kwargs["anisotropy"] = CubicAnisotropy(
+                zeta=(config.physics.anisotropy.zeta,) * phases,
+                angle_deg=(config.physics.anisotropy.angle_deg,) * phases,
+                cool_temperature=False,
+            )
         self._legacy_model = model_cls(
             legacy_dict,
             self._grid,
@@ -219,19 +232,23 @@ class UnifiedSimManager:
             self._legacy_model, "initial_case_function", None
         )
 
+        from tipf.Sim_managers.restart import config_identity
+
+        identity = config_identity(config)
         if self._context is not None:
             from tipf.parallel.output import SlabOutputContext, build_shard_writer
 
             # Directories and recovery are collective; SlabOutputContext.prepare does them.
             self._output = SlabOutputContext(self._context, self._grid, folder_path)
             self._viz_output_manager: Any = build_shard_writer(
-                config.output, config.name, self._output
+                config.output, config.name, self._output, identity=identity
             )
         else:
             self._viz_output_manager = build_output_manager(
                 cfg=config.output,
                 sim_name=config.name,
                 model=self._legacy_model,
+                identity=identity,
             )
 
         self._handoff_output_manager: Any = None
@@ -245,10 +262,21 @@ class UnifiedSimManager:
             # a rank failing before it would leave its peers waiting there. The strategy's own
             # imex_split() call reseeds the state; its lift requests find the state allocated.
             self._legacy_model.imex_split()
-            boundary = self._legacy_model.boundary
-            for name in self._legacy_model.boundary_state_fields():
-                if boundary.has_dirichlet(name):
-                    boundary.lift_scratch(name)
+            self._allocate_lift_state(self._legacy_model.boundary_state_fields())
+        elif config.solver.kind == "implicit_fd":
+            # Under the setup gather, ahead of the collective schedule builds: the model-field
+            # exchange's, and that of the concentration operator, which reads the mask of c.
+            linear_c = implicit_opts is not None and (
+                implicit_opts.concentration_update == "linearly_implicit"
+            )
+            self._allocate_lift_state(("phis", "c") if linear_c else ("phis",))
+
+    def _allocate_lift_state(self, names: Iterable[str]) -> None:
+        """Allocate the lifting state of the named fields that have a Dirichlet face."""
+        boundary = self._legacy_model.boundary
+        for name in names:
+            if boundary.has_dirichlet(name):
+                boundary.lift_scratch(name)
 
     def _build_strategy(self, **distributed: Any) -> None:
         """Create the ``solver.kind`` strategy and check the precision invariant."""
@@ -321,6 +349,11 @@ class UnifiedSimManager:
         ``imex_fd`` reads no model field at a neighbour (its explicit rate is pointwise), so
         it gets no model-field exchange: its Helmholtz operator builds the exchange of its own
         operand, and its step boundary also checks the linear solve's outcome.
+
+        ``implicit_fd`` uses the model-field exchange inside every residual evaluation, and
+        its strategy takes the context as well, for the reductions of the solve. With the
+        linearly implicit concentration update the strategy's operator also builds two
+        exchanges of its own, for its operand and for ``D_eff``.
         """
         from tipf.parallel.slab import (
             SlabHaloExchange,
@@ -342,23 +375,15 @@ class UnifiedSimManager:
             self._step_boundary = SlabStepBoundary(
                 ctx, self._grid, {"phis": model.phis}, model.dt, check=check, linear_solve=True
             )
-            # The strategy allocates most of an IMEX run's memory (the operand, the solver
-            # vectors, MINRES's workspace), materialized at the ti.sync() that ends the build.
-            # A second setup gather closes it, so a rank that fails there raises on every
-            # rank instead of leaving the others blocked in their first exchange. Before the
-            # operator's collective schedule build the strategy only checks arguments every
-            # rank shares (the model's IMEX state and the Dirichlet lifting state were
-            # allocated under the first gather), so every rank reaches this check.
-            setup = ctx.status.step_status(failures=_SETUP_FAILURES)
-            try:
-                self._build_strategy(
-                    context=ctx, step_boundary=self._step_boundary, check_halos=check
-                )
-            except Exception as exc:
-                setup.fail(exc, kind=_setup_failure_kind(exc))
-            setup.check()
+            # Before the operator's collective schedule build the strategy only checks
+            # arguments every rank shares (the model's IMEX state and the Dirichlet lifting
+            # state were allocated under the first gather), so every rank reaches the check.
+            self._build_strategy_together(
+                context=ctx, step_boundary=self._step_boundary, check_halos=check
+            )
             return
-        halo_fields = model.explicit_fd_step_plan().halo_fields or {
+        step_plan = model.explicit_fd_step_plan()
+        halo_fields = step_plan.halo_fields or {
             name: (field, name) for name, field in state.items()
         }
         fields = {name: field for name, (field, _) in halo_fields.items()}
@@ -368,6 +393,7 @@ class UnifiedSimManager:
             fields,
             {name: self._boundary_plan.face_codes(topo) for name, (_, topo) in halo_fields.items()},
             check=check,
+            depths=step_plan.halo_depths,
         )
         timestep = getattr(model, "timestep_fields", None)
         agree_on_timestep(ctx, timestep() if callable(timestep) else {"dt": model.dt})
@@ -377,18 +403,48 @@ class UnifiedSimManager:
             for name, field in state.items():
                 if name not in fields:
                     poison_ghost_planes(field, self._grid)
+        implicit = self.cfg.solver.kind == "implicit_fd"
         watched = {"phis": model.phis, "phis_rates": model.phis_rates}
         self._step_boundary = SlabStepBoundary(
-            ctx, self._grid, watched, model.dt, check=check, model=model
+            ctx,
+            self._grid,
+            watched,
+            model.dt,
+            check=check,
+            model=model,
+            strategy="ImplicitFDStrategy" if implicit else "ExplicitFDStrategy",
         )
         if callable(getattr(model, "owned_diagnostics", None)):
             # KKS: global inventory, energy and simplex error at every dump (output cadence).
             self._viz_output_manager.diagnostics_model = model
-        self._build_strategy(halo_exchange=self._halo_exchange, step_boundary=self._step_boundary)
+        hooks = {"halo_exchange": self._halo_exchange, "step_boundary": self._step_boundary}
+        if implicit:
+            self._build_strategy_together(context=ctx, **hooks)
+        else:
+            self._build_strategy(**hooks)
+
+    def _build_strategy_together(self, **distributed: Any) -> None:
+        """Build the strategy and gather its outcome, so one rank's failure raises on every rank.
+
+        An IMEX or implicit strategy allocates most of the run's memory (the solver vectors
+        and the Krylov basis), materialized at the ``ti.sync()`` that ends the build. Without
+        the gather a rank that fails there would leave the others blocked in their first
+        exchange.
+        """
+        setup = self._context.status.step_status(failures=_SETUP_FAILURES)
+        try:
+            self._build_strategy(**distributed)
+        except Exception as exc:
+            setup.fail(exc, kind=_setup_failure_kind(exc))
+        setup.check()
 
     @snode_tree_budget("tipf UnifiedSimManager", phase="run")
     def run(self) -> None:
-        """Step ``cfg.time.n_steps`` times, finalize the viz output and write the handoff archives.
+        """Step to ``cfg.time.n_steps``, finalize the viz output and write the handoff archives.
+
+        With ``restart.restart_from`` the state comes from a checkpoint and the first step is
+        the one after it; with ``restart.checkpoint_frequency`` checkpoints are written
+        between steps (:mod:`tipf.Sim_managers.restart`).
 
         Handoff ``t``/``dt`` come from the final ``StepResult`` (the model may CFL-clamp ``dt``
         below ``cfg.time.dt``), rescaled to ``cfg.time.dt`` units; ``configured_dt`` records
@@ -404,28 +460,46 @@ class UnifiedSimManager:
         """
         from tipf.parallel.timing import new_step_timer
 
+        checkpoint = self._run_checkpoint()
+        writer = self._viz_output_manager
+        start = 0
+        if self.cfg.restart.restart_from is not None:
+            # Both checks come before a field changes or a file is written: a refused restart
+            # leaves the earlier run as it was.
+            start = checkpoint.open()
+            writer.plan_resume(start, **self._slab_resume_fields())
+            self._load(checkpoint)
         self._record_experimental_options()
+        if checkpoint is not None:
+            checkpoint.retire_others()
+        if start:
+            writer.resume()
+        else:
+            writer.prepare()
         if self._context is not None:
-            self._output.prepare()
-            self._record_parallel_run()
+            self._output.collective(self._record_parallel_run)
         last_result: Any = None
         timer = self._step_timer = new_step_timer()
         if timer is None:
-            for step in range(self.cfg.time.n_steps):
+            for step in range(start, self.cfg.time.n_steps):
                 last_result = self._strategy.step(step)
+                if checkpoint is not None:
+                    checkpoint.after_step(step + 1, last_result)
         else:
             # The setup's halo fill is not a step's exchange.
             exchange_timer = getattr(getattr(self, "_halo_exchange", None), "timer", None)
             if exchange_timer is not None:
                 exchange_timer.reset()
             self._first_step_timings = None
-            for step in range(self.cfg.time.n_steps):
+            for step in range(start, self.cfg.time.n_steps):
                 last_result = timer.time_step(self._strategy.step, step)
-                if step == 0:
+                if checkpoint is not None:
+                    checkpoint.after_step(step + 1, last_result)
+                if step == start:
                     # The first step compiles the kernels; steady figures subtract it.
                     self._first_step_timings = self._phase_timings()
 
-        finalize = getattr(self._viz_output_manager, "finalize", None)
+        finalize = getattr(writer, "finalize", None)
         if callable(finalize):
             finalize()
 
@@ -433,7 +507,8 @@ class UnifiedSimManager:
             from tipf.parallel.output import export_published_handoff
 
             self._write_slab_handoff(last_result)
-            self._record_parallel_run(staging_allocated=self._output.staging_records())
+            staging = self._output.staging_records()
+            self._output.collective(lambda: self._record_parallel_run(staging_allocated=staging))
             export_published_handoff(self._output)
             return
 
@@ -453,13 +528,42 @@ class UnifiedSimManager:
         )
         dump_all_handoffs(out_dir, state, mode=self.cfg.output.handoff)
 
+    def _run_checkpoint(self) -> Any | None:
+        """The run's :class:`~tipf.Sim_managers.restart.RunCheckpoint`, ``None`` when the
+        ``restart`` block asks for neither checkpoints nor a restart."""
+        restart = self.cfg.restart
+        if restart.checkpoint_frequency == 0 and restart.restart_from is None:
+            return None
+        from tipf.Sim_managers.restart import RunCheckpoint
+
+        return RunCheckpoint(
+            self.cfg,
+            self._legacy_model,
+            self._strategy,
+            self._output_dir,
+            context=self._context,
+            extractor=self._output.extractor if self._context is not None else None,
+        )
+
+    def _load(self, checkpoint: Any) -> None:
+        """Load the opened checkpoint and rebuild what follows from it."""
+        checkpoint.load()
+        if self.cfg.solver.kind == "imex_fd":
+            self._legacy_model.imex_split()  # copies phis into the state the solve advances
+        if getattr(self, "_halo_exchange", None) is not None:
+            self._halo_exchange.refresh_all()
+
+    def _slab_resume_fields(self) -> dict[str, Any]:
+        """Extra arguments of the shard writer's ``plan_resume``; none for a serial run."""
+        return {} if self._context is None else {"fields": self._slab_dump_fields()}
+
     def timings(self) -> dict[str, Any] | None:
         """The timers of the last :meth:`run`, or ``None`` when ``NW_TIPF_TIMING`` is unset.
 
         ``steps`` (:meth:`tipf.parallel.timing.StepTimer.summary`), and on an x-slab run
-        ``exchange`` (the model-field halo exchange, per phase) or ``imex`` (the slab solve),
-        both over every step, with ``first_step`` holding the same timers as they stood after
-        the first step, which includes the kernel compilation.
+        ``exchange`` (the model-field halo exchange, per phase), ``imex`` (the slab solve) or
+        ``implicit`` (the slab Newton solve), over every step, with ``first_step`` holding the
+        same timers as they stood after the first step, which includes the kernel compilation.
         """
         if self._step_timer is None:
             return None
@@ -484,7 +588,8 @@ class UnifiedSimManager:
         These are the config's experimental options, plus ``parallel.transport='nccl'`` when
         the context runs the ``nccl`` transport although the config does not name it (it says
         ``auto`` and ``NW_TIDIST_TRANSPORT=nccl`` chose it). Runs without experimental
-        options write no metadata file.
+        options write no metadata file. On an x-slab run rank 0 writes it and a failure is
+        raised on every rank.
         """
         in_use = list(experimental_options_in_use(self.cfg))
         if self._context is not None and self._context.transport_name in ("nccl", "nccl_native"):
@@ -492,18 +597,26 @@ class UnifiedSimManager:
             if label not in in_use:
                 in_use.append(label)
         labels = warn_experimental_options(in_use, app="tipf")
-        if not labels or (self._context is not None and self._context.rank != 0):
+        if not labels:
             return
-        self._output_dir.mkdir(parents=True, exist_ok=True)
         metadata = {
             "app": "tipf",
             "config_name": self.cfg.name,
             "experimental_options": list(labels),
         }
-        (self._output_dir / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
+
+        def write() -> None:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
+            (self._output_dir / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
+
+        if self._context is None:
+            write()
+        else:
+            self._output.collective(write, root_only=True)
 
     def _record_parallel_run(self, staging_allocated: list[dict[str, Any]] | None = None) -> None:
-        """Write ``parallel_rank<r:04d>.json`` on every rank and ``parallel.json`` on rank 0.
+        """Write ``parallel_rank<r:04d>.json`` on every rank and ``parallel.json`` on rank 0
+        (rank-local; :meth:`run` calls it under the output's collective check).
 
         The allocation records include the planned output staging buffers. At the end of the
         run both records are rewritten: the rank record with ``staging_allocated``, the largest
@@ -528,8 +641,8 @@ class UnifiedSimManager:
                 "energy_density": model.energy_density,
             }
         )
-        # Dirichlet lifting state at the storage shape, which only a lifted (IMEX) solve
-        # allocates; asking through the accessors would allocate it.
+        # Dirichlet lifting state at the storage shape, which only a lifted (IMEX or
+        # implicit) solve allocates; asking through the accessors would allocate it.
         boundary = model.boundary
         for name in model.boundary_state_fields():
             if not boundary.lift_state_allocated(name):
@@ -548,11 +661,12 @@ class UnifiedSimManager:
         check = bool(self.cfg.parallel.check_halos)
         strategy_bytes = getattr(self._strategy, "exchange_bytes", None)
         strategy_records = getattr(self._strategy, "allocation_records", None)
+        exchange_bytes: dict[str, dict[str, int]] = {}
         if self._halo_exchange is not None:
-            exchange_bytes = self._halo_exchange.bytes_per_refresh()
-        else:
-            # A strategy that builds its own exchanges reports them; one without any has none.
-            exchange_bytes = strategy_bytes() if callable(strategy_bytes) else {}
+            exchange_bytes.update(self._halo_exchange.bytes_per_refresh())
+        if callable(strategy_bytes):
+            # The exchanges a strategy builds for its own operands.
+            exchange_bytes.update(strategy_bytes())
         exchange_schedules, exchange_profile = self._exchange_records()
         write_rank_record(
             self._output_dir,
@@ -810,6 +924,13 @@ class UnifiedSimManager:
             if not hasattr(field, "dtype"):
                 continue
             fields[f"{self._QN_PREFIX}.{attr}"] = field
+
+        # The per-cell fields of a cubic anisotropy kernel; the isotropic kernel has none.
+        kernel = getattr(model, "anisotropy", None)
+        for attr in ("anisotropy", "anisotropy_term"):
+            field = getattr(kernel, attr, None)
+            if field is not None:
+                fields[f"{self._QN_PREFIX}.anisotropy.{attr}"] = field
 
         fields.update(model.boundary.floating_fields())
 

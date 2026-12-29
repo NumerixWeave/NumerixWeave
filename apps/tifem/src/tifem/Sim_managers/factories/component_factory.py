@@ -206,19 +206,55 @@ def _populate_per_material_elastic_fields(
         initialize_material_rows(fields.material, mat_id_ti)
 
     # Yield scatter: factor clip(1 + std * z_e, lo, hi), z_e ~ N(0, 1) from default_rng(seed).
-    # Absent field = ti.static guard folds to 1.0.
+    # Absent field = ti.static guard folds to 1.0. A rank's piece takes its elements' entries of
+    # the whole mesh's stream.
+    run = vars(sim).get("parallel_run")
     _populate_yield_scale_field(
         sim=sim,
         config=config,
         ti_type=ti_type,
         mat_id_src=mat_id_src,
         nelm=nelm,
+        global_element_ids=None if run is None else run.local.element_ids,
+        global_elements=None if run is None else run.global_elements,
     )
 
 
 # Clip bounds of the yield-scatter factor; lo > 0 keeps the scaled yield positive.
 _YIELD_SCALE_LO: float = 0.05
 _YIELD_SCALE_HI: float = 3.0
+# Draws taken from the scatter stream at a time: 8 MB of doubles, whatever the mesh size.
+_YIELD_DRAW_CHUNK: int = 1 << 20
+
+
+def _yield_factors(
+    *, seed: int | None, std: float, width: float, count: int, rows: Any = None
+) -> Any:
+    """The scatter factors of ``count`` elements drawn from ``default_rng(seed)`` in order.
+
+    ``rows`` (ascending positions in the stream) returns only those factors. The whole stream is
+    still drawn, in chunks: a NumPy generator gives the same doubles whether they are asked for
+    in one call or in several, so an entry has the bits it has in the full array, and only
+    ``rows`` and one chunk are held in memory.
+    """
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    out = np.empty(count if rows is None else len(rows), dtype=np.float64)
+    for start in range(0, count, _YIELD_DRAW_CHUNK):
+        stop = min(start + _YIELD_DRAW_CHUNK, count)
+        if width > 0.0:
+            # uniform U[1 - w, 1 + w] (Zhang et al. 2023 sec. 4.1)
+            factor = 1.0 + width * (2.0 * rng.random(stop - start) - 1.0)
+        else:
+            z = rng.standard_normal(stop - start)
+            factor = np.clip(1.0 + std * z, _YIELD_SCALE_LO, _YIELD_SCALE_HI)
+        if rows is None:
+            out[start:stop] = factor
+        else:
+            first, last = np.searchsorted(rows, (start, stop))
+            out[first:last] = factor[rows[first:last] - start]
+    return out
 
 
 def _populate_yield_scale_field(
@@ -228,8 +264,17 @@ def _populate_yield_scale_field(
     ti_type: Any,
     mat_id_src: Any,
     nelm: int,
+    global_element_ids: Any = None,
+    global_elements: int | None = None,
 ) -> None:
-    """Set ``sim.yield_scale_by_elem`` (ORIGINAL element order); left unset when no material scatters."""
+    """Set ``sim.yield_scale_by_elem`` (ORIGINAL element order); left unset when no material scatters.
+
+    ``global_element_ids`` (ascending) and ``global_elements`` are given on a rank's piece of a
+    mesh: element ``e`` of the piece then gets the factor of global element
+    ``global_element_ids[e]`` in the whole mesh's stream, bit for bit. One material card only,
+    since the position of an element in its card's stream depends on the materials of the
+    elements before it, which a piece does not hold.
+    """
     import numpy as np
     import taichi as ti
 
@@ -251,10 +296,8 @@ def _populate_yield_scale_field(
 
     if np.any(mat_idx < 0) or np.any(mat_idx >= len(materials_cfg)):
         raise ValueError("yield-scatter: per-element material index is outside the material list")
-    # A stable sort buckets elements by material in one pass, in original order.
-    ranked = np.argsort(mat_idx, kind="stable")
-    bounds = np.cumsum(np.bincount(mat_idx, minlength=len(materials_cfg)))[:-1]
-    elements_by_material = np.split(ranked, bounds)
+    if global_element_ids is not None and len(materials_cfg) != 1:
+        raise ValueError("yield-scatter on a piece of a mesh needs exactly one material card")
 
     # One seeded RNG stream per material, traversed in original element order.
     yield_scale = np.ones(nelm, dtype=np.float64)
@@ -263,19 +306,20 @@ def _populate_yield_scale_field(
         width = widths[list_idx]
         if std <= 0.0 and width <= 0.0:
             continue
-        element_ids = elements_by_material[list_idx]
-        n_e = len(element_ids)
+        members = mat_idx == list_idx
+        n_e = int(np.count_nonzero(members))
         if n_e == 0:
             continue
-        seed = getattr(mat_cfg, "yield_scatter_seed", None)
-        rng = np.random.default_rng(seed)
-        if width > 0.0:
-            # uniform U[1 - w, 1 + w] (Zhang et al. 2023 sec. 4.1)
-            factor = 1.0 + width * (2.0 * rng.random(n_e) - 1.0)
-        else:
-            z = rng.standard_normal(n_e)
-            factor = np.clip(1.0 + std * z, _YIELD_SCALE_LO, _YIELD_SCALE_HI)
-        yield_scale[element_ids] = factor
+        rows = None
+        if global_element_ids is not None:
+            rows, n_e = np.asarray(global_element_ids, dtype=np.int64), int(global_elements)
+        yield_scale[members] = _yield_factors(
+            seed=getattr(mat_cfg, "yield_scatter_seed", None),
+            std=std,
+            width=width,
+            count=n_e,
+            rows=rows,
+        )
 
     yield_scale_by_elem = ti.field(ti_type, shape=nelm)
     yield_scale_by_elem.from_numpy(yield_scale)
@@ -298,16 +342,20 @@ def _populate_orientation_fields(
 ) -> None:
     """Fill ``sim.R_palette`` (n_orient, 3, 3) and the allocator-owned ``sim.orient_id`` from orientation blocks.
 
-    Regions map to elements through ``mesh.El_dict[et]["cell_sets"]``; uncovered elements
-    get index 0, the identity. Without orientation blocks a one-entry identity palette is used.
+    Regions map to elements through ``mesh.El_dict[et]["cell_sets"]``. With several cards that
+    own elements, an element takes its orientation from its own card only: the assigned entry,
+    entry 0 of that card's palette when no assignment covers it, and the identity when the card
+    has no orientation; an assignment that reaches into another card's elements is refused.
+    With one such card, uncovered elements get entry 0, which must then be the identity unless
+    it is the only entry. Orientations of cards without elements are ignored. Without orientation
+    blocks a one-entry identity palette is used.
     """
     import numpy as np
     import taichi as ti
 
     from ticonstit.orientation import OrientationPalette
     from tifem.Sim_managers.allocation.mat_phys_id_builder import ConfigError
-    from tifem.Sim_managers.config.predicates import uses_grouped_generalized_gtn
-    from tifem.Sim_managers.factories.operator_factory import _stateless_elastic_models
+    from tifem.Sim_managers.config.predicates import owner_indices
 
     dm = getattr(sim, "domain_manager", None)
     if dm is None:
@@ -330,24 +378,25 @@ def _populate_orientation_fields(
 
     mesh = getattr(sim, "_mesh_ref", None)  # set by ComponentFactory.build below
     cards = getattr(config, "materials", ())
-    validate_owners = (
-        mesh is not None
-        and getattr(dm, "_validated", False)
-        and len(cards) > 1
-        and (
-            "anisotropic" in _stateless_elastic_models(cards)
-            or uses_grouped_generalized_gtn(config)
-        )
-    )
+    owners = owner_indices(dm) if mesh is not None else None
+    several_owners = owners is not None and len(owners) > 1
     region_elements = {}
 
     for material_index, mat_cfg in enumerate(cards):
         orientation = getattr(mat_cfg, "orientation", None)
         if orientation is None:
             continue
+        if owners is not None and material_index not in owners:
+            # Not used, but a wrong name in it is still an error. The card's own regions are
+            # checked with the materials.
+            for region_id in {r for a in orientation.assignments for r in a.regions}:
+                if region_id not in mat_cfg.regions:
+                    _orientation_region_elements(mesh, region_id)
+            continue
         palette_offset = len(all_R_matrices)
         R_matrices = orientation.get_R_matrices()
         all_R_matrices.extend(R_matrices)
+        assigned = np.zeros(nelm, dtype=bool)
 
         for assignment in orientation.assignments:
             orient_id_val = int(assignment.orient_id) + palette_offset
@@ -355,15 +404,14 @@ def _populate_orientation_fields(
                 if region_id not in region_elements:
                     region_elements[region_id] = _orientation_region_elements(mesh, region_id)
                 elements = region_elements[region_id]
-                if validate_owners:
+                if several_owners:
                     foreign = elements[dm.mat_id_orig[elements] != material_index]
                     if foreign.size:
                         raise ConfigError(
                             f"Material ID {mat_cfg.id} orientation assigns region {region_id}, "
                             f"including original element {foreign[0]} owned by another material"
                         )
-                    prior = orient_id_by_elem[elements]
-                    for previous in np.unique(prior[prior >= 0]):
+                    for previous in np.unique(orient_id_by_elem[elements[assigned[elements]]]):
                         if not np.array_equal(
                             all_R_matrices[previous], all_R_matrices[orient_id_val]
                         ):
@@ -372,6 +420,9 @@ def _populate_orientation_fields(
                                 f"assignments in region {region_id}"
                             )
                 orient_id_by_elem[elements] = orient_id_val
+                assigned[elements] = True
+        if several_owners:
+            orient_id_by_elem[(dm.mat_id_orig == material_index) & ~assigned] = palette_offset
 
     if not all_R_matrices:
         logger.debug(
@@ -381,11 +432,9 @@ def _populate_orientation_fields(
         _upload_identity_orientation(sim=sim, ti_type=ti_type, nelm=nelm)
         return
 
-    if validate_owners and not np.array_equal(all_R_matrices[0], np.eye(3)):
-        assigned = orient_id_by_elem >= 0
-        if not np.all(assigned):
-            all_R_matrices.insert(0, np.eye(3))
-            orient_id_by_elem[assigned] += 1
+    if several_owners and not np.array_equal(all_R_matrices[0], np.eye(3)):
+        all_R_matrices.insert(0, np.eye(3))
+        orient_id_by_elem[orient_id_by_elem >= 0] += 1
 
     # Uncovered elements get orient_id 0, so a merged palette must keep identity at index 0.
     if len(all_R_matrices) > 1:
@@ -428,6 +477,24 @@ def _populate_orientation_fields(
     )
 
 
+def _bound_bulk_law(config: Any, dm: Any, materials: dict) -> Any:
+    """The law for ``sim.Constit``: the first bulk law whose card owns elements.
+
+    The routes that bind one law read everything from it, the density of the adiabatic heating
+    included, so it must not come from a card without elements. If the owners are unknown it is
+    the first bulk law.
+    """
+    from ticonstit.Cohesive import CohesiveLaw
+    from tifem.Sim_managers.config.predicates import owner_indices
+
+    bulk = {key: law for key, law in materials.items() if not isinstance(law, CohesiveLaw)}
+    owners = owner_indices(dm)
+    if owners is not None:
+        ids = {card.id for index, card in enumerate(config.materials) if index in owners}
+        bulk = {key: law for key, law in bulk.items() if key in ids} or bulk
+    return next(iter(bulk.values()), None)
+
+
 def _orientation_region_elements(mesh: Any, region_id: int):
     """Resolve a cell set to original bulk element IDs."""
     import numpy as np
@@ -447,6 +514,8 @@ def _orientation_region_elements(mesh: Any, region_id: int):
                 np.asarray(cell_sets[region_id], dtype=np.int32)
                 + int(entry.get("global_offset", 0))
             )
+    if not indices and region_id in (getattr(mesh, "empty_regions", None) or {}):
+        return np.empty(0, dtype=np.int32)
     if not indices:
         raise ConfigError(
             f"Orientation assignment references region_id={region_id!r} "
@@ -568,7 +637,8 @@ def mechanical_element_tangents(sim: Any, mech_op: Any) -> Any:
     """Dense element tangents (NELM, ndof, ndof) of the mechanical operator, as a host array.
 
     ``Sim.Ktangent``, plus the hourglass stiffness K_h when the integrator applies it from its
-    factors (``enable_hourglass_factored_tangent``) and so keeps it out of that field.
+    factors (``enable_hourglass_factored_tangent``) and so keeps it out of that field. Cohesive
+    elements have their own connectivity and come from ``mech_op.cohesive_element_tangents()``.
     """
     ktangent = sim.Ktangent.to_numpy()
     integrator = getattr(mech_op, "integrator", None)
@@ -734,6 +804,289 @@ def _attach_prescribed_phase(
         op.prescribed_phase = PrescribedPhase(constraint, ndof, node2dof, phi.dtype)
 
 
+def mechanical_constraint_mask(bc_context: Any) -> Any:
+    """Host mask of the held mechanical DOFs (1 = constrained), or ``None`` without one.
+
+    The Dirichlet mask, plus the velocity-prescribed DOFs that implicit dynamics holds
+    through the displacement update. Copied once: a later Dirichlet release is not seen.
+    """
+    import numpy as np
+
+    constraints = getattr(bc_context, "constraints", None)
+    # BC mask (1 = constrained), flat node-major x dim
+    mask_np = None
+    if constraints is not None and getattr(constraints, "mask", None) is not None:
+        mask_np = np.ascontiguousarray(constraints.mask.to_numpy())
+    get_constraints = getattr(bc_context, "get_constraints", None)
+    velocity = get_constraints("velocity") if callable(get_constraints) else None
+    if getattr(velocity, "mask", None) is not None:
+        held = velocity.mask.to_numpy() != 0
+        mask_np = held if mask_np is None else (mask_np != 0) | held
+        mask_np = np.ascontiguousarray(mask_np.astype(np.int8))
+    return mask_np
+
+
+def _wire_block_jacobi_on_ranks(
+    *, config: Any, sim: Any, solvers: Any, bc_context: Any, mech_op: Any, run: Any
+) -> None:
+    """Block Jacobi of a decomposed run: ``BlockJacobiCholesky`` of the constrained blocks.
+
+    The operator completes the nodal stiffness blocks over the ranks. The factor holds the
+    constrained components as identity rows and, in implicit dynamics, the Newmark mass shift,
+    whose factor ``MechanicalSubSolver`` sets for the time step it solves. It is positive
+    definite by construction, so CG accepts it.
+
+    ``preconditioner: block_jacobi_coarse`` adds the coarse correction of the rigid-body modes of
+    every rank's piece (``PieceDeflatedPreconditioner``). Its operator is the product Newton
+    solves with at that moment: the constrained tangent, in dynamics with the mass term.
+    """
+    import numpy as np
+    import taichi as ti
+
+    from tisolvers.linear import BlockJacobiCholesky
+
+    free = ti.Vector.field(3, ti.f64, shape=(sim.Nnodes,))
+    mask = mechanical_constraint_mask(bc_context)
+    if mask is None:
+        free.fill(1.0)
+    else:
+        free.from_numpy(1.0 - mask.astype(np.float64))
+    dynamic = config.physics.mechanics.analysis_type == "implicit_dynamic"
+    precond = BlockJacobiCholesky(
+        solvers.layouts["mechanical"],
+        selection=free,
+        mass_lumped=sim.Mass if dynamic else None,
+    )
+    precond.set_assembler(mech_op.assemble_block_jacobi)
+    nonlinear = solvers.nonlinear
+    if config.solver.mechanical.preconditioner == "block_jacobi_coarse":
+        from tifem.parallel.runtime import COARSE_VECTOR
+        from tisolvers.linear import (
+            PieceCoarseSpace,
+            PieceDeflatedPreconditioner,
+            rigid_body_modes,
+        )
+
+        def nodal_vector() -> Any:
+            return ti.Vector.field(3, ti.f64, shape=(sim.Nnodes,))
+
+        points = sim.position.to_numpy()
+        space = nonlinear.space
+        coarse = PieceCoarseSpace(
+            apply_A=lambda y, x: nonlinear.jac_vec_product_user(y, x),
+            make_field=nodal_vector,
+            space=run.nodal_space() if space is None else space,
+            modes=rigid_body_modes(points, len(points), 3),
+            rank=run.ctx.rank,
+            exchange=run.vector_exchange(COARSE_VECTOR),
+            selection=free,
+        )
+        blocks = precond
+        # Small strain keeps one elastic tangent for the whole run, and every coarse inverse costs
+        # up to six tangent products per rank. In dynamics the mass factor is part of the operator.
+        precond = PieceDeflatedPreconditioner(
+            blocks,
+            coarse=coarse,
+            make_field=nodal_vector,
+            revision_provider=lambda: (mech_op.tangent_revision, blocks.newmark_a1),
+        )
+    solvers.preconditioner = precond
+    nonlinear.preconditioner = precond
+
+
+def consistent_tangent_csr_provider(*, sim: Any, mesh: Any, mech_op: Any, mask: Any) -> Any:
+    """Zero-argument provider of the constrained consistent tangent CSR of ``mech_op.apply_A``.
+
+    Bulk element tangents (with a factored hourglass stiffness), the consistent cohesive
+    element tangents and the full roller node blocks (``tangent_interface_parts``, whatever
+    ``preconditioner_matrix`` says), and identity rows and columns on the ``mask`` DOFs:
+    the matrix of the projected operator ``P K P + (I - P)`` the Newton and arc-length
+    solves use. The pattern does not depend on the values (zeros are stored).
+
+    Raises:
+        NotImplementedError: the operator gives no consistent interface parts.
+        MixedElementAssemblyError: the mesh mixes element vertex counts (first call).
+    """
+    from tifem.fe_operators.tangent_csr import assemble_global_tangent_csr
+
+    parts_of = getattr(mech_op, "tangent_interface_parts", None)
+    if not callable(parts_of):
+        raise NotImplementedError(
+            f"the mechanical operator {type(mech_op).__name__} gives no consistent interface "
+            "parts (tangent_interface_parts); its assembled tangent is not available"
+        )
+    dim = int(getattr(sim, "dim", 3))
+    nnodes = int(sim.Nnodes)
+
+    def provider():
+        parts = list(parts_of())
+        return assemble_global_tangent_csr(
+            mechanical_element_tangents(sim, mech_op),
+            mesh.domain_manager,
+            nnodes,
+            dim,
+            dirichlet_mask=mask,
+            interface=parts or None,
+        )
+
+    return provider
+
+
+def _wire_direct_solvers(
+    *, config: Any, sim: Any, mesh: Any, solvers: Any, bc_context: Any, fe_operators: Any
+) -> None:
+    """Give the direct inner solvers of Newton and arc length the consistent tangent CSR.
+
+    Experimental (``solver.mechanical.linear_solver: direct``). Refused here, before the
+    provider is built, where the assembled tangent would not be the operator's: a
+    mixed-element mesh, an operator without consistent interface parts. (A Dirichlet
+    release, which the once-copied mask would miss, is refused by the schema.) On CUDA with
+    the engine backend the values are built on the device instead of by the provider; see
+    :func:`_select_direct_tangent_route`. With the thermal PDE or damage they are never
+    built on the host there.
+
+    The factors are kept while the operator's ``tangent_revision`` stands: it counts every
+    assembly of the bulk, cohesive and load tangents, and the mask is fixed. An operator
+    without one (grouped by material) is refactorised after every assembly.
+    """
+    from tifem.fe_operators.tangent_csr import MixedElementAssemblyError
+
+    dm = mesh.domain_manager
+    nverts = {int(dm.nverts_per_type[d.etype]) for d in dm.domains}
+    if len(nverts) > 1:
+        raise MixedElementAssemblyError(
+            "solver.mechanical.linear_solver 'direct' assembles the tangent of one element "
+            f"type; this mesh mixes vertex counts {sorted(nverts)}"
+        )
+    mech_op = (fe_operators or {}).get("mechanical")
+    mask = mechanical_constraint_mask(bc_context)
+    provider = consistent_tangent_csr_provider(sim=sim, mesh=mesh, mech_op=mech_op, mask=mask)
+    revision = None
+    if hasattr(mech_op, "tangent_revision"):
+
+        def revision():
+            return mech_op.tangent_revision
+
+    inners = []
+    for owner in (getattr(solvers, "nonlinear", None), getattr(solvers, "path", None)):
+        inner = getattr(owner, "linear_solver", None)
+        if owner is not None and getattr(type(inner), "IS_DIRECT", False):
+            inner.set_csr_provider(provider, revision)
+            inners.append(inner)
+    physics = config.physics
+    coupled = any(
+        getattr(getattr(physics, name, None), "enabled", False) is True
+        for name in ("thermal", "damage")
+    )
+    _select_direct_tangent_route(
+        inners,
+        host_values_on_cuda=not coupled,
+        sim=sim,
+        mech_op=mech_op,
+        domain_manager=dm,
+        nnodes=int(sim.Nnodes),
+        dim=int(getattr(sim, "dim", 3)),
+        dirichlet_mask=mask,
+    )
+
+
+def _select_direct_tangent_route(
+    inners: list,
+    *,
+    sim: Any,
+    mech_op: Any,
+    domain_manager: Any,
+    nnodes: int,
+    dim: int,
+    dirichlet_mask: Any,
+    host_values_on_cuda: bool = True,
+) -> str:
+    """Choose where the direct solvers' matrix values are built; returns ``"device"`` or ``"host"``.
+
+    ``"device"`` where the solvers' backend takes device values (NW Engine's cuDSS solver) and
+    the active arch is CUDA: one ``DeviceTangentAssembly`` plan (CSR values only, consistent
+    tangent) is built here from the host pattern, and each solver gets its own values array
+    over it (``with_own_values``), which every refresh fills on the device and the engine
+    factorises in place. Everywhere else (the Taichi LU on a CPU, the engine on a CPU) the
+    host CSR provider stays, unchanged.
+
+    On CUDA the device route is the only one taken for a model it covers. An engine without
+    ``sparse.assemble_csr_values_into`` (or the ``tisolvers._nw_engine`` override
+    ``"reference"``) keeps the host route, logged with the reason, or is refused with
+    ``host_values_on_cuda=False``. A model the device fill cannot cover is refused by name
+    rather than run on the host route.
+
+    Raises:
+        NotImplementedError: on CUDA with the engine backend, the engine has no assembly op
+            and ``host_values_on_cuda`` is False, or the device fill cannot cover
+            this model (a switchable mechanical operator, a tangent load without device
+            nodal blocks, a ``Sim.Ktangent`` that is not an f64 ``(NELM, nd, nd)`` field, or
+            a plan the assembly refuses).
+    """
+    import taichi as ti
+
+    from tifem.fe_operators.tangent_device import (
+        CSR_ASSEMBLY_OPERATIONS,
+        QUALIFIED,
+        device_tangent_assembly_available,
+        device_tangent_assembly_for,
+        device_tangent_assembly_path,
+    )
+    from tisolvers.linear import sparse_direct
+    from tisolvers.linear.engine_rap import engine_path
+
+    if not inners:
+        return "host"
+    on_device = all(
+        getattr(inner.backend, "accepts_device_values", False) for inner in inners
+    ) and (sparse_direct._current_arch() == ti.cuda)
+    if not on_device:
+        return "host"
+    _path, reason = engine_path(
+        CSR_ASSEMBLY_OPERATIONS, QUALIFIED, ti.f64, device_tangent_assembly_available(bsr=False)
+    )
+    if reason is not None:
+        if not host_values_on_cuda:
+            raise NotImplementedError(
+                "solver.mechanical.linear_solver 'direct' on CUDA with physics.thermal or "
+                f"physics.damage builds the tangent values on the device only: {reason}. Run it "
+                "on the CPU backend, or use a Krylov linear_solver."
+            )
+        logger.warning(
+            "linear_solver 'direct': the tangent values are built on the host and uploaded at "
+            "every refresh (%s).",
+            reason,
+        )
+        return "host"
+    refusal = (
+        "solver.mechanical.linear_solver 'direct' on CUDA builds the tangent values on the "
+        "device, which does not cover this model: {}. Run it on the CPU backend, or use "
+        "gmres or fgmres."
+    )
+    reason = device_tangent_assembly_path(
+        sim, mech_op, domain_manager, ti.f64, bsr=False, consistent=True
+    )[1]
+    if reason is not None:
+        raise NotImplementedError(refusal.format(reason))
+    try:
+        plan = device_tangent_assembly_for(
+            sim,
+            mech_op,
+            domain_manager,
+            nnodes,
+            dim,
+            dirichlet_mask=dirichlet_mask,
+            consistent=True,
+            bsr=False,
+        )
+    except ValueError as exc:
+        raise NotImplementedError(refusal.format(exc)) from exc
+    for k, inner in enumerate(inners):
+        inner.set_device_source(plan if k == 0 else plan.with_own_values())
+    logger.info("linear_solver 'direct': device tangent values (engine assembly, cuDSS in place).")
+    return "device"
+
+
 def _wire_hp_multigrid_preconditioner(
     *,
     config: Any,
@@ -781,30 +1134,41 @@ def _wire_hp_multigrid_preconditioner(
     dim = int(getattr(sim, "dim", 3))
     nnodes = int(sim.Nnodes)
 
-    constraints = getattr(bc_context, "constraints", None)
-    # BC mask (1 = constrained), flat node-major x dim
-    mask_np = None
-    if constraints is not None and getattr(constraints, "mask", None) is not None:
-        mask_np = np.ascontiguousarray(constraints.mask.to_numpy())
-    # Implicit dynamics holds velocity-prescribed DOFs through the displacement update, so they
-    # are constrained for the preconditioner too.
-    get_constraints = getattr(bc_context, "get_constraints", None)
-    velocity = get_constraints("velocity") if callable(get_constraints) else None
-    if getattr(velocity, "mask", None) is not None:
-        held = velocity.mask.to_numpy() != 0
-        mask_np = held if mask_np is None else (mask_np != 0) | held
-        mask_np = np.ascontiguousarray(mask_np.astype(np.int8))
+    mask_np = mechanical_constraint_mask(bc_context)
 
     mech_op = (fe_operators or {}).get("mechanical")
 
+    interface_parts = getattr(mech_op, "preconditioner_interface_parts", None)
+    cohesive_tangents = getattr(mech_op, "cohesive_element_tangents", None)
+    load_blocks = getattr(mech_op, "load_tangent_node_blocks", None)
+
     def _csr_provider():
-        """Live Dirichlet-constrained global tangent CSR (float64), pulled every Newton step."""
+        """Live Dirichlet-constrained global tangent CSR (float64): bulk, cohesive and rollers.
+
+        Pulled when the tangent revision changes. The pattern keeps the zero entries of the
+        cohesive elements and of roller candidates out of contact (their blocks lie on nodal
+        diagonal blocks the bulk stores anyway), so a change of opening, damage, contact set
+        or roller position refreshes the hierarchy without rebuilding it.
+        """
+        if callable(interface_parts):
+            # The operator picks the form (consistent or secant, see preconditioner_matrix).
+            parts = list(interface_parts())
+        else:
+            parts = [
+                part
+                for part in (
+                    cohesive_tangents() if callable(cohesive_tangents) else None,
+                    load_blocks() if callable(load_blocks) else None,
+                )
+                if part is not None
+            ]
         return assemble_global_tangent_csr(
             mechanical_element_tangents(sim, mech_op),
             mesh.domain_manager,
             nnodes,
             dim,
             dirichlet_mask=mask_np,
+            interface=parts or None,
         )
 
     # selection S = 1 - mask (1 = free) as a (nnodes,) Vector.field(dim), the same kind as
@@ -834,7 +1198,7 @@ def _wire_hp_multigrid_preconditioner(
     precond = SmoothedAggregationAMGPreconditioner(
         amg_layout,
         num_levels=int(getattr(opts, "num_levels", 25)),
-        smoother_steps=int(getattr(opts, "smoother_steps", 3)),
+        smoother_steps=int(getattr(opts, "smoother_steps", 1)),
         theta=float(getattr(opts, "theta", 0.08)),
         max_coarse=int(getattr(opts, "max_coarse", 32)),
         block_size=dim,
@@ -848,11 +1212,25 @@ def _wire_hp_multigrid_preconditioner(
         frozen=getattr(opts, "refresh", "on_change") == "frozen",
     )
 
-    # one instance in both slots so the per-Newton assemble() refresh reaches the inner solve
+    _select_hp_multigrid_refresh_route(
+        precond,
+        getattr(opts, "refresh_route", "auto"),
+        sim=sim,
+        mech_op=mech_op,
+        domain_manager=mesh.domain_manager,
+        nnodes=nnodes,
+        dim=dim,
+        dirichlet_mask=mask_np,
+    )
+
+    # one instance in every slot so the per-Newton assemble() refresh reaches the inner solve
     solvers.preconditioner = precond
     nonlinear = getattr(solvers, "nonlinear", None)
     if nonlinear is not None:
         nonlinear.preconditioner = precond
+    path_solver = getattr(solvers, "path", None)
+    if path_solver is not None:
+        path_solver.preconditioner = precond
 
     # NewtonKrylov reads use_precond when it lazily builds the inner solver: fail loud now
     from tisolvers.linear.base import PreconditionerBase
@@ -865,6 +1243,74 @@ def _wire_hp_multigrid_preconditioner(
         )
 
 
+def _select_hp_multigrid_refresh_route(
+    precond: Any,
+    route: str,
+    *,
+    sim: Any,
+    mech_op: Any,
+    domain_manager: Any,
+    nnodes: int,
+    dim: int,
+    dirichlet_mask: Any,
+) -> str:
+    """Choose how the hp_multigrid preconditioner refreshes; returns ``"device"`` or ``"host"``.
+
+    The device route assembles the constrained tangent on the device
+    (``tifem.fe_operators.tangent_device``) and computes the coarse operators with the engine
+    SpGEMM (``tisolvers.linear.engine_rap``). It is taken when ``route`` is ``"auto"``, both
+    engine paths are selected for the preconditioner's dtype on the current backend (see
+    ``tisolvers._nw_engine``), the model is supported, and the device plan builds. Otherwise
+    the host route stays: the host CSR from ``csr_provider`` and ``TaichiRAPNumericRefresh``,
+    whose ``last_fallback_reason`` records why. The choice is made once, here, before the
+    first solve, and logged once. Errors during a refresh on the device route (a nonzero
+    engine status, a nonfinite tangent) raise; they never switch routes.
+    """
+    from tifem.fe_operators.tangent_device import (
+        device_tangent_assembly_for,
+        device_tangent_assembly_path,
+    )
+    from tisolvers.linear import EngineSpGEMMNumericRefresh, TaichiRAPNumericRefresh
+    from tisolvers.linear.engine_rap import refresh_path
+
+    if route == "host":
+        reason = "hp_multigrid.refresh_route is 'host'"
+    else:
+        reason = (
+            refresh_path(precond.dtype)[1]
+            or device_tangent_assembly_path(sim, mech_op, domain_manager, precond.dtype)[1]
+        )
+    if reason is None:
+        try:
+            plan = device_tangent_assembly_for(
+                sim, mech_op, domain_manager, nnodes, dim, dirichlet_mask=dirichlet_mask
+            )
+        except ValueError as exc:
+            reason = f"the device tangent assembly refused this model: {exc}"
+    if reason is not None:
+        backend = TaichiRAPNumericRefresh()
+        backend.last_fallback_reason = reason
+        precond.set_numeric_backend(backend)
+        precond.set_device_fine_source(None)
+        logger.info("hp_multigrid: host refresh route (%s).", reason)
+        return "host"
+    precond.set_numeric_backend(EngineSpGEMMNumericRefresh())
+    precond.set_device_fine_source(plan)
+    logger.info("hp_multigrid: device refresh route (engine tangent assembly and SpGEMM).")
+    return "device"
+
+
+def cohesive_law_cards(materials: dict[int, Any]) -> list[tuple[int, Any]]:
+    """``(card id, law)`` of every cohesive law in ``materials``, in the order they were built.
+
+    A cohesive interface runs with the first. The interface element and the checkpoint layout
+    both read the cards from here, so they agree on which one that is.
+    """
+    from ticonstit.Cohesive import CohesiveLaw
+
+    return [(card, law) for card, law in materials.items() if isinstance(law, CohesiveLaw)]
+
+
 def _build_cohesive_element(
     *,
     config: Any,
@@ -873,86 +1319,141 @@ def _build_cohesive_element(
     materials: dict[int, Any],
     ti_type: Any,
 ) -> None:
-    """Build ``sim.cohesive_element`` when ``config.mesh.cohesive_block`` is set.
+    """Build ``sim.cohesive_element`` from ``config.mesh.cohesive_block`` and ``precrack_block``.
 
     Face provider from the block's ``2*nface`` columns (8 -> ``FaceQuad8``, 4 -> ``FaceQuad4``),
-    quadrature ``config.mesh.cohesive_quadrature``, tangent form ``config.mesh.cohesive_tangent``;
-    connectivity is bottom face then top face.
+    quadrature ``config.mesh.cohesive_quadrature``, tangent form ``config.mesh.cohesive_tangent``
+    and variant ``config.mesh.cohesive_tangent_variant``; connectivity is bottom face then top face.
+    The rows of ``cohesive_block`` (intact) come first; the rows of ``precrack_block`` follow in
+    the same element and start fully failed. Either block may be given alone: with
+    ``precrack_block`` only, every row starts failed.
     A configured block that cannot be resolved, or has no ``CohesiveLaw``, raises
-    (see lesson L028).
+    (see lesson L028). So does a face that both blocks list. With several cohesive cards the
+    interface takes the first one built.
     """
-    mesh_cfg = getattr(config, "mesh", None)
-    block = getattr(mesh_cfg, "cohesive_block", None) if mesh_cfg is not None else None
-    # a non-str block (mock config) means "not configured"; see lesson L028
-    if not block or not isinstance(block, str):
-        return
+    from tifem.Sim_managers.config.predicates import cohesive_block_names
 
-    el_dict = getattr(mesh, "El_dict", None)
-    if not isinstance(el_dict, dict):
-        el_dict = None
+    mesh_cfg = getattr(config, "mesh", None)
+    # (config key, block name) of each configured block, intact first. A non-str value (mock
+    # config) means "not configured"; see lesson L028
+    named = cohesive_block_names(mesh_cfg)
+    if not named:
+        return
+    block = named[0][1]
+    precrack_block = dict(named).get("precrack_block")
 
     # MeshFactory normally fills El_dict; fall back to mesh.surfaces, else fail loud
     # (see lesson L028).
-    if el_dict is None or block not in el_dict:
-        populate = getattr(mesh, "populate_cohesive_block", None)
-        populated = bool(populate(block)) if callable(populate) else False
+    for key, name in named:
         el_dict = getattr(mesh, "El_dict", None)
         if not isinstance(el_dict, dict):
             el_dict = None
-        if not populated or el_dict is None or block not in el_dict:
+        if el_dict is not None and name in el_dict:
+            continue
+        populate = getattr(mesh, "populate_cohesive_block", None)
+        populated = bool(populate(name)) if callable(populate) else False
+        el_dict = getattr(mesh, "El_dict", None)
+        if not isinstance(el_dict, dict):
+            el_dict = None
+        if not populated or el_dict is None or name not in el_dict:
             surfaces = getattr(mesh, "surfaces", None) or {}
             raise RuntimeError(
-                f"Cohesive run misconfigured: config.mesh.cohesive_block="
-                f"{block!r} is set, but the block could not be resolved into "
+                f"Cohesive run misconfigured: config.mesh.{key}="
+                f"{name!r} is set, but the block could not be resolved into "
                 "mesh.El_dict and is not derivable from mesh.surfaces. "
                 f"Searched mesh.El_dict keys="
                 f"{sorted(el_dict.keys()) if isinstance(el_dict, dict) else None!r} "
                 f"and mesh.surfaces keys={sorted(surfaces.keys())!r}. "
                 "Author the cohesive interface as two coincident face sets "
-                f"{block!r} (bottom) + {block + '_top'!r} (top), or provide a "
+                f"{name!r} (bottom) + {name + '_top'!r} (top), or provide a "
                 "single pre-paired (n_elem, 2*nface) block named "
-                f"{block!r}. Refusing to silently run bulk-only."
+                f"{name!r}. Refusing to silently run bulk-only."
             )
+    el_dict = mesh.El_dict
 
-    from ticonstit.Cohesive import CohesiveLaw
-
-    cohesive_law = next((obj for obj in materials.values() if isinstance(obj, CohesiveLaw)), None)
-    if cohesive_law is None:
+    laws = cohesive_law_cards(materials)
+    if not laws:
         raise RuntimeError(
-            f"Cohesive run misconfigured: config.mesh.cohesive_block={block!r} "
+            f"Cohesive run misconfigured: config.mesh.{named[0][0]}={block!r} "
             "is set and the block resolved in mesh.El_dict, but no cohesive "
             "material (a ticonstit CohesiveLaw) was built by MaterialFactory. "
             "Add a Cohesive material to the config whose region covers the "
             "cohesive block. Refusing to silently run bulk-only."
         )
-
-    # the cohesive face block must stay out of the bulk element types (else double-counted)
-    bulk_et_names = getattr(mesh, "el_type_names", None)
-    if bulk_et_names is not None and block in bulk_et_names:
-        raise RuntimeError(
-            f"Cohesive block {block!r} appears in mesh.el_type_names "
-            f"({list(bulk_et_names)!r}); it must be excluded from the bulk "
-            "DomainManager mat/phys-id assignment (it is a cohesive face block, "
-            "not a bulk solid element). This indicates the mesh loader registered "
-            "the cohesive block as a bulk volume type — fix the loader so the "
-            "cohesive block stays out of el_type_names / NELM."
+    # The interface element applies one law to all its faces: the first cohesive card built
+    # (MaterialFactory builds them in deck order).
+    law_card, cohesive_law = laws[0]
+    if len(laws) > 1:
+        logger.warning(
+            "ComponentFactory: the deck has cohesive material cards with ids %s; the cohesive "
+            "interface runs with card %s, the first in deck order.",
+            sorted(card for card, _ in laws),
+            law_card,
         )
 
     import numpy as np
 
-    connectivity = np.asarray(el_dict[block]["connectivity"], dtype=np.int32)
-    if connectivity.ndim != 2:
+    # the cohesive face blocks must stay out of the bulk element types (else double-counted)
+    bulk_et_names = getattr(mesh, "el_type_names", None)
+    blocks = []
+    n_intact = 0
+    for key, name in named:
+        if bulk_et_names is not None and name in bulk_et_names:
+            raise RuntimeError(
+                f"Cohesive block {name!r} appears in mesh.el_type_names "
+                f"({list(bulk_et_names)!r}); it must be excluded from the bulk "
+                "DomainManager mat/phys-id assignment (it is a cohesive face block, "
+                "not a bulk solid element). This indicates the mesh loader registered "
+                "the cohesive block as a bulk volume type — fix the loader so the "
+                "cohesive block stays out of el_type_names / NELM."
+            )
+        rows = np.asarray(el_dict[name]["connectivity"], dtype=np.int32)
+        if rows.ndim != 2:
+            raise RuntimeError(
+                f"Cohesive block {name!r} connectivity must be 2-D "
+                f"(n_elem, 2*nface); got ndim={rows.ndim}, "
+                f"shape={rows.shape}."
+            )
+        if rows.shape[1] % 2 != 0:
+            raise RuntimeError(
+                f"Cohesive block {name!r} connectivity has an odd column count "
+                f"{rows.shape[1]}; expected 2*nface (bottom-face nodes then top-face nodes)."
+            )
+        if key == "cohesive_block":
+            n_intact = rows.shape[0]
+        blocks.append(rows)
+
+    # One element holds both blocks: the intact rows first, then the pre-cracked rows. A block
+    # without faces adds no rows, so its column count is not compared.
+    filled = [rows for rows in blocks if rows.shape[0] > 0]
+    if not filled:
         raise RuntimeError(
-            f"Cohesive block {block!r} connectivity must be 2-D "
-            f"(n_elem, 2*nface); got ndim={connectivity.ndim}, "
-            f"shape={connectivity.shape}."
+            "Cohesive run misconfigured: "
+            + " and ".join(f"config.mesh.{key}={name!r}" for key, name in named)
+            + " resolved to no faces; a cohesive interface needs at least one."
         )
+    if len(filled) == 2 and filled[1].shape[1] != filled[0].shape[1]:
+        raise RuntimeError(
+            f"Cohesive block {block!r} has {filled[0].shape[1] // 2} nodes per face and "
+            f"pre-crack block {precrack_block!r} has {filled[1].shape[1] // 2}; the two blocks "
+            "share one cohesive element and must have the same face type."
+        )
+    if len(filled) == 2:
+        # A face listed in both blocks would be assembled twice: bonded by its intact row in
+        # tension and carrying the compression penalty twice. Coincident top and bottom nodes
+        # make the node set of a face pair unique, whatever the order it is written in.
+        per_block = [np.unique(np.sort(pairs, axis=1), axis=0) for pairs in filled]
+        pairs, counts = np.unique(np.concatenate(per_block, axis=0), axis=0, return_counts=True)
+        shared = pairs[counts > 1]
+        if shared.shape[0] > 0:
+            raise RuntimeError(
+                f"Cohesive run misconfigured: {shared.shape[0]} face pair(s) are listed in both "
+                f"config.mesh.cohesive_block={block!r} and config.mesh.precrack_block="
+                f"{precrack_block!r} (first: nodes {shared[0].tolist()}). A face is either "
+                "intact or pre-cracked; remove it from one of the two blocks."
+            )
+    connectivity = np.concatenate(filled, axis=0)
     n_elem, ncols = connectivity.shape
-    if ncols % 2 != 0:
-        raise RuntimeError(
-            f"Cohesive block {block!r} connectivity has an odd column count "
-            f"{ncols}; expected 2*nface (bottom-face nodes then top-face nodes)."
-        )
     nface = ncols // 2
 
     from tifem.Ref_elements.face_elements import FaceQuad4, FaceQuad8
@@ -976,19 +1477,58 @@ def _build_cohesive_element(
     if not isinstance(tangent, str):
         # a mock config attribute means "not configured"
         tangent = "assembled"
+    variant = getattr(mesh_cfg, "cohesive_tangent_variant", "symmetric")
+    if not isinstance(variant, str):
+        variant = "symmetric"
+    # Regions of the interface (mesh.cohesive_regions): per-element law parameters and start
+    # damage. Without the key nothing below changes: no parameter table, no seeds.
+    regions = getattr(mesh_cfg, "cohesive_regions", None)
+    resolved = None
+    if isinstance(regions, list) and regions:
+        from tifem.Sim_managers.factories.cohesive_regions import resolve_regions
+
+        resolved = resolve_regions(
+            regions,
+            law=cohesive_law,
+            connectivity=connectivity,
+            coords=np.asarray(mesh.XYZnp, dtype=np.float64),
+            surfaces=getattr(mesh, "surfaces", None) or {},
+            point_sets=getattr(mesh, "point_sets", None) or {},
+            precracked_rows=np.arange(n_intact, n_elem),
+            mixed_surfaces=getattr(mesh, "mixed_surfaces", None) or {},
+        )
     cohesive_element = CohesiveInterface(
-        n_elem, face=face, law=cohesive_law, dtype=ti_type, tangent=tangent
+        n_elem,
+        face=face,
+        law=cohesive_law,
+        dtype=ti_type,
+        tangent=tangent,
+        point_params=None if resolved is None else resolved.point_params,
+        tangent_variant=variant,
     )
     cohesive_element.set_connectivity(connectivity)
+    if n_elem > n_intact:
+        cohesive_element.seed_failed(np.arange(n_intact, n_elem))
+    if resolved is not None:
+        # The same seeding as the pre-crack block: damage in the committed and trial history.
+        for rows, damage in resolved.damage_seeds:
+            cohesive_element.seed_damage(rows, damage)
+        cohesive_element.region_rows = resolved.rows_by_region
+        cohesive_element.region_param_rows = resolved.param_rows_by_region
     sim.cohesive_element = cohesive_element
     logger.info(
-        "ComponentFactory: built CohesiveInterface for block %r "
-        "(n_elem=%d, nface=%d, quadrature=%s).",
-        block,
+        "ComponentFactory: built CohesiveInterface for %s (n_elem=%d, nface=%d, quadrature=%s).",
+        " and ".join(f"block {name!r}" for _, name in named),
         n_elem,
         nface,
         quadrature,
     )
+    if precrack_block is not None:
+        logger.info(
+            "ComponentFactory: the last %d cohesive elements (block %r) start fully failed.",
+            n_elem - n_intact,
+            precrack_block,
+        )
 
 
 @dataclass
@@ -1036,7 +1576,7 @@ class ComponentFactory:
                     )
                 element = None
             else:
-                element = ElementFactory.create(config.mesh, config.physics, ti_type=ti_type)
+                element = ElementFactory.for_config(config, ti_type=ti_type)
         except Exception as exc:
             raise RuntimeError(f"ElementFactory failed: {exc}") from exc
 
@@ -1088,23 +1628,22 @@ class ComponentFactory:
 
         # 3. Materials
         try:
-            from tifem.Sim_managers.factories.material_factory import MaterialFactory
+            from tifem.Sim_managers.factories.material_factory import (
+                MaterialFactory,
+                gtn_material_options,
+            )
 
-            materials = MaterialFactory.create(config.materials, ti_type=ti_type)
+            materials = MaterialFactory.create(
+                config.materials, ti_type=ti_type, **gtn_material_options(config)
+            )
         except Exception as exc:
             raise RuntimeError(f"MaterialFactory failed: {exc}") from exc
 
-        # 3b. sim.Constit = first BULK law (integrators read sim.Constit.StressModel); cohesive
-        #     laws, built first and co-keyed by id, are skipped.
+        # 3b. sim.Constit: the law that integrators without per-card laws read.
         if materials:
-            from ticonstit.Cohesive import CohesiveLaw
-
-            first_bulk = next(
-                (m for m in materials.values() if not isinstance(m, CohesiveLaw)),
-                None,
-            )
-            if first_bulk is not None:
-                sim.Constit = first_bulk
+            bound = _bound_bulk_law(config, getattr(sim, "domain_manager", None), materials)
+            if bound is not None:
+                sim.Constit = bound
             sim._materials = materials
 
         boundary = getattr(config, "boundary_conditions", None)
@@ -1321,7 +1860,7 @@ class ComponentFactory:
             raise RuntimeError(f"Elastic stiffness-field allocation failed: {exc}") from exc
 
         # 3e. Cohesive interface element: built only when a CohesiveLaw material and
-        #     config.mesh.cohesive_block are both present; otherwise None.
+        #     config.mesh.cohesive_block or precrack_block are present; otherwise None.
         sim.cohesive_element = None
         try:
             _build_cohesive_element(
@@ -1332,6 +1871,8 @@ class ComponentFactory:
 
         # 4. Solvers
         nnodes = sim.Nnodes
+        run = vars(sim).get("parallel_run")
+        space = None if run is None else run.solver_space()
         try:
             from tifem.Sim_managers.factories.solver_factory import SolverFactory
 
@@ -1349,6 +1890,7 @@ class ComponentFactory:
                 ndof_damage=ndof_damage,
                 ti_type=ti_type,
                 **thermal_layout,
+                **({} if space is None else {"space": space, "damage_space": run.damage_space()}),
             )
         except Exception as exc:
             raise RuntimeError(f"SolverFactory failed: {exc}") from exc
@@ -1360,6 +1902,9 @@ class ComponentFactory:
             )
 
             fe_operators = FEOperatorFactory.create(config, sim)
+            if space is not None:
+                # Before the strategy exists: it reads the operator's failure flags once.
+                run.bind_operator(fe_operators["mechanical"], fe_operators.get("phase_field"))
         except Exception as exc:
             raise RuntimeError(f"FEOperatorFactory failed: {exc}") from exc
 
@@ -1402,6 +1947,9 @@ class ComponentFactory:
             nonlinear = getattr(solvers, "nonlinear", None)
             if nonlinear is not None:
                 nonlinear.preconditioner = diag_precond
+            path_solver = getattr(solvers, "path", None)
+            if path_solver is not None:
+                path_solver.preconditioner = diag_precond
 
             # the Taichi-native fallback calls the linear solver directly, so FGMRES needs the
             # resolved diagonal on its own slot (else it silently runs unpreconditioned)
@@ -1440,7 +1988,9 @@ class ComponentFactory:
                     "if you reach this from a different integrator, port the "
                     "assemble_block_jacobi wrapper there too."
                 )
-            solvers.preconditioner.set_assembler(integrator.assemble_block_jacobi)
+            # The operator's own scatter adds the cohesive and roller blocks to the bulk ones.
+            assembler = getattr(mech_op, "assemble_block_jacobi", None)
+            solvers.preconditioner.set_assembler(assembler or integrator.assemble_block_jacobi)
 
         _wire_additive_schwarz_preconditioners(
             config=config,
@@ -1453,7 +2003,11 @@ class ComponentFactory:
         # 6. BC context
         scalar_bc_context = None
         try:
-            from tifem.Sim_managers.factories.bc_factory import BCContextFactory
+            from tifem.Sim_managers.factories.bc_factory import (
+                BCContextFactory,
+                bind_face_pressure_loads,
+                end_pressure_with_eroded_elements,
+            )
 
             if heat_flux:
                 if set(fe_operators) != {"thermal"}:
@@ -1487,11 +2041,30 @@ class ComponentFactory:
                 bc_context, time_bcs = BCContextFactory.create(
                     config, mesh, nnodes=nnodes, dim=3, ti_type=ti_type
                 )
+                end_pressure_with_eroded_elements(bc_context, fe_operators.get("mechanical"))
+                bind_face_pressure_loads(bc_context, sim)
                 # This context's loads are nodal force vectors (traction, body force, follower
                 # pressure); the scalar thermal and phase-field residuals must not assemble them.
                 scalar_bc_context = dataclasses.replace(bc_context, loads=None, explicit_loads=None)
         except Exception as exc:
             raise RuntimeError(f"BCContextFactory failed: {exc}") from exc
+
+        # 6b. Rollers: an external load with a tangent, built here because it binds sim fields.
+        try:
+            from tifem.Sim_managers.factories.contact_factory import build_rollers
+
+            rollers = build_rollers(config, mesh, sim, ti_type)
+        except Exception as exc:
+            raise RuntimeError(f"Roller contact wiring failed: {exc}") from exc
+        if rollers is not None:
+            if bc_context.loads:
+                bc_context.loads.append(rollers)
+            else:
+                bc_context.loads = [rollers]
+            # Under path following lambda sets the amplitudes; the time updater would reset them.
+            if getattr(config.solver, "path", "none") != "arc_length":
+                time_bcs.append(rollers)
+        sim.rollers = rollers
 
         checked_coupling = (
             _thermal_enabled
@@ -1547,6 +2120,44 @@ class ComponentFactory:
                 )
 
         _attach_prescribed_phase(config, sim, fields, fe_operators, bc_context)
+
+        if space is not None:
+            if bc_context.constraints is None:
+                # A piece that no condition touches takes the same steps as its peers.
+                from tifem.bc_loads import DirichletNodesVector
+
+                bc_context.constraints = DirichletNodesVector(
+                    ti.Vector.field(3, ti.i8, shape=(nnodes,)),
+                    ti.Vector.field(3, ti_type, shape=(nnodes,)),
+                    name="dirichlet_displacement",
+                )
+        if solvers.preconditioner == "block_jacobi_pending":
+            _wire_block_jacobi_on_ranks(
+                config=config,
+                sim=sim,
+                solvers=solvers,
+                bc_context=bc_context,
+                mech_op=fe_operators["mechanical"],
+                run=run,
+            )
+
+        # 7a. A direct inner solve needs the BC mask and the live consistent tangent.
+        if getattr(solvers, "direct", False) is True:
+            _wire_direct_solvers(
+                config=config,
+                sim=sim,
+                mesh=mesh,
+                solvers=solvers,
+                bc_context=bc_context,
+                fe_operators=fe_operators,
+            )
+
+        if getattr(config.physics, "coupling_mode", None) == "monolithic":
+            from tifem.Sim_managers.factories.monolithic_factory import build_monolithic_solver
+
+            solvers.monolithic = build_monolithic_solver(
+                config=config, sim=sim, mesh=mesh, fe_operators=fe_operators, bc_context=bc_context
+            )
 
         # 7b. hp_multigrid needs the BC mask and live Sim.Ktangent; it must be on
         #     nonlinear.preconditioner before the first step().

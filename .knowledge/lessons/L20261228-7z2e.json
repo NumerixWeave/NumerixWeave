@@ -1,0 +1,33 @@
+{
+  "id": "L20261228-7z2e",
+  "date_found": "2026-12-27",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "tests.integration.gtn.test_rate_tangent",
+    "file": "libs/ticonstit/tests/integration/gtn/test_rate_tangent.py",
+    "symbol": "reference of the refinement test",
+    "line_hint": "rate path with many steps against one implicit step"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Work on the hardening of the GTN return; the accepted difference of the two paths had a floor of 1e-3 to 2e-2."
+  },
+  "symptom": "A refinement test of the GTN rate path stopped improving at a difference of 1e-3 to 2e-2 from its reference. The tolerance was set to that floor, so the test could not see an error of the rate path below it.",
+  "root_cause": "The reference was a single implicit step over the whole increment. It has a step error of its own, which does not change when the tested path is refined. The path also imposed the triaxiality on the trial stress only, so its steps alternated between plastic and elastic.",
+  "fix": "Both paths are refined and compared at a zero step, where they must agree, and later also with a Runge-Kutta solution of the rate equations. Every step ends at the prescribed triaxiality.",
+  "prevention": "The reference of a convergence test must be more accurate than the finest tested result: a closed form, an independent high-order solution, or an extrapolation to a zero step. A floor in the error is a finding about the reference or the path, never a tolerance. Assert the order of convergence, not only the last difference.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261201-k2x5"
+  ],
+  "notes": "Commit on branch fix/gtn-hardening-end-of-step, not on main when this was recorded: 'ticonstit tests: the rate GTN path is compared with the implicit path at a zero step' and 'ticonstit tests: the GTN paths are compared with a Runge-Kutta solution of the rate equations'."
+}

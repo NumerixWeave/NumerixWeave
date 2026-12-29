@@ -104,7 +104,13 @@ The order in an entry point is `bind_from_environment()`, then `ti.init`, then
 - [Transport contract](transport.md): buffers, tags, ordering, completion and errors.
 - [Exchange schedules](schedules.md): row and slab schedules, their one-time validation,
   refresh and assemble, the pack kernels and the debug sequence word.
+- [Redistribution](redistribution.md): moving a whole grid between two box decompositions,
+  for example the transpose of a distributed Fourier transform.
 - [Reductions and step status](collectives.md): bitwise-identical host reductions, the
   collective failure check and the abort backstop.
+- [Lane allreduce](allreduce.md): reducing up to 128 lanes of a transport buffer in place,
+  on the GPU under `nccl`, and what each order promises about bits.
+- [Sharded checkpoints](checkpoint.md): one file per rank, a manifest published last, and the
+  validation before a restart.
 - [Testing multi-rank code](testing.md): `run_ranks`, the loopback launcher and the GPU
   self-test.

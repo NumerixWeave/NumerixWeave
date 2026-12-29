@@ -356,7 +356,10 @@ def test_even_grid_plane_zeroes_nyquist_planes():
     assert np.any(comp[h, :, :] != 0.0)
     mask = np.ones((n, n, n), dtype=bool)
     mask[h, :, :] = mask[:, h, :] = mask[:, :, h] = False
-    np.testing.assert_array_equal(comp[mask], plane[mask])
+    # Off the Nyquist planes both policies give the same 1/|xi|^2, but from separately compiled
+    # kernels that may round |xi|^2 differently (an ulp or two on arm64 and CUDA): f64
+    # tolerance. The DC entry is an exact zero in both, and atol=0 keeps it exact.
+    np.testing.assert_allclose(plane[mask], comp[mask], rtol=1e-10, atol=0.0)
 
 
 @pytest.mark.parametrize("freq", ["Standard", "Central"])

@@ -12,6 +12,7 @@ more wall time than the iterations it saves.
 import numpy as np
 import taichi as ti
 
+from tifft.Sim_managers.wiring.strain_block import _MANDEL_AXES, _SQRT2
 from tisolvers.linear.base import PreconditionerBase
 
 
@@ -93,7 +94,23 @@ class ReferenceGreenPreconditioner(PreconditionerBase):
                 "tensor singular and the preconditioner meaningless."
             )
         self.lame = (lam, mu)
+        self._fill_symbol(lam, mu)
+        self.ready = True
+        if self._assemble_hook is not None:
+            self._assemble_hook(0 if self._reference is not None else 6)
 
+    def restore_reference(self, lam: float, mu: float) -> None:
+        """Take the reference that the run before a restart derived at its first solve.
+
+        A pinned reference is not derived again, so deriving one from the tangent at the restart
+        would give another preconditioner. On x slabs a collective.
+        """
+        self.lame = (float(lam), float(mu))
+        self._fill_symbol(*self.lame)
+        self.ready = True
+
+    def _fill_symbol(self, lam: float, mu: float) -> None:
+        """Invert the acoustic tensor of every stored mode into ``N_real`` and ``N_imag``."""
         real = self.sd.Xis.to_numpy()
         imag = (
             np.zeros_like(real)
@@ -127,9 +144,12 @@ class ReferenceGreenPreconditioner(PreconditionerBase):
         inverse = inverse.reshape(*self.sd.Xis.shape, 3, 3)
         self.N_real.from_numpy(np.ascontiguousarray(inverse.real))
         self.N_imag.from_numpy(np.ascontiguousarray(inverse.imag))
-        self.ready = True
-        if self._assemble_hook is not None:
-            self._assemble_hook(0 if self._reference is not None else 6)
+
+    @ti.func
+    def displacement_mode(self, I, v_real, v_imag):
+        """``u = N v`` at one mode, for ``v = B conj(xi)``."""
+        n_real, n_imag = self.N_real[I], self.N_imag[I]
+        return n_real @ v_real - n_imag @ v_imag, n_real @ v_imag + n_imag @ v_real
 
     @ti.func
     def _gamma_mode(self, I, b_real, b_imag):
@@ -205,3 +225,61 @@ class ReferenceGreenPreconditioner(PreconditionerBase):
         sd.fft.ifft_tensor(sd.res1, sd.res2)
         _copy_torch_to_field_kernel(z, sd.res1)
         self.apply_calls += 1
+
+
+@ti.data_oriented
+class SlabReferenceGreenPreconditioner(ReferenceGreenPreconditioner):
+    """:class:`ReferenceGreenPreconditioner` for a grid cut into x slabs.
+
+    The same operator: the reference is the isotropic part of the mean tangent over the whole
+    grid, equal in every bit on every rank, and each rank holds the inverse acoustic tensors of
+    its own modes. :meth:`assemble` and :meth:`apply` are collectives.
+
+    Args:
+        sd: a ``SimData`` built with ``slab``, with its mechanical projection enabled before the
+            first :meth:`assemble`.
+        **options: those of :class:`ReferenceGreenPreconditioner`.
+    """
+
+    COLLECTIVE_APPLY = True
+
+    def __init__(self, sd, **options):
+        if getattr(sd, "slab", None) is None:
+            raise ValueError("SlabReferenceGreenPreconditioner needs a state on x slabs")
+        super().__init__(sd, **options)
+
+    def isotropic_reference_from_tangent(self) -> tuple[float, float]:
+        """``(lambda0, mu0)`` from the mean tangent of the whole grid.
+
+        The six probes of the serial class, reduced to their averages at once, so that no 6x6
+        block is stored per voxel. The probe field is freed at the end.
+        """
+        sd = self.sd
+        stress = sd._mechanical_field_projector().stress
+        builder = ti.FieldsBuilder()
+
+        def allocate():
+            probe = ti.Matrix.field(3, 3, sd.default_fp)
+            builder.dense(ti.ijk, sd.dims).place(probe)
+            return probe, builder.finalize()
+
+        probe, tree = sd.slab.build("the tangent probe", allocate)
+        bulk_sum = shear_sum = 0.0
+        try:
+            for column, (i, j) in enumerate(_MANDEL_AXES):
+                scale = 1.0 if i == j else 1.0 / _SQRT2
+                sd._fill_mechanical_probe(probe, i, j, scale)
+                sd._calc_mechanical_tangent_fields(probe, stress)
+                mean = sd.Output.homogenize_tensor(stress)
+                if column < 3:
+                    bulk_sum += float(np.trace(mean))
+                else:
+                    shear_sum += _SQRT2 * 0.5 * float(mean[i, j] + mean[j, i])
+        finally:
+            tree.destroy()
+        bulk, shear = bulk_sum / 9.0, shear_sum / 6.0
+        return bulk - 2.0 * shear / 3.0, shear
+
+    def _fill_symbol(self, lam: float, mu: float) -> None:
+        fill = super()._fill_symbol
+        self.sd.slab.build("the inverse acoustic tensors", lambda: fill(lam, mu))

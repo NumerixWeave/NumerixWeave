@@ -9,6 +9,14 @@ from pathlib import Path
 import numpy as np
 
 
+def _vtk_type(array: np.ndarray) -> bytes:
+    """VTK's name of the array's number type (``Float32``, ``Int32``, ``UInt8``, ...)."""
+    kinds = {"f": "Float", "i": "Int", "u": "UInt"}
+    if array.dtype.kind not in kinds:
+        raise TypeError(f"a VTU file cannot hold values of type {array.dtype}")
+    return f"{kinds[array.dtype.kind]}{8 * array.dtype.itemsize}".encode()
+
+
 class VTUWriter:
     """Stateless ``.vtu`` / ``.pvd`` writer (static methods)."""
 
@@ -92,9 +100,9 @@ class VTUWriter:
                 for k, a in point_arrays.items():
                     comps = a.shape[1] if a.ndim == 2 else 1
                     f.write(
-                        b'        <DataArray type="Float32" Name="%s"'
+                        b'        <DataArray type="%s" Name="%s"'
                         b' NumberOfComponents="%d" format="appended" offset="%d"/>\n'
-                        % (k.encode(), comps, offsets[f"PD::{k}"])
+                        % (_vtk_type(a), k.encode(), comps, offsets[f"PD::{k}"])
                     )
                 f.write(b"      </PointData>\n")
 
@@ -103,9 +111,9 @@ class VTUWriter:
                 for k, a in cell_arrays.items():
                     comps = a.shape[1] if a.ndim == 2 else 1
                     f.write(
-                        b'        <DataArray type="Float32" Name="%s"'
+                        b'        <DataArray type="%s" Name="%s"'
                         b' NumberOfComponents="%d" format="appended" offset="%d"/>\n'
-                        % (k.encode(), comps, offsets[f"CD::{k}"])
+                        % (_vtk_type(a), k.encode(), comps, offsets[f"CD::{k}"])
                     )
                 f.write(b"      </CellData>\n")
 

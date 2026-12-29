@@ -44,16 +44,18 @@ class ImplicitDynamicStrategy(SolveStrategyBase):
             solver_set=self.components.solvers,
             config=self._config,
             sim=self._sim,
+            parallel_run=self.parallel_run,
         )
         # Loads the operator lumped mass into the Newmark mass mirror; without it the
         # effective residual carries no inertia. see lesson L490
         self._mech_sub.initialize()
 
         time_cfg = self._config.solver.time
-        if isinstance(time_cfg.dt, (int, float)):
-            self.dt = time_cfg.dt
-        elif time_cfg.n_steps is not None and time_cfg.total > 0:
+        # n_steps overrides dt, as on every route: the run then ends on total.
+        if time_cfg.n_steps is not None:
             self.dt = time_cfg.total / time_cfg.n_steps
+        elif isinstance(time_cfg.dt, (int, float)):
+            self.dt = time_cfg.dt
         else:
             raise ValueError(
                 "implicit_dynamic requires an explicit dt or n_steps; "
@@ -91,14 +93,15 @@ class ImplicitDynamicStrategy(SolveStrategyBase):
         self._update_bcs(t)
 
         self._mech_sub._debug_step_hint = step
-        sub_result = self._mech_sub.step(t, self._dt)
+        with self._solving():
+            sub_result = self._mech_sub.step(t, self._dt)
         sub_meta = sub_result.metadata or {}
         failed = newton_failed(sub_result.converged, sub_meta.get("status"))
 
         # Commit every kept step: a converged one and a 'stagnated' one (the residual at its
-        # round-off floor), which is not cut back. A failed step is rolled back or, with
-        # cut-back off, continued from without being committed. see lesson L20261129-865q
-        if not failed:
+        # round-off floor), which is not cut back (_keeps_step). A failed step is rolled back or,
+        # with cut-back off, stops the run uncommitted. see lesson L20261129-865q
+        if self._keeps_step(solver_failed=failed, converged=sub_result.converged):
             self._mech_sub.swap_state()
 
         return StepResult(
@@ -119,6 +122,10 @@ class ImplicitDynamicStrategy(SolveStrategyBase):
             },
             solver_failed=failed,
         )
+
+    def _finish_execution_step(self) -> None:
+        if self.parallel_run is not None:
+            self.parallel_run.finish_solve_step(self)
 
     def _update_bcs(self, t: float) -> None:
         """Update time-dependent BC values."""

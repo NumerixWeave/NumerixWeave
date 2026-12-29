@@ -1,4 +1,4 @@
-"""Rank programs for the x-slab IMEX tests (MINRES on the distributed Helmholtz operator).
+"""Rank programs for the x-slab IMEX tests (a Krylov solve on the distributed Helmholtz operator).
 
 The functions named ``rank_*`` run inside :func:`tidist.testing.run_ranks` children (one
 process per rank, CPU Taichi, loopback transport) and must stay importable by module name.
@@ -19,6 +19,8 @@ owned planes inside it. Grids use ``dx = 1``.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +100,41 @@ def _owned_storage(grid: Any, field: Any) -> np.ndarray:
     from tipf.parallel.slab import gather_owned
 
     return gather_owned(field, grid)
+
+
+@contextlib.contextmanager
+def serial_solvers_on_a_one_rank_space() -> Iterator[None]:
+    """Serial IMEX and implicit strategies built inside reduce over a one-rank space.
+
+    A slab's GMRES solves its small system on the host. A serial GMRES may solve it on the
+    device, which rounds differently and can stop at another column. On a one-rank space the
+    serial solver takes the host solve too, so it is the reference for a bitwise comparison
+    and for iteration counts.
+    """
+    from tipf.integrators.imex import SerialIMEXStepOps
+    from tipf.integrators.implicit_c import SerialConcentrationOps
+    from tipf.Sim_managers.strategies.implicit_fd import SerialImplicitOps
+    from tisolvers.utils.collective import CollectiveSpace
+
+    def scalar_options(self: Any) -> dict[str, Any]:
+        return {"space": CollectiveSpace(self.layout(), None, None, dtype=self.dtype)}
+
+    def implicit_options(self: Any) -> dict[str, Any]:
+        return {"space": CollectiveSpace(self.layout, None, None, dtype=_dtype("f64"))}
+
+    patched = {
+        SerialIMEXStepOps: scalar_options,
+        SerialConcentrationOps: scalar_options,
+        SerialImplicitOps: implicit_options,
+    }
+    saved = {owner: owner.solver_options for owner in patched}
+    for owner, options in patched.items():
+        owner.solver_options = options
+    try:
+        yield
+    finally:
+        for owner, options in saved.items():
+            owner.solver_options = options
 
 
 def rank_operator_matrix(
@@ -193,10 +230,14 @@ def rank_imex_steps(
     maxiter: int = 1000,
     raise_on_nonconvergence: bool = True,
     serial: bool = True,
+    solver: str = "minres",
+    restart: int | None = None,
 ) -> dict[str, Any]:
     """Run the slab IMEX integrator for one step per ``dts`` entry; rank 0 also serially.
 
-    Returns per step this rank's owned state, ``H g`` (lifted runs), projected RHS and
+    ``restart`` shortens the cycles of GMRES and FGMRES, so a small system takes several.
+    Their serial reference reduces over a one-rank space
+    (:func:`serial_solvers_on_a_one_rank_space`). Returns per step this rank's owned state, ``H g`` (lifted runs), projected RHS and
     solution vector, and the step's diagnostics; on rank 0 the serial states and
     diagnostics as well. A raised exception is returned as ``{"error": ...}``.
     """
@@ -217,12 +258,15 @@ def rank_imex_steps(
         1.0,
         stiff_coeff=stiff_coeff,
         boundary_plan=bound,
+        solver=solver,
         rtol=rtol,
         atol=atol,
         maxiter=maxiter,
         dtype=dtype,
         raise_on_nonconvergence=raise_on_nonconvergence,
     )
+    if restart is not None:
+        integrator.solver.restart = restart
     callback = None if rate_field is None else (lambda _s: rate_field)
     n = grid.owned_count
     result: dict[str, Any] = {"start": grid.owned_start, "stop": grid.owned_stop, "steps": []}
@@ -252,13 +296,41 @@ def rank_imex_steps(
     result["exchanges"] = integrator.operator.exchange.refreshes
     result["applications"] = integrator.operator.applications
     if ctx.rank == 0 and serial:
-        result["serial"] = _serial_steps(
-            shape, face_specs, phi_n, rate, dts, stiff_coeff, ti_type, rtol, atol, maxiter
+        reference = (
+            contextlib.nullcontext() if solver == "minres" else serial_solvers_on_a_one_rank_space()
         )
+        with reference:
+            result["serial"] = _serial_steps(
+                shape,
+                face_specs,
+                phi_n,
+                rate,
+                dts,
+                stiff_coeff,
+                ti_type,
+                rtol,
+                atol,
+                maxiter,
+                solver,
+                restart,
+            )
     return result
 
 
-def _serial_steps(shape, face_specs, phi_n, rate, dts, stiff_coeff, ti_type, rtol, atol, maxiter):
+def _serial_steps(
+    shape,
+    face_specs,
+    phi_n,
+    rate,
+    dts,
+    stiff_coeff,
+    ti_type,
+    rtol,
+    atol,
+    maxiter,
+    solver,
+    restart,
+):
     """The serial IMEXIntegrator on the same problem (rank 0's reference)."""
     import taichi as ti
 
@@ -293,11 +365,14 @@ def _serial_steps(shape, face_specs, phi_n, rate, dts, stiff_coeff, ti_type, rto
         1.0,
         stiff_coeff=stiff_coeff,
         boundary_plan=bound,
+        solver=solver,
         rtol=rtol,
         atol=atol,
         maxiter=maxiter,
         dtype=dtype,
     )
+    if restart is not None:
+        integrator.solver.restart = restart
     callback = None if rate_field is None else (lambda _s: rate_field)
     steps = []
     for dt in dts:
@@ -372,6 +447,7 @@ def imex_config(
     n_steps: int = IMEX_STEPS,
     frequency: int = 1_000_000,
     check_halos: bool | None = None,
+    linear: str = "minres",
 ) -> dict[str, Any]:
     """The raw ``imex_fd`` config of scenario ``name`` writing to ``directory``."""
     shape, kinds, ti_type = IMEX_SCENARIOS[name]
@@ -397,7 +473,7 @@ def imex_config(
         },
         "time": {"dt": _DT, "n_steps": n_steps},
         "physics": {"model": "binary_allen_cahn"},
-        "solver": {"kind": "imex_fd", "imex": {"linear": "minres"}},
+        "solver": {"kind": "imex_fd", "imex": {"linear": linear}},
         "output": {
             "directory": str(directory),
             "frequency": frequency,
@@ -480,6 +556,31 @@ def rank_imex_compare(
         if ctx.rank == 0:
             serial = _manager(name, Path(root) / name / "serial", decomposition="none", tol=tol)
             result["serial"][name] = imex_trajectory(serial)
+    return result
+
+
+def rank_imex_krylov_compare(
+    ctx: Any, names: list[str], root: str, linears: list[str]
+) -> dict[str, Any]:
+    """Every scenario with every linear solver as x_slab; rank 0 also serially, on a one-rank
+    space. Keys are ``"<linear>/<scenario>"``; the slab entry carries the solver's buffers."""
+    result: dict[str, Any] = {"slab": {}, "serial": {}, "buffers": {}}
+    for name in names:
+        for linear in linears:
+            key = f"{linear}/{name}"
+            directory = Path(root) / linear / name
+            manager = _manager(name, directory / "x_slab", context=ctx, linear=linear)
+            result["slab"][key] = imex_trajectory(manager)
+            result["buffers"][key] = {
+                r["field"]: (r["shape"], r["components"])
+                for r in manager._strategy.allocation_records()
+            }
+            if ctx.rank == 0:
+                with serial_solvers_on_a_one_rank_space():
+                    serial = _manager(
+                        name, directory / "serial", decomposition="none", linear=linear
+                    )
+                result["serial"][key] = imex_trajectory(serial)
     return result
 
 
@@ -631,11 +732,13 @@ __all__ = [
     "rank_imex_cases",
     "rank_imex_compare",
     "rank_imex_failure",
+    "rank_imex_krylov_compare",
     "rank_imex_lift_failure",
     "rank_imex_run",
     "rank_imex_stale_operand",
     "rank_imex_steps",
     "rank_operator_cases",
     "rank_operator_matrix",
+    "serial_solvers_on_a_one_rank_space",
     "slab_setup",
 ]

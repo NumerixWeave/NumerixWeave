@@ -15,7 +15,7 @@ mesh:
 physics:
   mechanics:
     enabled: true
-    formulation: total_lagrangian      # NOW honored: corotational TL (A2/A5)
+    formulation: total_lagrangian      # corotational TL
     geometric_stiffness: true          # NEW: full consistent tangent (K_mat + K_geo)
     analysis_type: quasi_static
   damage:

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -25,12 +28,15 @@ from . import (
     ServiceBoundaryError,
     ServicePolicy,
     boundary_error,
+    ensure_contained_inputs,
     ensure_embedded_paths,
     ensure_payload_size,
     invoke_with_timeout,
+    unavailable_status,
 )
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+_ResultT = TypeVar("_ResultT")
 
 
 def _validated_model(value: Any, model: type[_ModelT], method: str) -> _ModelT:
@@ -217,12 +223,11 @@ class OperationService:
         method: str,
         *args: Any,
         timeout_seconds: float | None = None,
+        policy: ServicePolicy | None = None,
     ) -> Any:
-        policy = (
-            self.policy
-            if timeout_seconds is None
-            else replace(self.policy, provider_timeout_seconds=timeout_seconds)
-        )
+        policy = policy or self.policy
+        if timeout_seconds is not None:
+            policy = replace(policy, provider_timeout_seconds=timeout_seconds)
         try:
             return invoke_with_timeout(
                 self.registry,
@@ -273,17 +278,19 @@ class OperationService:
         ensure_payload_size(operations, policy=self.policy, response=True)
         return operations
 
-    def _schema_bundle(self, app_id: str, reference: SchemaRef) -> SchemaBundle:
+    @staticmethod
+    def _metadata(ask: Callable[[str], _ResultT], app_id: str) -> _ResultT:
+        """Ask the registry for one kind of metadata; its failures become service failures."""
         try:
-            bundles = self.registry.schemas(app_id)
+            return ask(app_id)
         except UnknownAppError as exception:
             raise ServiceBoundaryError(exception.error, 404) from exception
         except ProviderUnavailableError as exception:
-            status_code = (
-                409 if exception.error.code == ErrorCode.INCOMPATIBLE_PROVIDER_MAJOR else 503
-            )
+            status_code = unavailable_status(exception.error)
             raise ServiceBoundaryError(exception.error, status_code) from exception
-        for bundle in bundles:
+
+    def _schema_bundle(self, app_id: str, reference: SchemaRef) -> SchemaBundle:
+        for bundle in self._metadata(self.registry.schemas, app_id):
             revision_matches = not reference.revision or bundle.revision == reference.revision
             if (
                 bundle.schema_id == reference.schema_id
@@ -322,7 +329,7 @@ class OperationService:
     def _check_capability(self, app_id: str, operation: OperationSpec) -> None:
         if not operation.requires_capability:
             return
-        raw_manifest = self.registry.manifest(app_id)
+        raw_manifest = self._metadata(self.registry.manifest, app_id)
         manifest = _validated_model(raw_manifest, AppManifest, "manifest")
         capability = next(
             (item for item in manifest.capabilities if item.id == operation.requires_capability),
@@ -367,6 +374,38 @@ class OperationService:
             )
         return timeout
 
+    def _confirm_inputs(self, value: Any) -> None:
+        """With allowed roots, refuse an input that leads out of them, before a provider reads it.
+
+        A whole ``document`` comes without its folder and no operation opens the files that it
+        names, so only its absolute paths are judged.
+        """
+        ensure_embedded_paths(value, policy=self.policy, pointer="/input")
+        document = value.get("document") if isinstance(value, dict) else None
+        if document is not None:
+            value = {key: child for key, child in value.items() if key != "document"}
+            ensure_contained_inputs(
+                document, policy=self.policy, pointer="/input/document", absolute_only=True
+            )
+        ensure_contained_inputs(value, policy=self.policy, pointer="/input", contents=True)
+
+    def _policy_for(self, value: Any) -> ServicePolicy:
+        """Let the provider work in the folder that holds ``path``.
+
+        Operations read nothing outside the directory of the provider, so a file in another
+        allowed folder needs a call that works there.
+        """
+        raw_path = value.get("path") if isinstance(value, dict) else None
+        if not self.policy.allowed_roots or not isinstance(raw_path, str):
+            return self.policy
+        place = Path(os.path.realpath(raw_path))
+        if not os.path.isabs(raw_path) or place.is_relative_to(
+            self.policy.working_directory.resolve()
+        ):
+            return self.policy
+        root = next(item for item in self.policy.roots if place.is_relative_to(item))
+        return replace(self.policy, provider_directory=root)
+
     def invoke(
         self,
         app_id: str,
@@ -381,7 +420,7 @@ class OperationService:
                 status_code=409,
                 details={"app_id": app_id, "request_app_id": request.app_id},
             )
-        ensure_embedded_paths(request.input, policy=self.policy, pointer="/input")
+        self._confirm_inputs(request.input)
         ensure_payload_size(request, policy=self.policy)
         operations = self.list(app_id)
         operation = next((item for item in operations if item.id == request.operation_id), None)
@@ -425,6 +464,7 @@ class OperationService:
                 "invoke_operation",
                 request,
                 timeout_seconds=self._timeout_seconds(operation),
+                policy=self._policy_for(request.input),
             ),
             OperationResult,
             "invoke_operation",
@@ -440,7 +480,8 @@ class OperationService:
                     "returned_operation_id": result.operation_id,
                 },
             )
-        if operation.output_schema is not None:
+        # A failed operation has no output; its error says why.
+        if result.ok and operation.output_schema is not None:
             self._validate_schema_value(
                 app_id, operation.output_schema, result.output, stage="output"
             )

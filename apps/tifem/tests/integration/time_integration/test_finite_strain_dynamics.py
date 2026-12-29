@@ -575,7 +575,7 @@ def _grouped_tl_op(sim, groups):
 
     The groups here are not the rig's material domains (one card split in two, or blocks of
     other cards), so the builder is called without the domain bindings and takes its unbound
-    path, which checks only that the original element IDs are disjoint and valid.
+    path, which checks only that the original element IDs are valid, disjoint and complete.
     """
     from tifem.Sim_managers.factories.operator_factory import (
         build_grouped_mechanical_operator,

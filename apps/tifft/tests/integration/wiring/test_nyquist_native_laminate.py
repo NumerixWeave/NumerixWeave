@@ -21,6 +21,7 @@ from tifft.Sim_managers.config.schema import MaterialConfig, MechanicalSolverCon
 from tifft.Sim_managers.factories.grid_factory import GridMetadata
 from tifft.Sim_managers.factories.material_factory import MaterialFactory
 from tifft.Sim_managers.factories.solver_factory import SolverFactory
+from tifft.Sim_managers.layer_resolution import layer_errors
 from tifft.Sim_managers.wiring.sim_data_bridge import SimDataBridge
 from tisolvers.utils.layout import Layout
 
@@ -50,11 +51,8 @@ def _exact_and_pinned_moduli():
     return exact, pinned, s1 / s0
 
 
-def _bridge(nyquist, tmp_path):
-    dims = (N, N, N)
-    h = 1.0 / N
-    grid = GridMetadata(dims=dims, spacing=(h, h, h), periodic=True)
-    materials_cfg = [
+def _materials():
+    return [
         MaterialConfig.model_validate(
             {
                 "id": 0,
@@ -72,9 +70,20 @@ def _bridge(nyquist, tmp_path):
             }
         ),
     ]
-    phases = np.zeros(dims, dtype=np.int32)
+
+
+def _phases():
+    phases = np.zeros((N, N, N), dtype=np.int32)
     for j in SOFT_LAYERS:
         phases[:, j, :] = 1
+    return phases
+
+
+def _bridge(nyquist, tmp_path):
+    dims = (N, N, N)
+    h = 1.0 / N
+    grid = GridMetadata(dims=dims, spacing=(h, h, h), periodic=True)
+    materials_cfg, phases = _materials(), _phases()
     materials = MaterialFactory.create(materials_cfg, ti_type=ti.f64)
     gops = GOps(dims, 2, h, freq="Rotated", ndim=3, default_fp=ti.f64, nyquist=nyquist)
     mech_cfg = MechanicalSolverConfig(
@@ -127,6 +136,15 @@ def test_pinned_conventions_solve_the_nyquist_constrained_problem(nyquist, tmp_p
     assert e_fft != pytest.approx(exact, rel=0.5)
     alt = (-1.0) ** np.arange(N)
     assert float((profile * alt).mean() / profile.mean()) == pytest.approx(-s1_over_s0, rel=1e-8)
+
+
+def test_the_estimate_of_the_warning_is_the_error_of_the_solver(tmp_path):
+    exact, pinned, _ = _exact_and_pinned_moduli()
+    across_x, across_y, across_z = layer_errors(_phases(), _materials())
+    assert across_y == pytest.approx(pinned / exact - 1.0, rel=1e-10)
+    assert _solve("component", tmp_path)[0] / exact - 1.0 == pytest.approx(across_y, rel=1e-7)
+    # Every plane normal to x or z is the same.
+    assert max(across_x, across_z) < 1e-12
 
 
 def test_native_recovers_harmonic_laminate(tmp_path):

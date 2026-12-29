@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+from pydantic import model_validator
 
 from nw_capabilities.contracts import (
     ArtifactDeclaration,
@@ -18,28 +19,63 @@ from nw_capabilities.contracts import (
     DiagnosticSource,
     DocumentEnvelope,
     EnvEntry,
+    RunOptions,
+    RunOptionsDescriptor,
     RunSpec,
     Severity,
     StagingAction,
     StagingEntry,
 )
+from nw_capabilities.input_files import named_input_files, replace_input_file
+from nw_capabilities.provider import DocumentRefusedError
+from nw_capabilities.run_launch import (
+    describe_run_options,
+    devices_need_cuda,
+    launch_without_options,
+    plan_launch,
+)
+from nw_capabilities.run_refusals import RUN_OPTIONS_SCOPE, scoped_diagnostic
 
 from .documents import (
     APP_ID,
     DOCUMENT_VERSION,
+    INPUT_FILE_FIELDS,
+    INPUT_FOLDER_FIELDS,
     PROVIDER_REVISION,
     SCHEMA_ID,
     evaluate_document,
     normalize_document,
+    resolve_resource_path,
     schema_bundle,
 )
 
 SUPPORTED_BACKENDS = frozenset({"cpu", "cuda", "metal", "vulkan"})
+#: ``parallel.decomposition`` of a document that runs on several processes.
+DECOMPOSITION = "x_slab"
 RunPreparationStage = Literal["scaffold", "migration", "validation"]
 _SAFE_RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
-class RunPreparationError(ValueError):
+class TipfRunOptions(RunOptions):
+    """Run options of TiPF."""
+
+    @model_validator(mode="after")
+    def _devices_need_cuda(self) -> TipfRunOptions:
+        return devices_need_cuda(self)
+
+
+def tipf_run_options() -> RunOptionsDescriptor:
+    """What TiPF offers on this machine."""
+    return describe_run_options(
+        APP_ID,
+        TipfRunOptions,
+        backends=("cpu", "cuda", "vulkan", "metal"),
+        experimental_backends=("metal",),
+        decomposed=True,
+    )
+
+
+class RunPreparationError(DocumentRefusedError):
     """A document cannot safely be converted into a TiPF ``RunSpec``."""
 
     def __init__(
@@ -49,9 +85,8 @@ class RunPreparationError(ValueError):
         stage: RunPreparationStage,
         diagnostics: tuple[Diagnostic, ...] = (),
     ) -> None:
-        super().__init__(message)
+        super().__init__(message, diagnostics)
         self.stage = stage
-        self.diagnostics = diagnostics
 
 
 def _identity_diagnostics(document: DocumentEnvelope) -> tuple[Diagnostic, ...]:
@@ -84,7 +119,9 @@ def _failure_stage(diagnostics: tuple[Diagnostic, ...]) -> RunPreparationStage:
     return "validation"
 
 
-def _check_metal_scope(backend: str, precision: str, solver_kind: str) -> None:
+def _check_metal_scope(
+    backend: str, precision: str, solver_kind: str, *, from_options: bool
+) -> None:
     """Refuse a Metal run outside its experimental scope (f32; explicit_fd or imex_fd)."""
     from tipf.backend import check_metal_scope
 
@@ -99,7 +136,13 @@ def _check_metal_scope(backend: str, precision: str, solver_kind: str) -> None:
             pointer="/optimization",
             details={"backend": backend, "precision": precision, "solver_kind": solver_kind},
         )
-        raise RunPreparationError(str(exc), stage="validation", diagnostics=(diagnostic,)) from exc
+        diagnostics = (diagnostic,)
+        if from_options:
+            option = scoped_diagnostic(
+                RUN_OPTIONS_SCOPE, "/backend", str(exc), code="tipf.run.metal_scope"
+            )
+            diagnostics = (option, diagnostic)
+        raise RunPreparationError(str(exc), stage="validation", diagnostics=diagnostics) from exc
 
 
 def _selected_backend() -> str:
@@ -150,15 +193,49 @@ def _safe_run_name(value: Any) -> str:
     return name
 
 
+def _resolve_inputs(
+    staged: dict[str, Any], document: DocumentEnvelope, repository_root: str | Path
+) -> None:
+    """Put the absolute path of every input into ``staged``; the run works in another folder."""
+    missing: list[Diagnostic] = []
+    for pointer, authored in named_input_files(document.authored, INPUT_FILE_FIELDS):
+        resolution = resolve_resource_path(
+            authored,
+            source=document.source,
+            repository_root=repository_root,
+            folder=pointer in INPUT_FOLDER_FIELDS,
+        )
+        if resolution.exists:
+            replace_input_file(staged, pointer, str(resolution.resolved))
+            continue
+        missing.append(
+            Diagnostic(
+                code="tipf.run.input_missing",
+                severity=Severity.ERROR,
+                message=f"Run input {authored} does not exist.",
+                source=DiagnosticSource.PROVIDER,
+                pointer=pointer,
+                details=resolution.as_json(pointer),
+            )
+        )
+    if missing:
+        raise RunPreparationError(
+            "one or more TiPF run inputs are missing",
+            stage="validation",
+            diagnostics=tuple(missing),
+        )
+
+
 def _contain_outputs(staged: dict[str, Any]) -> tuple[str, str, str]:
     name = _safe_run_name(staged.get("name"))
-    output = staged.get("output")
-    if not isinstance(output, dict):  # normalized SimConfig invariant
+    output, restart = staged.get("output"), staged.get("restart")
+    if not isinstance(output, dict) or not isinstance(restart, dict):  # SimConfig invariant
         raise RunPreparationError(
-            "normalized TiPF output configuration is not a mapping",
+            "normalized TiPF output or restart configuration is not a mapping",
             stage="validation",
         )
     output["directory"] = "results"
+    restart["checkpoint_directory"] = "checkpoints"
     return name, str(output["handoff"]), str(output["format"])
 
 
@@ -166,6 +243,9 @@ def _artifact_declarations(
     name: str,
     handoff: str,
     visualization_format: str,
+    *,
+    decomposed: bool = False,
+    checkpoints: bool = False,
 ) -> tuple[ArtifactDeclaration, ...]:
     root = f"results/{name}"
     if visualization_format == "npz":
@@ -192,6 +272,20 @@ def _artifact_declarations(
                 optional=True,
             ),
         ]
+    if decomposed:
+        # The manifest lists the shards of every dump; they are too many to collect.
+        declarations.append(
+            ArtifactDeclaration(
+                name="visualization",
+                path=f"{root}/shards_manifest.json",
+                media_type="application/json",
+                optional=True,
+            )
+        )
+    if checkpoints:
+        declarations.append(
+            ArtifactDeclaration(name="checkpoints", path="checkpoints/*", optional=True)
+        )
     if handoff in {"label", "both"}:
         declarations.append(
             ArtifactDeclaration(
@@ -217,9 +311,13 @@ def prepare_tipf_run(
     document: DocumentEnvelope,
     *,
     repository_root: str | Path,
+    options: RunOptions | None = None,
 ) -> RunSpec:
-    """Validate and stage one exact, traceable TiPF schema-v2 run."""
-    del repository_root  # Reserved for app-owned resource staging when file inputs are wired.
+    """Validate and stage one exact, traceable TiPF schema-v2 run.
+
+    A relative ``restart.restart_from`` is looked for in the folder of the case, then in
+    ``repository_root``. Checkpoints go into the run folder, whatever the case names.
+    """
     identity = _identity_diagnostics(document)
     if identity:
         stage: RunPreparationStage = (
@@ -240,19 +338,34 @@ def prepare_tipf_run(
             diagnostics=diagnostics,
         )
 
-    normalized = normalize_document(document)
+    normalized = normalize_document(document, repository_root=repository_root)
     if not isinstance(normalized.normalized, dict):  # pragma: no cover - normalization invariant
         raise RunPreparationError(
             "TiPF normalization did not produce a configuration mapping",
             stage="validation",
         )
     staged = deepcopy(normalized.normalized)
+    _resolve_inputs(staged, document, repository_root)
     name, handoff, visualization_format = _contain_outputs(staged)
+    checkpoints = staged["restart"]["checkpoint_frequency"] > 0
     rendered = yaml.safe_dump(staged, sort_keys=False)
     config_revision = f"sha256:{hashlib.sha256(rendered.encode('utf-8')).hexdigest()}"
-    backend = _selected_backend()
+    if options is None:
+        plan = launch_without_options(_selected_backend())
+    else:
+        plan = plan_launch(
+            options,
+            options_model=TipfRunOptions,
+            parallel=staged.get("parallel"),
+            decomposition=DECOMPOSITION,
+        )
     precision = str(staged["optimization"]["ti_type"])
-    _check_metal_scope(backend, precision, str(staged.get("solver", {}).get("kind", "")))
+    _check_metal_scope(
+        plan.backend,
+        precision,
+        str(staged.get("solver", {}).get("kind", "")),
+        from_options=options is not None,
+    )
     schema = schema_bundle()
 
     return RunSpec(
@@ -262,31 +375,42 @@ def prepare_tipf_run(
             "tipf.capabilities.runner",
             "config.yaml",
             "--backend",
-            backend,
+            plan.backend,
             "--default-fp",
             precision,
+            *plan.runner_arguments(),
         ),
         staging=(
             StagingEntry(action=StagingAction.WRITE, target="config.yaml", content=rendered),
             StagingEntry(action=StagingAction.MKDIR, target="runtime-home"),
             StagingEntry(action=StagingAction.MKDIR, target="results"),
+            StagingEntry(action=StagingAction.MKDIR, target="checkpoints"),
         ),
         env=(EnvEntry(name="HOME", value="runtime-home"),),
-        artifacts=_artifact_declarations(name, handoff, visualization_format),
+        artifacts=_artifact_declarations(
+            name,
+            handoff,
+            visualization_format,
+            decomposed=plan.processes > 1,
+            checkpoints=checkpoints,
+        ),
         app_id=APP_ID,
         provider_revision=PROVIDER_REVISION,
         document_schema_id=SCHEMA_ID,
         document_schema_version=str(DOCUMENT_VERSION),
         document_schema_revision=schema.revision,
         staged_config_revision=config_revision,
-        backend=backend,
+        backend=plan.backend,
         taichi_default_fp=precision,
         run_name=name,
+        **plan.record(),
     )
 
 
 __all__ = [
     "SUPPORTED_BACKENDS",
     "RunPreparationError",
+    "TipfRunOptions",
     "prepare_tipf_run",
+    "tipf_run_options",
 ]

@@ -241,3 +241,56 @@ class TestSwitchableFEOperator:
         sw.set_mode("partial")
         sw.apply_A_free(v_hat, state=None, out_y_free=y_free)
         assert partial_op.matvec_call_count == 1
+
+
+class _CohesiveMock(MockOperator):
+    """Backend with a cohesive part and a tangent revision."""
+
+    def __init__(self, ndof_val, name):
+        super().__init__(ndof_val, name)
+        self.tangent_revision = 0
+
+    def cohesive_element_tangents(self):
+        return (self.name, "tangents")
+
+
+@pytest.mark.taichi
+class TestSwitchableMultigridSeam:
+    """The two attributes hp_multigrid reads from the mechanical operator are forwarded."""
+
+    def test_cohesive_tangents_come_from_the_active_backend(self):
+        sw = SwitchableFEOperator(_CohesiveMock(6, "partial"), _CohesiveMock(6, "mf"), mode="mf")
+        assert sw.cohesive_element_tangents() == ("mf", "tangents")
+        sw.set_mode("partial")
+        assert sw.cohesive_element_tangents() == ("partial", "tangents")
+
+    def test_backend_without_cohesive_part_gives_none(self):
+        sw = SwitchableFEOperator(MockOperator(6, "partial"), MockOperator(6, "mf"))
+        assert sw.cohesive_element_tangents() is None
+
+    def test_revision_follows_the_active_backend_and_the_mode(self):
+        partial, mf = _CohesiveMock(6, "partial"), _CohesiveMock(6, "mf")
+        sw = SwitchableFEOperator(partial, mf, mode="mf")
+        first = sw.tangent_revision
+        assert sw.tangent_revision == first  # stable while nothing changes
+        mf.tangent_revision += 1
+        second = sw.tangent_revision
+        assert second != first
+        sw.set_mode("partial")  # same count on the other backend is still a new key
+        partial.tangent_revision = mf.tangent_revision
+        assert sw.tangent_revision != second
+
+    def test_revision_without_backend_revision_changes_on_update(self):
+        sw = SwitchableFEOperator(MockOperator(6, "partial"), MockOperator(6, "mf"))
+        before = sw.tangent_revision
+        assert before is not None
+        sw.update_operator(None)
+        assert sw.tangent_revision != before
+
+    def test_revision_without_backend_revision_changes_on_mode_switch(self):
+        sw = SwitchableFEOperator(MockOperator(6, "partial"), MockOperator(6, "mf"), mode="mf")
+        before = sw.tangent_revision
+        sw.set_mode("partial")
+        assert sw.tangent_revision != before
+        sw.set_mode("mf")
+        assert sw.tangent_revision == before

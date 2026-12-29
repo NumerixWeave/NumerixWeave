@@ -43,7 +43,13 @@ class BlockJacobiPreconditioner(PreconditionerBase):
 
     ``block_size`` defaults to ``layout.vec_dim``; only 1 and 3 are supported, f64 only.
     ``M`` is a persistent ``ti.Matrix.field(B, B)`` on its own ``ti.root`` subtree.
+
+    On a distributed solve the assembler must scatter the completed block ``D[a]`` (the sum
+    of every rank's contribution) of each owned node; blocks of non-owned nodes are not read
+    for owned results.
     """
+
+    POINTWISE_APPLY = True
 
     def __init__(
         self,
@@ -227,7 +233,12 @@ class BlockJacobiCholesky(PreconditionerBase):
             component gets an identity row/col, i.e. a residual passthrough.
         mass_lumped, newmark_a1: per-node lumped mass field and Newmark ``a1``;
             ``a1 M_L`` is added to the block diagonal. None disables it.
+
+    On a distributed solve the assembler, the lumped mass and the selection must hold the
+    completed values of each owned node; non-owned nodes are not read for owned results.
     """
+
+    POINTWISE_APPLY = True
 
     def __init__(
         self,

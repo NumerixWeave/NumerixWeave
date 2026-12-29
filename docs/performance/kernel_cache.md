@@ -92,7 +92,8 @@ A change of one of these compiles new kernels:
 - the J2 elastic-viscoplastic law (`EVP_Uni`) behind the tifem J2 `Plastic` cards, and
   anisotropic or field elasticity on classical GTN;
 - tifem's GTN element-deletion settings (`gp_failure_fraction`, `ramp_window`) and the
-  classical GTN local tolerances (`local_tol_res`, `local_tol_inc`).
+  classical GTN local tolerances (`local_tol_res`, `local_tol_inc`) and, on the implicit
+  routes, `coalescence_drop_strain`.
 
 ## The cache and its size cap
 
@@ -116,4 +117,35 @@ Two more things to know:
   `examples/fft/demos/07_anisotropic_plasticity`) do this.
 - Processes that write the same cache directory at the same time can corrupt it. Give
   runs that compile at the same time separate directories through
-  `TI_OFFLINE_CACHE_FILE_PATH`.
+  `TI_OFFLINE_CACHE_FILE_PATH`. The capability service does this by itself.
+
+### Runs of the capability service and the case tools
+
+A run that the [capability service](../capabilities/studio-setup.md) or
+`numerixweave-capabilities run` starts has a home folder of its own, but its compiled kernels are
+kept for later runs, with a cap of 2 GB for each cache directory:
+
+| System | Folder |
+|---|---|
+| macOS | `~/Library/Caches/numerixweave/kernels/<build>/slot-<n>` |
+| Linux | `$XDG_CACHE_HOME/numerixweave/kernels/<build>/slot-<n>`, by default below `~/.cache` |
+| Windows | `%LOCALAPPDATA%\numerixweave\kernels\<build>\slot-<n>` |
+
+`<build>` is the installed Taichi build. Every run has a slot to itself while it runs, so runs at
+the same time do not damage each other's kernels, and it gets the slot that was used last for the
+same application, backend and precision when that one is free. Each process of a run on several
+processes has its own directory `rank<k>` in the slot. When eight runs use all slots, or the folder
+cannot be written or does not answer within 5 seconds, a run compiles in its own folder. The log of
+the run says whether its kernels are kept, and in which slot.
+
+NW_Engine writes its cache files atomically and checks them when it reads them, so a stopped run
+does not spoil its slot. If the service and the guard process of a run are both killed, ranks of
+that run can outlive the lock of the slot for a moment.
+
+Slots of other Taichi builds are deleted when no run has used them for 30 days. You can delete the
+`kernels` folder yourself while no run is active.
+
+If `TI_OFFLINE_CACHE_FILE_PATH`, `TI_OFFLINE_CACHE_MAX_SIZE_OF_FILES` or `TI_OFFLINE_CACHE` is set
+for the service, the runs use that value. With a path of your own, runs at the same time share that
+directory. `NW_KEEP_KERNELS=0` in the environment of the service switches all of this off: every run
+then starts with an empty cache.

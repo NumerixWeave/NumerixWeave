@@ -61,6 +61,10 @@ elementwise, and the event's kinetic work is one device reduction. The host mirr
 masses and frozen dofs are patched from the compacted list of touched nodes, so neither the
 corrector nor the ledger uploads anything after an event. Contact routes also upload the touching wall dofs
 when that set changes, and the HEX8 wall extension reads the positions on an event.
+
+On a decomposed run ``_erosion_distributed.DistributedErosionDriver`` replaces the methods under
+"what a decomposed run agrees on" below; here each of them returns its argument or this
+driver's own field.
 """
 
 from __future__ import annotations
@@ -105,6 +109,8 @@ _NEW_ELEMENT_CAPACITY = 8192
 _NEW_NODE_CAPACITY = 32768
 # Reason code of a collapse erosion in ``erosion_new_reasons``.
 _COLLAPSED = 4
+# Works and booked energies the driver accumulates step by step.
+_WORKS = ("E_kin_eroded", "E_wall", "E_bc_kin", "E_kin_other", "W_F", "W_R", "C")
 
 _LOG_COLUMNS = (
     "step",
@@ -364,7 +370,7 @@ class ErosionDriver:
         work = getattr(self.mech, "_ero_w", None)
         if work is None:
             work = self.mech.state.work
-        sums = ledger_row_kernel(self.sim.Velocity, self._m_kin_dev, work, self.mech.eroded)
+        sums = ledger_row_kernel(self.sim.Velocity, self._ledger_mass(), work, self.mech.eroded)
         return 0.5 * float(sums[0]), float(sums[1]), float(sums[2]), round(float(sums[3]))
 
     def _kinetic_energy(self) -> float:
@@ -432,6 +438,61 @@ class ErosionDriver:
         self._m_kin_src = None
         self._m_corr_src = None
 
+    # ------------------------------------------------- what a decomposed run agrees on
+    def _ledger_mass(self) -> Any:
+        """Nodal field whose ``sum m |v|^2`` is this driver's share of the kinetic energy."""
+        return self._m_kin_dev
+
+    def _ledger_owners(self) -> tuple[Any, bool]:
+        """``(owned, owned_only)`` of ``ledger_step_kernel``."""
+        return self._orphan_dev, False
+
+    def _booked_masks(self) -> tuple[Any, Any]:
+        """The orphan and touched masks whose kinetic work this driver books."""
+        return self._orphan_dev, self._touched
+
+    def _agree_counts(self, n_new: int, n_collapsed: int) -> tuple[int, int]:
+        """Elements eroded in this step, and those of them that collapsed."""
+        return n_new, n_collapsed
+
+    def _mark_touched(self) -> None:
+        """``_touched`` := the nodes of this step's new mechanically removed elements."""
+        from tifem.Sim_managers.strategies._erosion_kernels import mark_touched_kernel
+
+        mark_touched_kernel(
+            self.sim.ICON,
+            self._reason_field(),
+            self.mech.eroded,
+            2 if self.pressure_only else 1,
+            self._touched,
+        )
+
+    def _complete_lump(self, mass_field: Any) -> None:
+        """Add what other ranks hold of a rebuilt nodal lump, before anything reads it."""
+
+    def _agree_removal(self, newly_deleted: np.ndarray) -> bool:
+        """Whether this ``compression_only`` event deletes an element, so that mass is removed."""
+        return newly_deleted.size > 0
+
+    def _agree_full(self, full: bool) -> bool:
+        """Whether an event restates every node instead of the touched ones."""
+        return full
+
+    def _agree_event(self, event: dict[str, float]) -> dict[str, float]:
+        """The event record of the whole mesh."""
+        return event
+
+    def _frozen_count(self) -> int:
+        return int(np.count_nonzero(self.orphans))
+
+    def _deleted_count(self) -> int:
+        """Elements ``compression_only`` has deleted."""
+        return int(np.count_nonzero(self._deleted))
+
+    def _ledger_sums(self) -> tuple[float, float, float, int, dict[str, float]]:
+        """``_row_sums()`` and the accumulated works by name (``_WORKS``)."""
+        return (*self._row_sums(), {name: getattr(self, name) for name in _WORKS})
+
     # ------------------------------------------------------------------ per step
     def pass_(self, step: int, time: float, *, defer_output=False) -> int:
         """Run the erosion pass of one accepted step; return the number of newly eroded elements."""
@@ -449,6 +510,7 @@ class ErosionDriver:
         n_new = self.mech.erosion_check()
         n_collapsed = 0 if self._length_ref is None else self._latch_collapsed()
         n_new += n_collapsed
+        n_new, n_collapsed = self._agree_counts(n_new, n_collapsed)
         if n_new:
             self._apply_new_erosion(time, n_new, dt)
         if n_collapsed:
@@ -494,6 +556,7 @@ class ErosionDriver:
             kind_a,
             mask_b,
             kind_b,
+            *self._ledger_owners(),
             dt,
         )
         return tuple(float(sums[k]) for k in range(6))
@@ -610,7 +673,7 @@ class ErosionDriver:
         mass_changed = not self.pressure_only
         if self.pressure_only:
             # Pressure-only elements keep their mass; only guard-deleted ones lose it.
-            mass_changed = newly_deleted.size > 0
+            mass_changed = self._agree_removal(newly_deleted)
             if mass_changed:
                 deleted = self._deleted.copy()
                 deleted[newly_deleted] = True
@@ -629,15 +692,17 @@ class ErosionDriver:
             self._extend_contacts()
 
         self.events.append(
-            {
-                "time": float(time),
-                "n_new": int(n_new),
-                "n_distortion": int(np.count_nonzero(reasons == 2)),
-                "n_inverted": int(np.count_nonzero(reasons == 3)),
-                "n_collapsed": int(np.count_nonzero(reasons == 4)),
-                "n_eroded": int(n_eroded),
-                "n_frozen_new": int(newly_frozen),
-            }
+            self._agree_event(
+                {
+                    "time": float(time),
+                    "n_new": int(n_new),
+                    "n_distortion": int(np.count_nonzero(reasons == 2)),
+                    "n_inverted": int(np.count_nonzero(reasons == 3)),
+                    "n_collapsed": int(np.count_nonzero(reasons == 4)),
+                    "n_eroded": int(n_eroded),
+                    "n_frozen_new": int(newly_frozen),
+                }
+            )
         )
         if not self.grouped:
             self.publish_events(len(self.events) - 1)
@@ -766,7 +831,7 @@ class ErosionDriver:
                 event["n_inverted"],
                 event["n_collapsed"],
                 event["n_eroded"],
-                int(np.count_nonzero(self.orphans)),
+                self._frozen_count(),
             )
 
     def publish_pending_events(self) -> None:
@@ -790,7 +855,6 @@ class ErosionDriver:
             copy_scalar_kernel,
             copy_vector_kernel,
             keep_untouched_mass_kernel,
-            mark_touched_kernel,
             restate_frozen_reaction_kernel,
         )
         from tifem.Sim_managers.strategies._erosion_kernels import (
@@ -812,6 +876,7 @@ class ErosionDriver:
             self.strategy._mech_op.rebuild_lumped_mass()
         else:
             self.mech.lumped_mass_matrix()
+        self._complete_lump(sim.Mass)
         strategy = self.strategy
         mass_dev = getattr(strategy, "_mass_dev", None)
         separate = (
@@ -829,13 +894,7 @@ class ErosionDriver:
             or (separate and strategy._mass_dev_stale)
             or (strategy._frozen_dev_stale and strategy._frozen_dofs is not None)
         )
-        mark_touched_kernel(
-            sim.ICON,
-            self._reason_field(),
-            self.mech.eroded,
-            2 if self.pressure_only else 1,
-            self._touched,
-        )
+        self._mark_touched()
         # Reordered atomic adds move a node's mass by a few ulps (about its element count times
         # the machine epsilon); a removed element's share is a sizeable fraction of it.
         rtol = 1e-5 if sim.Mass.dtype == ti.f32 else 1e-10
@@ -847,6 +906,7 @@ class ErosionDriver:
                 if self.grouped:
                     raise ValueError("Erosion mass changed on nodes of no new eroded element")
                 full = True
+        full = self._agree_full(full)
         if full:
             self._touched.fill(1)
         counts = keep_untouched_mass_kernel(
@@ -864,8 +924,7 @@ class ErosionDriver:
             self._m_kin_dev,
             sim.Velocity,
             sim.Acceleration,
-            self._orphan_dev,
-            self._touched,
+            *self._booked_masks(),
             h,
         )
         work, d_ama, n_bad = float(sums[0]), float(sums[1]), float(sums[2])
@@ -1066,6 +1125,7 @@ class ErosionDriver:
         if not callable(rebuild):
             return
         for mass_field in rebuild():
+            self._complete_lump(mass_field)
             if self._nodal_kind(mass_field, vector=False):
                 if self.grouped and phase_mass_violations_kernel(mass_field, mask_dev) != 0:
                     raise ValueError(_PHASE_MASS_MISMATCH)
@@ -1106,30 +1166,31 @@ class ErosionDriver:
 
     def _ledger(self) -> tuple[dict[str, float], int]:
         """``energies()`` and the number of eroded elements, from one device reduction."""
-        ke, e_live, e_ero, n_eroded = self._row_sums()
+        ke, e_live, e_ero, n_eroded, works = self._ledger_sums()
+        w_f, w_r, c = works["W_F"], works["W_R"], works["C"]
         balance = (
             ke
-            + self.E_kin_eroded
-            + self.E_wall
-            + self.E_bc_kin
-            + self.W_F
-            - self.W_R
-            - self.C
+            + works["E_kin_eroded"]
+            + works["E_wall"]
+            + works["E_bc_kin"]
+            + w_f
+            - w_r
+            - c
             - self.KE0
         )
-        self.scale = max(self.scale, ke, abs(self.W_R), abs(e_live + e_ero - self.W_F))
+        self.scale = max(self.scale, ke, abs(w_r), abs(e_live + e_ero - w_f))
         energies = {
             "KE": ke,
             "E_int_live": e_live,
             "E_int_eroded": e_ero,
-            "E_kin_eroded": self.E_kin_eroded,
-            "E_wall": self.E_wall,
-            "E_bc_kin": self.E_bc_kin,
-            "E_kin_other": self.E_kin_other,
-            "W_F": self.W_F,
-            "W_R": self.W_R,
-            "W_loads": e_live + e_ero - self.W_F,
-            "C": self.C,
+            "E_kin_eroded": works["E_kin_eroded"],
+            "E_wall": works["E_wall"],
+            "E_bc_kin": works["E_bc_kin"],
+            "E_kin_other": works["E_kin_other"],
+            "W_F": w_f,
+            "W_R": w_r,
+            "W_loads": e_live + e_ero - w_f,
+            "C": c,
             "balance": balance,
             "balance_rel": balance / self.scale if self.scale > 0.0 else 0.0,
         }
@@ -1142,10 +1203,10 @@ class ErosionDriver:
             "time": time,
             "n_eroded": n_eroded,
             "n_new": n_new,
-            "n_frozen_nodes": int(np.count_nonzero(self.orphans)),
+            "n_frozen_nodes": self._frozen_count(),
         }
         if self.pressure_only:
-            row["n_deleted"] = int(np.count_nonzero(self._deleted))
+            row["n_deleted"] = self._deleted_count()
         row.update(energies)
         if self.grouped and not np.isfinite(tuple(row.values())).all():
             raise ValueError("Erosion produced a nonfinite accepted ledger row")

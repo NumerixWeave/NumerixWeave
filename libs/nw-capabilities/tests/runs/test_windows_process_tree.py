@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -58,14 +59,34 @@ async def test_windows_job_owns_and_kills_survivors_after_root_exit(tmp_path: ob
     api = _FakeJobApi()
     job = _WindowsJob.assign(1234, api=api)
     supervisor = ProcessSupervisor(run_root=tmp_path / "runs")  # type: ignore[operator]
-    record = SimpleNamespace(group_id=1234, windows_job=job)
+    record = SimpleNamespace(process=object(), windows_job=job, tree_killed=False)
 
-    await supervisor._terminate_group_survivors(record)  # type: ignore[arg-type]
+    supervisor._kill_run_tree(record)  # type: ignore[arg-type]
+    supervisor._kill_run_tree(record)  # type: ignore[arg-type]
     job.close()
 
     assert api.created_for == [1234]
     assert api.terminated == [(41, 1)]
     assert api.closed == [41]
+
+
+@pytest.mark.anyio
+async def test_the_exit_of_a_program_is_seen_while_a_child_holds_its_output(
+    tmp_path: object,
+) -> None:
+    class ExitedWithOpenPipes(_BlockedLauncher):
+        async def wait(self) -> int:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    supervisor = ProcessSupervisor(run_root=tmp_path / "runs")  # type: ignore[operator]
+    process = ExitedWithOpenPipes()
+    record = SimpleNamespace(process=process, guard_status=None)
+    waiting = asyncio.create_task(supervisor._program_exit(record))  # type: ignore[arg-type]
+    await asyncio.sleep(0.1)
+    assert not waiting.done()
+    process.returncode = 3
+    assert await asyncio.wait_for(waiting, 10) == 3
 
 
 @pytest.mark.anyio

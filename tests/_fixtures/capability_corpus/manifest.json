@@ -10,10 +10,20 @@
     },
     "glob": "examples/{fem,fft,pf}/demos/**/*.{yaml,yml}",
     "method": "filesystem rglob of YAML under the three demo trees, minus git-ignored files; no curated allowlist of numeric demo ids",
-    "count": 88,
+    "count": 97,
     "excluded_non_configuration_documents": [
       {
         "path": "examples/fem/demos/24_anisotropic_plasticity/config.yaml",
+        "app_tree": "tifem",
+        "reason": "no distinctive schema keys"
+      },
+      {
+        "path": "examples/fem/demos/29_ilss_short_beam/controls.yaml",
+        "app_tree": "tifem",
+        "reason": "no distinctive schema keys"
+      },
+      {
+        "path": "examples/fem/demos/30_curved_beam_four_point/controls.yaml",
         "app_tree": "tifem",
         "reason": "no distinctive schema keys"
       }
@@ -514,7 +524,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/04_gtn_round_bar",
       "has_run_py": true,
-      "sha256": "743ac3b25fa38795f23f76357665983f5aab6dac480633eab7e3445b5597cb13",
+      "sha256": "2dc7657b2593299d1772233dcd26fcf4036635285d8aa6f5cf4cdc1343466119",
       "notes": []
     },
     {
@@ -611,7 +621,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/04b_gtn_round_bar_quasistatic",
       "has_run_py": true,
-      "sha256": "b8f34d1e0224e61c5dee1d7fa122a94189a00ddeccd39261ce36033aeaa8b315",
+      "sha256": "bcf8ef7c729a46e1bbe9c6a1efcb393d4d0c60f198472ab7c9ce36e61ffbb85c",
       "notes": []
     },
     {
@@ -2155,7 +2165,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff",
       "has_run_py": true,
-      "sha256": "725db0a4633465749813c1502f1ac805e0980940c2def86aee84fecd91a6947c",
+      "sha256": "3658f3e34b65cc7e3958b4850b2cdf277a6d23dc57db11f06081fbf1eb1b1b9c",
       "notes": []
     },
     {
@@ -2271,7 +2281,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff",
       "has_run_py": true,
-      "sha256": "d6c7833286ae29141d2615ae2d8a1c8c5559e8a6ce139d84f33f69191cb9df11",
+      "sha256": "50cf963d78c891ccc12d4ab8a49314435754cc336708b17260edc7bef1607ce4",
       "notes": []
     },
     {
@@ -2848,7 +2858,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/12_expdyn_tl_jc_coupled_pff/variants/hex20_contact",
       "has_run_py": false,
-      "sha256": "8e00495ba69e47ff2d1619820af921980ae647b0454658220902c04b7977e2db",
+      "sha256": "ac7b9e26eef4eed04d568087b945859ef45e47fd3b62f27115f6ff3d7cdfdaf0",
       "notes": []
     },
     {
@@ -3683,7 +3693,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/16_qs_tl_powerlaw_volumetric_pff",
       "has_run_py": true,
-      "sha256": "f71d9227c6ec6832a85bf8f71ef55623d40e139f30ce3946540cc63f11197f37",
+      "sha256": "235be51241a416077414d6004d1115cf9d6df5db1c8fa9a47cea74a2eab771ca",
       "notes": []
     },
     {
@@ -3782,7 +3792,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/16_qs_tl_powerlaw_volumetric_pff",
       "has_run_py": true,
-      "sha256": "08fbcf8c0c8a5f3a499cc9ceb78eb2b89dbf59406abd4c68fd37bd96504eddd2",
+      "sha256": "e01c78bae9d456669a0589cc0ff6ace9a6b1a9520b1051719e68d4741b75bcbe",
       "notes": []
     },
     {
@@ -3897,7 +3907,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/17_expdyn_jc_pff_seeded_penny",
       "has_run_py": true,
-      "sha256": "093368fe366536f733e8efcbdc33d04e167f736fc555ccfebc61df46bd7067b8",
+      "sha256": "78ae7b7ebf3c61b3d1a5086d691f3f615b8e6176ae30c5b222afb8fd1b416d2f",
       "notes": []
     },
     {
@@ -4013,7 +4023,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/17_expdyn_jc_pff_seeded_penny",
       "has_run_py": true,
-      "sha256": "6c086e9aacd6949ceea0ae3bcbf4b4c3346b48b2937f76a697f7a9b4fb8d3561",
+      "sha256": "964c286cb0c11aa34fdfa09162989177294e4232d5bce7a114cb80024362ca85",
       "notes": []
     },
     {
@@ -5359,7 +5369,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/20_spall_plate_impact_explicit",
       "has_run_py": true,
-      "sha256": "7287d1081bcf40df7548da3f33dc735004a05168630120f8c76a05d95950a84a",
+      "sha256": "937fd6de6a879a0a3600e034a911200d4d00d84ef2d1a7cafd778227de9c2887",
       "notes": []
     },
     {
@@ -5475,7 +5485,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/20_spall_plate_impact_explicit/reproduction",
       "has_run_py": true,
-      "sha256": "5271be42d03636542284e35367e247bc561514f82b0cf317a77db5a467405c9d",
+      "sha256": "c929ea206a68cf1a8faa2ce782d58125afcd4bb3b0a1ce928a9da65a37fbb431",
       "notes": []
     },
     {
@@ -5590,7 +5600,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/21_expanding_shell_coupled",
       "has_run_py": true,
-      "sha256": "866b123a72b35475434ccd019170526b35fe64cc7f57b719c4ddf1d3e8cdf8b7",
+      "sha256": "77cf46497ef16d2461a56f8aa3cb556148b83cdb9fd335f4ddcef6109f4c7cca",
       "notes": []
     },
     {
@@ -5687,7 +5697,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/22_layered_ply_orientation",
       "has_run_py": true,
-      "sha256": "da7ae5501fcf142c975bd34c54e327acbe81d23d27e6ebbf606f45a437971200",
+      "sha256": "30feaaa1fce6e0d0cc3ea6623f4091e49d7fcb28616df06b773b86a717bf6712",
       "notes": []
     },
     {
@@ -5784,7 +5794,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/23_oriented_fibre_hgo",
       "has_run_py": true,
-      "sha256": "6dd3865e5205ea8e1a771363072389ae96a4a88d92d7a84e15c151a10f10cecc",
+      "sha256": "67c18cfaa24fbfe533b9d9ae2b5d3dce672bacb233c0989be792aef50d84d15f",
       "notes": []
     },
     {
@@ -5881,7 +5891,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/24_cohesive_interface",
       "has_run_py": true,
-      "sha256": "4547a4c8d832ce3a002ccf94bf6ffaea0c2e05f3461f917df8966e71f296fb25",
+      "sha256": "91a279c1f1570210cb1bb6c78f141ada0a2072ce1f8f8391c717cee0f8cfabd7",
       "notes": []
     },
     {
@@ -6677,6 +6687,105 @@
       "notes": []
     },
     {
+      "id": "tifem__fem__demos__26_zhang2023_expanding_shell__config_3d_ranks",
+      "path": "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_ranks.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_not_smoke",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid but too large/slow/GPU for routine GUI smoke: analysis_type=explicit_dynamic",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "demo26_zhang2023_shell_3d_ranks"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/shell_3d_h10um.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/26_zhang2023_expanding_shell/meshes/shell_3d_h10um.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/26_zhang2023_expanding_shell/meshes/shell_3d_h10um.inp",
+            "meshes/shell_3d_h10um.inp",
+            "examples/fem/demos/meshes/shell_3d_h10um.inp"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/demo26_zhang2023_shell_3d_ranks",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/26_zhang2023_expanding_shell/results/demo26_zhang2023_shell_3d_ranks",
+            "results/demo26_zhang2023_shell_3d_ranks",
+            "examples/fem/demos/results/demo26_zhang2023_shell_3d_ranks"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": true,
+        "notes": [
+          "analysis_type=explicit_dynamic"
+        ]
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/26_zhang2023_expanding_shell",
+      "has_run_py": true,
+      "sha256": "c512fb5643926ccb946c940448722e2f486613bee5bdd924076da571957b61ed",
+      "notes": []
+    },
+    {
       "id": "tifem__fem__demos__26_zhang2023_expanding_shell__config_3d_subcycled",
       "path": "examples/fem/demos/26_zhang2023_expanding_shell/config_3d_subcycled.yaml",
       "app": "tifem",
@@ -6983,6 +7092,880 @@
       "demo_dir": "examples/fem/demos/28_composite_boxel_chen_interface",
       "has_run_py": true,
       "sha256": "84b47b17a485eae6e55c40b190b69ec9c61014a02758b518f09e62d9834a0d1f",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__29_ilss_short_beam__config",
+      "path": "examples/fem/demos/29_ilss_short_beam/config.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "sim29_ilss_short_beam_intact"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/short_beam_intact.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_intact.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_intact.inp",
+            "meshes/short_beam_intact.inp",
+            "examples/fem/demos/meshes/short_beam_intact.inp"
+          ]
+        },
+        {
+          "pointer": "solver.path",
+          "value": "arc_length",
+          "key": "path",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/arc_length",
+            "arc_length",
+            "examples/fem/demos/arc_length"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/sim29_ilss_short_beam_intact",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/results/sim29_ilss_short_beam_intact",
+            "results/sim29_ilss_short_beam_intact",
+            "examples/fem/demos/results/sim29_ilss_short_beam_intact"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/29_ilss_short_beam",
+      "has_run_py": true,
+      "sha256": "3ab8a41a703a6953a319215ec92f644d990401dd9747441033d6a4fc2c11a440",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__29_ilss_short_beam__config_indirect",
+      "path": "examples/fem/demos/29_ilss_short_beam/config_indirect.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "sim29_ilss_short_beam_intact_indirect"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/short_beam_intact.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_intact.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_intact.inp",
+            "meshes/short_beam_intact.inp",
+            "examples/fem/demos/meshes/short_beam_intact.inp"
+          ]
+        },
+        {
+          "pointer": "solver.path",
+          "value": "arc_length",
+          "key": "path",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/arc_length",
+            "arc_length",
+            "examples/fem/demos/arc_length"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/sim29_ilss_short_beam_intact_indirect",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/results/sim29_ilss_short_beam_intact_indirect",
+            "results/sim29_ilss_short_beam_intact_indirect",
+            "examples/fem/demos/results/sim29_ilss_short_beam_intact_indirect"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/29_ilss_short_beam",
+      "has_run_py": true,
+      "sha256": "65127f369e1867c9d4530f4d3a8f9c0a8d0bcce66f37981f9dd469c28b406619",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__29_ilss_short_beam__config_precrack",
+      "path": "examples/fem/demos/29_ilss_short_beam/config_precrack.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "sim29_ilss_short_beam_precrack"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/short_beam_precrack.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_precrack.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_precrack.inp",
+            "meshes/short_beam_precrack.inp",
+            "examples/fem/demos/meshes/short_beam_precrack.inp"
+          ]
+        },
+        {
+          "pointer": "solver.path",
+          "value": "arc_length",
+          "key": "path",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/arc_length",
+            "arc_length",
+            "examples/fem/demos/arc_length"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/sim29_ilss_short_beam_precrack",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/29_ilss_short_beam/results/sim29_ilss_short_beam_precrack",
+            "results/sim29_ilss_short_beam_precrack",
+            "examples/fem/demos/results/sim29_ilss_short_beam_precrack"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/29_ilss_short_beam",
+      "has_run_py": true,
+      "sha256": "571cad3bf87a0b09acaf2a62fe534b05f35f551f0354ba4d736d0096b49f32e1",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__30_curved_beam_four_point__config",
+      "path": "examples/fem/demos/30_curved_beam_four_point/config.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "sim30_curved_beam_intact"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/elbow_intact.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_intact.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_intact.inp",
+            "meshes/elbow_intact.inp",
+            "examples/fem/demos/meshes/elbow_intact.inp"
+          ]
+        },
+        {
+          "pointer": "solver.path",
+          "value": "arc_length",
+          "key": "path",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/arc_length",
+            "arc_length",
+            "examples/fem/demos/arc_length"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/sim30_curved_beam_intact",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/results/sim30_curved_beam_intact",
+            "results/sim30_curved_beam_intact",
+            "examples/fem/demos/results/sim30_curved_beam_intact"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/30_curved_beam_four_point",
+      "has_run_py": true,
+      "sha256": "97ec270b5f93ef97bf982daf43580e8edd732ce9d41bdff0bc8ddc03c090c981",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__30_curved_beam_four_point__config_indirect",
+      "path": "examples/fem/demos/30_curved_beam_four_point/config_indirect.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "sim30_curved_beam_intact_indirect"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/elbow_intact.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_intact.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_intact.inp",
+            "meshes/elbow_intact.inp",
+            "examples/fem/demos/meshes/elbow_intact.inp"
+          ]
+        },
+        {
+          "pointer": "solver.path",
+          "value": "arc_length",
+          "key": "path",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/arc_length",
+            "arc_length",
+            "examples/fem/demos/arc_length"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/sim30_curved_beam_intact_indirect",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/results/sim30_curved_beam_intact_indirect",
+            "results/sim30_curved_beam_intact_indirect",
+            "examples/fem/demos/results/sim30_curved_beam_intact_indirect"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/30_curved_beam_four_point",
+      "has_run_py": true,
+      "sha256": "ac428d44de1cb463b1b3f84449ce0c923e126c39be11fd2f4fb33afe55d29480",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__30_curved_beam_four_point__config_precrack",
+      "path": "examples/fem/demos/30_curved_beam_four_point/config_precrack.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "sim30_curved_beam_precrack"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "meshes/elbow_precrack_s4.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_precrack_s4.inp",
+          "exists": true,
+          "generated_by_mesh_registry": true,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_precrack_s4.inp",
+            "meshes/elbow_precrack_s4.inp",
+            "examples/fem/demos/meshes/elbow_precrack_s4.inp"
+          ]
+        },
+        {
+          "pointer": "solver.path",
+          "value": "arc_length",
+          "key": "path",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/arc_length",
+            "arc_length",
+            "examples/fem/demos/arc_length"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/sim30_curved_beam_precrack",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/30_curved_beam_four_point/results/sim30_curved_beam_precrack",
+            "results/sim30_curved_beam_precrack",
+            "examples/fem/demos/results/sim30_curved_beam_precrack"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/30_curved_beam_four_point",
+      "has_run_py": true,
+      "sha256": "a8af4179020efdd3976d8499be4153c6ac96950157330965179c27da538493d1",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__31_chaboche_cyclic_cube__config",
+      "path": "examples/fem/demos/31_chaboche_cyclic_cube/config.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_not_smoke",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid but too large/slow/GPU for routine GUI smoke: analysis_type=explicit_dynamic",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "chaboche_cyclic_cube"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "cube.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/31_chaboche_cyclic_cube/cube.inp",
+            "cube.inp",
+            "examples/fem/demos/cube.inp"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/config",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/31_chaboche_cyclic_cube/results/config",
+            "results/config",
+            "examples/fem/demos/results/config"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": true,
+        "notes": [
+          "analysis_type=explicit_dynamic"
+        ]
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/31_chaboche_cyclic_cube",
+      "has_run_py": true,
+      "sha256": "5ee7a378fc74a701d8a2ed2ba630bc8a323a0c36d3cfeaeb70d18f65c3b23b5b",
+      "notes": []
+    },
+    {
+      "id": "tifem__fem__demos__31_chaboche_cyclic_cube__config_quasi_static",
+      "path": "examples/fem/demos/31_chaboche_cyclic_cube/config_quasi_static.yaml",
+      "app": "tifem",
+      "format": "yaml",
+      "declared_schema_version": "1.0 (default; key omitted)",
+      "primary_classification": "valid_authoring",
+      "flags": {
+        "authoring": true,
+        "runnable_smoke": false,
+        "intended_valid": true
+      },
+      "classification_reason": "schema-valid for current app model; suitable as GUI authoring fixture",
+      "validation": {
+        "app_authority": "tifem",
+        "loader": "tifem.Sim_managers.config.loader.ConfigLoader.load",
+        "ok": true,
+        "error_type": null,
+        "error_message": null,
+        "declared_version": "1.0",
+        "validated_name": "chaboche_cyclic_cube_quasi_static"
+      },
+      "resource_references": [
+        {
+          "pointer": "mesh.file",
+          "value": "cube.inp",
+          "key": "file",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/31_chaboche_cyclic_cube/cube.inp",
+            "cube.inp",
+            "examples/fem/demos/cube.inp"
+          ]
+        },
+        {
+          "pointer": "output.directory",
+          "value": "results/config_quasi_static",
+          "key": "directory",
+          "value_is_absolute": false,
+          "machine_specific_absolute": false,
+          "resolved": null,
+          "exists": false,
+          "generated_by_mesh_registry": false,
+          "relative_to_config_dir": true,
+          "tried": [
+            "examples/fem/demos/31_chaboche_cyclic_cube/results/config_quasi_static",
+            "results/config_quasi_static",
+            "examples/fem/demos/results/config_quasi_static"
+          ]
+        }
+      ],
+      "recognition": {
+        "winner": "tifem",
+        "scores": {
+          "tifem": 13.5,
+          "tifft": 2.3,
+          "tipf": 0.4
+        },
+        "margin": 11.2,
+        "signals": {
+          "tifem": [
+            "top-level mesh (tifem-required)",
+            "top-level boundary_conditions (tifem-required)",
+            "materials is list",
+            "required-key coverage 5/5"
+          ],
+          "tifft": [
+            "materials is list",
+            "required-key coverage 2/5"
+          ],
+          "tipf": [
+            "required-key coverage 1/4"
+          ]
+        },
+        "reason": "highest schema-shape score 13.50 (margin 11.20)",
+        "authority": "current SimConfig required keys and type discriminators (tifem mesh/boundary_conditions; tifft loading+grid; tipf version=2.0 + materials.n_phases + time/bc); not package path; not gui/ TypeScript",
+        "package_path_app": "tifem",
+        "path_agrees_with_winner": true
+      },
+      "cost_flags": {
+        "likely_gpu_only": false,
+        "likely_large": false,
+        "likely_slow": false,
+        "notes": []
+      },
+      "scaffold": null,
+      "deprecated": null,
+      "demo_dir": "examples/fem/demos/31_chaboche_cyclic_cube",
+      "has_run_py": true,
+      "sha256": "4b302dfb5e50e6b71f6cd713c995cf899d3d93b06b45b0ed31f272e4b45b4df9",
       "notes": []
     },
     {
@@ -7566,7 +8549,7 @@
       "deprecated": null,
       "demo_dir": "examples/fem/demos/demo_RMT",
       "has_run_py": true,
-      "sha256": "40e5a2bd3a1a601ddce16eebc1b6ee6aaf317c1b816bde5b91ea7cbfc008f099",
+      "sha256": "bd4a23ed9580d54fcd63e3b3895d25fbd0515361615e476696031657ea6a4b21",
       "notes": [
         "as-stored document fails current SimConfig/loader; not suitable as a GUI authoring template without transform"
       ]
@@ -7770,7 +8753,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/01_elastic_pff_random_spheres",
       "has_run_py": true,
-      "sha256": "597228c84bd138db78dc98ea4e906942c954a13005dfe905c56e0b0fc1b025cd",
+      "sha256": "737912386e2f329c1407da0948c9b358a88dc2faf6c57cd8820b5e9b49f20b15",
       "notes": []
     },
     {
@@ -7855,7 +8838,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/01_elastic_pff_random_spheres",
       "has_run_py": true,
-      "sha256": "0e019d49f89ee18277d97f2c85d7377732baa5a0a2fcae327a46c238cb55415a",
+      "sha256": "c17e38dac0a545c6e19599fcbc0555e2de7424041bfb837e18b24067f207e15b",
       "notes": []
     },
     {
@@ -7940,7 +8923,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/02_constrained_damage",
       "has_run_py": true,
-      "sha256": "879bb9b324ba390af790d1af088e65e53a677f3fc3cfda7d710a1cacd5754f97",
+      "sha256": "b13d69b9c1e5e96bd634baa20240c6348a9ba65a32b36acf03a1013aba4e090a",
       "notes": []
     },
     {
@@ -8344,7 +9327,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/06_woven_fibre_orientation",
       "has_run_py": true,
-      "sha256": "c65ff53e8faaeaaa3b3dd5a5e39c0a21c43cec817ec38a5093c6d1ba7a24987c",
+      "sha256": "c956321f67727871cbdab443da9ddb0e2cbda86e85fccaf868697e83e6b91f0f",
       "notes": []
     },
     {
@@ -8445,7 +9428,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/06_woven_fibre_orientation",
       "has_run_py": true,
-      "sha256": "68ff1bdabe13ea53256a0cce0689537fbd84ac9869c0a84bc0fb76eb35c2526b",
+      "sha256": "09efe4081553ec8fbf4a380ee6a992ab0be24ac3cff471e6dec134e93927d82d",
       "notes": []
     },
     {
@@ -8530,7 +9513,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/07_anisotropic_plasticity",
       "has_run_py": true,
-      "sha256": "f7b4effc2ae020d5def4f9d7fc2376fc6ea1580ec45d28b25f758850c1164435",
+      "sha256": "c446e0819230f77c5746d4c7039dfc0334edeb37129ab6134b290e7502adf763",
       "notes": []
     },
     {
@@ -8631,7 +9614,7 @@
       "deprecated": null,
       "demo_dir": "examples/fft/demos/07_seeded_damage_npz",
       "has_run_py": true,
-      "sha256": "a765b33787fe53e51a438b4954690693d0db90421e421199e311a861bb99c56f",
+      "sha256": "ebebc238272b1e82c52fd5fba4e8ac7d628598c3f08dc9c7f76b7f561d9478d0",
       "notes": []
     },
     {
@@ -9230,7 +10213,7 @@
       "deprecated": null,
       "demo_dir": "examples/pf/demos/03_three_phase_three_species_solidification_3d",
       "has_run_py": true,
-      "sha256": "e9c64c03c5a393446f5cc1b06403f9bd6ab0d9fd9c1945b01bb296d419aaf8bf",
+      "sha256": "8d83af29f3247510ef44aeccb6d89b5208b4509f05e649097fb170f12bf87db7",
       "notes": []
     },
     {

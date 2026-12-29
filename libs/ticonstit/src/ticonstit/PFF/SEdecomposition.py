@@ -207,9 +207,9 @@ class StrainEnergyDecomposition(MechBase):
 
     @ti.func
     def _principal_strains(self, strain_tensor):
-        """Ascending principal strains: the ``tensor_spectral`` reference by default,
-        ``principal_values_nw`` when ``use_native_spectral_damage`` selects it when the
-        kernel is compiled (isotropy guard 8 eps instead of 1e-12; NaN for non-finite input)."""
+        """Ascending principal strains: ``principal_values_nw`` when
+        ``use_native_spectral_damage`` selects it when the kernel is compiled (the default on
+        the engine), else the ``tensor_spectral`` reference (isotropy guard 8 eps instead of 1e-12; NaN for non-finite input)."""
         if ti.static(use_native_spectral_damage()):
             return principal_values_nw(strain_tensor)
         else:

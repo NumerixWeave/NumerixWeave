@@ -3,25 +3,30 @@
 One IMEX step solves ``H u = b`` with ``H = I + c·(-Δ_h)`` (axial 5-point in 2-D, 7-point in
 3-D), ``c = dt·L·κ`` and the owned right-hand side ``b = uⁿ + dt·rate(uⁿ)``. The Krylov
 recurrence stays in tisolvers (INV-IMP-4); this module supplies the operator and injects the
-run's reduction provider (``context.reductions``) into the MINRES solver, so every dot product
-and norm of the solve is a global sum, bitwise identical on every rank.
+run's reduction provider (``context.reductions``) into the solver, so every dot product and
+norm of the solve is a global sum, bitwise identical on every rank. MINRES takes the provider
+itself; GMRES and FGMRES take a :class:`tisolvers.utils.collective.CollectiveSpace` over the
+rank's owned rows.
 
 Layouts
-    The solver vectors (``b``, ``x`` and every MINRES work vector) have the *owned layout*:
+    The solver vectors (``b``, ``x`` and every solver work vector) have the *owned layout*:
     shape ``(P, ny[, nz])`` with ``P = ceil(Nx/R)`` on every rank, so every rank compiles the
     same kernels. Rows ``[0, owned_count)`` are the rank's owned planes; a rank that owns fewer
     than ``P`` planes has padding rows, on which the operator is the identity and ``b`` is
-    zero. MINRES starts from ``x = 0``, so every Krylov vector stays zero there and the
-    padding never enters a reduction. Ghost planes are never part of a solver vector.
+    zero. The solution field starts at zero, so every solver vector stays zero there and the
+    padding adds nothing to a reduction. Ghost planes are never part of a solver vector.
 
     The state, the explicit rate, the prescribed values ``g``, the free mask and the cached
     ``Hg`` live in the model's padded storage layout (:class:`~tipf.grid.slab_grid.SlabGrid`).
 
 The operator
     Every application ``y = H x`` copies the owned rows of ``x`` into a persistent ghosted
-    operand (storage layout), refreshes the operand's ghost planes over a :mod:`tidist` slab
-    schedule built under the x topology of the field's compiled boundary policy, applies the
-    stencil through the rank's compiled neighbour map on the owned rows, and writes ``y``.
+    operand (storage layout), refreshes the operand's ghost planes (a
+    :class:`tidist.field.DistributedField` read one plane deep, exchanged under the x
+    topology of the field's compiled boundary policy), applies the stencil through the
+    rank's compiled neighbour map on the owned rows, and writes ``y``. The operator looks
+    its exchange up on every application, so an exchange put in place of ``_exchange``
+    takes the next one.
     Input and output stay distinct. Each operand gets its own exchange: the solver's
     iterates, the true-residual checks inside the solver, and ``g`` for the lift cache.
 
@@ -37,10 +42,15 @@ Lifted Dirichlet
     starts empty, and :meth:`SlabIMEXIntegrator.invalidate_lift_cache` drops it for a caller
     that rewrites ``g`` in place.
 
+The step
+    :class:`SlabIMEXIntegrator` is :class:`tipf.integrators.IMEXIntegrator` with
+    :class:`SlabIMEXStepOps`: the solve and the step orchestration are the serial ones, the
+    slab supplies the storage-layout operations.
+
 Timing
     With ``NW_TIPF_TIMING`` set (:mod:`tipf.parallel.timing`) the operator times its stencil
-    kernels and its operand exchange separately, the integrator times each solve and wraps
-    the reduction provider in :class:`~tipf.parallel.timing.TimedReductions`;
+    kernels and its operand exchange separately, the step times each solve and the reduction
+    provider is wrapped in :class:`~tipf.parallel.timing.TimedReductions`;
     :meth:`SlabIMEXIntegrator.timings` reports them with the ``applications`` counter.
     Without it none of this runs.
 
@@ -52,22 +62,26 @@ differs.
 No ``from __future__ import annotations``: the kernels take ``ti.template()`` arguments.
 """
 
+import inspect
 import math
 from typing import Any
 
-import numpy as np
 import taichi as ti
 
 from tipf.grid.slab_grid import is_slab_grid
-from tipf.integrators.base import TimeIntegrator
-from tipf.integrators.imex import (
-    IMEXIntegrator,
-    IMEXStepResult,
-    default_imex_rtol,
-    nonconvergence_message,
-)
+from tipf.integrators.imex import IMEXIntegrator
 from tipf.integrators.operators import scalar_layout
+from tipf.parallel.slab import (
+    SlabHaloExchange,
+    buffer_records,
+    check_basis_capacity,
+    layout_fields,
+)
 from tipf.parallel.timing import TimedReductions, new_phase_timer
+from tipf.stencils.iso_divergence import (
+    iso_divergence_on_gradient_scalar_19pt_3d,
+    iso_divergence_on_gradient_scalar_compact_karma,
+)
 from tipf.stencils.laplacian import laplacian_3pt_2d, laplacian_3pt_3d
 
 _INT32_MAX = 2**31 - 1
@@ -91,8 +105,11 @@ class SlabHelmholtzOperator:
         check: ``parallel.check_halos``: the operand's ghost and padding planes are poisoned
             with NaN before every exchange and each message carries a sequence word.
 
-    Construction is collective (it builds and validates one exchange schedule).
+    Construction is collective (it binds the operand and builds its exchange schedule).
     """
+
+    #: The operand's name in the exchange records and profiles.
+    operand_name = _OPERAND
 
     def __init__(
         self,
@@ -106,8 +123,6 @@ class SlabHelmholtzOperator:
         free_mask: Any = None,
         check: bool = False,
     ) -> None:
-        from tipf.parallel.slab import SlabHaloExchange
-
         if not is_slab_grid(grid):
             raise TypeError(f"SlabHelmholtzOperator needs a SlabGrid, got {type(grid).__name__}.")
         if dtype not in (ti.f32, ti.f64):
@@ -139,9 +154,10 @@ class SlabHelmholtzOperator:
         self._exchange = SlabHaloExchange(
             context,
             grid,
-            {_OPERAND: self._operand},
-            {_OPERAND: tuple(face_codes)},
+            {self.operand_name: self._operand},
+            {self.operand_name: tuple(face_codes)},
             check=check,
+            depths={self.operand_name: 1},
         )
         self.applications = 0
         #: Times the stencil kernels of every application (phase ``matvec``); None when off.
@@ -216,7 +232,7 @@ class SlabHelmholtzOperator:
         if timer is not None:
             # The exchange times itself; the load and the stencil below are the matvec.
             timer.end("matvec", started, count=0)
-        self._exchange.refresh(_OPERAND)
+        self._exchange.refresh(self.operand_name)
         if timer is not None:
             started = timer.begin()
         if self.dtype == ti.f32:
@@ -335,50 +351,139 @@ class SlabHelmholtzOperator:
 
 
 @ti.data_oriented
-class SlabIMEXIntegrator(TimeIntegrator):
-    """The IMEX step of :class:`tipf.integrators.IMEXIntegrator` on one rank's x-slab.
+class SlabVariableHelmholtzOperator(SlabHelmholtzOperator):
+    """Matrix-free ``H = I + coeff·(-∇·(D ∇·))`` on one rank's x-slab.
 
-    ``boundary_plan`` is the field-bound plan compiled on the rank's
-    :class:`~tipf.grid.slab_grid.SlabGrid`; ``state`` and the explicit rate have its storage
-    shape. Only ``solver="minres"`` has distributed reductions; the solver gets
-    ``reductions=context.reductions``. Construction is collective.
+    The slab form of :class:`~tipf.integrators.operators.VariableCoefficientHelmholtzOperator`:
+    the same conservative 9-point (2-D) or 19-point (3-D) stencil, with the operand exchange,
+    the lift and the padding rows of the base class.
 
-    A non-converged solve (any nonzero status) raises ``RuntimeError`` on every rank when
-    ``raise_on_nonconvergence`` is true: the status is a function of globally reduced values,
-    so every rank takes the same branch. With ``raise_on_nonconvergence=False`` the state is
-    left at ``uⁿ`` and the caller reads :attr:`last_result`; the x-slab strategy uses this to
-    raise at the collective step boundary instead.
+    ``coefficient`` is the model's cell-centred diffusivity ``D`` in the storage layout. The
+    stencil reads it at the neighbours of a cell, diagonal ones included. This operator is its
+    only such reader, so the operator owns its exchange, under the same face codes as the
+    operand, and no step plan of the model names the field. Whoever writes ``D`` calls
+    :meth:`refresh_coefficient` before the next product. A stale ghost gives the two sides of
+    a cut different face fluxes, and the solve then changes the species inventory.
+
+    Construction is collective: the operand's exchange, then the coefficient's.
+
+    Raises:
+        ValueError: ``coefficient`` does not have the storage shape.
+        TypeError: ``coefficient`` does not have the operator's dtype.
     """
+
+    operand_name = "implicit_c_operand"
+    #: The coefficient's name in the exchange records and profiles.
+    coefficient_name = "D_eff"
 
     def __init__(
         self,
         context: Any,
-        dx: float,
+        grid: Any,
+        neighbor_map: Any,
+        face_codes: tuple[str, ...],
         *,
-        stiff_coeff: float,
-        boundary_plan: Any,
-        field_name: str = "phis",
-        solver: str = "minres",
-        rtol: float | None = None,
-        atol: float = 1e-14,
-        maxiter: int = 500,
+        coefficient: Any,
+        dx: float,
         dtype: Any = ti.f64,
-        raise_on_nonconvergence: bool = True,
-        check_halos: bool = False,
+        free_mask: Any = None,
+        check: bool = False,
     ) -> None:
-        from tisolvers.linear import MINRESSolver
+        storage = tuple(int(n) for n in grid.d_size)
+        if tuple(coefficient.shape) != storage:
+            raise ValueError(f"coefficient shape {tuple(coefficient.shape)} is not {storage}.")
+        if coefficient.dtype != dtype:
+            raise TypeError(f"coefficient dtype {coefficient.dtype} is not {dtype}.")
+        self.coefficient = coefficient
+        super().__init__(
+            context,
+            grid,
+            neighbor_map,
+            face_codes,
+            dx=dx,
+            dtype=dtype,
+            free_mask=free_mask,
+            check=check,
+        )
+        self._coefficient_exchange = SlabHaloExchange(
+            context,
+            grid,
+            {self.coefficient_name: coefficient},
+            {self.coefficient_name: tuple(face_codes)},
+            check=check,
+            depths={self.coefficient_name: 1},
+        )
 
-        solver_key = str(solver).lower()
-        if solver_key != "minres":
-            raise ValueError(
-                f"SlabIMEXIntegrator supports solver='minres' only; got {solver!r} "
-                "(GMRES and FGMRES have no distributed reductions yet)."
+    @property
+    def coefficient_exchange(self) -> Any:
+        """The coefficient's :class:`~tipf.parallel.slab.SlabHaloExchange`."""
+        return self._coefficient_exchange
+
+    def refresh_coefficient(self) -> None:
+        """Make the ghost planes of the coefficient current (collective)."""
+        self._coefficient_exchange.refresh(self.coefficient_name)
+
+    @ti.func
+    def _lap(self, S, dx):
+        out = self._operand[S] * 0
+        if ti.static(self.ndim == 2):
+            out = iso_divergence_on_gradient_scalar_compact_karma(
+                self.coefficient, self._operand, S, self._map, dx
             )
+        else:
+            out = iso_divergence_on_gradient_scalar_19pt_3d(
+                self.coefficient, self._operand, S, self._map, dx
+            )
+        return out
+
+
+@ti.data_oriented
+class SlabIMEXStepOps:
+    """The storage-layout operations of an IMEX step on one rank's x-slab.
+
+    The state and the explicit rate have the slab's ghosted storage shape; the solver
+    vectors have the owned layout (see "Layouts" above). ``prepare_rhs`` writes ``b`` on the
+    owned rows (zero on padding rows) and, with Dirichlet faces, refreshes ``H g`` through
+    the operand exchange when the coefficient changed and projects ``P(b - H g)``; ``apply``
+    is the slab operator; ``recover`` writes the owned planes of the state (``g + P w``
+    followed by the exact Dirichlet writeback, or ``w``). Without raising, a non-converged
+    solve leaves the state at ``uⁿ`` (``keep``). Every reduction of the solve is global:
+    ``solver="minres"`` gets the run's reduction provider, ``"gmres"`` and ``"fgmres"`` get
+    :attr:`space`, the owned rows of the solver layout with that provider.
+
+    Construction is collective (the operator builds its exchange).
+
+    Raises:
+        ValueError: (every rank alike, before any allocation) the FGMRES basis would leave
+            the int32 index range.
+    """
+
+    default_on_nonconvergence = "keep"
+    solution_name = "imex_slab_x"
+
+    def __init__(
+        self,
+        context: Any,
+        boundary_plan: Any,
+        *,
+        field_name: str,
+        dx: float,
+        dtype: Any,
+        check_halos: bool,
+        solver: str = "minres",
+    ) -> None:
         grid = boundary_plan.plan.grid
         if not is_slab_grid(grid):
             raise TypeError("SlabIMEXIntegrator needs a boundary plan compiled on a SlabGrid.")
-        field_name = str(field_name)
         storage = tuple(int(n) for n in grid.d_size)
+        if solver == "fgmres":
+            # Its basis is one field over (restart + 1, *dims); GMRES keeps a scalar layout's
+            # basis as components instead, which the slab grid's own size check covers.
+            check_basis_capacity(
+                "FGMRES",
+                _default_restart(solver),
+                (storage[0] - 2 * int(grid.halo), *storage[1:]),
+            )
         bound = boundary_plan.fields[field_name]
         if tuple(bound.shape) != storage:
             raise ValueError(f"bound field {field_name!r} shape {bound.shape} is not {storage}.")
@@ -386,236 +491,124 @@ class SlabIMEXIntegrator(TimeIntegrator):
             raise ValueError(f"boundary_plan field {field_name!r} must be scalar for IMEX.")
         if bound.dtype != dtype:
             raise TypeError(f"bound field dtype {bound.dtype} is not {dtype}.")
-        self._stiff_coeff = float(stiff_coeff)
-        if self._stiff_coeff < 0.0:
-            raise ValueError(f"stiff_coeff must be >= 0; got {self._stiff_coeff}.")
-
-        self.context = context
         self.grid = grid
         self.dims = storage
         self.ndim = len(storage)
-        self.dx = float(dx)
         self.dtype = dtype
         self.boundary_plan = boundary_plan
         self.field_name = field_name
-        self.solver_kind = solver_key
         # Metadata, as on the serial integrator: a uniform policy's kind or the policy itself.
         self.bc = IMEXIntegrator._resolved_policy_code(
             boundary_plan.plan.policy(field_name), self.ndim
         )
-        self._rtol = float(rtol) if rtol is not None else default_imex_rtol(dtype, strategy=False)
-        self._atol = float(atol)
-        self._maxiter = int(maxiter)
-        self._raise_on_nonconvergence = bool(raise_on_nonconvergence)
-
-        self._g = boundary_plan.prescribed_field(field_name)
-        self._has_dirichlet = self._g is not None
-        self._mask = boundary_plan.free_mask(field_name) if self._has_dirichlet else None
+        self.g = boundary_plan.prescribed_field(field_name)
+        self.has_dirichlet = self.g is not None
+        self.mask = boundary_plan.free_mask(field_name) if self.has_dirichlet else None
         # H g lives in the plan's lift scratch (storage layout, owned planes written).
-        self._hg = boundary_plan.lift_scratch(field_name) if self._has_dirichlet else None
-        self._operator = SlabHelmholtzOperator(
+        self.hg = boundary_plan.lift_scratch(field_name) if self.has_dirichlet else None
+        self.operator = SlabHelmholtzOperator(
             context,
             grid,
             boundary_plan.neighbor_map(field_name),
             boundary_plan.plan.face_codes(field_name),
-            dx=self.dx,
+            dx=dx,
             dtype=dtype,
-            free_mask=self._mask,
+            free_mask=self.mask,
             check=check_halos,
         )
-        self.layout_dims = self._operator.dims
-        self.owned_count = self._operator.owned_count
-        self.halo = self._operator.halo
-        self._timer = new_phase_timer()
+        self.solution_shape = self.operator.dims
+        self.owned_count = self.operator.owned_count
+        self.halo = self.operator.halo
+        self.timer = new_phase_timer()
         reductions = context.reductions
-        if self._timer is not None:
-            reductions = TimedReductions(reductions, self._timer)
-        self._solver = MINRESSolver(
-            layout=self._operator.layout(), dtype=dtype, reductions=reductions
-        )
-        self._solver.set_operator(self._operator.apply_A)
-        self._b = ti.field(dtype=dtype, shape=self.layout_dims, name="imex_slab_b")
-        self._x = ti.field(dtype=dtype, shape=self.layout_dims, name="imex_slab_x")
-        self._cached_lift_coeff: float | None = None
-        self._lift_cache_refreshes = 0
+        if self.timer is not None:
+            reductions = TimedReductions(reductions, self.timer)
+        self.reductions = reductions
+        #: Owned rows of the solver layout; ``None`` for MINRES, which reduces every row.
+        self.space = None
+        if solver != "minres":
+            from tisolvers.utils.collective import CollectiveSpace
 
-        #: Diagnostics of the most recent step (None before the first).
-        self.last_result: IMEXStepResult | None = None
+            bounds = ((0, self.owned_count), *((0, n) for n in self.solution_shape[1:]))
+            self.space = CollectiveSpace(
+                self.operator.layout(), bounds, reductions, dtype=dtype, name="imex_slab_space"
+            )
+        self.b = ti.field(dtype=dtype, shape=self.solution_shape, name="imex_slab_b")
+        self.cached_lift_coeff: float | None = None
+        self.lift_cache_refreshes = 0
 
-    @property
-    def operator(self) -> SlabHelmholtzOperator:
-        return self._operator
+    def layout(self) -> Any:
+        """The scalar tisolvers layout of the owned layout."""
+        return self.operator.layout()
 
-    @property
-    def solver(self) -> Any:
-        return self._solver
+    def solver_options(self) -> dict[str, Any]:
+        """The solver's global reductions: the space, or the run's provider for MINRES."""
+        if self.space is not None:
+            return {"space": self.space}
+        return {"reductions": self.reductions}
 
-    @property
-    def lift_cache_refreshes(self) -> int:
-        """How many times ``H g`` was recomputed."""
-        return self._lift_cache_refreshes
-
-    def invalidate_lift_cache(self) -> None:
-        """Recompute ``H g`` at the next step (collective use: call it on every rank)."""
-        self._cached_lift_coeff = None
-
-    def step(self, state: Any, rhs_callback: Any, dt: float) -> Any:
-        """Advance the storage-layout ``state`` from ``uⁿ`` to ``uⁿ⁺¹`` in place (collective).
-
-        ``rhs_callback(state)`` returns the explicit rate in the storage layout; ``None``
-        means zero. Diagnostics go to :attr:`last_result`.
-        """
-        self._check_storage(state, "state")
+    def check_step(self, state: Any, dt: Any) -> float:
+        """Check the state and ``dt`` of a step; return ``dt`` as a float (NaN is refused)."""
+        self.check_field(state, "state")
         dt = float(dt)
         if not dt > 0.0:
             raise ValueError(f"SlabIMEXIntegrator.step requires dt > 0; got {dt}.")
+        return dt
+
+    def prepare_rhs(self, state: Any, rhs_callback: Any, dt: float, coeff: float) -> Any:
+        """Set the coefficient and return the owned-layout right-hand side (collective)."""
         n, h = self.owned_count, self.halo
         if rhs_callback is None:
-            self._load_b(self._b, state, n, h)
+            self._load_b(self.b, state, n, h)
         else:
             rate = rhs_callback(state)
-            self._check_storage(rate, "rhs_callback rate")
+            self.check_field(rate, "rhs_callback rate")
             if self.dtype == ti.f32:
-                self._assemble_b_f32(self._b, state, rate, n, h, dt)
+                self._assemble_b_f32(self.b, state, rate, n, h, dt)
             else:
-                self._assemble_b_f64(self._b, state, rate, n, h, dt)
-
-        coeff = dt * self._stiff_coeff
-        self._operator.set_coeff(coeff)
-        if self._has_dirichlet:
+                self._assemble_b_f64(self.b, state, rate, n, h, dt)
+        self.operator.set_coeff(coeff)
+        if self.has_dirichlet:
             # coeff derives from the agreed dt, so every rank refreshes (and exchanges) together.
-            if self._cached_lift_coeff != coeff:
-                self._operator.apply_to_storage(self._hg, self._g)
-                self._cached_lift_coeff = coeff
-                self._lift_cache_refreshes += 1
-            self._project_rhs(self._b, self._hg, self._mask, n, h)
+            if self.cached_lift_coeff != coeff:
+                self.operator.apply_to_storage(self.hg, self.g)
+                self.cached_lift_coeff = coeff
+                self.lift_cache_refreshes += 1
+            self._project_rhs(self.b, self.hg, self.mask, n, h)
+        return self.b
 
-        timer = self._timer
-        started = timer.begin() if timer is not None else 0.0
-        status, iters, residual = self._solver.solve(
-            self._b, self._x, rtol=self._rtol, atol=self._atol, maxiter=self._maxiter
-        )
-        if timer is not None:
-            timer.end("solve", started)
-            timer.add("iterations", 0.0, count=int(iters))
-        result = IMEXStepResult(
-            linear_status=int(status),
-            linear_iters=int(iters),
-            linear_residual=float(residual),
-            converged=(int(status) == 0),
-            dt=dt,
-            # The ||b'|| MINRES reduced for its stopping rule: global, no extra reduction.
-            rhs_norm=float(self._solver.last_rhs_norm),
-        )
-        self.last_result = result
-        if not result.converged:
-            if self._raise_on_nonconvergence:
-                raise RuntimeError(nonconvergence_message(result))
-            return state
-        if self._has_dirichlet:
-            self._recover_lifted(state, self._x, self._mask, self._g, n, h)
+    def apply(self, out: Any, x: Any) -> None:
+        """``out = A x`` with the slab operator (collective)."""
+        self.operator.apply_A(out, x)
+
+    def recover(self, state: Any, correction: Any) -> None:
+        """Write the owned planes of ``state`` from the solution ``correction``."""
+        n, h = self.owned_count, self.halo
+        if self.has_dirichlet:
+            self._recover_lifted(state, correction, self.mask, self.g, n, h)
             self.boundary_plan.writeback(state, field_name=self.field_name)
         else:
-            self._recover(state, self._x, n, h)
-        return state
+            self._recover(state, correction, n, h)
 
-    def apply_inline(self, state_elem: Any, rate_elem: Any, dt: Any) -> Any:
-        """Not supported: the implicit substep is a global solve.
+    def invalidate_lift_cache(self) -> None:
+        """Recompute ``H g`` at the next step."""
+        self.cached_lift_coeff = None
 
-        Raises:
-            NotImplementedError: always.
-        """
-        raise NotImplementedError(
-            "SlabIMEXIntegrator has no per-element apply_inline; drive it via step()."
-        )
-
-    def exchange_bytes(self) -> dict[str, dict[str, int]]:
-        """Bytes this rank sends and receives per operand exchange (payload only)."""
-        return self._operator.exchange.bytes_per_refresh()
-
-    def timings(self) -> dict[str, Any] | None:
-        """The solve's timers and counters, or ``None`` when timing is off.
-
-        ``applications`` is the operator's counter; ``solves`` and ``iterations`` count the
-        MINRES solves and their iterations; ``solve``, ``matvec``, ``exchange`` and
-        ``reductions`` are ``{"seconds", "count"}`` (``exchange`` per phase, as
-        :class:`~tipf.parallel.slab.SlabHaloExchange` records it).
-        """
-        timer = self._timer
-        if timer is None:
-            return None
-        operator_timer = self._operator.timer
-        exchange_timer = self._operator.exchange.timer
-        return {
-            "applications": int(self._operator.applications),
-            "solves": timer.count("solve"),
-            "iterations": timer.count("iterations"),
-            "solve": {"seconds": timer.seconds("solve"), "count": timer.count("solve")},
-            "matvec": {
-                "seconds": operator_timer.seconds("matvec") if operator_timer else 0.0,
-                "count": operator_timer.count("matvec") if operator_timer else 0,
-            },
-            "exchange": exchange_timer.as_dict() if exchange_timer is not None else {},
-            "reductions": {
-                "seconds": timer.seconds("reductions"),
-                "count": timer.count("reductions"),
-            },
-        }
-
-    def floating_fields(self) -> dict[str, Any]:
-        """Every floating buffer the integrator owns, for the precision registry."""
-        prefix = "tipf.parallel.imex.SlabIMEXIntegrator"
-        fields = {f"{prefix}._b": self._b, f"{prefix}._x": self._x}
-        fields.update(self._operator.floating_fields())
-        fields.update(self.boundary_plan.floating_fields())
-        return fields
-
-    def allocation_records(self) -> list[dict[str, Any]]:
-        """Allocation records of the integrator's per-point buffers, MINRES's included.
-
-        One record per field: the owned-layout solver vectors (``b``, ``x``, the Laplacian
-        scratch and every MINRES work vector of the layout's shape), and the ghosted operand
-        in the storage layout. The boundary plan's ``g``, mask and ``H g`` buffer are the
-        plan's and recorded with it.
-        """
-        layout = tuple(self.layout_dims)
-        named: list[tuple[str, Any, str]] = [
-            ("imex.b", self._b, "owned"),
-            ("imex.x", self._x, "owned"),
-            ("imex.helmholtz_scratch", self._operator._scratch, "owned"),
-            ("imex.operand", self._operator._operand, "storage"),
-        ]
-        for attr, value in sorted(vars(self._solver).items()):
-            if isinstance(value, ti.Field) and tuple(value.shape) == layout:
-                named.append((f"imex.minres.{attr}", value, "owned"))
-        records = []
-        for name, f, kind in named:
-            shape = [int(n) for n in f.shape]
-            dtype = np.dtype(np.float64 if f.dtype == ti.f64 else np.float32)
-            elements = math.prod(shape)
-            records.append(
-                {
-                    "field": name,
-                    "kind": "field",
-                    "layout": kind,
-                    "shape": shape,
-                    "components": 1,
-                    "dtype": str(dtype),
-                    "owned_planes": [self.grid.owned_start, self.grid.owned_stop],
-                    "elements": elements,
-                    "bytes": elements * dtype.itemsize,
-                    "int32_ok": elements <= _INT32_MAX,
-                }
-            )
-        return records
-
-    def _check_storage(self, field: Any, role: str) -> None:
+    def check_field(self, field: Any, role: str) -> None:
         if tuple(getattr(field, "shape", ())) != self.dims:
             raise ValueError(f"{role} has shape {tuple(field.shape)}, expected {self.dims}.")
         if int(getattr(field, "n", 1)) != 1 or int(getattr(field, "m", 1)) != 1:
             raise ValueError(f"{role} must be a scalar field.")
         if field.dtype != self.dtype:
             raise TypeError(f"{role} dtype {field.dtype} is not {self.dtype}.")
+
+    def floating_fields(self, x: Any) -> dict[str, Any]:
+        """Every floating buffer of the step, ``x`` (the solution) included."""
+        prefix = "tipf.parallel.imex.SlabIMEXIntegrator"
+        fields = {f"{prefix}._b": self.b, f"{prefix}._x": x}
+        fields.update(self.operator.floating_fields())
+        fields.update(self.boundary_plan.floating_fields())
+        return fields
 
     @ti.func
     def _at(self, I, offset):
@@ -702,4 +695,148 @@ class SlabIMEXIntegrator(TimeIntegrator):
                 state[S] = x[I] * mask[S] + g[S]
 
 
-__all__ = ["SlabHelmholtzOperator", "SlabIMEXIntegrator"]
+def _default_restart(solver: str) -> int:
+    """The restart length the solver class takes when none is given, as the IMEX step does."""
+    signature = inspect.signature(IMEXIntegrator._resolve_solver(solver).__init__)
+    return int(signature.parameters["restart"].default)
+
+
+class SlabIMEXIntegrator(IMEXIntegrator):
+    """The IMEX step of :class:`tipf.integrators.IMEXIntegrator` on one rank's x-slab.
+
+    A forwarding constructor: the step is the shared one, on :class:`SlabIMEXStepOps`.
+    ``boundary_plan`` is the field-bound plan compiled on the rank's
+    :class:`~tipf.grid.slab_grid.SlabGrid`; ``state`` and the explicit rate have its storage
+    shape. ``solver`` is ``minres``, ``gmres`` or ``fgmres``. Construction is collective;
+    ``solver``, ``stiff_coeff`` (>= 0, not NaN) and the size of the FGMRES basis are checked
+    before anything is allocated or any schedule is built, so a call every rank makes alike
+    fails on every rank before the first collective.
+
+    A non-converged solve (any nonzero status) raises ``RuntimeError`` on every rank when
+    ``raise_on_nonconvergence`` is true: the status is a function of globally reduced values,
+    so every rank takes the same branch. With ``raise_on_nonconvergence=False`` the state is
+    left at ``uⁿ`` and the caller reads :attr:`last_result`; the x-slab strategy uses this to
+    raise at the collective step boundary instead.
+    """
+
+    def __init__(
+        self,
+        context: Any,
+        dx: float,
+        *,
+        stiff_coeff: float,
+        boundary_plan: Any,
+        field_name: str = "phis",
+        solver: str = "minres",
+        rtol: float | None = None,
+        atol: float = 1e-14,
+        maxiter: int = 500,
+        dtype: Any = ti.f64,
+        raise_on_nonconvergence: bool = True,
+        check_halos: bool = False,
+    ) -> None:
+        solver_key = str(solver).lower()
+        self._resolve_solver(solver_key)
+        stiff = float(stiff_coeff)
+        if not stiff >= 0.0:
+            raise ValueError(f"stiff_coeff must be >= 0; got {stiff}.")
+        field_name = str(field_name)
+        ops = SlabIMEXStepOps(
+            context,
+            boundary_plan,
+            field_name=field_name,
+            dx=float(dx),
+            dtype=dtype,
+            check_halos=check_halos,
+            solver=solver_key,
+        )
+        super().__init__(
+            ops.dims,
+            dx,
+            stiff_coeff=stiff_coeff,
+            boundary_plan=boundary_plan,
+            field_name=field_name,
+            solver=solver_key,
+            rtol=rtol,
+            atol=atol,
+            maxiter=maxiter,
+            dtype=dtype,
+            raise_on_nonconvergence=raise_on_nonconvergence,
+            step_ops=ops,
+            space=ops.space,
+        )
+        self.context = context
+        self.grid = ops.grid
+        self.layout_dims = ops.solution_shape
+        self.owned_count = ops.owned_count
+        self.halo = ops.halo
+
+    def apply_inline(self, state_elem: Any, rate_elem: Any, dt: Any) -> Any:
+        """Not supported: the implicit substep is a global solve.
+
+        Raises:
+            NotImplementedError: always.
+        """
+        raise NotImplementedError(
+            "SlabIMEXIntegrator has no per-element apply_inline; drive it via step()."
+        )
+
+    def exchange_bytes(self) -> dict[str, dict[str, int]]:
+        """Bytes this rank sends and receives per operand exchange (payload only)."""
+        return self.operator.exchange.bytes_per_refresh()
+
+    def timings(self) -> dict[str, Any] | None:
+        """The solve's timers and counters, or ``None`` when timing is off.
+
+        ``applications`` is the operator's counter; ``solves`` and ``iterations`` count the
+        linear solves and their iterations; ``solve``, ``matvec``, ``exchange`` and
+        ``reductions`` are ``{"seconds", "count"}`` (``exchange`` per phase, as
+        :class:`~tipf.parallel.slab.SlabHaloExchange` records it).
+        """
+        timer = self._step_ops.timer
+        if timer is None:
+            return None
+        operator_timer = self.operator.timer
+        # An exchange put in place of the operator's (a test double) may keep no timer.
+        exchange_timer = getattr(self.operator.exchange, "timer", None)
+        return {
+            "applications": int(self.operator.applications),
+            "solves": timer.count("solve"),
+            "iterations": timer.count("iterations"),
+            "solve": {"seconds": timer.seconds("solve"), "count": timer.count("solve")},
+            "matvec": {
+                "seconds": operator_timer.seconds("matvec") if operator_timer else 0.0,
+                "count": operator_timer.count("matvec") if operator_timer else 0,
+            },
+            "exchange": exchange_timer.as_dict() if exchange_timer is not None else {},
+            "reductions": {
+                "seconds": timer.seconds("reductions"),
+                "count": timer.count("reductions"),
+            },
+        }
+
+    def allocation_records(self) -> list[dict[str, Any]]:
+        """Allocation records of the integrator's per-point buffers, the solver's included.
+
+        One record per field: the owned-layout solver vectors (``b``, ``x``, the Laplacian
+        scratch, and every work vector and Krylov basis of the solver, named
+        ``imex.<solver>.<attribute>``), and the ghosted operand in the storage layout. The
+        boundary plan's ``g``, mask and ``H g`` buffer are the plan's and recorded with it.
+        """
+        operator = self.operator
+        named: list[tuple[str, Any, str]] = [
+            ("imex.b", self._b, "owned"),
+            ("imex.x", self._x, "owned"),
+            ("imex.helmholtz_scratch", operator._scratch, "owned"),
+            ("imex.operand", operator._operand, "storage"),
+        ]
+        named += layout_fields(self._solver, self.layout_dims, f"imex.{self.solver_kind}")
+        return buffer_records(self.grid, named)
+
+
+__all__ = [
+    "SlabHelmholtzOperator",
+    "SlabIMEXIntegrator",
+    "SlabIMEXStepOps",
+    "SlabVariableHelmholtzOperator",
+]

@@ -24,6 +24,42 @@ def gradient_3pt_2d(input_var: ti.template(), I, neighbor_map: ti.template(), dx
 
 
 @ti.func
+def gradient_3pt_2d_one_sided_on_dirichlet(
+    input_var: ti.template(),
+    I,
+    neighbor_map: ti.template(),
+    dx,
+    i: ti.template(),
+    x_dirichlet: ti.template(),
+    y_dirichlet: ti.template(),
+):
+    """:func:`gradient_3pt_2d` with a first-order inward normal difference on Dirichlet planes.
+
+    The two flags say whether one of the two faces of the axis is Dirichlet. On such an axis the
+    two links of a cell are equal only on a Dirichlet plane, where the map reflects both to the
+    adjacent inner cell. (Two cells on a periodic axis have equal links too, hence the flags.)
+    Reads the axial neighbours only.
+    """
+    x = neighbor_map[I].x
+    y = neighbor_map[I].y
+    grad = gradient_3pt_2d(input_var, I, neighbor_map, dx, i)
+    # x[0] - x[1] is +1 on the min face and -1 on the max face.
+    if ti.static(x_dirichlet):
+        grad[0] = ti.select(
+            x[0] == x[2],
+            (input_var[x[0], y[1]][i] - input_var[x[1], y[1]][i]) * (x[0] - x[1]) / dx,
+            grad[0],
+        )
+    if ti.static(y_dirichlet):
+        grad[1] = ti.select(
+            y[0] == y[2],
+            (input_var[x[1], y[0]][i] - input_var[x[1], y[1]][i]) * (y[0] - y[1]) / dx,
+            grad[1],
+        )
+    return grad
+
+
+@ti.func
 def iso_gradient_3pt_2d(input_var: ti.template(), I, neighbor_map: ti.template(), dx, i):
     """Isotropic 3-point gradient (Alfaraj, Wang, Luo 2014) with diagonal weight ``a = 1/4``."""
     x = neighbor_map[I].x

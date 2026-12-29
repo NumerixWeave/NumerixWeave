@@ -6,6 +6,8 @@ is compiled, so each run builds its own ``SPRRecovery`` under the path override.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 import taichi as ti
@@ -50,7 +52,11 @@ _alive = []
 @pytest.fixture(autouse=True)
 def _taichi():
     # IEEE arithmetic (no fast-math), so the non-finite patch below behaves as written.
-    ti.init(arch=ti.cpu, offline_cache=False, fast_math=False)
+    ti.init(
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
+        offline_cache=False,
+        fast_math=False,
+    )
     yield
     _alive.clear()
     ti.reset()
@@ -211,13 +217,25 @@ def _smooth_field(xyz, rng):
     )
 
 
-def test_default_path_is_the_reference():
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+def test_default_selection_per_arch(monkeypatch, arch):
+    """On an engine that provides the Cholesky pair the default is native (f32) on x64, arm64
+    and CUDA and the reference elsewhere; the reference override and upstream Taichi always
+    give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _AnyEngine())
     previous = _nw_engine.set_path_override(None)
     try:
-        arch = _nw_engine.current_arch_name()
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert spr_recovery.cholesky_path() == expected
         for operation in (spr_recovery.CHOLESKY_FACTOR, spr_recovery.CHOLESKY_SOLVE):
-            path = _nw_engine.select_path(operation, spr_recovery.QUALIFIED, dtype="f32", arch=arch)
+            path = _nw_engine.select_path(operation, spr_recovery.QUALIFIED, dtype="f64", arch=arch)
             assert path == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert spr_recovery.cholesky_path() == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
         assert spr_recovery.cholesky_path() == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
@@ -266,8 +284,8 @@ def test_native_matches_reference_on_well_posed_patches(method, order):
 )
 def test_non_finite_patch_fails_on_both_paths_and_takes_the_fallback(method):
     """Every Gauss point of element 0 is moved to 1e30, so the basis products of each patch
-    holding element 0 overflow f32 and its normal matrix is not finite: the reference sets
-    ``good`` to 0 and the native factor reports a failure. ``NE`` then returns the weighted
+    holding element 0 overflow f32 and its normal matrix is not finite: the reference finds
+    a pivot that is not finite and the native factor reports a failure. ``NE`` then returns the weighted
     patch mean (near 5 here, where a zero native solution would give 0); the linear methods
     return 0.
     """
@@ -291,3 +309,12 @@ def test_non_finite_patch_fails_on_both_paths_and_takes_the_fallback(method):
     else:
         np.testing.assert_array_equal(reference, 0.0)
         np.testing.assert_array_equal(native, 0.0)
+
+
+class _AnyEngine:
+    """An engine that claims every operation at a recent capabilities version."""
+
+    CAPABILITIES_VERSION = 20
+
+    def supports(self, operation, **query):
+        return True

@@ -180,6 +180,44 @@ def test_solve_frozen_subcritical_is_converged_initial_at_zero():
     assert ch.work()["fista_solves"] == 0
 
 
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
+def test_solve_frozen_refuses_a_nonfinite_residual_at_the_lower_bound(value):
+    """The clip returns the bound for a NaN trial, so the map alone reads zero there."""
+    ch = _channel()
+    ch.H.from_numpy(np.full(ch.ndof, 0.5 * ch.H_c))  # subcritical: phi = 0 is the solution
+    apply_k = ch._apply_K_add
+
+    def poisoned(y, x):
+        apply_k(y, x)
+        y[3] = value
+
+    ch._apply_K_add = poisoned
+    rec, phi_next = ch.solve_frozen(
+        anchor=np.zeros(ch.ndof),
+        lower=np.zeros(ch.ndof),
+        upper=np.full(ch.ndof, CAP),
+        max_iterations=20,
+        certificate_tol=1e-8,
+        tol_max=1e-7,
+        tol_rms=1e-8,
+    )
+    assert rec["status"] == "fista_not_certified" and not rec["passed"]
+    assert phi_next is None
+    assert rec["fista"]["stop_reason"] == "nonfinite"
+    for key in ("initial_natural_map", "final_natural_map"):
+        assert rec[key]["finite"] is False
+        assert math.isnan(rec[key]["max"]) and math.isnan(rec[key]["rms"])
+
+
+def test_frozen_system_counts_nonfinite_drives_only():
+    ch = _channel()
+    H = np.zeros(ch.ndof)
+    for value, count in ((np.nan, 1), (np.inf, 1), (-np.inf, 1), (1.5e300, 0)):
+        H[3] = value
+        ch.H.from_numpy(H)
+        assert ch.frozen_system()["H_nonfinite"] == count
+
+
 def test_solve_frozen_refuses_a_negative_drive():
     ch = _channel()
     H = np.full(ch.ndof, ch.H_c)

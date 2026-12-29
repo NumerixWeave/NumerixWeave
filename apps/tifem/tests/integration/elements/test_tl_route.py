@@ -182,7 +182,7 @@ class TestTlKinematicPathDispatch:
     """TL vs small-strain dispatch in the integrator, and the TL path over four element types."""
 
     def test_tl_path_uses_corotational_helpers_under_total_lagrangian(self):
-        """Under total_lagrangian the integrator exercises the TL kinematic helpers (Green-Lagrange get_E + get_BNL/get_G) rather than the linear small-strain path."""
+        """A rigid rotation gives zero Green–Lagrange strain and zero TL internal force."""
         R = _rotation_general(0.3, -0.4, 0.5)
         U = (TET4_COORDS @ R.T) - TET4_COORDS
 

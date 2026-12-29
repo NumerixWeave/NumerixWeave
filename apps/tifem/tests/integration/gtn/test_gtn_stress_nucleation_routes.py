@@ -129,8 +129,8 @@ def _checkpointed_state(manager, names):
 def test_restart_restores_and_continues_the_running_maximum(tmp_path, analysis):
     n, first = 40, 25
     checkpoint = tmp_path / "checkpoint"
-    # The explicit checkpoint refuses time-varying prescribed motion: drive it by a constant
-    # velocity (a monotonic path); the quasi-static run takes the unload-reload table.
+    # The explicit run is driven by a constant velocity (a monotonic path), the quasi-static one
+    # by the unload-reload table.
     kwargs = {**_route(analysis), "dt": 1.0 / n}
     if kwargs["analysis"] == "explicit_dynamic":
         kwargs.update(strain_table=_MONOTONIC, strain_rate=0.01)

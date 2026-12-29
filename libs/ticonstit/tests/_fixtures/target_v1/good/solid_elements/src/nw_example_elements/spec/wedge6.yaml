@@ -1,0 +1,10 @@
+# Hand-written stand-in for the MechDSL input of the example package.
+kind: element/1
+name: wedge6
+version: "1"
+licence: MIT
+cell: wedge
+nodes: abaqus C3D6 order
+basis: [1, xi, eta, zeta, xi zeta, eta zeta]
+stiffness: triangle 3 points (degree 2) x gauss 2
+mass: triangle 3 points (degree 2) x gauss 2

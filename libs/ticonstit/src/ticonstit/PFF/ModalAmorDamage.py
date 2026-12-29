@@ -64,44 +64,46 @@ class ModalAmorModes:
     @ti.func
     def mandel_from_tensor(self, eps):
         """Mandel 6-vector of ``sym(eps)``: shears scaled by ``sqrt(2)``."""
-        e = 0.5 * (eps + eps.transpose())
-        return ti.Vector(
-            [
-                e[0, 0],
-                e[1, 1],
-                e[2, 2],
-                _SQRT2 * e[0, 1],
-                _SQRT2 * e[0, 2],
-                _SQRT2 * e[1, 2],
-            ],
-            dt=self.float_ti,
+        e = ti.cast(ti.f64(0.5), self.float_ti) * (eps + eps.transpose())
+        return self.mandel_from_voigt(
+            ti.Vector(
+                [e[0, 0], e[1, 1], e[2, 2], e[0, 1], e[0, 2], e[1, 2]],
+                dt=self.float_ti,
+            )
         )
 
     @ti.func
     def mandel_from_voigt(self, strain_voigt):
         """Mandel 6-vector of a tensorial Voigt strain ``(xx, yy, zz, xy, xz, yz)`` (shears not doubled)."""
+        root2 = ti.cast(ti.f64(_SQRT2), self.float_ti)
         return ti.Vector(
             [
                 strain_voigt[0],
                 strain_voigt[1],
                 strain_voigt[2],
-                _SQRT2 * strain_voigt[3],
-                _SQRT2 * strain_voigt[4],
-                _SQRT2 * strain_voigt[5],
+                root2 * strain_voigt[3],
+                root2 * strain_voigt[4],
+                root2 * strain_voigt[5],
             ],
+            dt=self.float_ti,
+        )
+
+    @ti.func
+    def voigt_from_mandel(self, s):
+        """Voigt stress ``(xx, yy, zz, xy, xz, yz)`` of a Mandel 6-vector; inverse of
+        :meth:`mandel_from_voigt`."""
+        inv_root2 = ti.cast(ti.f64(_INV_SQRT2), self.float_ti)
+        return ti.Vector(
+            [s[0], s[1], s[2], inv_root2 * s[3], inv_root2 * s[4], inv_root2 * s[5]],
             dt=self.float_ti,
         )
 
     @ti.func
     def tensor_from_mandel(self, s):
         """Symmetric 3x3 of a Mandel 6-vector (inverse of the shear scaling)."""
+        v = self.voigt_from_mandel(s)
         return ti.Matrix(
-            [
-                [s[0], _INV_SQRT2 * s[3], _INV_SQRT2 * s[4]],
-                [_INV_SQRT2 * s[3], s[1], _INV_SQRT2 * s[5]],
-                [_INV_SQRT2 * s[4], _INV_SQRT2 * s[5], s[2]],
-            ],
-            dt=self.float_ti,
+            [[v[0], v[3], v[4]], [v[3], v[1], v[5]], [v[4], v[5], v[2]]], dt=self.float_ti
         )
 
     @ti.func
@@ -232,8 +234,8 @@ class ModalAmorModes:
         for i, j, k, l in ti.static(ti.ndrange(3, 3, 3, 3)):
             a = ti.static(_VOIGT_OF[i][j])
             b = ti.static(_VOIGT_OF[k][l])
-            out[i * 27 + j * 9 + k * 3 + l] = C_mandel[a, b] * ti.static(
-                _MANDEL_INV_SCALE[a] * _MANDEL_INV_SCALE[b]
+            out[i * 27 + j * 9 + k * 3 + l] = C_mandel[a, b] * ti.cast(
+                ti.f64(ti.static(_MANDEL_INV_SCALE[a] * _MANDEL_INV_SCALE[b])), self.float_ti
             )
         return out
 

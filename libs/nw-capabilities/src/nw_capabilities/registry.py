@@ -1,9 +1,14 @@
-"""Dynamic provider registry with lazy application metadata access."""
+"""Dynamic provider registry with lazy application metadata access.
+
+Provider code never runs in this process: every call goes to the app's worker process.
+"""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
@@ -24,22 +29,32 @@ from .contracts import (
     SchemaBundle,
     SemanticVersion,
     Template,
+    Workflow,
 )
 from .discovery import (
     DiscoveredProvider,
     DuplicateProviderIdError,
     enumerate_provider_entry_points,
 )
-from .provider import SimulationCapabilityProvider
 from .provider_loader import (
     DEFAULT_DESCRIPTOR_TIME_BUDGET_SECONDS,
     PROVIDER_API_VERSION,
     EntryPointIdentity,
     ProviderLoader,
 )
-from .provider_runtime import ProviderInvocationTarget
+from .provider_runtime import (
+    DEFAULT_PROVIDER_START_TIMEOUT_SECONDS,
+    ProviderInvocationTarget,
+    ProviderLoadError,
+    ProviderRuntimeTimeout,
+    ProviderWorkerPool,
+)
+from .services import provider_timeout_error
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+#: Schemas, templates and catalogs take longer to build than a document call.
+DEFAULT_METADATA_TIMEOUT_SECONDS = 60.0
 
 _JSON_SCHEMA_TYPES = frozenset(
     {"array", "boolean", "integer", "null", "number", "object", "string"}
@@ -152,16 +167,8 @@ def _validate_json_schema_node(node: Any, pointer: str = "") -> None:
             _validate_json_schema_node(child, f"{pointer}/{keyword}/{index}")
 
 
-def _validated_schema_bundle(bundle: SchemaBundle) -> SchemaBundle:
-    validated = SchemaBundle.model_validate(
-        bundle.model_dump(mode="python", round_trip=True, warnings=False)
-    )
-    _validate_json_schema_node(validated.root)
-    return validated
-
-
 class ProviderRegistry:
-    """Enumerate metadata on demand and load only a selected app implementation."""
+    """Enumerate metadata on demand and start only a selected app's provider process."""
 
     def __init__(
         self,
@@ -169,8 +176,13 @@ class ProviderRegistry:
         entry_points: Callable[[], Iterable[Any]] | None = None,
         required_provider_api_version: SemanticVersion = PROVIDER_API_VERSION,
         max_descriptor_seconds: float = DEFAULT_DESCRIPTOR_TIME_BUDGET_SECONDS,
+        directory: Path | None = None,
     ) -> None:
         self._entry_points_source = entry_points
+        self._directory = directory  # where providers look for templates
+        self.workers = ProviderWorkerPool()
+        self._turns: dict[str, threading.Lock] = {}
+        self._turns_lock = threading.Lock()
         self._loader = ProviderLoader(
             required_provider_api_version=required_provider_api_version,
             max_descriptor_seconds=max_descriptor_seconds,
@@ -207,13 +219,15 @@ class ProviderRegistry:
         )
         raise error
 
-    def _snapshot(self) -> tuple[_RegistryEntry, ...]:
+    def _snapshot(self, app_id: str | None = None) -> tuple[_RegistryEntry, ...]:
+        """The installed providers, or the one of ``app_id``, with their descriptors read."""
         entry_points = self._entry_points()
         identities = tuple(EntryPointIdentity.from_entry_point(item) for item in entry_points)
         self._reject_duplicates(identities)
         return tuple(
             _RegistryEntry(*self._loader.load_descriptor(entry_point))
-            for entry_point in entry_points
+            for entry_point, identity in zip(entry_points, identities, strict=True)
+            if app_id is None or identity.name == app_id
         )
 
     def inventory(self) -> AppInventory:
@@ -248,6 +262,7 @@ class ProviderRegistry:
             summaries.append(
                 InstalledApp(
                     app_id=record.app_id,
+                    label=record.label,
                     status=status,
                     health=health,
                     state=state,
@@ -266,42 +281,66 @@ class ProviderRegistry:
         return AppInventory(apps=tuple(summaries))
 
     def _resolve(self, app_id: str) -> _RegistryEntry:
-        for entry in self._snapshot():
-            if entry.record.app_id == app_id:
-                return entry
+        for entry in self._snapshot(app_id):
+            return entry
         raise UnknownAppError(unknown_app_error(app_id))
 
-    def _provider(self, entry: _RegistryEntry) -> SimulationCapabilityProvider:
-        loaded = self._loader.load_provider(entry.identity, entry.record)
-        if loaded.provider is None:
-            if loaded.error is None:  # pragma: no cover - defensive invariant
-                raise RuntimeError("an unavailable provider result must carry an error")
-            raise ProviderUnavailableError(loaded.error)
-        return loaded.provider
+    def _metadata_failure(
+        self, entry: _RegistryEntry, stage: str, exception: Exception
+    ) -> ProviderUnavailableError:
+        descriptor = entry.record.descriptor
+        return ProviderUnavailableError(
+            self._loader.record_runtime_failure(
+                entry.identity,
+                stage=stage,
+                exception=exception,
+                producer_version=(
+                    descriptor.provider_api_version
+                    if descriptor is not None
+                    else PROVIDER_API_VERSION
+                ),
+            )
+        )
 
     def _invoke(self, app_id: str, method_name: str) -> tuple[_RegistryEntry, Any]:
         entry = self._resolve(app_id)
         try:
-            value = getattr(self._provider(entry), method_name)()
-        except (UnknownAppError, ProviderUnavailableError):
+            with self._metadata_turn(app_id):
+                value = self.workers.invoke(
+                    self._target(entry),
+                    method_name,
+                    timeout_seconds=DEFAULT_METADATA_TIMEOUT_SECONDS,
+                    start_timeout_seconds=DEFAULT_PROVIDER_START_TIMEOUT_SECONDS,
+                    directory=self._directory,
+                )
+        except ProviderUnavailableError:
             raise
+        except ProviderRuntimeTimeout as exception:
+            # A slow call says nothing about the next one, so the app is not marked.
+            timeout = provider_timeout_error(app_id, method_name, exception)
+            raise ProviderUnavailableError(timeout.error) from exception
+        except ProviderLoadError as exception:
+            raise self._metadata_failure(entry, "implementation-load", exception) from exception
         except Exception as exception:
-            descriptor = entry.record.descriptor
-            producer_version = (
-                descriptor.provider_api_version if descriptor is not None else PROVIDER_API_VERSION
-            )
-            error = self._loader.record_runtime_failure(
-                entry.identity,
-                stage=f"metadata-{method_name}",
-                exception=exception,
-                producer_version=producer_version,
-            )
-            raise ProviderUnavailableError(error) from exception
+            raise self._metadata_failure(entry, f"metadata-{method_name}", exception) from exception
+        self._loader.clear_runtime_failure(app_id)
         return entry, value
 
-    def invocation_target(self, app_id: str) -> ProviderInvocationTarget:
-        """Resolve selected-provider metadata without loading its implementation."""
-        entry = self._resolve(app_id)
+    def _metadata_turn(self, app_id: str) -> threading.Lock:
+        """Metadata calls of one app wait for each other.
+
+        A client asks for all of it at once, and the pool would start one process, with its
+        slow import, for every call that overlaps.
+        """
+        with self._turns_lock:
+            return self._turns.setdefault(app_id, threading.Lock())
+
+    def close(self, *, for_good: bool = False) -> None:
+        """Stop the provider processes. The next call starts them again, unless ``for_good``."""
+        self.workers.close(for_good=for_good)
+
+    @staticmethod
+    def _target(entry: _RegistryEntry) -> ProviderInvocationTarget:
         if not entry.record.available:
             if entry.record.error is None:  # pragma: no cover - defensive invariant
                 raise RuntimeError("an unavailable provider record must carry an error")
@@ -310,12 +349,17 @@ class ProviderRegistry:
         if descriptor is None:  # pragma: no cover - guarded by record.available
             raise RuntimeError("an available provider record must carry a descriptor")
         return ProviderInvocationTarget(
-            app_id=app_id,
+            app_id=entry.record.app_id,
             provider_id=descriptor.provider_id,
             entry_point_group=entry.identity.group,
             entry_point_name=entry.identity.name,
             entry_point_value=entry.identity.value,
+            distribution_version=entry.identity.distribution_version,
         )
+
+    def invocation_target(self, app_id: str) -> ProviderInvocationTarget:
+        """Resolve selected-provider metadata without loading its implementation."""
+        return self._target(self._resolve(app_id))
 
     def record_runtime_failure(
         self,
@@ -336,17 +380,24 @@ class ProviderRegistry:
             producer_version=producer_version,
         )
 
+    def clear_runtime_failure(self, app_id: str) -> None:
+        """Report the app as available again, because it has answered a call."""
+        self._loader.clear_runtime_failure(app_id)
+
+    def _validated(self, entry: _RegistryEntry, method_name: str, value: Any, model: type) -> Any:
+        """Validate what came over the process boundary, where models are only rebuilt."""
+        try:
+            if not isinstance(value, model):
+                raise TypeError(f"{method_name}() must return {model.__name__} data")
+            return model.model_validate(
+                value.model_dump(mode="python", round_trip=True, warnings=False)
+            )
+        except (TypeError, ValueError) as exception:
+            raise self._metadata_failure(entry, f"metadata-{method_name}", exception) from exception
+
     def _model(self, app_id: str, method_name: str, model: type[_ModelT]) -> _ModelT:
         entry, value = self._invoke(app_id, method_name)
-        if isinstance(value, model):
-            return value
-        error = self._loader.record_runtime_failure(
-            entry.identity,
-            stage=f"metadata-{method_name}",
-            exception=TypeError(f"{method_name}() must return {model.__name__}"),
-            producer_version=entry.record.descriptor.provider_api_version,
-        )
-        raise ProviderUnavailableError(error)
+        return self._validated(entry, method_name, value, model)
 
     def _models(
         self,
@@ -355,63 +406,48 @@ class ProviderRegistry:
         model: type[_ModelT],
     ) -> tuple[_ModelT, ...]:
         entry, value = self._invoke(app_id, method_name)
-        if isinstance(value, tuple) and all(isinstance(item, model) for item in value):
-            return value
-        error = self._loader.record_runtime_failure(
-            entry.identity,
-            stage=f"metadata-{method_name}",
-            exception=TypeError(f"{method_name}() must return tuple[{model.__name__}, ...]"),
-            producer_version=entry.record.descriptor.provider_api_version,
-        )
-        raise ProviderUnavailableError(error)
+        if not isinstance(value, tuple):
+            raise self._metadata_failure(
+                entry,
+                f"metadata-{method_name}",
+                TypeError(f"{method_name}() must return tuple[{model.__name__}, ...]"),
+            )
+        return tuple(self._validated(entry, method_name, item, model) for item in value)
+
+    def _claims_app(self, app_id: str, method_name: str, what: str, claimed: str) -> None:
+        if claimed != app_id:
+            raise self._metadata_failure(
+                self._resolve(app_id),
+                f"metadata-{method_name}",
+                ValueError(f"{what} app id {claimed!r} does not match selected app {app_id!r}"),
+            )
 
     def manifest(self, app_id: str) -> AppManifest:
         manifest = self._model(app_id, "manifest", AppManifest)
-        if manifest.app_id != app_id:
-            entry = self._resolve(app_id)
-            error = self._loader.record_runtime_failure(
-                entry.identity,
-                stage="metadata-manifest",
-                exception=ValueError(
-                    f"manifest app id {manifest.app_id!r} does not match selected app {app_id!r}"
-                ),
-                producer_version=entry.record.descriptor.provider_api_version,
-            )
-            raise ProviderUnavailableError(error)
+        self._claims_app(app_id, "manifest", "manifest", manifest.app_id)
         return manifest
 
     def schemas(self, app_id: str) -> tuple[SchemaBundle, ...]:
         bundles = self._models(app_id, "schemas", SchemaBundle)
         try:
-            return tuple(_validated_schema_bundle(bundle) for bundle in bundles)
+            for bundle in bundles:
+                _validate_json_schema_node(bundle.root)
         except Exception as exception:
-            entry = self._resolve(app_id)
-            error = self._loader.record_runtime_failure(
-                entry.identity,
-                stage="metadata-schemas",
-                exception=exception,
-                producer_version=entry.record.descriptor.provider_api_version,
-            )
-            raise ProviderUnavailableError(error) from exception
+            raise self._metadata_failure(
+                self._resolve(app_id), "metadata-schemas", exception
+            ) from exception
+        return bundles
 
     def presentation(self, app_id: str) -> AuthoringProfile:
         profile = self._model(app_id, "authoring_profile", AuthoringProfile)
-        if profile.app_id != app_id:
-            entry = self._resolve(app_id)
-            error = self._loader.record_runtime_failure(
-                entry.identity,
-                stage="metadata-authoring_profile",
-                exception=ValueError(
-                    f"authoring profile app id {profile.app_id!r} does not match selected "
-                    f"app {app_id!r}"
-                ),
-                producer_version=entry.record.descriptor.provider_api_version,
-            )
-            raise ProviderUnavailableError(error)
+        self._claims_app(app_id, "authoring_profile", "authoring profile", profile.app_id)
         return profile
 
     def templates(self, app_id: str) -> tuple[Template, ...]:
         return self._models(app_id, "templates", Template)
+
+    def workflows(self, app_id: str) -> tuple[Workflow, ...]:
+        return self._models(app_id, "workflows", Workflow)
 
     def catalogs(self, app_id: str) -> tuple[Catalog, ...]:
         return self._models(app_id, "catalogs", Catalog)

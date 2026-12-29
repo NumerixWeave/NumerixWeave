@@ -29,7 +29,12 @@ def csr_abs_row_sums(indptr, data, n, *, method):
     if method == "reduceat":
         indptr = np.asarray(indptr)
         values = np.abs(np.asarray(data, dtype=np.float64))
-        sums = np.add.reduceat(values, indptr[:-1]) if values.size else np.zeros(indptr.size - 1)
-        sums[np.diff(indptr) == 0] = 0.0
+        # reduceat needs every start below len(values) and sums up to the next start,
+        # so only the non-empty rows are passed: their starts are strictly increasing
+        # and each segment is exactly one row.
+        sums = np.zeros(indptr.size - 1)
+        filled = np.diff(indptr) > 0
+        if filled.any():
+            sums[filled] = np.add.reduceat(values, indptr[:-1][filled])
         return sums
     raise ValueError(f"method must be one of {METHODS}; got {method!r}")

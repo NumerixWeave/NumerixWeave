@@ -4,6 +4,10 @@ Entry points: :func:`load_recipe_catalogue`, :func:`catalogued_demo_names`.
 Entries carry ``id``, ``source`` ("demo"), ``demo``, ``path``, ``label``,
 ``status`` ("working" | "broken"), ``config`` and ``errors``; the ``demo_RMT:``
 meta block is stripped before validation (``SimConfig`` forbids extra keys).
+
+The catalogue is resolved when it is read, from a checkout or from the copies
+shipped in the wheel. Nothing here looks up the repository root at import.
+See lesson L20261226-tm41.
 """
 
 from __future__ import annotations
@@ -14,15 +18,27 @@ from typing import Any
 import yaml
 
 from tifem.capabilities.authoring_data.source_inventory import (
+    CONFIG_GLOB,
     DemoRecord,
-    discover_demos,
-    find_repo_root,
 )
-
-#: Workspace root, found by its ``REPO_ROOT_MARKERS`` files.
-_REPO_ROOT = find_repo_root()
+from tifem.capabilities.demo_sources import demo_tree
 
 _META_KEYS_TO_STRIP = {"demo_RMT"}
+
+
+def _discover_demo_records(demos_dir: Path) -> tuple[DemoRecord, ...]:
+    """Enumerate every demo directory under *demos_dir*."""
+    if not demos_dir.is_dir():
+        return ()
+    records = []
+    for entry in sorted(demos_dir.iterdir()):
+        if not entry.is_dir():
+            continue
+        config_paths = tuple(sorted(entry.rglob(CONFIG_GLOB)))
+        if not config_paths:
+            continue
+        records.append(DemoRecord(name=entry.name, dir_path=entry, config_paths=config_paths))
+    return tuple(records)
 
 
 def _representative_config(demo: DemoRecord) -> Path:
@@ -36,16 +52,25 @@ def _representative_config(demo: DemoRecord) -> Path:
     return demo.config_paths[0]
 
 
-def _enumerate_demo_config_relpaths() -> list[str]:
-    """Repo-relative POSIX paths, one representative config per discovered demo."""
+def _catalogue_entries() -> list[tuple[str, Path]]:
+    """``(logical repo path, file on disk)`` for one representative config per demo."""
+    tree = demo_tree()
     return [
-        _representative_config(demo).relative_to(_REPO_ROOT).as_posix()
-        for demo in discover_demos(_REPO_ROOT)
+        (tree.logical_path(_representative_config(demo)), _representative_config(demo))
+        for demo in _discover_demo_records(tree.demos_dir)
     ]
 
 
-#: One representative config per FEM demo; module-level because the stale-recipe audit reads it via ``getattr``.
-_DEMO_CONFIGS: list[str] = _enumerate_demo_config_relpaths()
+def demo_config_relpaths() -> list[str]:
+    """Repo-relative POSIX paths, one representative config per discovered demo."""
+    return [logical for logical, _ in _catalogue_entries()]
+
+
+def __getattr__(name: str) -> Any:
+    # The stale-recipe audit still reads ``_DEMO_CONFIGS``; resolve it on use, not at import.
+    if name == "_DEMO_CONFIGS":
+        return demo_config_relpaths()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _recipe_id_for(rel_path: str) -> tuple[str, str]:
@@ -117,15 +142,14 @@ def _label_from_raw(raw: dict[str, Any], fallback: str) -> str:
 
 def catalogued_demo_names() -> set[str]:
     """Demo directory names the catalogue covers (no YAML parse, no validation)."""
-    return {_recipe_id_for(rel)[0] for rel in _DEMO_CONFIGS}
+    return {_recipe_id_for(rel)[0] for rel in demo_config_relpaths()}
 
 
 def load_recipe_catalogue() -> list[dict[str, Any]]:
     """Load and validate every demo recipe, in discovery order; never raises (broken entries carry ``errors``)."""
     recipes: list[dict[str, Any]] = []
 
-    for rel_path in _DEMO_CONFIGS:
-        abs_path = _REPO_ROOT / rel_path
+    for rel_path, abs_path in _catalogue_entries():
         demo_dir, recipe_id = _recipe_id_for(rel_path)
 
         try:
@@ -140,9 +164,10 @@ def load_recipe_catalogue() -> list[dict[str, Any]]:
 
         entry = _load_one(abs_path, "demo", recipe_id, label)
         entry["demo"] = demo_dir
+        entry["logical_path"] = rel_path
         recipes.append(entry)
 
     return recipes
 
 
-__all__ = ["catalogued_demo_names", "load_recipe_catalogue"]
+__all__ = ["catalogued_demo_names", "demo_config_relpaths", "load_recipe_catalogue"]

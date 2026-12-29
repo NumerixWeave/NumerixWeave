@@ -78,9 +78,29 @@ wrong by O(1/ε): once such cells existed, every step failed at Newton iteration
 `lagged_prefactor: true` (default) reads the pair weight `sqrt(φ_α φ_β)` from φⁿ: its
 derivative is unbounded where a phase vanishes, which made the Jacobian singular inside a
 large step. Both options are first-order consistent; `phi_gate: live` with
-`lagged_prefactor: false` is the legacy residual, bit for bit. The explicit strategy is
+`lagged_prefactor: false` is the legacy residual, bit for bit with `fast_math=False`. The explicit strategy is
 unaffected. Measured on the 12x6 fixture with the concentration sub-cycled (60 steps):
 converged steps 12 → 60 at `dt = 20·dt_c`, 24 → 60 at `10·dt_c`.
+
+## What a Residual Evaluation Computes
+
+A Newton solve of `implicit_fd` evaluates the residual once per Krylov iteration and once per
+Newton trial, and it reads only `phis_rates`. The model's step plan therefore names stages for the
+residual (`ExplicitFDStepPlan.residual_stages`) beside the full `pre_advance` ones:
+
+| model | left out of a residual evaluation |
+|---|---|
+| `binary_allen_cahn` | the gradient and `energy_density` |
+| `multiphase_kks`, isotropic | the phase gradients, `energy_density`, `antitrapping_current`, `D_phi_i`, `M_field`; the mobility of cells with a closed activity gate |
+| `multiphase_kks`, cubic anisotropy | the same, but the gradients stay: the rate reads them |
+
+Both are the same kernel code with a compile-time flag. After convergence the full stages run on
+the accepted state, and diagnostics, output and the next step come from them. The rates are the
+same bit for bit under `fast_math=False`; Taichi's default fast math may order the terms of the two
+kernels differently, a difference of round-off. If the φ Newton solve raises, the fields above still
+hold the values of the previous step; a failure after it, such as that of the concentration solve,
+finds them overwritten for the accepted phase. A model
+whose plan has no `residual_stages` runs its full stages in the residual.
 
 ## KKS Concentration Update (`solver.implicit.concentration_update`)
 
@@ -96,13 +116,14 @@ an option:
 
 `n_sub = ceil(dt / (safety · dt_c))` (`solver.implicit.subcycle.substeps: auto`) or a fixed
 integer. A sub-cycle that leaves a non-finite `c`, `c_i` or antitrapping current, or a `c`
-outside `[0, 1]`, is rolled back to the step-start `c`/`c_i` and retried with `cut_factor` times more sub-steps up to
+outside `[0, 1]`, is rolled back to the step-start `c`/`c_i` and to the `D_α φ_α` its first sub-step used, and retried with `cut_factor` times more sub-steps up to
 `max_substeps`, then raises; `retry_on_partition_nonconvergence: true` also retries when the
 bounded partition Newton reported an unconverged cell (off by default: it flags a small
 fraction of calls at tight tolerances on a finite state). With `n_sub = 1` the stage runs
 exactly `compute_c`, so a step at or below `dt_c` is bitwise the explicit one. Species mass
 is conserved to round-off by every sub-step (the same conservative face-flux kernel).
-`StepResult.c_substeps` reports `n_sub`. For `linearly_implicit`, the operator is the same
+`StepResult.c_substeps` reports `n_sub`. All three values also run on several ranks
+([`parallel.decomposition: x_slab`](../api/config-reference.md), experimental). For `linearly_implicit`, the operator is the same
 conservative face-flux stencil as the explicit update, so `Σ δc = Δt Σ rate = 0` to round-off
 whatever the CG tolerance; the diffusion part is unconditionally stable, the dropped terms
 (`δc ∇k_α`, the partition nonlinearity) are explicit and first order, one species only (the

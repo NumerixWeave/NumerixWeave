@@ -161,6 +161,20 @@ the `x` update, as a stored `w` would be).
 own mode to any inner Krylov solver it constructs — so setting `"pairwise"` on
 the outer solver also puts the inner one back on the legacy path.
 
+### Newton-Krylov finite-difference product
+
+Without a user product `NewtonKrylov` forms `J v = (F(x + h v) - F(x)) / h` with the `F(x)`
+it already holds, so a product costs one residual evaluation with every inner method (none
+for `v = 0`, except in FGMRES's fixed schedule). `x` and `F` are saved before the evaluation
+and restored after it, also when the residual raises. `solve_linearized` evaluates `F(x)`
+once at entry.
+
+The residual callback must be a function of `x` and of state the application committed. If it
+changes application state, it restores that state, or sets it again at the start of every
+call. The solver restores `x` and `F` only: after a product, what the callback left belongs
+to the perturbed point, so a preconditioner, a `direction_observer` or the caller must not
+read it as the state at `x`.
+
 ### Newton-Krylov restart escalation
 
 Restarted GMRES can stagnate on an ill-conditioned Jacobian. `NewtonKrylov`
@@ -177,7 +191,11 @@ solver's `max_restart`) through `escalate_restart()` on two triggers:
   normally fires.
 - **Retry escalation.** The line search rejected the direction. The same
   linear system is re-solved with the wider cycle before the step is
-  abandoned.
+  abandoned. The last residual evaluation before it was a rejected trial, so
+  a user product that reads state left by that evaluation, such as a cached
+  material tangent, needs `reevaluate_before_retry=True`: the residual is
+  then evaluated at the base iterate again. Without it `F` is restored
+  without an evaluation.
 
 Escalation is **monotone within one `solve()`**: the widened restart
 persists across its Newton iterations and is never narrowed again (there is
@@ -300,10 +318,52 @@ the two-phase mode. Public wiring:
 
 `tisolvers.linear.supernode_aggregation` builds a smoothed-aggregation
 hierarchy for vector elasticity that keeps a block structure on every level.
-The default `build_hierarchy` groups the DOF of a node on the fine level only.
-Its coarse levels aggregate a scalar graph while six rigid-body modes are still
-carried, so coarsening crawls or stalls. Its filtered prolongator smoothing
-also loses the rotation modes.
+
+The default `build_hierarchy`, used by `SmoothedAggregationAMGPreconditioner`,
+also aggregates by node on every level. A coarse node is one aggregate and
+holds one DOF per near-null-space mode (six in 3-D), so its blocks have a fixed
+size. It differs from the supernode builder in three points:
+
+- Nodes without a strong neighbour get no coarse DOF and are left to the
+  smoother. Clamped nodes kept as identity rows are the usual case; as
+  aggregates of their own they would reappear on every level.
+- The fine level keeps the filtered prolongator smoothing with a Gershgorin
+  `ρ`, which loses part of the rotation modes. Coarse levels use the unfiltered
+  smoothing and the Lanczos `ρ` described below.
+- The strength graph of every level comes from the Taichi block kernels.
+
+Coarsening that ends above `max_coarse` logs a warning with the level sizes and
+the reason. The V-cycle's dense coarse solve raises a `ValueError` naming the
+level sizes when the coarsest level has more than 4000 unknowns
+(`multigrid_vcycle.MAX_DENSE_COARSE_NDOF`).
+
+The preconditioner refreshes its hierarchy numerically while the fine operator
+keeps its sparsity pattern, and rebuilds it when the pattern changes. An
+assembler whose entries can pass through zero (a cohesive element that opens
+fully, for example) keeps the pattern by building the matrix from COO triplets
+with `tisolvers.linear.constrain_coo`. It turns the constrained DOFs into
+identity rows and columns on the triplets and drops nothing else, so zero
+entries stay stored once the triplets are summed into CSR. The Galerkin
+products keep exact zeros too (`galerkin_rap`), so with a fixed fine pattern
+every coarse level keeps its pattern and a refresh updates the V-cycle in place.
+Strength of connection treats a stored zero as no connection, so the levels
+are the same up to rounding; `operator_complexity` counts the stored zeros.
+The supernode hierarchy has no numeric refresh and drops them.
+
+A numeric refresh can run on the device. `set_device_fine_source` takes the
+fine values from an object that assembles them on the device
+(`tisolvers.linear.device_fine` describes the protocol), and
+`EngineSpGEMMNumericRefresh` computes the coarse operators with the NW_Engine
+operation `sparse.spgemm_values_into` over plans built once per topology.
+`engine_rap.refresh_path(dtype)` follows the native/reference rule of
+`tisolvers._nw_engine`: the engine must describe the operation for the dtype
+and backend, and the triple must be in `engine_rap.QUALIFIED` (CUDA f64). It
+returns the reason when the answer is the reference, and
+`set_path_override("reference")` forces the host refresh. A nonzero engine
+status raises a `RuntimeError`. A topology the engine cannot take (a level
+with an empty operand) is computed by `TaichiRAPNumericRefresh` instead, and
+`last_fallback_reason` keeps the reason, logged once. tifem's `hp_multigrid`
+makes this choice itself (option `refresh_route`).
 
 The supernode builder works as follows:
 
@@ -370,8 +430,9 @@ are:
 - 9.9 nominal matvec equivalents per application and 71 MB.
 - Symmetry ≤ 2e-19, additivity ≤ 5e-15, repeats bitwise equal.
 
-With six modes the default builder reaches only κ ≈ 1e4, and with three modes
-the supernode builder reaches κ ≈ 1.6e4.
+With six modes the default builder reached only κ ≈ 1e4; that was measured when
+its coarse levels still aggregated scalar unknowns and has not been repeated
+since. With three modes the supernode builder reaches κ ≈ 1.6e4.
 
 This library builder reproduces the tool's p2o_off0 record:
 

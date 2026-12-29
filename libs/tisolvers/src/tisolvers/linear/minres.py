@@ -1,6 +1,7 @@
 import taichi as ti
 
-from ..utils.collective import ReductionProvider, refuse_distributed_solver
+from ..utils.backend import as_local, coefficient_kernel
+from ..utils.collective import CollectiveSpace, ReductionProvider, refuse_distributed_solver
 from ..utils.snode_trees import finalize_tree
 from .base import (
     IdentityPreconditioner,
@@ -24,6 +25,16 @@ class MINRESSolver(LinearSolverBase):
     branches and returns the same ``(info, iterations, residual)``. Only the identity
     preconditioner is accepted then.
 
+    With a ``space`` (a ``CollectiveSpace``) instead, the fields may hold ghost, replicated
+    and padding entries: every :meth:`dot` / :meth:`norm2` counts the owned entries only,
+    and the operator is the caller's to qualify: it must refresh the halo entries of its
+    input it reads and complete ``A x`` on owned entries, on every call. The same
+    restriction holds on more than one rank: no preconditioner other than exactly
+    :class:`IdentityPreconditioner` (preconditioned MINRES also needs a metric action
+    ``M x``; block Jacobi has none, and no metric action is qualified across ranks). Each
+    solve with a space starts with one agreement collective on its controls and admission
+    (``agree_solve``).
+
     After each :meth:`solve`, :attr:`last_rhs_norm` holds the ``||b||`` that solve reduced
     for its stopping rule (global across ranks, the same bits on every rank), so a caller
     that reports a relative residual needs no reduction of its own. It is ``None`` before
@@ -42,6 +53,7 @@ class MINRESSolver(LinearSolverBase):
     """
 
     ROUTES_DISTRIBUTED_REDUCTIONS = True
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -51,6 +63,7 @@ class MINRESSolver(LinearSolverBase):
         name="MINRES",
         *,
         reductions: ReductionProvider | None = None,
+        space: CollectiveSpace | None = None,
     ):
         # ``_fused = False`` runs the unfused w-update and a separate x update (test reference).
         self._fused = True
@@ -60,6 +73,7 @@ class MINRESSolver(LinearSolverBase):
             reduction_mode=reduction_mode,
             name=name,
             reductions=reductions,
+            space=space,
         )
         #: ``||b||`` of the most recent :meth:`solve` (read-only; ``None`` until reduced).
         self.last_rhs_norm: float | None = None
@@ -109,7 +123,7 @@ class MINRESSolver(LinearSolverBase):
         self.gamma = 0.0
         self.eta = 0.0
 
-    @ti.kernel
+    @coefficient_kernel
     def _axpby(
         self,
         y: ti.template(),
@@ -123,7 +137,7 @@ class MINRESSolver(LinearSolverBase):
         for I in ti.grouped(y):
             y[I] = a * x[I] + b * z[I]
 
-    @ti.kernel
+    @coefficient_kernel
     def _axpby_and_dot_atomic(
         self,
         p: ti.template(),
@@ -138,7 +152,7 @@ class MINRESSolver(LinearSolverBase):
         out[None] = 0.0
         for I in ti.grouped(p):
             p[I] = a * p[I] + b * v[I]
-            s = 0.0
+            s = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 s = p[I] * w[I]
             elif ti.static(self._kind == "vector"):
@@ -150,7 +164,7 @@ class MINRESSolver(LinearSolverBase):
                         s += p[I][r_, q_] * w[I][r_, q_]
             ti.atomic_add(out[None], s)
 
-    @ti.kernel
+    @coefficient_kernel
     def _axpby_and_dot_partials(
         self,
         p: ti.template(),
@@ -165,7 +179,7 @@ class MINRESSolver(LinearSolverBase):
 
         for I in ti.grouped(p):
             p[I] = a * p[I] + b * v[I]
-            s = 0.0
+            s = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 s = p[I] * w[I]
             elif ti.static(self._kind == "vector"):
@@ -185,7 +199,7 @@ class MINRESSolver(LinearSolverBase):
             self._axpby_and_dot_partials(p, v, a, b, w)
             self._reduce_lane(out, self.dot_comp, 0)
 
-    @ti.kernel
+    @coefficient_kernel
     def _update_w_and_x(
         self,
         w_new: ti.template(),
@@ -234,6 +248,19 @@ class MINRESSolver(LinearSolverBase):
             rho = a / cs  # sqrt(a^2 + b^2) with the sign of a
         return cs, sn, rho
 
+    def _refuse_metric(self, precond) -> None:
+        """On more than one rank, refuse every preconditioner but exactly the identity."""
+        if (
+            self._distributed
+            and precond is not None
+            and type(precond) is not IdentityPreconditioner
+        ):
+            refuse_distributed_solver(
+                f"{type(self).__name__} with {type(precond).__name__}",
+                self.reductions.world_size(),
+                "only the identity preconditioner is supported on more than one rank",
+            )
+
     def solve(
         self,
         b,
@@ -253,21 +280,24 @@ class MINRESSolver(LinearSolverBase):
         Raises:
             DistributedReductionsUnsupported: ``precond`` is not the identity and the
                 solver spans more than one rank (the preconditioner's own couplings and
-                fused reductions are not routed).
+                fused reductions are not routed); with a space, on every rank.
+            CollectiveFailure: with a space on more than one rank, the ranks disagree on
+                the solve's controls or one failed its admission (see :meth:`agree_solve`).
         """
         self.last_rhs_norm = None
+        if self.space is not None:
+            self.agree_solve(
+                precond,
+                rtol,
+                atol,
+                maxiter,
+                check=self._refuse_metric,
+                fields={"b": b, "x": x},
+            )
         if self._A_apply is None:
             return -1, 0, float("nan")
-        if (
-            self._distributed
-            and precond is not None
-            and type(precond) is not IdentityPreconditioner
-        ):
-            refuse_distributed_solver(
-                f"{type(self).__name__} with {type(precond).__name__}",
-                self.reductions.world_size(),
-                "only the identity preconditioner is supported on more than one rank",
-            )
+        if self.space is None:
+            self._refuse_metric(precond)
         self.finalize()
         self.zero_fields(x)
 

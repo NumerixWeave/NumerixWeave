@@ -1,0 +1,31 @@
+{
+  "id": "L20261228-11j3",
+  "date_found": "2026-12-28",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tests.integration.pff.test_history_route_accumulates",
+    "file": "apps/tifem/tests/integration/pff/test_history_route_accumulates.py",
+    "symbol": "test_history_is_the_running_max_of_the_pf_drive",
+    "line_hint": "_STEPS = 10 and assert history.max() > 0"
+  },
+  "found_by": {
+    "type": "test failure",
+    "trigger": "The test no longer held on main and was looked at."
+  },
+  "symptom": "A test that the phase-field history is the running maximum of the drive asserted only 'history.max() > 0' and passed on values of round-off size. A change of round-off alone could make it fail, and an error of the history would not have.",
+  "root_cause": "The test ran a demo for 10 steps, but the reflected wave first pulls the bar at step 20. Until then the drive was positive only by round-off, so the test compared noise with noise and proved nothing about the history.",
+  "fix": "The test runs 30 steps and requires a history above 1e5 Pa.",
+  "prevention": "A test on a shortened demo must assert that the effect it checks has taken place, with a threshold of physical size and never 'greater than zero'. Derive the number of steps from the event (arrival of the wave, first yield) and state it in the test.",
+  "references": {
+    "commit": "9c1a0c211",
+    "issue": "",
+    "pr": "1531",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

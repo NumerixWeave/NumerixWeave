@@ -1,0 +1,151 @@
+# =============================================================================
+# demo_RMT — Thermal-coupled variant (epsdot = 7500 /s, run length 80 us)
+# -----------------------------------------------------------------------------
+# Same mechanical setup as config_adiabatic.yaml, but with the global heat PDE
+# turned on so plastic-dissipation heat conducts away from the localizing
+# region. Routes through StaggeredMultiPhysicsStrategy (any analysis_type with
+# physics.thermal.enabled=true dispatches there per
+# SolveStrategyOrchestrator); mechanical sub-step is explicit central
+# difference, thermal sub-step is backward-Euler implicit.
+#
+# Source term: the Constit_Thermal coupling pushes beta*W_p/(rho*c_p) into
+# the nodal temperature field at each step, then conduction (k*grad^2 T)
+# spreads it. The Taylor-Quinney constant beta (QT_factor) is still 0.9
+# just as in the adiabatic config -- the only difference is whether the
+# local heat is allowed to leave the GP that produced it.
+#
+# Conduction time scales: across one element (h = 0.05 mm)
+# rho*c_p*h^2/k ~= 5.9 us, across the ~0.4 mm wide band ~380 us. The band
+# forms within ~15 us, so this run matches config_adiabatic.yaml closely
+# (band temperature within 3 K, README). Loading, 298 K start and seeded
+# mesh are those of every demo_RMT variant. Cost: 25 min on a 12-thread CPU.
+# =============================================================================
+
+name: demo_RMT_thermal_75k
+
+# Demo-side metadata block — consumed by run.py, popped before SimConfig.
+demo_RMT:
+  epsdot: 7500.0                       # [1/s] -- same drive as adiabatic
+  bar_length_m: 12.0e-3                # [m]
+  bar_center_m: 6.0e-3                 # [m]
+
+mesh:
+  file: meshes/bar_12x4x0p05.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+  integration: full                    # 2x2x2 = 8 GP
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+    geometric_stiffness: false
+  thermal:
+    enabled: true                      # routes via StaggeredMultiPhysicsStrategy
+    coupling: staggered
+    initial_temperature: 298.0         # match JC T_ref so eps_thermal = 0 at t=0
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 320.0e9
+      nu: 0.29
+      rho: 14250.0
+    Plastic:
+      A: 670.0e6
+      B: 1129.0e6
+      n: 0.427
+      C: 0.0167
+      m: 0.85
+      edot0: 550.0
+      T_ref: 298.0
+      T_melt: 1700.0
+    Thermal:
+      thermal_expansion: 5.0e-6
+      specific_heat: 285.0
+      QT_factor: 0.9                   # same Taylor-Quinney beta as adiabatic
+      conductivity: 173.0              # ACTIVE here -- drives the heat PDE
+
+boundary_conditions:
+  # See config_adiabatic.yaml header -- same BC story; initial v_x(x) linear
+  # ramp is set in run.py post-construction at epsdot=7500/s (-> +/- 45 m/s).
+  dirichlet:
+    - field: velocity
+      region: end_x_neg
+      components: [x]
+      value: -45.0
+    - field: velocity
+      region: end_x_pos
+      components: [x]
+      value: 45.0
+    - field: velocity
+      region: thickness_low
+      components: [z]
+      value: 0.0
+    - field: velocity
+      region: thickness_high
+      components: [z]
+      value: 0.0
+    # Thermal BC: no prescribed temperature anywhere -- the bar floats
+    # thermally with adiabatic outer surfaces (default zero Neumann).
+    # Tweak if a heat-sink test variant is wanted.
+
+solver:
+  time:
+    total: 80.0e-6
+    # A numeric dt on an explicit route only caps the step: each step takes
+    # the CFL limit of the deformed mesh (cfl_factor) when that is smaller,
+    # as it is here (3.6 ns on the seeded mesh, down to 1.5 ns in the band).
+    # The element_dump step list was laid out for 3.687 ns, so its dumps
+    # fall about 2 % earlier than the listed times, and earlier still once
+    # the band forms; each dump's meta records its time.
+    dt: 3.687e-9
+    cfl_factor: 0.4
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+  thermal:
+    type: implicit                     # backward-Euler heat equation
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-7
+    maxiter: 500
+
+output:
+  directory: results/thermal_75k_80us
+  mode: time_interval
+  time_interval: 5.0e-7                # 0.5 us cadence
+  frequency: 50
+  format: vtu
+  fields: [displacement, velocity, stress, strain, peeq, temperature]
+  element_dump:
+    enabled: true
+    tangent_kind: continuum
+    quantities: [F, PK2, C_PK2]
+    directory: element_dumps
+    steps:
+      [272, 543, 814, 1085, 1357, 1628, 1899, 2170, 2442, 2713,
+       2984, 3255, 3526, 3798, 4069, 4340, 4611, 4883, 5154, 5425,
+       5561, 5696, 5832, 5967, 6103, 6239, 6374, 6510, 6645, 6781,
+       6917, 7052, 7188, 7324, 7459, 7595, 7730, 7866, 8002, 8137,
+       8273, 8408, 8544, 8680, 8815, 8951, 9086, 9222, 9358, 9493,
+       9629, 9765, 9900, 10036, 10171, 10307, 10443, 10578, 10714, 10849,
+       10985, 11121, 11256, 11392, 11527, 11663, 11799, 11934, 12070, 12206,
+       12341, 12477, 12612, 12748, 12884, 13019, 13155, 13290, 13426, 13562,
+       13697, 13833, 13968, 14104, 14240, 14375, 14511, 14647, 14782, 14918,
+       15053, 15189, 15325, 15460, 15596, 15731, 15867, 16003, 16138, 16274,
+       16410, 16545, 16681, 16816, 16952, 17088, 17223, 17359, 17494, 17630,
+       17766, 17901, 18037, 18172, 18308, 18444, 18579, 18715, 18851, 18986,
+       19122, 19257, 19393, 19529, 19664, 19800, 19935, 20071, 20207, 20342,
+       20478, 20613, 20749, 20885, 21020, 21156, 21292, 21427, 21563, 21698]
+
+debug:
+  step_diagnostics_csv: results/thermal_75k_80us/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

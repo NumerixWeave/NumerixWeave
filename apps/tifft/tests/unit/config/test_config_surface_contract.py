@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import types
+import warnings
 
 import numpy as np
 import pytest
@@ -240,6 +241,16 @@ def test_physics_pf_type_is_deprecated_and_never_consulted():
     with pytest.warns(DeprecationWarning, match=r"materials\[\]\.PF_model\.pf_type"):
         cfg = SimConfig.model_validate(deck)
     assert {m.PF_model.pf_type for m in cfg.materials} == {"spall"}
+
+
+def test_a_case_with_every_value_spelled_out_does_not_warn_about_pf_type():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        written = SimConfig.model_validate(_damage_deck()).model_dump(mode="json")
+        assert written["physics"]["damage"]["pf_type"] is None
+        caught.clear()
+        SimConfig.model_validate(written)
+    assert not [item for item in caught if "pf_type is deprecated" in str(item.message)]
 
 
 @pytest.mark.parametrize("key", ["field_allocation", "compact_threshold"])

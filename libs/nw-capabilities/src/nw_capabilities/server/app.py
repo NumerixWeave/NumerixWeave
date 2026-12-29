@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from fastapi import FastAPI
 
 from ..openapi import install_authoritative_openapi
-from ..process_supervisor import ProcessSupervisor
+from ..process_supervisor import DisconnectPolicy, ProcessSupervisor
 from ..registry import ProviderRegistry
 from ..services import ServicePolicy
+from ..services.run_options import RunOptionsService
 from ..services.runs import RunPreparationService
 from .auth import AUTH_HEADER, TokenAndCorsMiddleware, generate_token
 from .handshake import (
@@ -40,13 +42,29 @@ def create_app(
     provider_registry: ProviderRegistry | None = None,
     service_policy: ServicePolicy | None = None,
     run_root: Path | None = None,
+    disconnect_policy: DisconnectPolicy = DisconnectPolicy.CANCEL,
 ) -> FastAPI:
-    """Build the provider-neutral service without eagerly discovering providers."""
+    """Build the provider-neutral service without eagerly discovering providers.
+
+    ``KEEP_RUNNING`` lets a client lose an event stream and reopen it with ``after=``.
+    It suits a service that ends with its client; otherwise a crash of the client leaves
+    the run, and the devices it holds, to nobody.
+    """
 
     auth_token = generate_token() if token is None else token
     registry = provider_registry if provider_registry is not None else ProviderRegistry()
     policy = service_policy if service_policy is not None else ServicePolicy()
-    run_preparation = RunPreparationService(registry, policy=policy)
+    if policy.allowed_roots:
+        # Examples and relative paths start in the working directory, and results are written
+        # below the run root. Both stay usable, and nothing else is added.
+        needed = (policy.working_directory, *(() if run_root is None else (Path(run_root),)))
+        policy = replace(
+            policy,
+            provider_directory=policy.working_directory,
+            own_roots=(*policy.own_roots, *needed),
+        )
+    run_options = RunOptionsService(registry, policy=policy)
+    run_preparation = RunPreparationService(registry, policy=policy, run_options=run_options)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -56,6 +74,10 @@ def create_app(
             if run_root is None:
                 temporary_root = TemporaryDirectory(prefix="nw-capabilities-runs-")
                 active_run_root = Path(temporary_root.name)
+                # Results in the temporary folder can be read like those below a given run root.
+                in_use = replace(policy, own_roots=(*policy.own_roots, active_run_root))
+                application.state.service_policy = in_use
+                run_options.policy = run_preparation.policy = in_use
             else:
                 active_run_root = Path(run_root).expanduser()
                 active_run_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -63,7 +85,9 @@ def create_app(
             supervisor = ProcessSupervisor(
                 run_root=active_run_root,
                 env_allowlist=("HOME",),
+                disconnect_policy=disconnect_policy,
             )
+            run_options.tree_stop = supervisor.tree_stop_supported()
             bind_run_runtime(
                 application,
                 supervisor=supervisor,
@@ -75,6 +99,7 @@ def create_app(
                 if supervisor is not None:
                     await supervisor.shutdown()
             finally:
+                registry.close()
                 if temporary_root is not None:
                     temporary_root.cleanup()
 
@@ -108,6 +133,7 @@ def create_app(
         return SystemMetadataResponse(
             service_version=service_version(),
             auth_header=AUTH_HEADER,
+            allowed_roots=tuple(str(root) for root in policy.allowed_roots),
         )
 
     # Downstream B1-3 route installers consume these public state fields. The
@@ -116,6 +142,7 @@ def create_app(
     app.state.protocol_version = SERVICE_PROTOCOL_VERSION
     app.state.provider_registry = registry
     app.state.service_policy = policy
+    app.state.run_options_service = run_options
     install_app_routes(app)
     install_document_routes(app)
     install_operation_routes(app)

@@ -103,7 +103,8 @@ solver:
   damage:
     type: staggered_iteration
     max_stagger: 1
-    stagger_tol: 1.0e-4
+    stagger_phi_tol: 1.0e-4
+    stagger_strain_tol: 1.0e-4
     phi_solver:
       # AT1 needs the lower bound in its elastic stage, so the phase solve must
       # be bound-constrained (fista here; pdas_cg is the default). The unbounded

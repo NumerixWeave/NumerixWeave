@@ -4,7 +4,8 @@ Entry point: :class:`LBFGSBoxAdapter`, minimising ``E(x)`` over
 ``lb <= x <= ub`` (``lb == ub`` freezes a component). Epsilon-active set from
 gradient projection, ``-H g`` on the free set and ``-g`` on the active set,
 projected Armijo on the actual displacement, relative curvature-pair test.
-Success only when ``|x - P(x - g / a0)|_inf`` (units of ``a0``) is below tolerance.
+Success only when ``|x - P(x - g / a0)|_inf`` (units of ``a0``) is below tolerance, and with a second
+tolerance its Euclidean norm too.
 """
 
 # No ``from __future__ import annotations``: Taichi kernels below.
@@ -15,8 +16,9 @@ from typing import Any
 import numpy as np
 import taichi as ti
 
+from ..utils.backend import coefficient_kernel
 from ..utils.reductions import finite_as, isnan_as
-from .base import NonlinLayout
+from .base import NonlinLayout, spans_ranks
 from .lbfgs_adapt import LBFGSAdapter
 
 _ACTIVE = 1
@@ -27,9 +29,17 @@ _FIXED = 2
 class LBFGSBoxAdapter(LBFGSAdapter):
     """Two-metric projected L-BFGS on a box (scalar layouts).
 
-    Kernel scalars are ``float`` (``default_fp``). The closures read ``x`` and
-    write ``g`` / ``loss[None]``; the solver swaps trial points into ``x``.
+    Kernel scalars are ``float`` (``default_fp``; f64 for f64 fields, see
+    ``coefficient_kernel``). The closures read ``x`` and write ``g`` / ``loss[None]``;
+    the solver swaps trial points into ``x``.
+
+    A ``space`` works as in :class:`LBFGSAdapter`; the active count, the natural map, the test
+    for non-finite input and the largest step also cover the owned entries of all ranks, and
+    ``x`` and ``lb`` are read on owned entries only. :meth:`natural_map_residual` is then a
+    collective.
     """
+
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -45,11 +55,19 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         *,
         reductions=None,
         history_backend: str = "auto",
+        space=None,
     ):
-        if layout.kind != "scalar":
-            raise ValueError("LBFGSBoxAdapter supports scalar layouts only (per-dof box).")
-        self.eps_active = float(eps_active)
-        self.curvature_eps = float(curvature_eps)
+        problem = None
+        self.eps_active = self.curvature_eps = 0.0
+        try:
+            if layout.kind != "scalar":
+                raise ValueError("LBFGSBoxAdapter supports scalar layouts only (per-dof box).")
+            self.eps_active = float(eps_active)
+            self.curvature_eps = float(curvature_eps)
+        except (TypeError, ValueError) as exc:
+            if not spans_ranks(space):
+                raise
+            problem = exc
         super().__init__(
             layout=layout,
             dtype=dtype,
@@ -61,7 +79,10 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             name=name,
             reductions=reductions,
             history_backend=history_backend,
+            space=space,
         )
+        if problem is not None:
+            self._refuse(problem)
         self._n_f = 0
         self._n_g = 0
         # Energy round-off in the backend's reduction dtype (f32 on Metal/Vulkan).
@@ -78,8 +99,17 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         if self.history_backend == "device":
             self._invalid_map = ti.field(ti.i32)
             self.builder.place(self._invalid_map)
+        if self._owned_only:
+            # Lanes 0 to 3 and 8 of ``_box_out`` on their way through the reduction over the ranks.
+            self._map_max = ti.field(self._reduce_dtype)
+            self._step_max = ti.field(self._reduce_dtype)
+            self._poison_sum = ti.field(self._reduce_dtype)
+            self._active_sum = ti.field(self._reduce_dtype)
+            self._map_sq = ti.field(self._reduce_dtype)
+            self.builder.place(self._map_max, self._step_max, self._poison_sum, self._active_sum)
+            self.builder.place(self._map_sq)
         self.builder.place(self._ub)
-        self.builder.dense(ti.i, 8).place(self._box_out)
+        self.builder.dense(ti.i, 9).place(self._box_out)
 
     @ti.kernel
     def _mark_active(
@@ -102,7 +132,10 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 m = _ACTIVE
             self.mask[I] = m
             if m != 0:
-                n_active[2] += 1.0
+                if ti.static(self._owned_only):
+                    n_active[2] += ti.cast(self._owned_space._is_owned(I), self._reduce_dtype)
+                else:
+                    n_active[2] += 1.0
 
     @ti.kernel
     def _zero_masked(self, v: ti.template()):
@@ -119,7 +152,7 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             elif self.mask[I] == _FIXED:
                 p[I] = 0.0
 
-    @ti.kernel
+    @coefficient_kernel
     def _project_trial(
         self,
         x_trial: ti.template(),
@@ -133,12 +166,34 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             x_trial[I] = ti.max(lb[I], ti.min(ub, x[I] + alpha * p[I]))
 
     @ti.kernel
+    def _count_nonfinite(self, x: ti.template(), lb: ti.template()) -> ti.i32:
+        """Components where ``x`` or ``lb`` is not finite (bit test, safe under fast math)."""
+        n = 0
+        for I in ti.grouped(x):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
+            if not (finite_as(x[I], self.dtype) and finite_as(lb[I], self.dtype)):
+                n += 1
+        return n
+
+    def _nonfinite_inputs(self, x, lb) -> int:
+        """:meth:`_count_nonfinite`, over every rank."""
+        n = self._count_nonfinite(x, lb)
+        if self._owned_space is None:
+            return n
+        self.dot_acc[None] = n
+        self._sum_over_ranks(self.dot_acc)
+        return round(self.dot_acc[None])
+
+    @ti.kernel
     def _project_in_place(self, x: ti.template(), lb: ti.template()):
         ub = self._ub[None]
         for I in ti.grouped(x):
             x[I] = ti.max(lb[I], ti.min(ub, x[I]))
 
-    @ti.kernel
+    @coefficient_kernel
     def _natural_map(
         self,
         x: ti.template(),
@@ -147,13 +202,19 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         inv_a0: float,
         out: ti.template(),
     ):
-        """``out[0] = max |x - P(x - g / a0)|``; ``out[1]`` flags nonfinite input before projection."""
+        """``out[0] = max |x - P(x - g / a0)|`` and ``out[8]`` the sum of its squares; ``out[1]`` flags
+        nonfinite input before projection."""
         out[0] = 0.0
         out[1] = 0.0
+        out[8] = 0.0
         if ti.static(self.history_backend == "device"):
             self._invalid_map[None] = 0
         ub = self._ub[None]
         for I in ti.grouped(x):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             valid = finite_as(x[I], self.dtype) and finite_as(g[I], self.dtype)
             if ti.static(self.history_backend == "device"):
                 if not valid:
@@ -164,6 +225,7 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             target = ti.max(lb[I], ti.min(ub, x[I] - inv_a0 * g[I]))
             n = x[I] - target
             ti.atomic_max(out[0], ti.abs(n))
+            out[8] += ti.cast(n, self._reduce_dtype) ** 2
         if ti.static(self.history_backend == "device"):
             out[1] = self._invalid_map[None] or not finite_as(out[1], self._reduce_dtype)
 
@@ -171,6 +233,10 @@ class LBFGSBoxAdapter(LBFGSAdapter):
     def _max_abs_diff(self, a: ti.template(), b: ti.template(), out: ti.template()):
         out[3] = 0.0
         for I in ti.grouped(a):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             ti.atomic_max(out[3], ti.abs(a[I] - b[I]))
 
     @ti.kernel
@@ -180,6 +246,32 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         out[5] = self.yTy[None]
         out[6] = self.sTs[None]
 
+    @ti.kernel
+    def _unpack_bank(self):
+        self._map_max[None] = self._box_out[0]
+        self._poison_sum[None] = self._box_out[1]
+        self._active_sum[None] = self._box_out[2]
+        self._step_max[None] = self._box_out[3]
+        self._map_sq[None] = self._box_out[8]
+
+    @ti.kernel
+    def _pack_bank(self):
+        self._box_out[0] = self._map_max[None]
+        self._box_out[1] = self._poison_sum[None]
+        self._box_out[2] = self._active_sum[None]
+        self._box_out[3] = self._step_max[None]
+        self._box_out[8] = self._map_sq[None]
+
+    def _bank(self):
+        """``_box_out`` on the host. With a space its lanes 0 to 3 and 8, local until here, are
+        reduced over the ranks first; the pair products in lanes 4 to 6 are global already."""
+        if self._owned_space is not None:
+            self._unpack_bank()
+            self._owned_space.max_scalars((self._map_max, self._step_max))
+            self._sum_over_ranks(self._poison_sum, self._active_sum, self._map_sq)
+            self._pack_bank()
+        return self._box_out.to_numpy()
+
     def _eval_f(self) -> float:
         self._n_f += 1
         return super()._eval_f()
@@ -188,10 +280,13 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         self._n_g += 1
         super()._eval_g()
 
-    def _read_bank(self, x, g, lb, residual_scale: float) -> tuple[float, int, float]:
-        """``(natural map inf-norm, n_active, max |last step|)`` in one transfer; NaN on non-finite input."""
+    def _read_bank(self, x, g, lb, residual_scale: float) -> tuple[float, float, int]:
+        """``(natural map inf-norm, its 2-norm, n_active)`` in one transfer; NaN inf-norm on
+        non-finite input."""
         self._natural_map(x, g, lb, 1.0 / float(residual_scale), self._box_out)
-        return self._decode_bank(self._box_out.to_numpy())[:3]
+        bank = self._bank()
+        kkt, n_active = self._decode_bank(bank)[:2]
+        return kkt, math.sqrt(bank[8]), n_active
 
     def _decode_bank(self, bank) -> tuple[float, int, float, float, float, float]:
         m, poison, n_active, step_inf, sTy, yTy, sTs = (float(v) for v in bank[:7])
@@ -199,8 +294,25 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             m = float("nan")
         return m, round(n_active), step_inf, sTy, yTy, sTs
 
+    @staticmethod
+    def _check_scale(residual_scale) -> None:
+        a0 = float(residual_scale)
+        if not (math.isfinite(a0) and a0 > 0.0):
+            raise ValueError(
+                f"LBFGSBoxAdapter.solve: residual_scale must be > 0, got {residual_scale!r}"
+            )
+
     def natural_map_residual(self, x, g, lb, residual_scale: float) -> float:
         """``|x - P(x - g / a0)|_inf`` (NaN if any component is non-finite)."""
+        if self._owned_only:
+            self._admit_solve(
+                lambda: self._check_scale(residual_scale),
+                fields={"x": x, "g": g, "lb": lb},
+                call="natural_map_residual",
+                residual_scale=residual_scale,
+            )
+        elif self.space is not None:
+            self._check_fields({"x": x, "g": g, "lb": lb})
         return self._read_bank(x, g, lb, residual_scale)[0]
 
     @ti.kernel
@@ -303,7 +415,9 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 gTd = self.dot(self.g, self.q)
             if evals == 1:
                 gTd_first = gTd
-            if math.isfinite(f_trial) and gTd < 0.0 and f_trial <= f0 + self.armijo_c1 * gTd:
+            # Compared as a difference: ``f0 + c1 gTd`` rounds to ``f0`` when the requested
+            # decrease is below half an ulp of ``f0``, which would accept a flat trial.
+            if math.isfinite(f_trial) and gTd < 0.0 and f_trial - f0 <= self.armijo_c1 * gTd:
                 accepted = True
                 f_new = f_trial
                 break
@@ -336,6 +450,7 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         if device:
             self._finish_box_step(lb, inv_a0)
             bank = self._box_out.to_numpy()
+            kkt_l2 = math.sqrt(bank[8])
             kkt, n_active, step_inf = self._decode_bank(bank)[:3]
             pair_ok = bool(bank[4])
             used_sd = bool(bank[7])
@@ -353,7 +468,9 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             self._triple_dots(self.q, self.p, self.sTy, self.yTy, self.sTs)
             self._gather_pair_scalars(self._box_out)
             self._natural_map(self.x, self.g, lb, inv_a0, self._box_out)
-            kkt, n_active, step_inf, sTy, yTy, sTs = self._decode_bank(self._box_out.to_numpy())
+            bank = self._bank()
+            kkt_l2 = math.sqrt(bank[8])
+            kkt, n_active, step_inf, sTy, yTy, sTs = self._decode_bank(bank)
             pair_ok = (
                 math.isfinite(sTy)
                 and sTy > 0.0
@@ -369,6 +486,7 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             "used_steepest_descent": used_sd,
             "pair_accepted": pair_ok,
             "kkt": kkt,
+            "kkt_l2": kkt_l2,
             "n_active": n_active,
             "step_inf": step_inf,
         }
@@ -398,6 +516,7 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         residual_scale: float = 1.0,
         max_iters: int = 200,
         kkt_tol: float = 1e-4,
+        kkt_l2_tol: float | None = None,
         dtol: float | None = None,
         eps_active: float | None = None,
         reset_history: bool = True,
@@ -408,33 +527,82 @@ class LBFGSBoxAdapter(LBFGSAdapter):
         """Minimise over ``[lb, ub]`` from ``x`` (projected first).
 
         ``status`` is ``"converged"`` (natural-map residual in ``residual_scale``
-        units below ``kkt_tol``), ``"stalled"``, ``"budget"``, ``"nonfinite"`` or
-        ``"line_search_failed"``. ``nonfinite``: the energy or the gradient is not finite at
+        units below ``kkt_tol`` and, with ``kkt_l2_tol``, its 2-norm below that), ``"stalled"``, ``"budget"``, ``"nonfinite"`` or
+        ``"line_search_failed"``. ``nonfinite``: ``x``, ``lb`` or ``ub`` is not finite on entry
+        (``x`` is then left as given), or the energy or the gradient is not finite at
         the start or at an accepted iterate (the last one included), or, with
         ``stop_on_nonfinite_trial``, the energy is not finite at a trial point; without it a
         non-finite trial energy halves the step like a rejected one. ``reset_history=True``
         drops the curvature pairs of a previous solve, which describe a different objective.
+
+        With a ``space`` every rank passes the same options (``verbose`` may differ); a
+        difference raises ``CollectiveFailure`` on every rank before the first evaluation.
         """
-        self.x, self.g, self.loss = x, g, loss
+        eps_cap = self.eps_active if eps_active is None else eps_active
         self.finalize()
+        # Only ranks compare the stored pairs. ``is not True``: a wrong ``reset_history`` must
+        # not raise before the agreement.
+        stored_pairs = 0
+        if self._owned_space is not None and reset_history is not True:
+            stored_pairs = self.m_size[None]
+        self._admit_solve(
+            lambda: self._check_scale(residual_scale),
+            fields={"x": x, "g": g, "lb": lb, "loss": loss},
+            verbose=verbose,
+            stored_pairs=stored_pairs,
+            history_size=self.M,
+            armijo_c1=self.armijo_c1,
+            alpha0=self.alpha0,
+            gamma_rule=self.gamma_rule,
+            max_ls_evals=self.max_ls_evals,
+            curvature_eps=self.curvature_eps,
+            ub=ub,
+            residual_scale=residual_scale,
+            max_iters=max_iters,
+            kkt_tol=kkt_tol,
+            kkt_l2_tol=kkt_l2_tol,
+            dtol=dtol,
+            eps_active=eps_cap,
+            reset_history=reset_history,
+            max_consecutive_failures=max_consecutive_failures,
+            stop_on_nonfinite_trial=stop_on_nonfinite_trial,
+        )
+        self.x, self.g, self.loss = x, g, loss
         if reset_history:
             self.reset()
         self._n_f = 0
         self._n_g = 0
         a0 = float(residual_scale)
-        if not (math.isfinite(a0) and a0 > 0.0):
-            raise ValueError(
-                f"LBFGSBoxAdapter.solve: residual_scale must be > 0, got {residual_scale!r}"
-            )
         self._ub[None] = float(ub)
-        eps_cap = self.eps_active if eps_active is None else float(eps_active)
+        eps_cap = float(eps_cap)
         self._box_out.fill(0.0)
+        # Checked before the projection: ``min(ub, NaN)`` evaluates to ``ub``, so a NaN in the
+        # start or the bounds would otherwise be replaced by a feasible value and certified.
+        if not math.isfinite(float(ub)) or self._nonfinite_inputs(x, lb) > 0:
+            return {
+                "status": "nonfinite",
+                "converged": False,
+                "iterations": 0,
+                "energy_evals": 0,
+                "gradient_evals": 0,
+                "kkt_over_a0": float("nan"),
+                "kkt_l2_over_a0": float("nan"),
+                "kkt_history": [float("nan")],
+                "kkt_l2_history": [float("nan")],
+                "skipped_pairs": 0,
+                "n_active": 0,
+                "f": float("nan"),
+                "step_inf": float("nan"),
+                "last_line_search_failure": None,
+            }
         self._project_in_place(x, lb)
         f = self._eval_f()
         self._eval_g()
-        kkt, n_active, step_inf = self._read_bank(x, g, lb, a0)
+        kkt, kkt_l2, n_active = self._read_bank(x, g, lb, a0)
         step_inf = float("nan")
+        l2_tol = math.inf if kkt_l2_tol is None else float(kkt_l2_tol)
         history: list[float] = [kkt]
+        l2_history: list[float] = [kkt_l2]
         skipped = 0
         failures = 0
         status = "budget"
@@ -445,7 +613,7 @@ class LBFGSBoxAdapter(LBFGSAdapter):
                 # A non-finite energy or poisoned gradient can never certify.
                 status = "nonfinite"
                 break
-            if kkt < kkt_tol:
+            if kkt < kkt_tol and kkt_l2 < l2_tol:
                 status = "converged"
                 break
             eps = min(eps_cap, kkt)  # Box width is 1 in damage units, so eps is in x units.
@@ -486,20 +654,23 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             if not out["pair_accepted"]:
                 skipped += 1
             kkt, n_active, step_inf = out["kkt"], out["n_active"], out["step_inf"]
+            kkt_l2 = out["kkt_l2"]
             history.append(kkt)
+            l2_history.append(kkt_l2)
             if verbose:
                 print(
                     f"[{self.name}] it {iterations}: f={f:.6e} kkt/a0={kkt:.3e} "
                     f"alpha={out['alpha']:.3e} active={n_active} pair={out['pair_accepted']}"
                 )
-            if dtol is not None and step_inf < float(dtol) and kkt >= kkt_tol:
+            passed = kkt < kkt_tol and kkt_l2 < l2_tol
+            if dtol is not None and step_inf < float(dtol) and not passed:
                 status = "stalled"
                 break
         else:
             if not (math.isfinite(kkt) and math.isfinite(f)):
                 status = "nonfinite"
             else:
-                status = "converged" if kkt < kkt_tol else "budget"
+                status = "converged" if kkt < kkt_tol and kkt_l2 < l2_tol else "budget"
         return {
             "status": status,
             "converged": status == "converged",
@@ -507,7 +678,9 @@ class LBFGSBoxAdapter(LBFGSAdapter):
             "energy_evals": self._n_f,
             "gradient_evals": self._n_g,
             "kkt_over_a0": kkt,
+            "kkt_l2_over_a0": kkt_l2,
             "kkt_history": history,
+            "kkt_l2_history": l2_history,
             "skipped_pairs": skipped,
             "n_active": n_active,
             "f": f,

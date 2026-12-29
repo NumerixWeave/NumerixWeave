@@ -11,7 +11,7 @@ context: ``ti.init`` with a CUDA arch, ``torch.cuda``, or a CUDA-aware MPI. Call
 :func:`bind_from_environment` first thing in the entry point, then initialise, then call
 :func:`verify_rank_devices` (collective), which gathers every rank's device UUID and checks
 the result with :func:`verify_binding`. :func:`cuda_device_identity` reads the UUID, PCI bus
-ID, name and driver version of ordinal 0 from the CUDA driver library.
+ID, name and driver version of ordinal 0 from the active engine or CUDA driver.
 
 Nothing here imports Taichi or Torch, and the environment and device count can be passed in,
 so the module can be exercised without a GPU.
@@ -260,6 +260,18 @@ def verify_binding(
         )
 
 
+def _cuda_entry(ti, name):
+    nw = getattr(ti, "nw", None)
+    entry = getattr(nw, name, None)
+    if (
+        entry is not None
+        and getattr(nw, "supports", None)
+        and nw.supports(f"runtime.{name}", arch=ti.cuda)
+    ):
+        return entry
+    return None
+
+
 def cuda_device_identity(ordinal: int = 0, *, library: Any = None) -> dict[str, Any] | None:
     """Identify CUDA device ``ordinal`` as this process sees it, through the CUDA driver API.
 
@@ -272,6 +284,24 @@ def cuda_device_identity(ordinal: int = 0, *, library: Any = None) -> dict[str, 
     ``library`` replaces the loaded driver library (a ``ctypes`` handle or a stand-in with the
     same functions); tests use it.
     """
+    ti = sys.modules.get("taichi")
+    entry = _cuda_entry(ti, "cuda_device") if ordinal == 0 and library is None else None
+    if (
+        entry
+        and ti.lang.impl.get_runtime().prog is not None
+        and ti.lang.impl.current_cfg().arch == ti.cuda
+    ):
+        info = entry()
+        # The engine describes the device its context is on. A result for another ordinal
+        # falls through to the driver; an older result without ``ordinal`` is ordinal 0.
+        if getattr(info, "ordinal", 0) == ordinal:
+            version = info.driver_version
+            return {
+                "uuid": info.uuid,
+                "pci_bus_id": info.pci_bus_id.lower(),
+                "name": info.name,
+                "driver_version": f"{version // 1000}.{version % 1000 // 10}",
+            }
     lib = _load_cuda_driver() if library is None else library
     if lib is None:
         return None
@@ -298,7 +328,7 @@ def cuda_device_identity(ordinal: int = 0, *, library: Any = None) -> dict[str, 
         return None
     return {
         "uuid": format_uuid(bytes(raw_uuid)),
-        "pci_bus_id": bus.value.decode(errors="replace") if bus_ok else None,
+        "pci_bus_id": bus.value.decode(errors="replace").lower() if bus_ok else None,
         "name": name.value.decode(errors="replace") if name_ok else None,
         "driver_version": (
             f"{version.value // 1000}.{(version.value % 1000) // 10}" if version_ok else None

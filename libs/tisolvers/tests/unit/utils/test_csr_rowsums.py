@@ -10,7 +10,7 @@ from tisolvers.eigen.preconditioners import gershgorin_upper_bound
 from tisolvers.linear._csr import as_npcsr
 from tisolvers.linear.multigrid_vcycle import _gershgorin_lambda_max
 from tisolvers.linear.supernode_aggregation import _jacobi_gershgorin
-from tisolvers.utils.csr_rowsums import csr_abs_row_sums
+from tisolvers.utils.csr_rowsums import METHODS, csr_abs_row_sums
 
 pytestmark = pytest.mark.unit
 
@@ -119,3 +119,20 @@ def test_the_methods_are_not_interchangeable_on_a_long_row():
 def test_unknown_method_is_rejected():
     with pytest.raises(ValueError, match="method"):
         csr_abs_row_sums(np.array([0, 0]), np.zeros(0), 1, method="pairwise")
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    ("indptr", "expected"),
+    [
+        ([0, 3, 3], [6.0, 0.0]),
+        ([0, 0, 2, 3, 3, 3], [0.0, 3.0, 3.0, 0.0, 0.0]),
+        ([0, 0, 0], [0.0, 0.0]),
+    ],
+)
+def test_empty_rows_sum_to_zero_also_at_the_end(method, indptr, expected):
+    """Trailing empty rows start at ``len(data)``, which ``reduceat`` rejects as an index."""
+    indptr = np.asarray(indptr, dtype=np.int64)
+    data = np.array([1.0, -2.0, 3.0])[: indptr[-1]]
+    sums = csr_abs_row_sums(indptr, data, indptr.size - 1, method=method)
+    np.testing.assert_array_equal(sums, expected)

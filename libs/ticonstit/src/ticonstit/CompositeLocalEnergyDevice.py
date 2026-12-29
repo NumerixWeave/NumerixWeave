@@ -26,8 +26,13 @@ LOCAL_INVALID_DAMAGE = 6
 CHOLESKY_FACTOR = "solvers.cholesky_factor"
 CHOLESKY_SOLVE = "solvers.cholesky_solve"
 
-# (operation, dtype, backend) triples; one is added only with measured qualification evidence.
-QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f64 (the only
+# working dtype here) on x64, arm64 and CUDA.
+QUALIFIED = frozenset(
+    (operation, "f64", arch)
+    for operation in (CHOLESKY_FACTOR, CHOLESKY_SOLVE)
+    for arch in ("x64", "arm64", "cuda")
+)
 
 
 def selected_cholesky_path(operation: str) -> str:

@@ -54,6 +54,8 @@ def test_mpi_launch_is_recognised_from_launcher_variables():
     assert not launched_under_mpi({"SLURM_PROCID": "0", "RANK": "0"})
     for name in ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_RANK"):
         assert launched_under_mpi({name: "2"})
+        # torchrun under srun: the ranks inherit the variables, but MPI did not start them.
+        assert not launched_under_mpi({name: "2", "TORCHELASTIC_RUN_ID": "none"})
 
 
 def test_unknown_host_backend_is_rejected():

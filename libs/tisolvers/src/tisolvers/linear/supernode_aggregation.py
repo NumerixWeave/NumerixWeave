@@ -102,7 +102,8 @@ def _row_of_entry(A):
 def supernode_strength_of_connection(A, node_of_dof, theta, n_nodes=None):
     """Symmetrised strong-connection graph (``NpCSR``, no diagonal) between DOF blocks.
 
-    ``I ~ J`` iff ``||A[I, J]||_F >= theta sqrt(||A[I, I]||_F ||A[J, J]||_F)``.
+    ``I ~ J`` iff ``||A[I, J]||_F >= theta sqrt(||A[I, I]||_F ||A[J, J]||_F)`` and the
+    block is not all stored zeros.
     """
     A = as_npcsr(A)
     node_of_dof = np.asarray(node_of_dof, dtype=np.int64)
@@ -120,7 +121,7 @@ def supernode_strength_of_connection(A, node_of_dof, theta, n_nodes=None):
     d = Ablk.diagonal()
     br = _row_of_entry(Ablk)
     bc = Ablk.indices.astype(np.int64)
-    keep = (br != bc) & (Ablk.data >= theta * np.sqrt(d[br] * d[bc]))
+    keep = (br != bc) & (Ablk.data > 0.0) & (Ablk.data >= theta * np.sqrt(d[br] * d[bc]))
     S = NpCSR((np.ones(int(keep.sum())), (br[keep], bc[keep])), shape=(n_nodes, n_nodes))
     return (S + S.T) > 0
 
@@ -338,6 +339,9 @@ def build_supernode_hierarchy(
         estimate = estimate_jacobi_lambda_max(A, method=rho, safety=rho_safety)
         P = _smoothed_prolongator(A, T, omega_factor, estimate["value"])
         Ac = galerkin_rap(A, P, dtype=dtype)
+        # This hierarchy has no numeric refresh, so a fixed coarse pattern buys nothing;
+        # dropping cancelled entries keeps its levels and complexity as small as possible.
+        Ac.eliminate_zeros()
         levels.append(AMGLevel(A, P, dtype=dtype))
         info.append(
             {

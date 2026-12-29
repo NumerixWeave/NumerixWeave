@@ -200,10 +200,15 @@ def test_two_pair_codes_and_a_plus_phase_override_bind_their_own_geometry(tmp_pa
     np.testing.assert_array_equal(default.C_minus, isotropic_C4_from_Ev(70.0e9, 0.0))
 
 
-def test_mesh_with_two_element_blocks_is_refused(tmp_path, fresh_taichi_cpu_runtime_per_test):
+def test_mesh_split_into_two_element_blocks_gives_the_same_assignment(
+    tmp_path, fresh_taichi_cpu_runtime_per_test
+):
+    """Blocks of one element type are joined in file order, so the numbering does not change."""
     import meshio
 
     write_specimen(tmp_path, column_labels(6, 2.75))
+    cfg = SimConfig(**composite_deck(tmp_path, dirichlet=uniaxial_strain_bcs(1.0e-7)))
+    whole = _build_mat_ids(cfg)
     mesh = meshio.read(tmp_path / "specimen.inp")
     cells = mesh.cells[0].data
     block_type = mesh.cells[0].type
@@ -217,9 +222,11 @@ def test_mesh_with_two_element_blocks_is_refused(tmp_path, fresh_taichi_cpu_runt
         },
     )
     meshio.write(tmp_path / "specimen.inp", mesh, file_format="abaqus")
-    cfg = SimConfig(**composite_deck(tmp_path, dirichlet=uniaxial_strain_bcs(1.0e-7)))
-    with pytest.raises(ValueError, match="single HEX8 element block"):
-        _build_mat_ids(cfg)
+    assert len(meshio.read(tmp_path / "specimen.inp").cells) == 2
+    split = _build_mat_ids(cfg)
+    assert len(np.unique(whole[0])) > 1
+    for got, want in zip(split, whole, strict=True):
+        np.testing.assert_array_equal(got, want)
 
 
 def test_geometry_without_a_pair_element_is_refused(tmp_path):

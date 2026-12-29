@@ -3,8 +3,8 @@ name: Publish to PyPI
 # Builds and uploads one distribution per run through PyPI Trusted Publishing
 # (OIDC); no API token is stored anywhere.
 #
-# - A pushed tag `<distribution>-v<version>` (for example `nw-tifem-v0.7.1` or
-#   `numerixweave-engine-v0.1.0`) publishes that distribution to PyPI. The run fails
+# - A pushed tag `<distribution>-v<version>` (for example `nw-tifem-v0.9.0` or
+#   `numerixweave-engine-v0.2.0`) publishes that distribution to PyPI. The run fails
 #   unless the version in the tag equals the `[project] version` of the member's
 #   pyproject.toml and the tagged commit is on `main`.
 # - Manual dispatch publishes the chosen distribution, at the version in its
@@ -89,6 +89,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.13.14"
 
       - name: Resolve distribution, member and version
         id: resolve

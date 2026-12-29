@@ -100,5 +100,37 @@ def test_a_built_transport_is_wrapped():
     assert ctx.transport is transport and ctx.transport.default_timeout() == 5
 
 
+class _TwoRankNccl(SerialTransport):
+    """The first of two ranks on ``nccl_native``, as far as a context looks at its transport."""
+
+    _NAME = "nccl_native"
+
+    def __init__(self, route: str) -> None:
+        super().__init__()
+        self._route = route
+
+    def size(self) -> int:
+        return 2
+
+    def allreduce_route(self, op: str, order: str = "rank") -> str:
+        return self._route
+
+
+@pytest.mark.parametrize("route", ["device", "host"])
+def test_a_gpu_transport_that_sums_over_the_host_says_so_once(route, caplog):
+    with caplog.at_level("WARNING", logger="tidist"):
+        ctx = tidist.init(_TwoRankNccl(route), environ={})
+    assert ctx.reduction_route == route
+    assert ctx.reductions.reduces_on_device() is (route == "device")
+    messages = [r.getMessage() for r in caplog.records if r.name == "tidist"]
+    assert len(messages) == (0 if route == "device" else 1)
+    assert all("nccl_native" in m and "through the host" in m for m in messages)
+
+
+def test_one_rank_reduces_nothing_on_a_device():
+    ctx = tidist.serial_context()
+    assert ctx.reduction_route == "host" and not ctx.reductions.reduces_on_device()
+
+
 def test_timeout_reaches_the_transport():
     assert tidist.init("serial", timeout=7, environ={}).transport.default_timeout() == 7

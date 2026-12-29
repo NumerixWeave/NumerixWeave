@@ -1,4 +1,4 @@
-from ._csr import NpCSR, as_npcsr
+from ._csr import NpCSR, as_npcsr, constrain_coo
 from .additive_schwarz import AdditiveSchwarzPartition, AdditiveSchwarzPreconditioner
 from .base import (
     BlockJacobiPreconditioner,
@@ -7,6 +7,7 @@ from .base import (
     IdentityPreconditioner,
     LayoutSpec,
     LinearSolverBase,
+    NonfiniteOperator,
     NumericRefreshBackend,
     PreconditionerBase,
     SmoothedAggregationAMGPreconditioner,
@@ -25,9 +26,12 @@ from .chebyshev_semi_iteration import (
 from .deflation import (
     CoarseSpace,
     DeflatedPreconditioner,
+    PieceCoarseSpace,
+    PieceDeflatedPreconditioner,
     RitzCoarseSpaceBuilder,
 )
 from .dense_block_operator import PackedTriangularBlockOperator, pack_triangles
+from .engine_rap import EngineSpGEMMNumericRefresh, engine_spgemm_available
 from .fgmres import FGMRESSolver
 from .fixed_multicycle import CholeskyCoarseSolve, FixedMulticycle
 from .gmres import GMRESSolver, GMRESSolverFused, GMRESSolverFusedV2
@@ -54,6 +58,16 @@ from .smoothed_aggregation import (
     tentative_prolongator,
     tentative_prolongator_nullspace,
 )
+from .sparse_direct import (
+    DIRECT_CERTIFIED,
+    DIRECT_NO_SOLUTION,
+    DIRECT_UNCERTIFIED,
+    EngineDirectBackend,
+    SparseDirectBackend,
+    SparseDirectSolver,
+    SparseDirectUnsupported,
+    TaichiLUBackend,
+)
 from .spgemm import galerkin_rap, spgemm_csr, spgemm_product
 from .supernode_aggregation import (
     build_supernode_hierarchy,
@@ -67,6 +81,9 @@ from .supernode_aggregation import rigid_body_modes as rigid_body_modes_3d
 from .two_level_schwarz import TwoLevelSchwarzPreconditioner
 
 __all__ = [
+    "DIRECT_CERTIFIED",
+    "DIRECT_NO_SOLUTION",
+    "DIRECT_UNCERTIFIED",
     "AMGLevel",
     "AdditiveSchwarzPartition",
     "AdditiveSchwarzPreconditioner",
@@ -81,6 +98,8 @@ __all__ = [
     "CoarseSpace",
     "DeflatedPreconditioner",
     "DiagonalPreconditioner",
+    "EngineDirectBackend",
+    "EngineSpGEMMNumericRefresh",
     "FGMRESSolver",
     "FixedMulticycle",
     "GMRESSolver",
@@ -92,17 +111,24 @@ __all__ = [
     "LinearSolverBase",
     "MINRESSolver",
     "MultigridVCyclePreconditioner",
+    "NonfiniteOperator",
     "NpCSR",
     "NumericRefreshBackend",
     "PRapCoarseOperator",
     "PTransferRegistry",
     "PackedTriangularBlockOperator",
+    "PieceCoarseSpace",
+    "PieceDeflatedPreconditioner",
     "PreconditionedChebyshevSemiIteration",
     "PreconditionerBase",
     "RitzCoarseSpaceBuilder",
     "SmoothedAggregationAMGPreconditioner",
     "SparseA1Operator",
+    "SparseDirectBackend",
+    "SparseDirectSolver",
+    "SparseDirectUnsupported",
     "SymmetricallyScaledPreconditioner",
+    "TaichiLUBackend",
     "TaichiRAPNumericRefresh",
     "TwoLevelSchwarzPreconditioner",
     "aggregate",
@@ -114,7 +140,9 @@ __all__ = [
     "build_supernode_vcycle_preconditioner",
     "build_vcycle_preconditioner",
     "chebyshev_coefficients",
+    "constrain_coo",
     "default_chebyshev_smoother_factory",
+    "engine_spgemm_available",
     "estimate_jacobi_lambda_max",
     "galerkin_rap",
     "get_p_table",

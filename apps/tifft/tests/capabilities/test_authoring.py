@@ -22,6 +22,8 @@ from nw_capabilities.contracts import (
     SupportMaturity,
     check_authoring_references,
 )
+from nw_capabilities.field_titles import label_problems, page_labels
+from tifft.capabilities.catalogs import DEMO_TITLES, _title
 from tifft.capabilities.documents import (
     DOCUMENT_VERSION,
     SCHEMA_ID,
@@ -207,6 +209,31 @@ def test_templates_are_discovered_from_the_demo_tree_without_a_catalog_allowlist
             assert (REPO_ROOT / source_path).is_file(), evidence.reference
 
 
+def test_a_field_has_the_same_name_on_a_page_and_in_the_schema() -> None:
+    labels = page_labels(_provider().authoring_profile())
+    assert label_problems(labels, schema_bundle().root, other={"Voxel inspection"}) == []
+
+
+def test_every_demo_has_a_title_of_its_own() -> None:
+    demos = {
+        f"{path.parent.name}/{path.name}"
+        for path in (REPO_ROOT / "examples/fft/demos").glob("*/config*.yaml")
+    }
+    assert set(DEMO_TITLES) == demos
+
+    titles = [workflow.title for workflow in _provider().workflows()]
+    assert len(set(titles)) == len(titles)
+    assert set(titles) == set(DEMO_TITLES.values())
+
+
+def test_a_demo_without_a_title_uses_its_readme_or_folder(tmp_path: Path) -> None:
+    config = tmp_path / "99_new_case" / "config.yaml"
+    config.parent.mkdir()
+    assert _title(config) == "99 New Case"
+    (config.parent / "README.md").write_text("# A new case\n", encoding="utf-8")
+    assert _title(config) == "A new case"
+
+
 def test_voxel_inspection_returns_generic_facts_and_a_resource_scoped_phase_catalog(
     tmp_path: Path,
 ) -> None:
@@ -247,7 +274,7 @@ def test_voxel_operation_metadata_is_read_only_and_schema_backed() -> None:
     spec = operation_specs()[0]
     schema_ids = {bundle.schema_id for bundle in operation_schema_bundles()}
 
-    assert provider.operations() == (spec,)
+    assert spec in provider.operations()
     assert spec.safety is OperationSafety.READ_ONLY
     assert spec.input_schema is not None and spec.input_schema.schema_id in schema_ids
     assert spec.output_schema is not None and spec.output_schema.schema_id in schema_ids

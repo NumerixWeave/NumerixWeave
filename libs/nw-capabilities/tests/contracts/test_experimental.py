@@ -22,6 +22,7 @@ from nw_capabilities.experimental import (
     experimental_values,
     find_experimental_uses,
     hide_experimental_fields,
+    opts_in,
     require_experimental_opt_in,
     schema_experimental_pointers,
     schema_experimental_values,
@@ -68,6 +69,22 @@ class Root(BaseModel):
 
 def _unchecked(**data) -> Root:
     return Root.model_validate({**data, OPT_IN_FIELD: True})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, 1, 1.0, "true", "yes", "on", "1", "t", "Y", False, 0, "off", "no", 2, None, "maybe", []],
+)
+def test_the_opt_in_is_read_as_a_configuration_reads_it(value: object) -> None:
+    try:
+        expected = Root.model_validate({OPT_IN_FIELD: value}).allow_experimental
+    except ValidationError:
+        expected = False
+    assert opts_in({OPT_IN_FIELD: value}) is expected
+
+
+def test_a_document_without_the_opt_in_does_not_opt_in() -> None:
+    assert not any(opts_in(document) for document in ({}, None, [OPT_IN_FIELD], "text"))
 
 
 def test_markers_are_plain_json_schema_metadata() -> None:

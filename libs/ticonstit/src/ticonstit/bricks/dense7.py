@@ -7,8 +7,8 @@ partial solution must not be used.
 
 Both functions choose their path when the kernel is compiled (``_nw_engine.select_path``):
 the NW_Engine ``lu_factor``/``lu_solve`` pair for a qualified (dtype, backend), else the
-Taichi reference below. The qualified set is empty, so the reference is the default; a
-differentiated kernel always takes the reference. The native factor uses the same
+Taichi reference below. On NW_Engine the native pair is the default in f32 and f64 on x64,
+arm64 and CUDA (``QUALIFIED``); a differentiated kernel always takes the reference. The native factor uses the same
 equilibration, pivot rule and tolerance (16 eps), so success flags agree and solutions
 agree to rounding, not bitwise.
 
@@ -27,11 +27,20 @@ from ..utils.exact_zero import exact_zero_like
 FACTOR_OPERATION = "solvers.lu_factor"
 SOLVE_OPERATION = "solvers.lu_solve"
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f32 and f64 on
+# x64, arm64 and CUDA.
+QUALIFIED = frozenset(
+    (operation, dtype, arch)
+    for operation in (FACTOR_OPERATION, SOLVE_OPERATION)
+    for dtype in ("f32", "f64")
+    for arch in ("x64", "arm64", "cuda")
+)
 
-# LU of order 7 and matrix right-hand sides exist from this engine capabilities version on.
-MIN_CAPABILITIES_VERSION = 7
+# Capabilities version 8 fixes the CUDA alignment of an f64 LU factor that is used across
+# a parallel loop. The engine named the 6x6 and 9x9 adapters; solve7 has the 6x6 pattern
+# (factor and solves inside one call, made from the Newton loop of a parallel kernel), so it
+# takes the same gate. Earlier engines (LU of order 7 exists from 7) take the reference.
+MIN_CAPABILITIES_VERSION = 8
 
 # Pivot floor multiplier applied to machine epsilon of the working dtype.
 _PIVOT_EPS_MULTIPLIER = 16.0

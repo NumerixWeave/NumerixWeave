@@ -560,8 +560,11 @@ def _assert_grouped_binding(manager, reverse):
     cfl = manager.config.solver.time.cfl_factor
     bulk = _RHO * _EOS["C0"] ** 2
     shear = _YOUNG / (2 * (1 + _POISSON))
+    # A bar one element wide is not stable at the default cfl_factor over 0.9.
+    courant = min(cfl, 0.9 * manager.strategy._stable_courant)
+    assert 0.5 < courant <= cfl
     assert manager.strategy._cfl_dt_mech0 == pytest.approx(
-        cfl * _SIDE * np.sqrt(_RHO / (bulk + 4 * shear / 3)), rel=1e-10, abs=1e-21
+        courant * _SIDE * np.sqrt(_RHO / (bulk + 4 * shear / 3)), rel=1e-10, abs=1e-21
     )
     for sub, pf in zip(mechanical.group_operators, phase._assembly_integrators, strict=True):
         assert sub.integrator._owned_ids is pf._owned_ids

@@ -335,3 +335,83 @@ def test_mock_provider_walks_the_real_service_and_reaps_every_process(
         stderr = process.stderr.read()
         assert TOKEN not in stderr
         assert "forbidden simulation app import" not in stderr
+
+
+def _open_events(base_url: str, run_id: str) -> Any:
+    request = urllib.request.Request(
+        f"{base_url}/api/runs/{run_id}/events", headers={AUTH_HEADER: TOKEN}
+    )
+    stream = urllib.request.urlopen(request, timeout=10)
+    assert stream.readline().startswith(b"id: ")
+    return stream
+
+
+@pytest.mark.e2e
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signals")
+@pytest.mark.parametrize("ending", ["sigterm", "client_death"])
+def test_a_run_outlives_its_event_stream_and_ends_in_time_with_the_service(
+    tmp_path: Path,
+    cold_start_seconds: float,
+    ending: str,
+) -> None:
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    _install_mock_provider(site)
+    _poison_simulation_app_imports(site)
+    process = subprocess.Popen(
+        [
+            *(sys.executable, "-m", "nw_capabilities", "serve"),
+            *("--port", "0", "--token", TOKEN, "--run-root", str(tmp_path / "runs")),
+            "--exit-on-stdin-eof",
+        ],
+        cwd=REPO_ROOT,
+        env=_environment(site),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdin is not None
+    try:
+        port, _ = _read_ready(process, cold_start_seconds)
+        base_url = f"http://127.0.0.1:{port}"
+        parsed_status, parsed = _json_request(
+            base_url,
+            "/api/apps/mockapp/documents/parse",
+            method="POST",
+            payload={
+                "content": '{"mode":"cancel"}',
+                "source": {"format": "json", "path": "case.json"},
+            },
+            timeout=cold_start_seconds,
+        )
+        started_status, started = _json_request(
+            base_url,
+            "/api/runs",
+            method="POST",
+            payload={"app_id": "mockapp", "document": parsed["document"]},
+            timeout=cold_start_seconds,
+        )
+        assert parsed_status == 200 and started_status == 202
+
+        with _open_events(base_url, started["run_id"]):
+            pass
+        time.sleep(1.0)
+        _, status = _json_request(base_url, f"/api/runs/{started['run_id']}")
+        assert status["active"], "losing the event stream must not cancel the run"
+
+        with _open_events(base_url, started["run_id"]):
+            if ending == "sigterm":
+                process.send_signal(signal.SIGTERM)
+            else:
+                process.stdin.close()
+            # The desktop client kills the service 5 s after SIGTERM.
+            process.wait(timeout=5)
+        _wait_pid_gone(started["pid"])
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=10)
+        process.stdin.close()
+        assert process.stderr is not None
+        assert TOKEN not in process.stderr.read()

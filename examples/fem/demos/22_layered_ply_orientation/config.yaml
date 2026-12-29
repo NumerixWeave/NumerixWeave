@@ -27,7 +27,7 @@
 #   ply 1 (0°,  fibre || X): maximum axial stiffness E1 = 140 GPa.
 #   ply 3 (90°, fibre || Y): minimum axial stiffness E2 =   9 GPa.
 #   plies 2/4 (±45°): intermediate stiffness + shear–normal coupling.
-# Per-ply σ_xx will differ by more than an order of magnitude (ratio ≈ 15:1).
+# Per-ply σ_xx will differ by more than an order of magnitude (ratio ≈ 16:1).
 #
 # Kinematics: Total-Lagrangian (rotationally invariant for small strains).
 # Solver: Newton-Krylov (CG + diagonal), 5 QS steps.
@@ -55,16 +55,16 @@ materials:
       # Orthotropic stiffness (Voigt, 6×6, material frame, Pa).
       # Carbon/epoxy UD ply: E1=140 GPa (fibre), E2=E3=9 GPa, G12=G13=4.5 GPa,
       # G23=3.0 GPa, ν12=0.30, ν23=0.45.  Computed from engineering constants:
-      # C11=143.5e9, C22=C33=11.4e9, C12=C13=4.0e9, C23=4.6e9,
-      # C44=3.0e9 (G23), C55=C66=4.5e9 (G13=G12).
+      # C11=143.009e9, C22=C33=11.461e9, C12=C13=5.015e9, C23=5.254e9,
+      # C44=C55=4.5e9 (G12=G13), C66=3.0e9 (G23).  Rows in the order 11, 22, 33, 12, 13, 23.
       model: anisotropic
       C_voigt:
-        - [143.5e9,  4.0e9,  4.0e9,  0.0,    0.0,    0.0  ]
-        - [  4.0e9, 11.4e9,  4.6e9,  0.0,    0.0,    0.0  ]
-        - [  4.0e9,  4.6e9, 11.4e9,  0.0,    0.0,    0.0  ]
-        - [  0.0,    0.0,    0.0,    3.0e9,  0.0,    0.0  ]
-        - [  0.0,    0.0,    0.0,    0.0,    4.5e9,  0.0  ]
-        - [  0.0,    0.0,    0.0,    0.0,    0.0,    4.5e9]
+        - [143.009e9,  5.015e9,  5.015e9, 0.0,   0.0,   0.0  ]
+        - [  5.015e9, 11.461e9,  5.254e9, 0.0,   0.0,   0.0  ]
+        - [  5.015e9,  5.254e9, 11.461e9, 0.0,   0.0,   0.0  ]
+        - [  0.0,      0.0,      0.0,     4.5e9, 0.0,   0.0  ]
+        - [  0.0,      0.0,      0.0,     0.0,   4.5e9, 0.0  ]
+        - [  0.0,      0.0,      0.0,     0.0,   0.0,   3.0e9]
       rho: 1600.0               # CFRP density [kg/m³]
     orientation:
       # palette[0] = identity (0° — fibre along global X). Elements not covered by
@@ -113,7 +113,7 @@ boundary_conditions:
       value:
         type: ramp
         start: 0.0
-        end: 1.0e-5            # 0.001 % nominal strain (1e-5 m on a 10 mm span)
+        end: 1.0e-5            # 0.1 % nominal strain (1e-5 m on a 10 mm span)
         t_start: 0.0
         t_end: 5.0
 

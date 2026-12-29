@@ -327,21 +327,18 @@ def _set_palette(sim, R):
 
 
 def _assert_within_ulps(observed, expected, ulps=8, scale=None):
-    """Two separately compiled kernels agree: bitwise on arm64, else to ``ulps`` ulps of ``scale``.
+    """Two separately compiled kernels agree to ``ulps`` ulps of ``scale``, on every platform.
 
     ``scale`` defaults to the largest entry. Pass the operand's magnitude when the result
     inherits its rounding from a larger operand (see lesson L503).
 
-    ``np.array_equal`` holds on arm64 and on CUDA, but on Linux x64 (this module pins
-    TI_CFG_OPTIMIZATION=0) the LLVM backend rounds the two kernels differently: misses of two
-    and four ulps of the largest entry were measured, so the budget is 8 ulps (the class-D
-    budget of L499, widened).
+    The two kernels are compiled separately, so LLVM may round them differently. They agreed
+    bitwise on macOS arm64 and CUDA, but missed by two and four ulps of the largest entry on
+    Linux x64 (this module pins TI_CFG_OPTIMIZATION=0) and by three on Linux arm64. The budget
+    is 8 ulps (the class-D budget of L499, widened).
     """
     observed = np.asarray(observed, dtype=np.float64)
     expected = np.asarray(expected, dtype=np.float64)
-    if ti.lang.impl.current_cfg().arch == ti.arm64:
-        np.testing.assert_array_equal(observed, expected)
-        return
     if scale is None:
         scale = max(float(np.max(np.abs(observed))), float(np.max(np.abs(expected))), 1.0e-300)
     np.testing.assert_allclose(
@@ -626,8 +623,8 @@ class TestZeroTangentWork:
         # Same archived input, but two compiled kernels: the residual store calls
         # eval_pk2_stress_diagnostics, the stiffness store eval_pk2_diagnostics (want_tangent
         # is compile-time), so one return map is inlined with different live outputs and
-        # rounds differently on Linux x64 (be misses by two to four ulps of |be| = 1.009;
-        # CUDA and arm64 bitwise). Eight ulps of the largest entry off arm64.
+        # rounds differently on Linux (be misses by two to four ulps of |be| = 1.009 on x64 and
+        # Linux arm64; macOS arm64 and CUDA bitwise). Eight ulps of the largest entry.
         _assert_within_ulps(sim.be_t.to_numpy(), be_res)
         # ep is computed from the elastic trial (|be| ~ 1), so it carries ulps of |be|, not of
         # |ep| ~ 7.7e-3 (a Linux x64 ep miss of 5.4e-17 is a quarter ulp of |be| but ten

@@ -2,6 +2,7 @@
 
 import taichi as ti
 
+from ..utils.backend import as_local, coefficient_kernel
 from ..utils.reductions import finite_as
 from ._lbfgs_backend import fold_lane_compensated
 
@@ -125,8 +126,8 @@ class _DeviceMixedHistory:
             if not self.q._entry_finite(I):
                 self.status[None] = 1
             if self.depth[None] == 0:
-                self.q.mechanical[I] *= ti.cast(self.scale[None], float)
-                self.q.damage[I] *= ti.cast(self.scale[None], float)
+                self.q.mechanical[I] *= as_local(self.scale[None], self.q._dtype)
+                self.q.damage[I] *= as_local(self.scale[None], self.q._dtype)
 
         if (
             self.depth[None] == 0
@@ -175,14 +176,22 @@ class _DeviceMixedHistory:
         for I in ti.grouped(self.q.damage):
             if self.status[None] == 0:
                 if ti.static(backward):
-                    self.q.mechanical[I] += ti.cast(self.coeff[None], float) * self.y_mech[slot, I]
-                    self.q.damage[I] += ti.cast(self.coeff[None], float) * self.y_dmg[slot, I]
+                    self.q.mechanical[I] += (
+                        as_local(self.coeff[None], self.q._dtype) * self.y_mech[slot, I]
+                    )
+                    self.q.damage[I] += (
+                        as_local(self.coeff[None], self.q._dtype) * self.y_dmg[slot, I]
+                    )
                     if age + 1 == self.depth[None]:
-                        self.q.mechanical[I] *= ti.cast(self.scale[None], float)
-                        self.q.damage[I] *= ti.cast(self.scale[None], float)
+                        self.q.mechanical[I] *= as_local(self.scale[None], self.q._dtype)
+                        self.q.damage[I] *= as_local(self.scale[None], self.q._dtype)
                 else:
-                    self.q.mechanical[I] += ti.cast(self.coeff[None], float) * self.s_mech[slot, I]
-                    self.q.damage[I] += ti.cast(self.coeff[None], float) * self.s_dmg[slot, I]
+                    self.q.mechanical[I] += (
+                        as_local(self.coeff[None], self.q._dtype) * self.s_mech[slot, I]
+                    )
+                    self.q.damage[I] += (
+                        as_local(self.coeff[None], self.q._dtype) * self.s_dmg[slot, I]
+                    )
 
         if (
             backward
@@ -256,7 +265,7 @@ class _DeviceMixedHistory:
         out.mechanical[I] = x.mechanical[I] + a * y.mechanical[I]
         out.damage[I] = x.damage[I] + a * y.damage[I]
 
-    @ti.kernel
+    @coefficient_kernel(dtype=lambda self: self.q._dtype)
     def trial_and_finite(
         self, out: ti.template(), state: ti.template(), alpha: float, direction: ti.template()
     ) -> ti.i32:

@@ -427,7 +427,7 @@ def test_free_dof_same_named_constraint_rebind_rejects_before_upload(
         rebound,
         archive,
         monkeypatch,
-        match="Checkpoint layout mismatch for coupled_displacement_dirichlet",
+        match=r"Checkpoint boundary nodes differ .*region 'z1'",
     )
 
 

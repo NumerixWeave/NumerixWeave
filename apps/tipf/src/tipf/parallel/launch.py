@@ -7,7 +7,8 @@ then, in this order:
 1. binds its GPU (:func:`tidist.device.bind_from_environment`) and points Taichi's offline
    cache at a per-rank directory (:func:`tidist.cache.set_rank_cache_path`), both before
    anything can create a CUDA context;
-2. initialises Taichi from ``TI_BACKEND`` (:func:`tipf.backend.init_taichi_from_env`);
+2. initialises Taichi from ``TI_BACKEND`` (:func:`tipf.backend.init_taichi_from_env`), without
+   the fallback to the CPU: step 4 would not notice CPU ranks that were started for CUDA;
 3. creates the distributed context (:func:`tidist.init`);
 4. checks the device binding (:func:`tidist.device.verify_rank_devices`, collective): on
    CUDA every rank reads the UUID of its ordinal 0, the ranks gather them, and two ranks on
@@ -32,11 +33,16 @@ launcher's loopback connection; ``host`` needs a real rendezvous (``MASTER_ADDR`
 from __future__ import annotations
 
 import argparse
-import sys
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+from nw_capabilities.rank_output import (
+    rank_log_handler,
+    rank_output_requested,
+    write_rank_failure,
+)
 
 
 def run_x_slab(config: Any, *, context: Any | None = None) -> Any:
@@ -74,7 +80,7 @@ def run_x_slab(config: Any, *, context: Any | None = None) -> Any:
 
     binding = bind_from_environment()
     set_rank_cache_path()
-    _, ti_type = init_taichi_from_env(requested=cfg.optimization.ti_type)
+    _, ti_type = init_taichi_from_env(requested=cfg.optimization.ti_type, enable_fallback=False)
     cfg = with_working_precision(cfg, ti_type)
     context = tidist.init(transport=cfg.parallel.transport)
     try:
@@ -109,11 +115,11 @@ def _abort_job(context: Any, exc: BaseException) -> None:
     inside their own frame (``tidist.loopback``) never reach the excepthook at all.
     """
     try:
-        sys.stderr.write(
-            f"tipf.parallel: exception on rank {context.rank} of {context.size}; aborting the job\n"
+        write_rank_failure(
+            f"tipf.parallel: exception on rank {context.rank} of {context.size}; "
+            "aborting the job\n" + "".join(traceback.format_exception(exc)),
+            context.rank,
         )
-        traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
-        sys.stderr.flush()
     finally:
         context.transport.abort(1)
 
@@ -134,9 +140,12 @@ def _log_to_stderr() -> None:
     """Send tipf's INFO records (the per-dump KKS diagnostics) to stderr, the job's log."""
     import logging
 
+    from tidist import rank_from_environment
+
     logger = logging.getLogger("tipf")
     if not logger.handlers:
-        handler = logging.StreamHandler()
+        rank = rank_from_environment().rank if rank_output_requested() else 0
+        handler = rank_log_handler(rank)
         handler.setFormatter(logging.Formatter("%(asctime)s %(name)s: %(message)s"))
         logger.addHandler(handler)
     if logger.level == logging.NOTSET or logger.level > logging.INFO:

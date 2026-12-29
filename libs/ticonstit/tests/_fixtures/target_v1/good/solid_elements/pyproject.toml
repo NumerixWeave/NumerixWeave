@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nw-example-elements"
+version = "0.1.0"
+description = "Example element/1 package for numerixweave-target/1"
+license = "MIT"
+requires-python = ">=3.12"
+
+[project.entry-points."numerixweave.elements"]
+hex8_table = "nw_example_elements"
+wedge6 = "nw_example_elements"
+
+[tool.setuptools.package-data]
+nw_example_elements = ["nw_target.json", "spec/*.yaml", "elements/*.json"]

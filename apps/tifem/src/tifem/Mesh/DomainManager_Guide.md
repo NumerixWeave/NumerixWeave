@@ -333,6 +333,9 @@ If necessary, merge domains manually or use element lists for micro-domains.
 
 ### 2. Morton Sorting
 
+The sorted order reaches the compact thermal and phase-field storage and the sparse
+assembly. The other element loops of TiFEM run in the order of the mesh file.
+
 **When to enable**:
 - Large domains (> 1000 elements)
 - Memory bandwidth-limited kernels (assembly)

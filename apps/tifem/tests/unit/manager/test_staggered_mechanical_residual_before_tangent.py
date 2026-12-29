@@ -152,6 +152,9 @@ def test_converged_stagger_commits_the_stress_of_the_committed_displacement():
         _update_bcs=lambda _t: None,
         _get_field_snapshots=lambda: {"displacement": sim.Displacement.to_numpy()},
         _check_stagger_convergence=converged_on_second_pass,
+        _failed_linear_solves=lambda: "",
+        _nonfinite_change=lambda: False,
+        _refuse_failed_returns=lambda *, step, t: None,
         _archive_state=lambda: archived.append(
             (sim.Displacement.to_numpy().copy(), last_residual_at["u"])
         ),

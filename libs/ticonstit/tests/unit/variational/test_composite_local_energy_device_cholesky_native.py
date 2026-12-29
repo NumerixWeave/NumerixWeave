@@ -17,7 +17,6 @@ from ticonstit.CompositeLocalEnergyDevice import (
     CHOLESKY_FACTOR,
     CHOLESKY_SOLVE,
     LOCAL_VALID,
-    QUALIFIED,
     DeviceLocalLaminateEnergy,
     selected_cholesky_path,
 )
@@ -240,14 +239,35 @@ def test_settlement_and_hessian_action_agree_across_paths():
     np.testing.assert_allclose(nat[5], ref[5], rtol=2e-7, atol=2e-9)
 
 
-def test_default_path_is_the_reference():
-    """With no override the qualified set is empty, so both operations take the reference."""
-    arch = _nw_engine.current_arch_name()
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+def test_default_selection_per_arch(monkeypatch, arch):
+    """On an engine that provides the Cholesky pair the default is native in f64 on x64,
+    arm64 and CUDA and the reference elsewhere; the reference override and upstream Taichi
+    always give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _AnyEngine())
     previous = _nw_engine.set_path_override(None)
     try:
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
         for operation in _OPERATIONS:
-            selected = _nw_engine.select_path(operation, QUALIFIED, dtype="f64", arch=arch)
-            assert selected == _nw_engine.REFERENCE
+            assert selected_cholesky_path(operation) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        for operation in _OPERATIONS:
+            assert selected_cholesky_path(operation) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        for operation in _OPERATIONS:
+            assert selected_cholesky_path(operation) == _nw_engine.REFERENCE
+    finally:
+        _nw_engine.set_path_override(previous)
+
+
+def test_reference_override_compiles_the_reference():
+    """Under the reference override a compiled kernel takes the reference for both
+    operations."""
+    previous = _nw_engine.set_path_override(_nw_engine.REFERENCE)
+    try:
 
         def both_reference():
             return all(
@@ -262,3 +282,12 @@ def test_default_path_is_the_reference():
         assert probe() == 1
     finally:
         _nw_engine.set_path_override(previous)
+
+
+class _AnyEngine:
+    """An engine that claims every operation at a recent capabilities version."""
+
+    CAPABILITIES_VERSION = 20
+
+    def supports(self, operation, **query):
+        return True

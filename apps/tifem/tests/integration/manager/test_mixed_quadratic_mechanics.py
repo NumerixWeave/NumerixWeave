@@ -384,7 +384,7 @@ def test_quadratic_mixed_rejects_unsupported_mesh_before_allocation(
     ("damage", "message"),
     [
         ("folded_tet", "tetrahedron10 original element ID 5.*Gauss point 1"),
-        ("nonfinite_hex", "hexahedron20 original element ID 0.*determinant nan"),
+        ("nonfinite_hex", "a coordinate is not a finite number"),
     ],
 )
 @pytest.mark.usefixtures("fresh_taichi_cpu_runtime")

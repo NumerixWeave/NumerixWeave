@@ -823,7 +823,7 @@ class TestTLFiniteStrainBehaviourRoute:
     # Grouping contracts
     # ------------------------------------------------------------------ #
     def test_single_group_grouped_tl_path_is_exact_passthrough(self):
-        """A one-group ``GroupedMechanicalOperator`` over the whole mesh reduces exactly to the ungrouped TL assembly (the group partition is a no-op)."""
+        """A one-group ``GroupedMechanicalOperator`` over the whole mesh gives the ungrouped TL assembly to round-off (the group partition is a no-op)."""
         blk = _block("j2")
         grouped = _harness("grouped_single", constit=blk, nelm=1, group_elems=[0])
         ungrouped = _harness("hist_two_step", constit=blk, nelm=1)
@@ -834,12 +834,13 @@ class TestTLFiniteStrainBehaviourRoute:
             h.integ.Calc_Inner_Force()
             h.integ.Calc_Element_Stiffness()
         assert grouped.integ._grouped is True and ungrouped.integ._grouped is False
-        assert np.array_equal(grouped.sim.Force.to_numpy(), ungrouped.sim.Force.to_numpy())
-        assert np.array_equal(grouped.sim.Ktangent.to_numpy(), ungrouped.sim.Ktangent.to_numpy())
-        assert np.array_equal(
-            grouped.sim.GlobalDiag.to_numpy(), ungrouped.sim.GlobalDiag.to_numpy()
-        )
-        assert np.array_equal(grouped.sim.be_t.to_numpy(), ungrouped.sim.be_t.to_numpy())
+        # Not equality: these are two compiled kernels, and the compiler may contract their
+        # multiply-adds differently. A missing or doubled contribution is an error of order one.
+        for name in ("Force", "Ktangent", "GlobalDiag", "be_t"):
+            whole = getattr(ungrouped.sim, name).to_numpy()
+            assert np.abs(whole).max() > 0.0, name
+            err = _rel_err(getattr(grouped.sim, name).to_numpy(), whole)
+            assert _record(f"1-group vs ungrouped {name} (rel)", err) < 1.0e-12, name
 
     def test_multi_group_tl_accumulation_honors_shared_buffer_contract(self):
         """Two TL groups ACCUMULATE into the shared ``sim.Force``/``out_y``/ ``GlobalDiag`` while the composite performs the SINGLE up-front zero — no sub-operator re-zeroes and wipes its sibling's contribution."""

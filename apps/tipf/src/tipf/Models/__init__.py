@@ -16,8 +16,8 @@ BINARY_INITIAL_CONDITIONS: tuple[str, ...] = ("tanh_front",)
 
 # "multiphase_kks" (default physics.model) -> KKSModel. Capabilities are the kernels'
 # hardcoded arity (3 phases, 1 species, binary-dilute), so SimConfig rejects other
-# arities up front. supports_anisotropy refers to the injectable AnisotropyKernel;
-# YAML still rejects anisotropy kinds other than "isotropic".
+# arities up front. supports_anisotropy refers to the injectable AnisotropyKernel, which
+# physics.anisotropy.kind selects; "cubic" also needs a 2-D grid and explicit_fd.
 preregister(
     "multiphase_kks",
     module="tipf.Models.kks",

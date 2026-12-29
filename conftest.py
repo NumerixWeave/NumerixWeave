@@ -340,8 +340,13 @@ def pytest_report_header(config):
 
 
 def pytest_configure(config):
+    import os
+
     if not config.pluginmanager.is_registered(_plugin):
         config.pluginmanager.register(_plugin, _PLUGIN_NAME)
+    # Runs that tests start through the capability service write neither the kernel folders
+    # of the user nor the cache directory of this pytest process.
+    os.environ.setdefault("NW_KEEP_KERNELS", "0")
     _configure_ti_cache(config)
 
 

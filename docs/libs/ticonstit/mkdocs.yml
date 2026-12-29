@@ -15,6 +15,7 @@ nav:
   - Anisotropic plasticity: anisotropic-plasticity.md
   - Constitutive codegen: constitutive_codegen.md
   - Eigenstrains: eigenstrains.md
+  - Laws with their own state (experimental): user_laws.md
   - Generalized anisotropic GTN (specification): generalized_anisotropic_gtn_spec.md
   - Composite boxels: composite_boxel.md
   - Composite boxels (finite strain): composite_boxel_finite_strain.md

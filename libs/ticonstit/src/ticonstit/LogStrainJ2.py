@@ -5,8 +5,6 @@ with ``J2Criterion``; ``constitutive_numpy`` is a Taichi-free GooseFFT-parity tw
 The law is isotropic and carries no orientation.
 """
 
-from __future__ import annotations
-
 from types import SimpleNamespace
 from typing import Literal
 
@@ -334,14 +332,15 @@ class LogStrainJ2:
         return self._behaviour.eval_pk1_stress_diagnostics(F, F_t, be_t, ep_t)
 
     @ti.func
-    def eval_pk2_stress_diagnostics(self, F, F_t, be_t, ep_t):
+    def eval_pk2_stress_diagnostics(self, F, F_t, be_t, ep_t, with_trial: ti.template() = False):
         """Tangent-free ``(S, be, ep, converged, plastic)`` for explicit residual assembly.
 
         ``S`` is formed only when converged, and a non-finite ``S`` clears ``converged``.
+        ``with_trial`` appends the trial vector that :meth:`certify_returned_pk2_stress` takes.
         """
 
-        P, be_new, ep_new, _tau, _dg, _it, converged, plastic = (
-            self._behaviour.eval_pk1_stress_diagnostics(F, F_t, be_t, ep_t)
+        P, be_new, ep_new, _tau, _dg, _it, converged, plastic, trial = (
+            self._behaviour.eval_pk1_stress_diagnostics(F, F_t, be_t, ep_t, 0.0, True)
         )
         S = ti.Matrix.zero(self.float_ti, 3, 3)
         reported = converged
@@ -349,35 +348,16 @@ class LogStrainJ2:
             S = F.inverse() @ P
             if self._behaviour._finite_output_matrix(S) == 0:
                 reported = ti.cast(0, ti.i32)
-        return S, be_new, ep_new, reported, plastic
+        if ti.static(with_trial):
+            return S, be_new, ep_new, reported, plastic, trial
+        else:
+            return S, be_new, ep_new, reported, plastic
 
     @ti.func
-    def eval_pk2_diagnostics(self, F, F_t, be_t, ep_t):
-        """``(S, ∂S/∂E as 6×6 Voigt, be, ep, converged, plastic)``; the stiffness-assembly entry."""
+    def eval_pk2_diagnostics(self, F, F_t, be_t, ep_t, with_trial: ti.template() = False):
+        """``(S, ∂S/∂E as 6×6 Voigt, be, ep, converged, plastic)``; the stiffness-assembly entry.
 
-        (
-            P,
-            dPdF,
-            be_new,
-            ep_new,
-            _tau,
-            _dgamma,
-            _iterations,
-            converged,
-            plastic,
-        ) = self._behaviour.eval_pk1_state_diagnostics(
-            self._behaviour._default_state(F, F_t, be_t, ep_t), 0.0
-        )
-        S, Cv = pk2_pullback(P, dPdF, F)
-        return S, Cv, be_new, ep_new, converged, plastic
-
-    @ti.func
-    def eval_pk1_diagnostics(self, F, F_t, be_t, ep_t):
-        """``(S, ∂P/∂F as R4, be, ep, converged, plastic)``; the stiffness entry of the PK1 tangent path.
-
-        One return map: ``S = F⁻¹ P`` for the internal force, the PK1 tangent for
-        ``grad(N)ᵀ 𝔸 grad(N)`` (tifem ``tl_tangent='exact'``). Same verdict as
-        :meth:`eval_pk2_diagnostics`.
+        ``with_trial`` appends the trial vector that :meth:`certify_returned_pk2_stress` takes.
         """
 
         (
@@ -390,11 +370,45 @@ class LogStrainJ2:
             _iterations,
             converged,
             plastic,
+            trial,
         ) = self._behaviour.eval_pk1_state_diagnostics(
-            self._behaviour._default_state(F, F_t, be_t, ep_t), 0.0
+            self._behaviour._default_state(F, F_t, be_t, ep_t), 0.0, True
+        )
+        S, Cv = pk2_pullback(P, dPdF, F)
+        if ti.static(with_trial):
+            return S, Cv, be_new, ep_new, converged, plastic, trial
+        else:
+            return S, Cv, be_new, ep_new, converged, plastic
+
+    @ti.func
+    def eval_pk1_diagnostics(self, F, F_t, be_t, ep_t, with_trial: ti.template() = False):
+        """``(S, ∂P/∂F as R4, be, ep, converged, plastic)``; the stiffness entry of the PK1 tangent path.
+
+        One return map: ``S = F⁻¹ P`` for the internal force, the PK1 tangent for
+        ``grad(N)ᵀ 𝔸 grad(N)`` (tifem ``tl_tangent='exact'``). Same verdict as
+        :meth:`eval_pk2_diagnostics`.
+        ``with_trial`` appends the trial vector that :meth:`certify_returned_pk2_stress` takes.
+        """
+
+        (
+            P,
+            dPdF,
+            be_new,
+            ep_new,
+            _tau,
+            _dgamma,
+            _iterations,
+            converged,
+            plastic,
+            trial,
+        ) = self._behaviour.eval_pk1_state_diagnostics(
+            self._behaviour._default_state(F, F_t, be_t, ep_t), 0.0, True
         )
         S = F.inverse() @ P
-        return S, dPdF, be_new, ep_new, converged, plastic
+        if ti.static(with_trial):
+            return S, dPdF, be_new, ep_new, converged, plastic, trial
+        else:
+            return S, dPdF, be_new, ep_new, converged, plastic
 
     @ti.func
     def certify_pk2_stress_diagnostics(
@@ -415,6 +429,19 @@ class LogStrainJ2:
             P_candidate,
             be_candidate,
             ep_candidate,
+        )
+
+    @ti.func
+    def certify_returned_pk2_stress(
+        self, F, F_t, be_t, ep_t, trial, S_candidate, be_candidate, ep_candidate
+    ):
+        """:meth:`certify_pk2_stress_diagnostics` for a state returned with its ``trial`` vector.
+
+        Reuses the solver's trial state, so its allowance for round-off is much smaller.
+        """
+
+        return self._behaviour.certify_returned_pk1_stress(
+            F, F_t, be_t, ep_t, trial, F @ S_candidate, be_candidate, ep_candidate
         )
 
     @ti.func

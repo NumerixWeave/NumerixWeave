@@ -7,7 +7,7 @@ kernels rebuild the plane's operators on the device from the material's
 host route (``pure_voxel_operators`` + ``cohesive_boxel_response``), the
 composite family's invariants (``Apply_C_deps ≡ Calc_Stress``, symmetry,
 positivity, surrogates), the drive / contact / nucleation semantics, the
-load-step transaction and the Lipschitz bound, and the fail-closed fences.
+load-step transaction, the Lipschitz bound and the phase-field assembly.
 """
 
 # NOTE: no ``from __future__ import annotations`` -- Taichi objects below.
@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 import taichi as ti
 from yarn_cohesive_deck import (
+    DIMS,
     I3,
     MATRIX_PF,
     SIGMA_N,
@@ -884,10 +885,14 @@ class TestCrackDensityMode:
 
 
 # ---------------------------------------------------------------------------
-# Fail-closed
+# The assembly where every phase-field material has one (Gc, ell)
 # ---------------------------------------------------------------------------
-class TestFailClosed:
-    def test_homogeneous_pf_assembly_is_rejected(self):
+@pytest.mark.parametrize("matrix", ["equal", "elastic"])
+def test_yarns_that_share_gc_and_ell_scale_their_own_gradient_term(matrix):
+    """A relative change of 1e-12 in one toughness selects the heterogeneous assembly in any case,
+    so the operator of equal toughnesses must be the limit of that one."""
+
+    def image(factor):
         same = {
             "Gc": YARN_PF["Gc"],
             "ell": YARN_PF["ell"],
@@ -896,5 +901,24 @@ class TestFailClosed:
             "a2": 0.0,
             "kappa": 1.0e-8,
         }
-        with pytest.raises(ValueError, match="heterogeneous PF assembly"):
-            build_bridge(yarn_configs(matrix_pf=same))
+        configs = yarn_configs(matrix_pf=same)
+        if matrix == "elastic":
+            configs[0] = configs[0].model_copy(update={"PF_model": None})
+        raw = configs[2].model_dump(exclude_unset=True)
+        raw["PF_model"]["params"]["Gc"] *= factor
+        configs[2] = MaterialConfig.model_validate(raw)
+        bridge = build_bridge(configs)
+        assert bridge.pf_assembly_tag() == "het"
+        rng = np.random.default_rng(4)
+        for domain in yarn_domains(bridge):
+            scale = domain.yarn_cohesive.gc_scale
+            scale.from_numpy(rng.uniform(0.5, 2.0, scale.shape[0]))
+        inside = bridge._dm.pff_dof_map.voxel_to_dof.to_numpy() >= 0
+        x, y = ti.field(ti.f64, shape=DIMS), ti.field(ti.f64, shape=DIMS)
+        x.from_numpy(np.where(inside, rng.uniform(0.0, 0.5, DIMS), 0.0))
+        bridge.pff_operator_builder(None, None, bridge.pff_state_provider(0)["phi"])(y, x)
+        return y.to_numpy()
+
+    equal, near = image(1.0), image(1.0 + 1e-12)
+    assert np.abs(equal).max() > 0.0
+    assert np.abs(equal - near).max() <= 1e-10 * np.abs(near).max()

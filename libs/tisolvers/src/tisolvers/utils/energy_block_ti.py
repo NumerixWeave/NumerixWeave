@@ -12,8 +12,10 @@ from collections.abc import Callable
 
 import taichi as ti
 
-from .backend import is_cpu_arch, resolve_reduce_dtype
+from .backend import coefficient_kernel, is_cpu_arch, resolve_reduce_dtype
+from .collective import CollectiveSpace, admit_space, agree_solve_options
 from .energy_block import EnergyBlockNorms, EnergyBlockVector, EnergyVectorSpace
+from .layout import Layout
 from .reductions import fast_math_enabled, finite_as, fold_block_count, kahan_fold_into
 
 _MIN_PARTIALS = 64
@@ -28,7 +30,18 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
 
     Operations are allocation-free after construction. ``projector(out, inp)``
     receives distinct 3x3 matrix fields and must not copy them to the host.
+
+    ``collective`` is a :class:`~tisolvers.utils.collective.CollectiveSpace` of the scalar grid
+    layout with the fields' dtype. The weights, products, maxima, finite tests and bound tests
+    then cover owned entries only, and the weighted sums and the total weight are each summed over
+    the ranks before the division. On several ranks the constructor makes no collective call: the
+    first reduction of a vector compares the metric between the ranks and sums the weights, which
+    are read once. A rank may own no entry, or only entries of weight zero. The projector is the
+    caller's collective. Entries that a rank does not own are updated from what it stored there.
     """
+
+    #: See :class:`~tisolvers.damage.base.ConstrainedDamageBase`.
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -38,6 +51,7 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         *,
         space: EnergyVectorSpace,
         projector: Callable[[object, object], None],
+        collective: CollectiveSpace | None = None,
     ) -> None:
         shape = tuple(int(v) for v in mechanical.shape)
         if not shape or tuple(int(v) for v in damage.shape) != shape:
@@ -64,6 +78,15 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         self._ndim = len(shape)
         if self._ndim > 3:
             raise ValueError("energy vectors currently support one to three grid dimensions")
+        reductions, self._deferred_error = admit_space(
+            self, Layout.scalar(self._ndim, shape), self._dtype, None, collective
+        )
+        self.collective = collective
+        self._distributed = reductions.world_size() > 1
+        # The ownership test only where it changes a result; else the kernels are the serial ones.
+        self._owned_only = collective is not None and (
+            self._distributed or collective.excludes_entries
+        )
         self._dims3 = (*shape, 1, 1, 1)[:3]
         self._total_elements = math.prod(shape)
 
@@ -88,12 +111,61 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         self._scalar = ti.field(self._reduce_dtype, shape=())
         self._compensation = ti.field(self._reduce_dtype, shape=())
         self._invalid = ti.field(ti.i32, shape=())
+        self._total_weight = None
+        if not self._distributed:
+            self._weigh()
+
+    def _admit(self) -> None:
+        """Before the first reduction on several ranks: compare the metric, sum the weights."""
+        if self._total_weight is not None:
+            return
+        agree_solve_options(
+            self.collective,
+            type(self).__name__,
+            self._reduce_dtype,
+            self._deferred_error,
+            {
+                "metric_id": self.space.metric_id,
+                "strain_scale": self.space.strain_scale,
+                "energy_density_scale": self.space.energy_density_scale,
+            },
+            what=type(self).__name__,
+        )
+        self._weigh()
+
+    def _weigh(self) -> None:
         self._accumulate_weight_partials()
         self._fold_sum(0)
-        self._total_weight = float(self._scalar[None])
-        if not math.isfinite(self._total_weight) or self._total_weight <= 0.0:
+        self._sum_over_ranks()
+        total = float(self._scalar[None])
+        if not math.isfinite(total) or total <= 0.0:
             raise ValueError("voxel weights must be finite, nonnegative, and have positive sum")
         self._validate_weights()
+        self._total_weight = total
+
+    def _sum_over_ranks(self) -> None:
+        if self._distributed:
+            self.collective.sum_scalars((self._scalar,))
+
+    def _any_invalid(self) -> bool:
+        """Whether the last test failed, on several ranks on any of them."""
+        if not self._distributed:
+            return int(self._invalid[None]) != 0
+        self._flag_to_scalar()
+        self.collective.max_scalars((self._scalar,))
+        return float(self._scalar[None]) > 0.0
+
+    @ti.kernel
+    def _flag_to_scalar(self):
+        self._scalar[None] = self._invalid[None]
+
+    @ti.func
+    def _skips(self, index) -> ti.i32:
+        """1 for an entry that this rank stores but does not own."""
+        skip = 0
+        if ti.static(self._owned_only):
+            skip = 1 - self.collective._is_owned(index)
+        return skip
 
     @ti.func
     def _linear_index(self, index) -> ti.i32:
@@ -122,6 +194,8 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         for p in range(ti.static(self._num_partials)):
             self._partials[0, p * ti.static(self._partial_stride)] = 0.0
         for index in ti.grouped(self.weights):
+            if self._skips(index):
+                continue
             value = ti.cast(self.weights[index], self._reduce_dtype)
             ti.atomic_add(
                 self._partials[0, self._partial_slot(self._linear_index(index))],
@@ -144,12 +218,12 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         )
 
     @ti.kernel
-    def _fold_max(self, lane: ti.i32):
-        self._scalar[None] = 0.0
+    def _fold_max(self, out: ti.template(), lane: ti.i32):
+        out[None] = 0.0
         ti.loop_config(serialize=True)
         for p in range(ti.static(self._num_partials)):
-            self._scalar[None] = ti.max(
-                self._scalar[None],
+            out[None] = ti.max(
+                out[None],
                 self._partials[lane, p * ti.static(self._partial_stride)],
             )
 
@@ -157,13 +231,15 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
     def _validate_weights_kernel(self):
         self._invalid[None] = 0
         for index in ti.grouped(self.weights):
+            if self._skips(index):
+                continue
             value = self.weights[index]
             if value < 0.0 or not finite_as(value, self._dtype):
                 self._invalid[None] = 1
 
     def _validate_weights(self) -> None:
         self._validate_weights_kernel()
-        if int(self._invalid[None]) != 0:
+        if self._any_invalid():
             raise ValueError("voxel weights must be finite and nonnegative")
 
     @ti.kernel
@@ -185,7 +261,7 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
     def zero(self) -> None:
         self._zero_kernel()
 
-    @ti.kernel
+    @coefficient_kernel(dtype=lambda self: self._dtype)
     def _axpy_kernel(
         self,
         alpha: float,
@@ -202,7 +278,7 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
             raise ValueError("axpy coefficient must be finite")
         self._axpy_kernel(float(alpha), other.mechanical, other.damage)
 
-    @ti.kernel
+    @coefficient_kernel(dtype=lambda self: self._dtype)
     def _scale_kernel(self, alpha: float):
         for index in ti.grouped(self.mechanical):
             self.mechanical[index] *= alpha
@@ -218,6 +294,8 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         for p in range(ti.static(self._num_partials)):
             self._partials[0, p * ti.static(self._partial_stride)] = 0.0
         for index in ti.grouped(self.mechanical):
+            if self._skips(index):
+                continue
             mechanical_dot = ti.cast(0.0, self._reduce_dtype)
             for i, j in ti.static(ti.ndrange(3, 3)):
                 mechanical_dot += ti.cast(
@@ -234,8 +312,10 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
 
     def dot(self, other: EnergyBlockVector) -> float:
         self.require_compatible(other)
+        self._admit()
         self._dot_partials(other.mechanical, other.damage)
         self._fold_sum(0)
+        self._sum_over_ranks()
         return float(self._scalar[None]) / self._total_weight
 
     def rms_norm(self) -> float:
@@ -249,6 +329,8 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         for lane, p in ti.ndrange(2, ti.static(self._num_partials)):
             self._partials[lane, p * ti.static(self._partial_stride)] = 0.0
         for index in ti.grouped(self.mechanical):
+            if self._skips(index):
+                continue
             mechanical_max = ti.cast(0.0, self._reduce_dtype)
             for i, j in ti.static(ti.ndrange(3, 3)):
                 mechanical_max = ti.max(
@@ -263,11 +345,14 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
             )
 
     def block_max_norms(self) -> EnergyBlockNorms:
+        self._admit()
+        largest = (self._scalar, self._compensation)
         self._max_partials()
-        self._fold_max(0)
-        mechanical_max = float(self._scalar[None])
-        self._fold_max(1)
-        return EnergyBlockNorms(mechanical_max, float(self._scalar[None]))
+        for lane, out in enumerate(largest):
+            self._fold_max(out, lane)
+        if self._distributed:
+            self.collective.max_scalars(largest)
+        return EnergyBlockNorms(*(float(out[None]) for out in largest))
 
     @ti.func
     def _entry_finite(self, index):
@@ -280,12 +365,13 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
     def _all_finite_kernel(self):
         self._invalid[None] = 0
         for index in ti.grouped(self.mechanical):
-            if not self._entry_finite(index):
+            if not self._skips(index) and not self._entry_finite(index):
                 self._invalid[None] = 1
 
     def all_finite(self) -> bool:
+        self._admit()
         self._all_finite_kernel()
-        return int(self._invalid[None]) == 0
+        return not self._any_invalid()
 
     @ti.kernel
     def _copy_projected_mechanics(self):
@@ -301,33 +387,55 @@ class TaichiEnergyBlockVector(EnergyBlockVector):
         self,
         lower: ti.template(),
         upper: ti.template(),
+        check: ti.template(),
+        clip: ti.template(),
     ) -> ti.i32:
+        """Test the owned damage and bounds, and clip where the test passed; each on request."""
         self._invalid[None] = 0
-        for index in ti.grouped(self.damage):
-            value = self.damage[index]
-            lo = lower[index]
-            hi = upper[index]
-            if (
-                not finite_as(value, self._dtype)
-                or not finite_as(lo, lower.dtype)
-                or not finite_as(hi, upper.dtype)
-                or lo > hi
-            ):
-                self._invalid[None] = 1
+        if ti.static(check):
+            for index in ti.grouped(self.damage):
+                if self._skips(index):
+                    continue
+                value = self.damage[index]
+                lo = lower[index]
+                hi = upper[index]
+                if (
+                    not finite_as(value, self._dtype)
+                    or not finite_as(lo, lower.dtype)
+                    or not finite_as(hi, upper.dtype)
+                    or lo > hi
+                ):
+                    self._invalid[None] = 1
 
-        for index in ti.grouped(self.damage):
-            if self._invalid[None] == 0:
-                self.damage[index] = ti.min(upper[index], ti.max(lower[index], self.damage[index]))
+        if ti.static(clip):
+            for index in ti.grouped(self.damage):
+                if self._invalid[None] == 0:
+                    self.damage[index] = ti.min(
+                        upper[index], ti.max(lower[index], self.damage[index])
+                    )
         return self._invalid[None]
 
     def project_damage(self, lower, upper) -> None:
-        if (
+        misfit = (
             tuple(int(v) for v in lower.shape) != self._shape
             or tuple(int(v) for v in upper.shape) != self._shape
-        ):
+        )
+        if self._distributed:
+            # No rank clips unless the test passes on all of them.
+            self._admit()
+            if misfit:
+                self._invalid[None] = 1
+            else:
+                self._project_damage_checked(lower, upper, True, False)
+            invalid = self._any_invalid()
+        elif not misfit:
+            invalid = self._project_damage_checked(lower, upper, True, True)
+        if misfit:
             raise ValueError("damage bounds must share the mixed-vector grid shape")
-        if self._project_damage_checked(lower, upper):
+        if invalid:
             raise ValueError("damage or bounds are nonfinite, or lower exceeds upper")
+        if self._distributed:
+            self._project_damage_checked(lower, upper, False, True)
 
     @ti.kernel
     def _apply_damage_mask_kernel(self, mask: ti.template()):

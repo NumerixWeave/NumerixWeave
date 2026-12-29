@@ -184,11 +184,11 @@ def test_inner_loop_reaches_a_certified_fixed_point_and_the_next_solve_is_skippe
 # ---------------------------------------------------------------------------
 # ``phi_solver.type='lbfgs_b'``
 # ---------------------------------------------------------------------------
-def _lbfgs_subsolver(bridge):
+def _lbfgs_subsolver(bridge, **over):
     cfg = DamageSolverConfig(
         phi_solver=PhiSolverConfig(type="lbfgs_b", maxiter=400, dtol=1e-12),
         irreversibility="bounds",
-        kkt_tol=KKT_TOL,
+        **{"kkt_tol": KKT_TOL, **over},
     )
     bundle = SolverFactory.build_damage(
         cfg.phi_solver, Layout(ndim=3, dims=DIMS, kind="scalar"), dtype=ti.f64
@@ -267,6 +267,26 @@ def test_lbfgs_minimiser_reaches_a_certified_fixed_point_and_skips_next(make_sin
     np.testing.assert_array_equal(bridge.sim_data.damage.to_numpy(), _compact_view(bridge, p))
     skipped = sub.solve(stress=None, strain=None, phi=phi, phi_prev=phi_prev)
     assert skipped["iterations"] == 0 and skipped["stop_reason"] == "kkt_converged"
+
+
+def test_lbfgs_minimiser_stops_on_the_rms_gate_too(make_single_pff_bridge):
+    """With a maximum that every state passes, the RMS over the grid decides."""
+    bridge = make_single_pff_bridge(damage_enabled=True, dims=DIMS)
+    _rng, state = _seed(bridge)
+    phi, phi_prev = state["phi"], state["phi_prev"]
+    gates = {"kkt_tol": 1e3, "kkt_rms_tol": 1e-5}
+    sub = _lbfgs_subsolver(bridge, **gates)
+    out = sub.solve(stress=None, strain=None, phi=phi, phi_prev=phi_prev)
+    assert out["kkt_start_over_a0"] < 1e3 and out["kkt_converged_at_start"] is False
+    assert out["converged"] and out["iterations"] > 0
+    assert out["decision_tolerances"]["channel_rms"] == 1e-5
+    bridge.pff_minimiser_gradient()
+    p, r = phi.to_numpy(), bridge._min_g.to_numpy()
+    a0 = bridge.pff_residual_scale_provider(None, None, phi)
+    residual = p - np.clip(p - r / a0, phi_prev.to_numpy(), 1.0)
+    rms = np.sqrt(np.mean(residual**2))
+    assert rms == pytest.approx(out["kkt_history"][-1]["kkt_rms_over_a0"], abs=1e-13)
+    assert rms < 1e-5
 
 
 def test_lbfgs_refreshes_the_anisotropic_ell_ratio_once_per_frozen_subproblem(

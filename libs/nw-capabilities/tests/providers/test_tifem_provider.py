@@ -26,7 +26,7 @@ def test_tifem_distribution_registers_the_light_descriptor() -> None:
     }
     # The distribution is `nw-` + the import name; the import stays `tifem`.
     assert project["project"]["name"] == "nw-tifem"
-    assert "nw-capabilities>=0.2.0,<0.3" in project["project"]["dependencies"]
+    assert "nw-capabilities>=0.3.0,<0.4" in project["project"]["dependencies"]
     assert project["tool"]["uv"]["build-backend"]["module-name"] == [
         "tifem",
         "tifem_capability_descriptor",
@@ -45,7 +45,7 @@ def test_tifem_descriptor_discovery_does_not_import_tifem_or_heavy_modules() -> 
             name = "tifem"
             group = "numerixweave.capability_providers"
             value = "tifem_capability_descriptor:registration"
-            dist = SimpleNamespace(name="nw-tifem", version="0.8.0")
+            dist = SimpleNamespace(name="nw-tifem", version="0.9.0")
 
         app = ProviderRegistry(entry_points=lambda: (EntryPoint(),)).inventory().apps[0]
         assert app.state is ProviderState.AVAILABLE, app

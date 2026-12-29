@@ -1,6 +1,6 @@
 """Demo 20: explicit forward-Euler spall phase-field on OFHC copper plate impact.
 
-Exercises the ``solver_approach="explicit"`` path (P1-4/P1-5) on a 1-D-like
+Exercises the ``solver_approach="explicit"`` path on a 1-D-like
 plate-impact spall problem: OFHC copper, Johnson-Cook plasticity with an elastic
 bulk response (no EOS; the EOS version is demo fem/25), Zhang 2021 PF-CZM spall
 criterion.

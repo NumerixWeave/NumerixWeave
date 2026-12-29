@@ -16,8 +16,8 @@ state that removes ALL rigid-body modes:
 and an integer ``"0"`` cell set mapping every element to material region 0
 (config ``materials: - id: 0, regions: [0]``).
 
-Why the in-plane symmetry pins matter (P5-1 / R7)
--------------------------------------------------
+Why the in-plane symmetry pins matter
+-------------------------------------
 The shipped ``00_elastic_smoke`` demo pins only ``u_z`` on ``bottom``/``top``;
 the in-plane translations + the z-rotation stay free, so the *unconstrained*
 tangent keeps rigid-body nulls.  The hp_multigrid dense coarsest solve must be
@@ -33,8 +33,8 @@ a lexicographic node grid + the standard HEX8 connectivity stencil, written as
 an Abaqus ``.inp`` via meshio (a tifem core dependency) so the demo config can
 load it with ``element_type: hex8``.
 
-The P5-1 regression test imports :func:`build` directly to construct the
-refined blocks in memory (no on-disk meshio round-trip needed in the worktree).
+A test can import :func:`build` to construct the refined blocks in memory,
+without a mesh file.
 
 --------------------------------------------------------------------------
 Node ordering and HEX8 connectivity
@@ -73,8 +73,8 @@ def build_arrays(
     ``cells`` is ``(n**3, 8)`` int64 HEX8 connectivity; ``point_sets`` carries
     the ``bottom``/``top``/``sym_x``/``sym_y`` node-index arrays.
 
-    This is the meshio-free core so the P5-1 test can build a mesh object
-    without importing meshio (kept available but not required in the worktree).
+    This is the meshio-free core so a test can build a mesh object
+    without importing meshio.
     """
     if n < 1:
         raise ValueError(f"n must be >= 1, got {n}")

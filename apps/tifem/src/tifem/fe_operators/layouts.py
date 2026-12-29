@@ -1,4 +1,4 @@
-"""Nodal DOF layouts (:class:`LayoutSpec`, :class:`BlockLayout`) and gather/scatter kernels.
+"""Nodal DOF layout (:class:`LayoutSpec`) and gather/scatter kernels.
 
 Fields are indexed by node/grid indices; kernels write into preallocated outputs.
 """
@@ -27,30 +27,6 @@ def scatter_add_kernel(in_block: ti.template(), offset: int, global_vec: ti.temp
     """Add ``in_block`` into ``global_vec`` starting at ``offset``."""
     for i in range(in_block.shape[0]):
         global_vec[offset + i] += in_block[i]
-
-
-@dataclass
-class BlockLayout:
-    """Per-field :class:`LayoutSpec` lookup for a coupled multi-field system."""
-
-    fields: dict[str, "LayoutSpec"]
-
-    @staticmethod
-    def from_fields(fields: dict[str, "LayoutSpec"]) -> "BlockLayout":
-        """Create a BlockLayout from per-field layout specs."""
-        return BlockLayout(fields=dict(fields))
-
-    def field_names(self) -> list[str]:
-        """Get list of field names in order."""
-        return list(self.fields.keys())
-
-    def layout(self, name: str) -> "LayoutSpec":
-        """Get layout spec for field."""
-        return self.fields[name]
-
-    def build_fields(self, dtype=ti.f64) -> dict[str, ti.Field]:
-        """Allocate one Taichi field per layout spec."""
-        return {name: spec.build_field(dtype=dtype) for name, spec in self.fields.items()}
 
 
 @dataclass

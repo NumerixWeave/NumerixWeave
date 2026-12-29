@@ -13,6 +13,8 @@ that combination has actually been run, and a client cannot invent that.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from enum import Enum
 from typing import Annotated, Any, Literal
 
@@ -21,7 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from .apps import AppManifest
 from .authoring import CompletionHint, reject_executable_payloads
 from .capabilities import SchemaRef
-from .patches import JsonPatch
+from .patches import JsonPatch, PatchApplicationError
+from .pointers import parent_pointer, parse_pointer, resolve_pointer
 from .versioning import CompatibilityRange
 
 
@@ -227,7 +230,12 @@ class WorkflowStep(BaseModel):
 
 
 class Workflow(BaseModel):
-    """An ordered set of steps, optionally seeding a document."""
+    """An ordered set of steps, optionally seeding a document.
+
+    ``seed`` starts a new document. ``identity`` and ``starting_values`` turn a document that
+    already has content into this workflow; :func:`apply_workflow_seed` is the reference for
+    how a client applies them.
+    """
 
     model_config = ConfigDict(frozen=True, extra="allow")
 
@@ -238,6 +246,34 @@ class Workflow(BaseModel):
     description: str = ""
     seed: TemplateBody | None = None
     evidence: tuple[EvidenceRef, ...] = ()
+    #: Question id -> the option ids that lead here. Empty: no answers lead to this workflow.
+    answers: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    #: What makes the workflow: set in the document whatever is there.
+    identity: JsonPatch = JsonPatch(())
+    #: Values to start from: added only where the document has none.
+    starting_values: JsonPatch = JsonPatch(())
+
+    @model_validator(mode="after")
+    def _answers_name_options(self) -> Workflow:
+        for question_id, option_ids in self.answers.items():
+            if not option_ids or len(set(option_ids)) != len(option_ids):
+                raise ValueError(
+                    f"workflow {self.id!r} needs distinct option ids for question {question_id!r}"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _seed_groups_only_add(self) -> Workflow:
+        """Both groups only set values, and never the same one twice."""
+        operations = (*self.identity, *self.starting_values)
+        if any(operation.op != "add" for operation in operations):
+            raise ValueError(
+                f"workflow {self.id!r}: identity and starting_values take 'add' operations only"
+            )
+        paths = [operation.path for operation in operations]
+        if len(set(paths)) != len(paths):
+            raise ValueError(f"workflow {self.id!r} seeds the same path twice")
+        return self
 
     @model_validator(mode="after")
     def _ordered_and_distinct(self) -> Workflow:
@@ -248,3 +284,55 @@ class Workflow(BaseModel):
             raise ValueError(f"workflow {self.id!r} repeats a step id")
         reject_executable_payloads(self, f"workflow {self.id!r}")
         return self
+
+
+def matching_workflows(
+    answers: Mapping[str, str], workflows: Iterable[Workflow]
+) -> tuple[Workflow, ...]:
+    """Return the workflows that list the chosen option of every question they name.
+
+    ``answers`` maps a question id to the chosen option id. A workflow without ``answers``
+    never matches, and a provider lists its workflows so that at most one does.
+    """
+    return tuple(
+        workflow
+        for workflow in workflows
+        if workflow.answers
+        and all(
+            answers.get(question_id) in option_ids
+            for question_id, option_ids in workflow.answers.items()
+        )
+    )
+
+
+def apply_workflow_seed(document: Any, workflow: Workflow) -> Any:
+    """Turn ``document`` into ``workflow`` and return the new document.
+
+    ``identity`` is set first, whatever the document holds there. Each starting value is then
+    added only where the document has nothing. An absent member and a ``null`` both count as
+    nothing, and the objects on the way to a path are created, which a plain JSON Patch does
+    not do. ``document`` is never mutated.
+    """
+    result = deepcopy(document) if document is not None else {}
+    for operation in workflow.identity:
+        parent, token = _object_to_set_in(result, operation.path)
+        parent[token] = deepcopy(operation.value)
+    for operation in workflow.starting_values:
+        if resolve_pointer(result, operation.path, default=None) is not None:
+            continue
+        parent, token = _object_to_set_in(result, operation.path)
+        parent[token] = deepcopy(operation.value)
+    return result
+
+
+def _object_to_set_in(document: Any, path: str) -> tuple[dict[str, Any], str]:
+    """Return the object that holds ``path`` and its last token, creating missing objects."""
+    parent_path, token = parent_pointer(path)
+    node = document
+    for parent in parse_pointer(parent_path):
+        if isinstance(node, dict) and node.get(parent) is None:
+            node[parent] = {}
+        node = node.get(parent) if isinstance(node, dict) else None
+    if not isinstance(node, dict):
+        raise PatchApplicationError(f"cannot set {path!r}: its parent is not an object")
+    return node, token

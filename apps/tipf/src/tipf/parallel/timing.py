@@ -1,4 +1,4 @@
-"""Opt-in wall-clock timers for tipf runs: steps, halo exchanges and the IMEX solve.
+"""Opt-in wall-clock timers for tipf runs: steps, halo exchanges and the slab solves.
 
 Set ``NW_TIPF_TIMING=1`` (not a config key) to switch them on. With the variable unset every
 timer is ``None`` and the timed code paths take one ``is None`` branch each: no clock read,
@@ -17,11 +17,15 @@ and written into the x-slab rank record (``parallel_rank<r>.json``, key ``timing
 - ``exchange``: per phase of :class:`tipf.parallel.slab.SlabHaloExchange` (``post`` for a
   started exchange, ``complete`` for finishing it, ``refresh`` for a blocking one), the
   seconds and the number of calls;
-- ``imex`` (x-slab ``imex_fd``): the operator's ``applications`` counter, solves and MINRES
+- ``imex`` (x-slab ``imex_fd``): the operator's ``applications`` counter, solves and linear
   iterations, and the seconds of the whole solve, of the stencil kernels of every
   application (``matvec``, the halo exchange excluded), of the operand exchanges and of the
-  global reductions (``reductions``, host communication only: the rank-local dot product is
-  read back before the provider is called).
+  global reductions (``reductions``; see :class:`TimedReductions`);
+- ``implicit`` (x-slab ``implicit_fd``): Newton and Krylov iterations, residual evaluations,
+  and the seconds of the whole Newton solve (its halo refreshes included, which ``exchange``
+  lists too) and of the global reductions of the step; with the linearly implicit KKS
+  concentration update also ``concentration``: the operator's ``applications``, its stencil
+  kernels (``matvec``) and the exchanges of its operand and of ``D_eff``.
 """
 
 from __future__ import annotations
@@ -142,16 +146,24 @@ class TimedReductions:
     """A reduction provider that charges each collective call to ``timer`` (phase
     ``reductions``) and forwards it to ``provider``.
 
-    Implements the ``tisolvers.utils.collective.ReductionProvider`` methods structurally.
-    No device sync: every argument is a host value or a field the solver has already read
-    back, so the time is the host communication of the reduction.
+    Implements the ``tisolvers.utils.collective.ReductionProvider`` methods structurally, and
+    the device route when ``provider`` has it. A host reduction takes values that the solver has
+    already read back, so its time is the host communication and needs no device sync. A
+    reduction on the device is timed between two syncs, which an untimed run does not make.
     """
 
     def __init__(self, provider: Any, timer: PhaseTimer) -> None:
         self._provider = provider
         self._timer = timer
+        probe = getattr(provider, "reduces_on_device", None)
+        self._on_device = probe is not None and bool(probe())
 
     def _timed(self, name: str, *args: Any) -> Any:
+        if self._on_device and name in ("reduce_lanes", "reduce_scalars"):
+            begun = self._timer.begin()
+            getattr(self._provider, name)(*args)
+            self._timer.end("reductions", begun)
+            return None
         started = time.perf_counter()
         result = getattr(self._provider, name)(*args)
         self._timer.add("reductions", time.perf_counter() - started)
@@ -174,6 +186,12 @@ class TimedReductions:
 
     def reduce_lanes(self, field: Any, lanes: int, op: str) -> None:
         return self._timed("reduce_lanes", field, lanes, op)
+
+    def reduces_on_device(self) -> bool:
+        return self._on_device
+
+    def reduce_scalars(self, fields: tuple[Any, ...], op: str) -> None:
+        return self._timed("reduce_scalars", fields, op)
 
 
 __all__ = [

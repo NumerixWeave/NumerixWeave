@@ -76,7 +76,10 @@ manager.run()
   invariant, so "small strain + large rotation" is handled automatically
 - **Constitutive model:** Linear elasticity + `PowerLawSimp` isotropic
   hardening, rate- and temperature-independent:
-  $$\sigma_y(\varepsilon_p) = \sigma_0 + K \, \varepsilon_p^n$$
+  $$\sigma_y(\varepsilon_p) = \sigma_0 + K \left[(\varepsilon_p + p_0)^n - p_0^n\right]$$
+  The shift $p_0$ (`p0`, default `1e-4`) keeps the slope finite at $\varepsilon_p = 0$. It
+  lowers the curve against $\sigma_0 + K\varepsilon_p^n$ by about $K p_0^n$, which is
+  50 MPa for the values below.
 - **Solver stack:** Newton-Krylov (CG + diagonal preconditioner), Armijo line
   search, Eisenstat-Walker forcing-term choice for the inner Krylov tolerance
 - **Coupling:** None (single physics)
@@ -112,6 +115,7 @@ flowchart TD
 | `sigma0` | 250 MPa | Initial yield stress |
 | `K` | 500 MPa | Hardening modulus |
 | `n` | 0.25 | Hardening exponent |
+| `p0` | 1e-4 (default) | Shift of the plastic strain |
 | `n_steps` | 40 | Load steps |
 | `top` ramp | 0 → 10 mm | 1% nominal strain over t ∈ [0, 1] |
 | `rtol` / `atol` | 1e-8 / 1e-10 | Newton residual tolerances |
@@ -283,7 +287,7 @@ flowchart TD
 | `T_ref` / `T_melt` | 293 K / 1793 K | Thermal softening bounds |
 | `QT_factor` | 0.9 | Local adiabatic heating only |
 | **Spall PF** | Gc=2.7 kJ/m², ell=0.5 mm | Tensile/volumetric |
-| **ASB PF** | Gc=5.0 kJ/m², ell=0.5 mm | Deviatoric/shear |
+| **ASB PF** | Gc=11 kJ/m², ell=0.5 mm | Deviatoric/shear |
 | `dt` | auto (CFL) | `cfl_factor: 0.6` |
 | `integrator` | `central_difference` | |
 | `ti_type` | `f32` | Explicit benefits from f32 speed |
@@ -401,6 +405,81 @@ uv run python run.py
 - Once damage localizes, Newton convergence can struggle — consider
   reducing `dt` (more load steps) or loosening `rtol` if the solver
   stalls near the peak load.
+
+---
+
+## Roller Contact and Path Following — Demos 29 and 30
+
+Two delamination tests of a unidirectional laminate, loaded by rigid rollers and followed
+through the load drop by arc length. They are not part of the four cases above and are
+left out of the comparison tables below; each has its own README with the model, the
+checks and their tolerances.
+
+| # | Directory | Test | Configs |
+|---|-----------|------|---------|
+| 29 | `29_ilss_short_beam/` | Short-beam interlaminar shear, 3-point bending (ASTM D2344 proportions, span to thickness 4), cohesive midplane | `config.yaml` (intact), `config_indirect.yaml` (intact, indirect control only), `config_precrack.yaml` (midplane delaminated from one end) |
+| 30 | `30_curved_beam_four_point/` | Curved laminate (elbow) in 4-point bending (ASTM D6415 style), cohesive interfaces between all plies | `config.yaml` (intact), `config_indirect.yaml` (intact, indirect control only), `config_precrack.yaml` (one interface delaminated around the apex) |
+
+### Physics
+
+- **Analysis type:** quasi-static path following, `solver.path: arc_length`. The load
+  parameter lambda scales the travel of the loading rollers; a step is one arc-length
+  increment, and `arc_length.max_steps` bounds the run instead of `solver.time`.
+- **Kinematics:** total-Lagrangian (required by the anisotropic elastic card).
+- **Bulk:** one orthotropic elastic card (`Elastic.model: anisotropic`, `C_voigt` in the
+  material frame, component order 11, 22, 33, 12, 13, 23). Demo 30 rotates the material
+  frame along the bend with `orientation.palette`, one entry per mesh region.
+- **Interfaces:** zero-thickness cohesive elements with the mixed-mode `bk` law, on paired
+  face sets named by `mesh.cohesive_block`; faces named by `mesh.precrack_block` start
+  fully failed. The meshes are split with `tiprpo.pre.mesh.insert_cohesive_interface`.
+- **Loading:** rigid frictionless rollers (`contact.rollers`), penalty contact on named node
+  sets. A roller with `travel` is driven by lambda; one without is a fixed support.
+- **Control:** an indirect arc-length constraint on a displacement difference between two
+  node sets (`arc_length.control`), which keeps growing while the load and the roller
+  displacement both go back: the mean slip over the whole midplane in demo 29, the mean
+  opening of the ply interfaces over the bend in demo 30. The node sets must cover the
+  region where the interface softens; a measure taken where it stays bonded (the beam
+  ends of demo 29) does not move until the delamination arrives there. The shipped configs
+  use `control.type: dissipation`: a start control until the interfaces dissipate, then
+  the energy they dissipate per step, which follows the snap-back past the peak
+  (`config_indirect.yaml` keeps the measure alone). Linear solves are the sparse direct LU
+  (`linear_solver: direct`; on CUDA NW_Engine's cuDSS solver); see each README, Cost, for
+  GMRES.
+  `run.py --control roller_travel|point|interface_mean` sets the start control (on
+  `config_indirect.yaml`, the control): plain roller displacement control
+  (`type: load_factor`, which alone stops at the peak load), a measure on a few nodes
+  (beam-end slip, apex thickness change) or the interface mean the configs are written
+  with; the blocks are in each demo's `controls.yaml`.
+
+### How to run
+
+```bash
+cd examples/fem/demos/29_ilss_short_beam      # or 30_curved_beam_four_point
+uv run python run.py                          # intact, builds the mesh on first run
+uv run python run.py config_precrack.yaml     # pre-existing delamination
+uv run python run.py --control roller_travel  # another arc-length control (controls.yaml)
+uv run python postprocess.py                  # print the checks of the last intact run
+```
+
+`run.py` writes `path_history.npz` (displacement, interface damage, constraint reactions
+and solver work per accepted step) next to tifem's `roller_history.csv`, and ends with the
+checks of `postprocess.py`, also after a failed step: reference, computed value, relative
+difference and tolerance per check.
+
+### Caveats
+
+- Rollers, arc-length path following and the pre-crack block need
+  `allow_experimental: true`.
+- Beside rollers the mechanical solve is `gmres`, `fgmres` or `bicgstab` with the `none` or
+  `diagonal` preconditioner; path following takes stateless elastic bulk cards only, and no
+  restart.
+- Every roller must touch the specimen at lambda = 0 (`seat: true` closes the gap to the
+  nearest node line), and the rollers leave rigid modes that constant Dirichlet entries
+  must remove; both configs list theirs.
+- The GMRES basis of the path solver is `solver.mechanical.nk_krylov_restart` (30 unless
+  set, at most 100); both demos set 100.
+- Demo 29 takes about 5 s per step on a CPU before damage; the times after the first
+  damage, and those of demo 30, have not been measured yet.
 
 ---
 

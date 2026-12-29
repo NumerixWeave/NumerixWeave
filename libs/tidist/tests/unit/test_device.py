@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sys
 import types
+from dataclasses import dataclass
+from unittest.mock import Mock
 
 import pytest
 
@@ -316,6 +318,66 @@ def test_identity_is_none_without_a_usable_device(driver, ordinal):
 def test_identity_is_none_without_a_driver_library(monkeypatch):
     monkeypatch.setattr(device, "_load_cuda_driver", lambda: None)
     assert device.cuda_device_identity() is None
+
+
+@dataclass(frozen=True)
+class _EngineIdentity:
+    """What an engine without the ``ordinal`` field returns."""
+
+    uuid: str = UUIDS[0]
+    pci_bus_id: str = "0000:AB:00.0"
+    name: str = "GPU 0"
+    driver_version: int = 13010
+
+
+@dataclass(frozen=True)
+class _EngineDevice(_EngineIdentity):
+    """What the current engine returns: the identity plus the device's ordinal."""
+
+    ordinal: int = 0
+    compute_capability: tuple = (8, 0)
+
+
+@pytest.mark.parametrize("mode", ["supported", "no_ordinal", "unsupported", "missing"])
+def test_identity_engine_entry(monkeypatch, mode):
+    nw = types.SimpleNamespace(supports=Mock(return_value=mode != "unsupported"))
+    if mode != "missing":
+        identity = _EngineIdentity() if mode == "no_ordinal" else _EngineDevice()
+        nw.cuda_device = Mock(return_value=identity)
+    ti = Mock(nw=nw, cuda="cuda")
+    ti.lang.impl.current_cfg.return_value.arch = ti.cuda
+    monkeypatch.setitem(sys.modules, "taichi", ti)
+    driver = Mock(return_value=_FakeDriver())
+    monkeypatch.setattr(device, "_load_cuda_driver", driver)
+    identity = device.cuda_device_identity()
+    if mode in ("supported", "no_ordinal"):
+        nw.supports.assert_called_once_with("runtime.cuda_device", arch=ti.cuda)
+        assert identity == {
+            "uuid": UUIDS[0],
+            "pci_bus_id": "0000:ab:00.0",
+            "name": "GPU 0",
+            "driver_version": "13.1",
+        }
+        driver.assert_not_called()
+    else:
+        driver.assert_called_once_with()
+        assert identity == device.cuda_device_identity(library=_FakeDriver())
+
+
+def test_identity_engine_entry_on_another_ordinal_falls_through_to_the_driver(monkeypatch):
+    engine = _EngineDevice(ordinal=1)
+    nw = types.SimpleNamespace(supports=Mock(return_value=True))
+    nw.cuda_device = Mock(return_value=engine)
+    ti = Mock(nw=nw, cuda="cuda")
+    ti.lang.impl.current_cfg.return_value.arch = ti.cuda
+    monkeypatch.setitem(sys.modules, "taichi", ti)
+    driver = Mock(return_value=_FakeDriver())
+    monkeypatch.setattr(device, "_load_cuda_driver", driver)
+    identity = device.cuda_device_identity()
+    nw.cuda_device.assert_called_once_with()
+    driver.assert_called_once_with()
+    assert identity == device.cuda_device_identity(library=_FakeDriver())
+    assert identity["uuid"] != engine.uuid
 
 
 # --- cuda_memory_info ------------------------------------------------------------------------

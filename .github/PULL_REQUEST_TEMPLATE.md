@@ -1,4 +1,4 @@
-<!-- Outside pull requests target the `dev` branch. See CONTRIBUTING.md for how contributions travel into a release. -->
+<!-- Outside pull requests target the `dev` branch. See CONTRIBUTING.md for how contributions travel into a release. First-time contributors sign the CLA (CLA.md) through the link the CLA Assistant bot posts. -->
 
 ## What changed and why
 

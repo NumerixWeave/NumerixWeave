@@ -36,14 +36,17 @@ def _strength_mark_kernel(
     n: ti.i32,
     strong: ti.types.ndarray(ndim=1),
 ):
-    """Mark each stored off-diagonal entry strong (1) or weak (0); race-free per row."""
+    """Mark each stored off-diagonal entry strong (1) or weak (0); race-free per row.
+
+    A stored exact zero is weak whatever ``theta``: it is no connection.
+    """
     ti.loop_config(block_dim=256)
     for i in range(n):
         di = sqrt_diag[i]
         for k in range(indptr[i], indptr[i + 1]):
             j = indices[k]
             thresh = theta * di * sqrt_diag[j]
-            is_strong = (j != i) and (ti.abs(data[k]) >= thresh)
+            is_strong = (j != i) and (data[k] != 0.0) and (ti.abs(data[k]) >= thresh)
             strong[k] = ti.cast(is_strong, ti.i32)
 
 
@@ -87,7 +90,7 @@ def _strength_pattern(
 def strength_of_connection(A, theta: float, dtype=ti.f64) -> NpCSR:
     """Symmetrised off-diagonal strength graph: ``|A[i,j]| >= theta sqrt(|A[i,i]| |A[j,j]|)``.
 
-    Returns an ``NpCSR`` pattern with data 1.0 and no diagonal.
+    Stored exact zeros are never strong. Returns an ``NpCSR`` pattern with data 1.0 and no diagonal.
     """
     A = as_npcsr(A)
     n = A.shape[0]
@@ -363,13 +366,44 @@ def block_strength_of_connection(A, block_size: int, theta: float, dtype=ti.f64)
     return strength_of_connection(Ablk, theta, dtype=dtype)
 
 
+def _coarse_nodes(S: NpCSR, agg: np.ndarray, min_nodes: int) -> np.ndarray:
+    """Aggregates of at least ``min_nodes`` nodes, renumbered; ``-1`` marks a node without one.
+
+    A smaller aggregate has too few DOFs to carry every near-null-space mode, so its
+    nodes join a strongly connected aggregate that is large enough, possibly through
+    other nodes of small aggregates that joined first. A node with no strong path to a
+    large aggregate, such as a clamped node kept as identity rows, joins nothing and
+    is left to the smoother: as an aggregate of its own it would reappear on every
+    level and stop the coarsening.
+    """
+    large = np.bincount(agg)[agg] >= min_nodes
+    out = np.where(large, agg, -1)
+    pending = np.flatnonzero(~large)
+    while pending.size:
+        left = []
+        for i in pending:
+            nbrs = S.indices[S.indptr[i] : S.indptr[i + 1]]
+            nbrs = nbrs[out[nbrs] >= 0]
+            if nbrs.size:
+                out[i] = out[nbrs[0]]
+            else:
+                left.append(i)
+        if len(left) == pending.size:
+            break
+        pending = np.asarray(left, dtype=pending.dtype)
+    used = out >= 0
+    out[used] = np.unique(out[used], return_inverse=True)[1]
+    return out
+
+
 def tentative_prolongator_nullspace(
     agg: np.ndarray, B: np.ndarray, block_size: int
 ) -> tuple[NpCSR, np.ndarray]:
-    """Near-null-space tentative prolongator ``T`` and coarse ``B_coarse`` with ``T B_coarse = B``.
+    """Near-null-space tentative prolongator ``T`` and coarse ``B_coarse``; ``T B_coarse = B`` on aggregated nodes.
 
     Per aggregate, ``B_a = Q_a R_a`` (thin QR): ``Q_a`` fills the aggregate's
-    columns of ``T`` and ``R_a`` stacks into ``B_coarse``.
+    columns of ``T`` and ``R_a`` stacks into ``B_coarse``. Nodes with ``agg == -1``
+    get empty rows in ``T``.
 
     Returns:
         ``(T, B_coarse)`` of shapes ``(nnodes * block_size, n_coarse)`` and
@@ -495,7 +529,7 @@ def smooth_prolongator(
     A.sort_indices()
 
     # Splice a structural (i, i) slot into rows without one, so the filter kernel
-    # always has a diagonal to lump onto; ``A + csr`` would prune a value-0 insert.
+    # always has a diagonal to lump onto.
     if n > 0:
         row_of_entry = np.repeat(np.arange(n), np.diff(A.indptr))
         has_diag = np.zeros(n, dtype=bool)
@@ -565,6 +599,21 @@ def smooth_prolongator(
     return P
 
 
+def _smooth_coarse_prolongator(A, S, T, omega_factor: float, block_size: int) -> NpCSR:
+    """``P = (I - omega D^-1 A) T`` on a coarse level, with a Lanczos ``lambda_max(D^-1 A)``.
+
+    Coarse blocks couple translations and rotations, so the lumping in
+    :func:`smooth_prolongator`, which keeps row sums only, would lose the rotation
+    modes. An operator with a non-positive diagonal has no such estimate and takes
+    the filtered path.
+    """
+    from .supernode_aggregation import _smoothed_prolongator, estimate_jacobi_lambda_max
+
+    if np.any(A.diagonal() <= 0.0):
+        return smooth_prolongator(A, S, T, omega_factor, block_size=block_size)
+    return _smoothed_prolongator(A, T, omega_factor, estimate_jacobi_lambda_max(A)["value"])
+
+
 @ti.data_oriented
 class AMGLevel:
     """One hierarchy level: ``A_l`` with on-device SpMV, and host ``P_l``, ``R_l = P_l^T``.
@@ -625,6 +674,9 @@ class AMGLevel:
     def same_pattern(self, A_csr) -> bool:
         """True iff ``A_csr`` (sorted) has this level's shape, ``indptr`` and ``indices``."""
         A = as_npcsr(A_csr)
+        if A.indptr is self.A_csr.indptr and A.indices is self.A_csr.indices:
+            # Shared pattern arrays (a fixed-pattern refresh): no O(nnz) compare.
+            return tuple(A.shape) == tuple(self.A_csr.shape)
         return (
             tuple(A.shape) == tuple(self.A_csr.shape)
             and int(A.nnz) == self.nnz
@@ -688,13 +740,20 @@ def build_hierarchy(
 
     ``levels[0]`` is the fine level, the last has ``P_csr is None``. Scalar
     (``block_size == 1``, no near-null space): piecewise-constant tentative
-    prolongator. Vector: nodal aggregation on the fine level and a carried
-    near-null space (rigid-body modes from ``coords`` unless given).
+    prolongator. Vector: aggregation by node on every level and a carried
+    near-null space (rigid-body modes from ``coords`` unless given). A coarse node
+    is one aggregate and holds one DOF per near-null-space mode, so the block size
+    is ``block_size`` on the fine level and ``n_modes`` below it. Nodes without a
+    strong neighbour get no coarse DOF.
+
+    Coarsening that ends above ``max_coarse`` logs a warning with the level sizes
+    and the reason.
 
     Args:
         max_levels: hard cap on the number of levels.
         min_coarsening: stop when a step keeps ``>= min_coarsening`` of the DOFs.
-        near_nullspace: ``(ndof, n_modes)``; ignored for a scalar operator.
+        near_nullspace: ``(ndof, n_modes)``. Given with ``block_size == 1``, the operator
+            takes the vector path with one DOF per node on the fine level.
     """
     A = as_npcsr(A1_csr).copy()
     A.sort_indices()
@@ -708,19 +767,22 @@ def build_hierarchy(
             raise ValueError(f"operator size {n0} is not a multiple of block_size {block_size}")
         B = rigid_body_modes(coords, n0 // block_size, block_size)
 
-    # Block structure exists on the fine level only; coarse levels aggregate as a
-    # scalar graph while carrying the near-null space down.
     cur_block = block_size
+    stop_reason = None
 
     while True:
         n = A.shape[0]
         if n <= max_coarse or len(levels) >= max_levels - 1:
+            if n > max_coarse:
+                stop_reason = f"the level cap max_levels={max_levels} was reached"
             levels.append(AMGLevel(A, None, dtype=dtype))
             break
 
         if use_nullspace:
             S = block_strength_of_connection(A, cur_block, theta, dtype=dtype)
-            agg = aggregate(S)
+            # At least two nodes: an aggregate of one node does not coarsen.
+            min_nodes = max(2, -(-B.shape[1] // cur_block))
+            agg = _coarse_nodes(S, aggregate(S), min_nodes)
             T, B_coarse = tentative_prolongator_nullspace(agg, B, cur_block)
             n_coarse = T.shape[1]
         else:
@@ -731,18 +793,32 @@ def build_hierarchy(
             n_coarse = T.shape[1]
 
         if n_coarse >= int(min_coarsening * n) or n_coarse <= 1:
+            stop_reason = (
+                f"the next step would give {n_coarse} unknowns "
+                f"(min_coarsening={min_coarsening}, theta={theta})"
+            )
             levels.append(AMGLevel(A, None, dtype=dtype))
             break
 
-        P = smooth_prolongator(A, S, T, omega_factor, block_size=cur_block)
+        if use_nullspace and levels:
+            P = _smooth_coarse_prolongator(A, S, T, omega_factor, cur_block)
+        else:
+            P = smooth_prolongator(A, S, T, omega_factor, block_size=cur_block)
         A_coarse = galerkin_rap(A, P, dtype=dtype)
 
         levels.append(AMGLevel(A, P, dtype=dtype))
         A = A_coarse
         if use_nullspace:
             B = B_coarse
-            cur_block = 1
+            cur_block = B.shape[1]
 
+    if stop_reason is not None:
+        logger.warning(
+            "build_hierarchy: coarsening stopped above max_coarse=%d at level sizes %s: %s.",
+            max_coarse,
+            " -> ".join(str(lvl.ndof) for lvl in levels),
+            stop_reason,
+        )
     return levels
 
 

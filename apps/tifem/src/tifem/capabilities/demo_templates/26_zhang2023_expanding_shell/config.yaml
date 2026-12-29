@@ -1,0 +1,176 @@
+# =============================================================================
+# Demo 26 — Zhang et al. (2023) sec. 4.3: expanding SS304L shell, coupled spall + ASB
+#   QUICK 2-D run (h = 25 um, 30 x 158 x 1 = 4,740 HEX8): the default of run.py and of
+#   tools/run_all_demos.py. h > b = 10 um, so the bands are one element wide and their
+#   number is mesh-set: qualitative only (spall near mid-thickness, ASBs from the inner
+#   surface). The paper's resolution is config_2d.yaml (h = 5 um), 3-D config_3d.yaml.
+#
+# Paper: H. Zhang et al., J. Mech. Phys. Solids 172 (2023) 105186. Model sec. 3:
+#   d = 1 - (1 - d_t)(1 - d_s)                                   (eq. 1)
+#   eta_t d_t' = 2 b_t^2 Lap d_t - (1 - d_s) w_t'(d) H_t - alpha_t'(d_t)   (eq. 15)
+#   eta_s d_s' = 2 b_s^2 Lap d_s - (1 - d_t) w_s'(d) H_s - alpha_s'(d_s)
+#   alpha_t = 2 d - d^2 (c = pi), alpha_s = d^2 (c = 2)          (eq. 16)
+#   w_t = (1-d)^2.5 / ((1-d)^2.5 + a_t d (1 + 0.1748 d)),
+#   w_s = (1-d)^2 / ((1-d)^2 + a1 d (1 - 0.5 d))                 (eq. 17)
+#   H_t = pi b_t/G_tf max psi+_vol, H_s = 2 b_s/G_sf max psi_dev  (eq. 23)
+#   psi+_vol = -int H(-p) p dV/V (full EOS p), psi_dev = int s : d eps
+#            = s:s/(4 G) + W_p (elastic + FULL plastic work, eq. 21)
+#   sigma = ws(d) s - [wt(d) H(-p) + H(p)] p I                    (eqs. 24, 31-32)
+#   p: Mie-Gruneisen (eqs. 29-30); s: J2 return in effective stress, yield
+#   q = (A + B eps_p^n)(1 + C ln(eps_p'/eps0')) ws(d) (eq. 28, no thermal term)
+#   explicit central difference + forward-Euler damage (eq. 37).
+#
+# Geometry (sec. 4.1, Fig. 3): R_i = 1.75 mm, R_o = 2.5 mm, quarter ring with symmetry
+#   rollers (the paper's 3-D count, ~20 M at h = 5 um, implies a quarter model), one
+#   HEX8 layer with u_z = 0 on both faces = plane strain. gen_mesh.py --h 25e-6 --nz 1.
+# Loading (Fig. 8): p = 5 GPa for t0 = 0.145 us, then p2 until t1 = 2 us, then 0.
+#   p2 is NOT given in the text; 1.3 GPa is INFERRED: with it this model's inner radius
+#   reaches Table 2's R_f = 3.24 mm at the 3.72 us ASB initiation (README "Inferred
+#   parameters": 0.85 GPa gives 2.75 mm, 1.45 GPa 3.36 mm).
+# Yield heterogeneity (sec. 4.1): per-element yield multiplier ~ U[0.8, 1.2].
+# =============================================================================
+
+name: demo26_zhang2023_shell_quick
+
+mesh:
+  # Built on first run by run.py (gen_mesh.py --h 25e-6 --nz 1; deterministic, gitignored).
+  file: meshes/shell_2d_h25um.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: coupled
+    pf_coupling: coupled            # d_comb in w_t, w_s and the (1 - d_other) factors (eqs. 1, 15)
+    solver_approach: explicit
+    pf_viscosity: 5.0e-9            # eta_t = 0.005 us (Table 1), TIME units
+    pf_viscosity_asb: 1.0e-8        # eta_s = 0.01 us (Table 1)
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    yield_scatter_halfwidth: 0.2    # yield multiplier ~ U[0.8, 1.2] per element (sec. 4.1)
+    yield_scatter_seed: 20230105
+    Physical:
+      rho: 7900.0                   # rho0 = 7.9 g/cm^3 (Table 1)
+      cp: 500.0                     # [J/(kg K)] SS304L (inferred; El_Temp output only)
+      taylor_quinney: 0.9           # chi: heating of the EOS internal energy (inferred)
+    Elastic:
+      # G0 = 71.5 GPa (Table 1). nu = 0.3107 makes the elastic bulk equal the EOS reference
+      # rho0 C0^2 = 165.0 GPa (inferred; the EOS owns the pressure, K_el enters only the
+      # CFL fallback): E = 2 G0 (1 + nu) = 187.43 GPa.
+      E: 187.43e9
+      nu: 0.3107
+    Plastic:
+      A: 0.1e9                      # Table 1
+      B: 1.072e9
+      n: 0.34
+      C: 0.05
+      edot0: 1.0
+      m: 1.0
+      T_ref: 293.0
+      T_melt: 1.0e12                # eq. 28 has no thermal softening: (1 - T*^m) = 1
+    EOS:
+      eos_type: Gruneisen           # eqs. 29-30, Table 1
+      C0: 4570.0
+      S1: 1.48
+      gamma0: 1.75
+      a: 0.0
+    PF_model:
+      pf_type: coupled
+      params:
+        asb:
+          # alpha_s = d^2 (xi = 0, c_alpha = 2), w_s = (1-d)^2/((1-d)^2 + a1 d (1 - 0.5 d)).
+          model: canonical
+          Gc: 15200.0               # G_sf = 15.2 kJ/m^2 (Table 1; 7.6 kJ/m^2 in 3-D)
+          ell: 10.0e-6              # b_s = 10 um
+          xi: 0.0
+          m: 2.0
+          a1: 0.8                   # ASB softening coefficient (Table 1)
+          a2: -0.5
+          a3: 0.0
+          c_alpha: 2.0
+          kappa: 0.0
+          eta_d: 0.0
+          drive:
+            elastic: true           # s:s/(4 G) of the effective stress
+            plastic: true           # + int s_eff : d eps_p (eq. 21)
+            plastic_work: full      # the whole plastic work, not the stored (1 - chi) part
+        spall:
+          # Zhang PF-CZM preset: xi = 2, c_alpha = pi, m = 2.5, a2 = 0.1748,
+          #   l_ch = rho0 C0^2 G_tf/f_t^2 = 165.0e9 * 1000 / (2e9)^2 = 41.2 um,
+          #   a_t = 4 l_ch/(pi b_t) = 5.25
+          model: zhang_spall_pfczm
+          Gf: 1000.0                # G_tf = 1 kJ/m^2 (Table 1)
+          ft: 2.0e9                 # f_t = 2 GPa
+          b: 10.0e-6                # b_t = 10 um
+          volumetric_tangent: eos
+          kappa: 0.0
+          eta_d: 0.0
+          drive:
+            elastic: true
+            eos_energy: full        # -int H(-p) p d ln J of the full EOS pressure (eq. 19)
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement           # theta = 90 deg cut plane
+      region: sym_x
+      components: [x]
+      value: 0.0
+    - field: displacement           # theta = 0 cut plane
+      region: sym_y
+      components: [y]
+      value: 0.0
+    - field: displacement           # plane strain (2-D) / fixed end faces (3-D)
+      region: z_min
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: z_max
+      components: [z]
+      value: 0.0
+  loads:
+    # Fig. 8 two-stage square wave on the inner surface (follower pressure); 1 ns edges.
+    - type: pressure
+      region: inner
+      value:
+        type: tabular
+        table:
+          - [0.0, 0.0]
+          - [1.0e-9, 5.0e9]         # p_max = 5 GPa
+          - [0.145e-6, 5.0e9]       # t0 = 0.145 us
+          - [0.146e-6, 1.3e9]       # p2 (INFERRED, see README)
+          - [2.0e-6, 1.3e9]         # t1 = 2 us
+          - [2.001e-6, 0.0]
+          - [1.0, 0.0]
+
+solver:
+  time:
+    total: 4.5e-6                   # Fig. 11 slices to 4.41 us; past ~4.7 us the fragments
+                                    # diverge (kappa = 0 and 1e-3 alike, README "Limits")
+    dt: auto                        # damage reaction limit governs after step ~370 (5.9e-10 s falling
+                                    # to 1.2e-11 s; 1.4e5 steps; P-wave limit 1.5e-9 s)
+    cfl_factor: 0.5
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+
+output:
+  directory: results/demo26_zhang2023_shell_quick
+  mode: time_interval
+  time_interval: 1.0e-7             # 45 frames (Fig. 11 time slices: 0.24, 0.33, 3.69, 4.41 us)
+  format: vtu
+  fields: [displacement, velocity, stress, phi_spall, phi_shear, peeq, w_p_dev, e_int_eos]
+
+optimization:
+  ti_type: f64

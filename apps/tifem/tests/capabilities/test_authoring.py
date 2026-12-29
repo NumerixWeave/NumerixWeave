@@ -74,8 +74,8 @@ def test_authoring_profile_has_bounded_pages_and_valid_schema_pointers() -> None
     assert [page.title for page in guided.pages] == [
         "Choose",
         "Mesh",
-        "Physics",
         "Materials",
+        "Physics",
         "Regions/BCs",
         "Solver",
         "Output/Run",
@@ -277,3 +277,19 @@ def test_workflow_matching_is_specific_and_ambiguous_documents_fall_back() -> No
     assert ambiguous.view_id == "tifem-expert"
     assert ambiguous.editable is True
     assert "fallback" in ambiguous.reason.lower() or "ambiguous" in ambiguous.reason.lower()
+
+
+def test_the_solver_page_has_a_block_for_each_solver():
+    """Fields of several solvers share a name, so no block may hold two of the same name."""
+    views = build_authoring_profile().views
+    page = next(page for view in views for page in view.pages if page.id == "tifem-solver")
+    assert [block.title for block in page.blocks] == [
+        "Time",
+        "Mechanics",
+        "Damage",
+        "Heat",
+        "Implicit dynamics",
+    ]
+    for block in page.blocks:
+        labels = [field.label for field in block.fields]
+        assert len(labels) == len(set(labels)), block.title

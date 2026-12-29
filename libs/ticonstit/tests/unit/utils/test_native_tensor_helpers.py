@@ -8,6 +8,8 @@ Mandel scaling). Nothing is compared bitwise except the default path against the
 reference, which is the same code.
 """
 
+import os
+
 import numpy as np
 import pytest
 import taichi as ti
@@ -22,7 +24,11 @@ _S = np.asarray(cbm.MANDEL_SCALE)
 
 @pytest.fixture(autouse=True)
 def _taichi():
-    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=False)
+    ti.init(
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
+        default_fp=ti.f64,
+        offline_cache=False,
+    )
     yield
     ti.reset()
 
@@ -167,32 +173,52 @@ def test_mandel_to_pattern2_native_matches_reference():
     assert np.all(np.abs(native - reference) <= bound)
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == math_utils.CONTRACT_QUALIFIED
-    assert frozenset() == cbm.QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype):
+    """On an engine that provides every helper the default is native in f64 on x64, arm64
+    and CUDA and the reference elsewhere; the reference override and upstream Taichi always
+    give the reference."""
+    operations = (cbm.ACOUSTIC_OPERATION, cbm.MANDEL_TO_VOIGT_OPERATION)
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(cbm.MIN_CAPABILITIES_VERSION))
     previous = _nw_engine.set_path_override(None)
     try:
-        for dtype in (ti.f32, ti.f64):
-            assert math_utils.contract_selected_path(dtype) == _nw_engine.REFERENCE
-            for operation in (cbm.ACOUSTIC_OPERATION, cbm.MANDEL_TO_VOIGT_OPERATION):
-                assert cbm.selected_path(operation, dtype) == _nw_engine.REFERENCE
+        native = dtype == ti.f64 and arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert math_utils.contract_selected_path(dtype) == expected
+        for operation in operations:
+            assert cbm.selected_path(operation, dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert math_utils.contract_selected_path(dtype) == _nw_engine.REFERENCE
+        for operation in operations:
+            assert cbm.selected_path(operation, dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert math_utils.contract_selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 
 
-def test_default_path_is_the_reference_bitwise():
-    """With the switch off the compiled code is the reference, on any Taichi."""
+def test_default_path_is_the_selected_path_bitwise():
+    """Without an override the compiled code is the path the selection picks here."""
     rng = np.random.default_rng(20261210)
     n = 8
     C = _general_tensor(rng, n)
     A = rng.standard_normal((n, 3, 3))
     C6 = _nonsymmetric_mandel(rng, n)
     normals = _unit_normals(rng, n)
-    np.testing.assert_array_equal(_contract(None, C, A), _contract(_nw_engine.REFERENCE, C, A))
-    np.testing.assert_array_equal(
-        _acoustic(None, C6, normals), _acoustic(_nw_engine.REFERENCE, C6, normals)
-    )
-    np.testing.assert_array_equal(_pattern2(None, C6), _pattern2(_nw_engine.REFERENCE, C6))
+    contract = _nw_engine.REFERENCE
+    acoustic = pattern2 = _nw_engine.REFERENCE
+    if math_utils.contract_selected_path(ti.f64) == _nw_engine.NATIVE:
+        contract = _nw_engine.NATIVE
+    if cbm.selected_path(cbm.ACOUSTIC_OPERATION, ti.f64) == _nw_engine.NATIVE:
+        acoustic = _nw_engine.NATIVE
+    if cbm.selected_path(cbm.MANDEL_TO_VOIGT_OPERATION, ti.f64) == _nw_engine.NATIVE:
+        pattern2 = _nw_engine.NATIVE
+    np.testing.assert_array_equal(_contract(None, C, A), _contract(contract, C, A))
+    np.testing.assert_array_equal(_acoustic(None, C6, normals), _acoustic(acoustic, C6, normals))
+    np.testing.assert_array_equal(_pattern2(None, C6), _pattern2(pattern2, C6))
 
 
 class _FakeEngine:

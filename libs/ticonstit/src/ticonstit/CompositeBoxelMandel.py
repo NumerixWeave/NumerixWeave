@@ -9,8 +9,9 @@ tifft per-boxel storage is Pattern-2: ``diag(1/s) C_M diag(s)``.
 compiled (``_nw_engine.select_path``): the NW_Engine ``tensors.acoustic`` and
 ``tensors.mandel_to_voigt`` helpers for a qualified (dtype, backend), else the Taichi
 reference below. Pattern-2 is the engine's ``voigt`` form (shear columns doubled, used
-with tensorial strain), not ``voigt_gamma``. The qualified set is empty, so the reference
-is the default; a differentiated kernel always takes it. The paths agree to rounding, not
+with tensorial strain), not ``voigt_gamma``. On NW_Engine the helpers are the default in
+f64 on x64, arm64 and CUDA (``QUALIFIED``); a differentiated kernel always takes the
+reference. The paths agree to rounding, not
 bitwise.
 """
 
@@ -51,8 +52,13 @@ _SQRT2 = 2.0**0.5
 ACOUSTIC_OPERATION = "tensors.acoustic"
 MANDEL_TO_VOIGT_OPERATION = "tensors.mandel_to_voigt"
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f64 on x64,
+# arm64 and CUDA. f32 has no native-against-reference test.
+QUALIFIED = frozenset(
+    (operation, "f64", arch)
+    for operation in (ACOUSTIC_OPERATION, MANDEL_TO_VOIGT_OPERATION)
+    for arch in ("x64", "arm64", "cuda")
+)
 
 # The inline tensor helpers exist from this engine capabilities version on.
 MIN_CAPABILITIES_VERSION = 10

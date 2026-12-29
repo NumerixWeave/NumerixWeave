@@ -270,11 +270,14 @@ def _native_available(dtype_key):
     )
 
 
-def test_default_path_is_the_reference(spectra):
-    """With the switch off the default compiles the reference: one path against itself on
-    one machine, so the comparison is exact."""
-    for default, reference in zip(spectra["default"], spectra["reference"], strict=True):
-        np.testing.assert_array_equal(default, reference)
+def test_default_path_is_the_selected_path(spectra):
+    """Without an override the default compiles the path the selection picks here: one path
+    against itself on one machine, so the comparison is exact."""
+    expected = spectra["reference"]
+    if yc.yld_spectral_selected_path(_TYPES[spectra["dtype"]][0]) == _nw_engine.NATIVE:
+        expected = spectra["native"]
+    for default, chosen in zip(spectra["default"], expected, strict=True):
+        np.testing.assert_array_equal(default, chosen)
 
 
 def test_native_eigenvalues_and_gap_match_reference(spectra):
@@ -334,13 +337,26 @@ def test_native_nonfinite_input_gives_nan():
 # Path selection
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == yc.YLD_SPECTRAL_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype):
+    """On an engine that provides both operations the default is native in f32 and f64 on
+    x64, arm64 and CUDA and the reference elsewhere; the reference override and upstream
+    Taichi always give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(
+        _nw_engine, "engine", lambda: _FakeEngine(yc.YLD_SPECTRAL_MIN_CAPABILITIES_VERSION)
+    )
     previous = _nw_engine.set_path_override(None)
     try:
-        for dtype in (ti.f32, ti.f64):
-            assert yc.yld_spectral_selected_path(dtype) == _nw_engine.REFERENCE
-            assert not yc.use_native_yld_spectral(dtype)
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert yc.yld_spectral_selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert yc.yld_spectral_selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert yc.yld_spectral_selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 

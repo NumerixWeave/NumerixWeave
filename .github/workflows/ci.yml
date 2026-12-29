@@ -54,11 +54,21 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v3
         with:
+          version: "0.13.14"
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
 
       - name: Sync workspace
         run: uv sync --all-packages
+
+      # gmsh's wheel loads these OpenGL and X11 libraries, which the runner image lacks.
+      - name: Install the system libraries of gmsh
+        if: runner.os == 'Linux' && matrix.member == 'apps/tifem'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libglu1-mesa libgl1 libxrender1 libxcursor1 libxfixes3 libxext6 libxft2 \
+            libfontconfig1 libxinerama1 libx11-6 libgomp1
 
       # see lessons L201, L202, and L203
       - name: Run fast PR tests
@@ -84,6 +94,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v3
         with:
+          version: "0.13.14"
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
 
@@ -103,6 +114,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v3
         with:
+          version: "0.13.14"
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
 
@@ -137,6 +149,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v3
         with:
+          version: "0.13.14"
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
 
@@ -161,6 +174,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.13.14"
       - run: uv sync --all-packages
       - run: uv run pytest tools/tests -q
       - run: uv run python tools/check_studio_separation.py
@@ -172,7 +187,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
-      - run: uv sync --all-packages --extra server
+        with:
+          version: "0.13.14"
+      - run: uv sync --all-packages --extra server --extra mcp
       - name: Run the inexpensive research capability CI command
         run: uv run --with httpx --with jsonschema python tools/run_research_ci.py
 

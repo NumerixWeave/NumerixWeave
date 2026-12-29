@@ -82,9 +82,9 @@ class MeshClass_Cyl(MeshClass_base):
 
     def read_mesh(self, mesh_path, factor):
         """Read mesh via base class, then extract surface face connectivity."""
-        import meshio
+        from tifem.Mesh.mesh_files import read_mesh_file
 
-        mesh = meshio.read(mesh_path)
+        mesh = read_mesh_file(mesh_path)
         # MeshClass_base.read_mesh reads the file itself; this copy only supplies the face blocks.
         super().read_mesh(mesh_path, factor)
         self._extract_face_connectivity(mesh)

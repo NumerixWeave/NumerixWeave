@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -26,6 +27,8 @@ from nw_capabilities.contracts import (
 )
 from tifem.capabilities.documents import SCHEMA_ID, resolve_resource_path
 from tifem.capabilities.provider import TifemCapabilityProvider
+from tifem.Sim_managers.config.loader import ConfigLoader
+from tifem.Sim_managers.config.material_traits import validate_domain_material_routes
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CORPUS = REPO_ROOT / "tests" / "_fixtures" / "capability_corpus"
@@ -203,7 +206,7 @@ def test_tifem_configuration_corpus_matches_authoritative_provider() -> None:
     entries = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))["entries"]
     tifem_entries = [entry for entry in entries if entry["app"] == "tifem"]
 
-    assert len(tifem_entries) == 70
+    assert len(tifem_entries) == 79
     for entry in tifem_entries:
         path = REPO_ROOT / entry["path"]
         source = DocumentSource(format=SourceFormat.YAML, path=str(path))
@@ -219,3 +222,74 @@ def test_tifem_configuration_corpus_matches_authoritative_provider() -> None:
             reparsed = provider.parse(rendered.text.encode(), source)
             assert reparsed.ok and reparsed.document is not None, entry["path"]
             assert provider.evaluate(reparsed.document).valid, entry["path"]
+            # The canonical text is the same case, so it has the same canonical data.
+            again = provider.normalize(reparsed.document)
+            assert again.normalized == normalized.normalized, entry["path"]
+
+
+def _demo(folder: str, **mechanical: float):
+    provider = _provider()
+    path = REPO_ROOT / "examples/fem/demos" / folder / "config.yaml"
+    source = DocumentSource(format=SourceFormat.YAML, path=str(path))
+    document = provider.parse(path.read_bytes(), source).document
+    assert document is not None
+    authored = deepcopy(document.authored)
+    settings = authored["solver"]["mechanical"]
+    settings.pop("atol", None)
+    settings.pop("nk_krylov_maxiter", None)
+    settings.update(mechanical)
+    return provider, document.model_copy(update={"authored": authored})
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["normalized", "direct"])
+@pytest.mark.parametrize(
+    "limits",
+    [{}, {"atol": 1.0e-10}, {"atol": 1.0e-9, "nk_krylov_maxiter": 100}],
+    ids=["none", "a default written out", "both"],
+)
+def test_the_canonical_text_holds_the_krylov_limits_of_the_author_only(
+    limits: dict[str, float], direct: bool
+) -> None:
+    provider, document = _demo("00_elastic_smoke", **limits)
+    shown = document if direct else provider.normalize(document)
+    text = provider.render(shown, RenderProfile.CANONICAL, SourceFormat.YAML).text
+    mechanical = yaml.safe_load(text)["solver"]["mechanical"]
+    assert {
+        name: mechanical[name] for name in ("atol", "nk_krylov_maxiter") if name in mechanical
+    } == limits
+    # The thermal stagger and the coupled routes ask the configuration what the author has set.
+    loaded = ConfigLoader.from_dict(yaml.safe_load(text)).solver.mechanical
+    assert loaded.model_fields_set & {"atol", "nk_krylov_maxiter"} == set(limits)
+
+
+def test_the_canonical_text_of_an_implicit_gtn_case_passes_the_route_check() -> None:
+    provider, document = _demo("04b_gtn_round_bar_quasistatic")
+    text = provider.render(document, RenderProfile.CANONICAL, SourceFormat.YAML).text
+    config = ConfigLoader.from_dict(yaml.safe_load(text))
+    validate_domain_material_routes(config, [SimpleNamespace(mat=0, did=0)])
+
+    # A deletion setting of the author stays, and the run says that it does not apply.
+    authored = deepcopy(document.authored)
+    authored["physics"]["damage"]["ramp_window"] = 50
+    chosen = document.model_copy(update={"authored": authored})
+    text = provider.render(chosen, RenderProfile.CANONICAL, SourceFormat.YAML).text
+    config = ConfigLoader.from_dict(yaml.safe_load(text))
+    with pytest.raises(ValueError, match="ramp_window"):
+        validate_domain_material_routes(config, [SimpleNamespace(mat=0, did=0)])
+
+
+@pytest.mark.parametrize("steps", [0, -1])
+def test_a_step_count_below_one_is_refused_by_name(steps: int) -> None:
+    provider = _provider()
+    document = _parse_golden(provider)
+    authored = deepcopy(document.authored)
+    authored["solver"]["time"]["n_steps"] = steps
+    evaluation = provider.evaluate(document.model_copy(update={"authored": authored}))
+    (diagnostic,) = evaluation.blocking_diagnostics
+    assert diagnostic.pointer == "/solver/time/n_steps" and ">= 1" in diagnostic.message
+
+
+@pytest.mark.parametrize("authored", ["", ".", "x" * 300 + ".inp", "~nobody-has-this-name/x.inp"])
+def test_a_path_that_is_no_file_is_missing(authored: str, tmp_path: Path) -> None:
+    source = DocumentSource(format=SourceFormat.YAML, path=str(tmp_path / "case.yaml"))
+    assert not resolve_resource_path(authored, source=source, repository_root=tmp_path).exists

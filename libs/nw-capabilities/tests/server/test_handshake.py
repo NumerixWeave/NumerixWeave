@@ -63,6 +63,7 @@ def test_serve_emits_ready_only_after_the_socket_accepts_requests(
         assert denied_status == 401
         assert system_status == 200
         assert system["service"] == "NumerixWeave capability service"
+        assert system["protocol_version"] == {"major": 1, "minor": 4, "patch": 0}
 
         time.sleep(0.05)
         assert process.poll() is None

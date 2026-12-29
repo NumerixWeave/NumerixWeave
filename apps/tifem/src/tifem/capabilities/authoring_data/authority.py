@@ -55,6 +55,7 @@ from tifem.capabilities.authoring_data.source_inventory import (
     SourceInventory,
     _demo_token_prefix,
     build_source_inventory,
+    logical_path,
 )
 from tifem.capabilities.authoring_data.strategy_probe import (
     StrategyCombo,
@@ -106,14 +107,6 @@ _SOLVER_APPROACHES: tuple[str, ...] = ("history", "damage_solver", "explicit")
 _DEMO_NUM_RE = re.compile(r"demo[_-]?(\d+[a-z]?|rmt)", re.IGNORECASE)
 
 
-def _relpath(root: Path, path: Path) -> str:
-    """Repo-relative POSIX path (falls back to the absolute path if outside root)."""
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return path.as_posix()
-
-
 def _dispatch_dm_matches(dmg_enabled: bool, dmg_model: str | None, dm: str | None) -> bool:
     """True iff a demo's damage traits match a strategy-map key's ``damage_model`` (``None`` = no damage)."""
     if dm is None:
@@ -132,7 +125,7 @@ def _regressions_by_demo(
         for num in nums:
             demo = first_segment.get(num)
             if demo is not None:
-                out.setdefault(demo, []).append(_relpath(root, rec.path))
+                out.setdefault(demo, []).append(logical_path(root, rec.path))
     return out
 
 
@@ -185,7 +178,7 @@ def _dispatch_evidence(
     ]
     for h in harvest.harvested:
         if predicate(h.traits):
-            refs.append(EvidenceRef(EvidenceLevel.demo_backed, _relpath(root, h.config_path)))
+            refs.append(EvidenceRef(EvidenceLevel.demo_backed, logical_path(root, h.config_path)))
     refs.extend(_regression_refs_for(predicate, primary_by_demo, reg_by_demo))
     return refs
 
@@ -225,7 +218,7 @@ def _submode_evidence(
     ]
     for h in harvest.harvested:
         if predicate(h.traits):
-            refs.append(EvidenceRef(EvidenceLevel.demo_backed, _relpath(root, h.config_path)))
+            refs.append(EvidenceRef(EvidenceLevel.demo_backed, logical_path(root, h.config_path)))
     refs.extend(_regression_refs_for(predicate, primary_by_demo, reg_by_demo))
     return refs
 
@@ -412,7 +405,7 @@ def build_tifem_combo_audit(
         {
             "kind": "unharvestable_demo_config",
             "demo": f.demo,
-            "path": _relpath(root, f.config_path),
+            "path": logical_path(root, f.config_path),
             "reason": f.reason,
         }
         for f in harvest.failures
@@ -510,6 +503,7 @@ _CURRENCY_SPEC: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("_check_hyperelastic_exclusive", "MaterialConfig", ("HyperElastic", "Plastic")),
     ("_check_eos_requires_plastic", "MaterialConfig", ("EOS", "Plastic")),
     ("_check_cohesive_exclusive", "MaterialConfig", ("Cohesive", "Elastic", "Plastic", "EOS")),
+    ("_check_user_law_card", "MaterialConfig", ("Law", "_user_law_card_problems")),
     (
         "_reconcile_physical_properties",
         "MaterialConfig",
@@ -716,6 +710,30 @@ def _manifest_rules() -> tuple[Rule, ...]:
             source_validator="_check_cohesive_exclusive",
             kind="rejected",
         ),
+        Rule(
+            id="law_excludes_other_constitutive_blocks",
+            severity="error",
+            scope=SCOPE_MATERIAL,
+            when=(("Law", {"present": True}),),
+            requires=(
+                ("Elastic", {"present": True}),
+                ("Plastic", {"present": False}),
+                ("HyperElastic", {"present": False}),
+                ("GTN", {"present": False}),
+                ("Cohesive", {"present": False}),
+                ("EOS", {"present": False}),
+                ("PF_model", {"present": False}),
+                ("Thermal", {"present": False}),
+            ),
+            message=(
+                "A Law card (experimental) owns the whole constitutive response: it needs an "
+                "isotropic Elastic block and refuses Plastic, HyperElastic, GTN, Cohesive, "
+                "EOS, PF_model and Thermal."
+            ),
+            field_path="materials[].Law",
+            source_validator="_check_user_law_card",
+            kind="rejected",
+        ),
         # severity="info": registers Physical as a presence axis; check() never rejects on it.
         Rule(
             id="physical_block_presence",
@@ -737,7 +755,8 @@ def _manifest_rules() -> tuple[Rule, ...]:
 
 
 def _manifest_disabled_options() -> tuple[DisabledOption, ...]:
-    """Options the GUI disables outright: ``updated_lagrangian`` (not planned) and monolithic coupling."""
+    """Options the GUI disables outright: ``updated_lagrangian`` (not planned) and the per-physics
+    ``coupling: monolithic`` (the coupled solve is ``physics.coupling_mode``)."""
     return (
         DisabledOption(
             path=_FORMULATION_PATH,
@@ -747,14 +766,6 @@ def _manifest_disabled_options() -> tuple[DisabledOption, ...]:
             source="owner product policy",
             revisit_when="a real updated_lagrangian runtime path exists (then re-classify by probe)",
             suggested_patch=((_FORMULATION_PATH, "total_lagrangian"),),
-        ),
-        DisabledOption(
-            path="physics.coupling_mode",
-            value="monolithic",
-            reason="monolithic coupling is not implemented; use staggered",
-            policy="not_implemented",
-            source="_validate_no_monolithic_coupling",
-            suggested_patch=(("physics.coupling_mode", "staggered"),),
         ),
         DisabledOption(
             path="physics.thermal.coupling",
@@ -819,7 +830,8 @@ def _manifest_allowed_options() -> tuple[AllowedOption, ...]:
 
 
 def _manifest_exposure_levels() -> tuple[ExposureRule, ...]:
-    """GUI exposure levels for the formulation axis, the split ``pf_type`` values and ``element_dump``."""
+    """GUI exposure levels for the formulation axis, the split ``pf_type`` values, the monolithic
+    ``coupling_mode`` and ``element_dump``."""
     return (
         ExposureRule(
             _FORMULATION_PATH, "total_lagrangian", "primary", "primary/default for most workflows"
@@ -844,6 +856,13 @@ def _manifest_exposure_levels() -> tuple[ExposureRule, ...]:
             "modal_amor",
             "advanced",
             "experimental modal-Amor split; quasi-static small-strain degraded-elastic route only",
+        ),
+        ExposureRule(
+            "physics.coupling_mode",
+            "monolithic",
+            "advanced",
+            "experimental coupled solve of displacement and phase-field damage; quasi-static "
+            "small-strain HEX8 / HEX20 with one elastic card and linear_solver 'direct' only",
         ),
         ExposureRule(
             "output.element_dump.enabled",
@@ -1023,8 +1042,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="elastic_smoke",
-            title="Elastic smoke test",
-            description="Quasi-static linear-elastic smoke run — the fastest end-to-end sanity check.",
+            title="Elastic bar, slow loading",
+            description="A small elastic case under slow loading, the fastest way to check an installation.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "quasi_static__no_damage", "00_elastic_smoke")],
             default_patch=[(_AT_PATH, "quasi_static"), (_DM_PATH, "none")],
@@ -1040,8 +1059,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="qs_tl_powerlaw_plastic",
-            title="Quasi-static power-law plasticity",
-            description="Total-Lagrangian quasi-static power-law viscoplastic bar (no damage).",
+            title="Slow loading, no damage",
+            description="A plastic metal with power-law hardening under slow loading, without damage.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "quasi_static__no_damage", "10_qs_tl_powerlaw_plastic")],
             default_patch=[(_AT_PATH, "quasi_static"), (_DM_PATH, "none")],
@@ -1062,8 +1081,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="explicit_dynamic_no_damage",
-            title="Explicit dynamic (no damage)",
-            description="Explicit central-difference dynamics without damage — synthetic seed pending a smoke test.",
+            title="Impact, no damage",
+            description="A fast event or an impact, solved in small explicit time steps without damage.",
             requested_status=PRIMARY,
             seeds=[
                 SeedConfig(
@@ -1093,8 +1112,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="pff_spall_history_seeded",
-            title="PFF spall (history, seeded)",
-            description="Phase-field spall damage via the history approach, seeded from a penny crack.",
+            title="Cracks opened by tension, impact",
+            description="A crack grows from a penny-shaped seed under fast loading. The largest crack driving energy so far keeps it from healing.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "pff_spall__history", "14_expdyn_jc_pff_seeded_penny")],
             default_patch=[
@@ -1123,8 +1142,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="pff_spall_damage_solver",
-            title="PFF spall (damage solver)",
-            description="Phase-field spall damage via the constrained damage-solver approach.",
+            title="Cracks opened by tension, impact, constrained damage solver",
+            description="Cracks under fast loading, with a damage solver that does not let a crack heal.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "pff_spall__damage_solver", "03_notched_bar_pff")],
             default_patch=[
@@ -1153,8 +1172,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="pff_coupled_damage_solver",
-            title="PFF coupled (damage solver)",
-            description="Coupled ASB+spall phase-field damage via the damage-solver approach (Demo 12).",
+            title="Cracks and shear bands, impact",
+            description="Tension cracks and shear bands together under fast loading, with a damage solver that does not let them heal.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "pff_coupled__damage_solver", "12_expdyn_tl_jc_coupled_pff")],
             default_patch=[
@@ -1187,8 +1206,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="pff_spall_explicit_forward_euler",
-            title="PFF spall (explicit forward-Euler)",
-            description="Phase-field spall damage integrated with explicit forward-Euler (Demo 20).",
+            title="Cracks opened by tension, impact, delayed damage",
+            description="Cracks under fast loading. The damage follows its driving energy with a delay and needs no solver of its own.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "pff_spall__explicit", "20_spall_plate_impact_explicit")],
             default_patch=[
@@ -1224,8 +1243,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="pff_coupled_explicit_forward_euler",
-            title="PFF coupled (explicit forward-Euler)",
-            description="Coupled ASB+spall phase-field damage with explicit forward-Euler (Demo 21 + regression).",
+            title="Cracks and shear bands, impact, delayed damage",
+            description="Tension cracks and shear bands together under fast loading. The damage follows its driving energy with a delay.",
             requested_status=PRIMARY,
             seeds=[ds(combo_index, "pff_coupled__explicit", "21_expanding_shell_coupled")],
             default_patch=[
@@ -1277,8 +1296,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="gtn_explicit",
-            title="GTN ductile damage (explicit dynamic)",
-            description="Gurson-Tvergaard-Needleman porous-plastic damage under explicit dynamics.",
+            title="Growing pores, impact",
+            description="Ductile failure by growing pores (Gurson-Tvergaard-Needleman) under fast loading.",
             requested_status=CANDIDATE,
             seeds=[ds(combo_index, "explicit_dynamic__gtn", "04_gtn_round_bar")],
             default_patch=[(_AT_PATH, "explicit_dynamic"), (_DM_PATH, "gtn")],
@@ -1301,8 +1320,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="gtn_quasi_static",
-            title="GTN ductile damage (quasi-static)",
-            description="Gurson-Tvergaard-Needleman porous-plastic damage under quasi-static loading.",
+            title="Growing pores, slow loading",
+            description="Ductile failure by growing pores (Gurson-Tvergaard-Needleman) under slow loading.",
             requested_status=CANDIDATE,
             seeds=[ds(combo_index, "quasi_static__gtn", "04b_gtn_round_bar_quasistatic")],
             default_patch=[(_AT_PATH, "quasi_static"), (_DM_PATH, "gtn")],
@@ -1325,8 +1344,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="thermal_fourier",
-            title="Thermal (Fourier heat conduction)",
-            description="Standard Fourier heat conduction coupled to the mechanical solve (staggered).",
+            title="Heat by conduction",
+            description="Heat conduction by Fourier's law together with the deformation.",
             requested_status=PRIMARY,
             seeds=[
                 SeedConfig(
@@ -1355,8 +1374,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="thermal_mcv",
-            title="Thermal (Maxwell-Cattaneo-Vernotte)",
-            description="Finite-speed MCV heat transport (hyperbolic); experimental option.",
+            title="Heat as a wave (experimental)",
+            description="Heat that travels at a finite speed (Maxwell-Cattaneo-Vernotte). An experimental option.",
             requested_status=PRIMARY,
             seeds=[
                 SeedConfig(
@@ -1366,7 +1385,9 @@ def _tifem_workflow_cards(
                     note="Schema + factory support the implicit_mcv solver; numerics not yet smoke-backed.",
                 )
             ],
+            # Quasi-static mechanics refuses implicit_mcv, and it is the default analysis type.
             default_patch=[
+                (_AT_PATH, "implicit_dynamic"),
                 (_THERMAL_ENABLED_PATH, "true"),
                 (_THERMAL_SOLVER_PATH, "implicit_mcv"),
                 (_THERMAL_COUPLING_PATH, "staggered"),
@@ -1374,6 +1395,7 @@ def _tifem_workflow_cards(
             gate=GATE_NONE,
             knobs=[
                 _mesh_knob(),
+                _analysis_knob("implicit_dynamic"),
                 KnobExposure(_THERMAL_SOLVER_PATH, EXPOSURE_PRIMARY, fixed_value="implicit_mcv"),
                 _formulation_knob(manifest),
                 KnobExposure(_THERMAL_COUPLING_PATH, EXPOSURE_COMMON, fixed_value="staggered"),
@@ -1398,8 +1420,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="cohesive_interface",
-            title="Cohesive interface (traction-separation)",
-            description="Standalone cohesive traction-separation interface material.",
+            title="Separating interface",
+            description="An interface that opens under load and separates, described by a traction-separation law.",
             requested_status=CANDIDATE,
             seeds=[
                 SeedConfig(
@@ -1432,8 +1454,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="anisotropic_orientation",
-            title="Anisotropic material orientation",
-            description="Oriented anisotropic elasticity (layered ply / fibre HGO) — demos 22/23.",
+            title="Layers and fibres with a direction",
+            description="Elastic material whose stiffness depends on the direction of its layers or fibres.",
             requested_status=PRIMARY,
             seeds=[
                 ds(combo_index, "quasi_static__no_damage", "22_layered_ply_orientation"),
@@ -1472,8 +1494,8 @@ def _tifem_workflow_cards(
     cards.append(
         synthesize_card(
             id="expert_yaml",
-            title="Expert YAML editor",
-            description="Raw config editing with no workflow scaffolding — always available fallback.",
+            title="Edit the whole file",
+            description="The complete input file as text, without a guided setup.",
             requested_status=FALLBACK,
             seeds=[],
             default_patch=[],

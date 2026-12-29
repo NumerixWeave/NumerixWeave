@@ -23,6 +23,11 @@ BASELINE_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "physical_bac
 #: block, listed one by one so a new density-free material fails the test.
 DENSITY_FREE_MATERIALS = {
     ("examples/fem/demos/24_cohesive_interface/config.yaml", 1),
+    *(
+        (f"examples/fem/demos/{demo}/{name}.yaml", 1)
+        for demo in ("29_ilss_short_beam", "30_curved_beam_four_point")
+        for name in ("config", "config_indirect", "config_precrack")
+    ),
 }
 
 

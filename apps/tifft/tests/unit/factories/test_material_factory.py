@@ -12,9 +12,12 @@ import os
 import numpy as np
 import pytest
 import taichi as ti
+from pydantic import ValidationError
 
 from ticonstit.bricks.behaviour_factory import infer_evp_behaviour_name
+from ticonstit.HyperElastic import StVenantKirchhoff
 from ticonstit.LogStrainJ2 import LogStrainJ2
+from ticonstit.Stress_models.ElasticAnisotropic import ElasticAnisotropic
 from ticonstit.Stress_models.PlasticityModels import PureElastic
 from tifft.Sim_managers.config.schema import (
     BulkShearElasticParams,
@@ -28,6 +31,7 @@ from tifft.Sim_managers.factories.material_factory import (
     _to_builder_dict,
     _validate_spectral_mechanical_material,
 )
+from tifft.Sim_managers.layer_resolution import elastic_stiffness
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -100,6 +104,174 @@ class TestBuild:
         assert (model.K, model.mu, model.H, model.tauy0) == pytest.approx(
             (0.833e6, 0.386e6, 0.004e6, 0.003e6)
         )
+
+
+def _start_stiffness(law) -> np.ndarray:
+    """``C_ijkl`` of a built law at the start, from the constants that it holds."""
+    carrier = law.StressModel.elastic if hasattr(law, "StressModel") else law
+    if hasattr(carrier, "C4_tensor_np"):
+        return carrier.C4_tensor_np
+    lam = carrier.K - 2.0 * carrier.mu / 3.0 if hasattr(carrier, "K") else carrier.lam
+    one = np.eye(3)
+    shear = np.einsum("ik,jl->ijkl", one, one) + np.einsum("il,jk->ijkl", one, one)
+    return lam * np.einsum("ij,kl->ijkl", one, one) + carrier.mu * shear
+
+
+_OTHER = {"Elastic": {"K": 70.0, "G": 30.0}}
+_ORTHOTROPIC = {
+    "model": "anisotropic",
+    "C_voigt": np.diag([30.0, 20.0, 10.0, 8.0, 7.0, 6.0]).tolist(),
+}
+_HILL = {
+    "model": "log_strain_hill", "K": 5.0, "mu": 2.0, "H": 0.1, "tauy0": 0.01,
+    "F": 0.5, "G": 0.5, "Hc": 0.5, "L": 1.5, "M": 1.5, "N": 1.5,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("formulation", "card"),
+    [
+        ("small_strain", {"type": "Elastic", "Elastic": {"K": 5.0, "G": 2.0}}),
+        ("small_strain", {"type": "Elastic", "Elastic": _ORTHOTROPIC}),
+        ("small_strain", {"type": "Elastic", "Elastic": {**_ORTHOTROPIC, "E": 9.0, "nu": 0.2}}),
+        ("finite_strain", {"type": "Elastic", "Elastic": {"E": 9.0, "nu": 0.2, "rho": 1.0}}),
+        ("finite_strain", {"type": "Elastic", "Elastic": _ORTHOTROPIC}),
+        ("finite_strain", {"type": "Elastic", "Elastic": {**_ORTHOTROPIC, "E": 9.0, "nu": 0.2}}),
+        ("finite_strain", {"type": "ElasticAnisotropic", "Anisotropic": _ORTHOTROPIC, **_OTHER}),
+        ("finite_strain", {"type": "LogStrainHill", "Hill": _HILL, **_OTHER}),
+        (
+            "finite_strain",
+            {
+                "type": "j2finitestrain",
+                "Plastic": {"K": 5.0, "mu": 2.0, "H": 0.1, "tauy0": 0.01},
+                **_OTHER,
+            },
+        ),
+        (
+            "finite_strain",
+            {
+                "type": "HyperElasticNeoHookeanLogJ",
+                "NeoHookeanLogJ": {"model": "neo_hookean_logj", "lam": 4.0, "mu": 2.0},
+                **_OTHER,
+            },
+        ),
+        (
+            "finite_strain",
+            {
+                "type": "HyperElasticNeoHookeanLogJ",
+                "NeoHookeanLogJ": {"model": "neo_hookean_logj", "E": 9.0, "nu": 0.2},
+                **_OTHER,
+            },
+        ),
+    ],
+)
+def test_the_check_of_the_layers_reads_the_block_of_the_built_law(formulation, card) -> None:
+    """Cards with two blocks included: the second one has other constants."""
+    cfg = MaterialConfig.model_validate({"id": 0, **card})
+    law = MaterialFactory.create([cfg], formulation=formulation)[0]
+    np.testing.assert_allclose(
+        elastic_stiffness(cfg, formulation), _start_stiffness(law), rtol=1e-12, atol=1e-12
+    )
+
+
+class TestAnisotropicElasticityAtFiniteStrain:
+    F = np.array([[1.04, 0.05, -0.02], [0.03, 0.99, 0.04], [-0.01, 0.02, 1.03]])
+
+    @staticmethod
+    def _law(card: dict):
+        cfg = MaterialConfig.model_validate({"id": 0, **card})
+        return MaterialFactory.create([cfg], formulation="finite_strain")[0]
+
+    @pytest.mark.parametrize("kind", ["Elastic", "elastic", "StVenantKirchhoff", "stvk"])
+    @pytest.mark.parametrize("scalars", [{}, {"E": 9.0, "nu": 0.2}, {"E": 500.0, "nu": 0.45}])
+    def test_an_elastic_card_builds_the_law_of_the_anisotropic_type(self, kind, scalars) -> None:
+        """E and nu, which calibrate the phase field, change neither stress nor tangent."""
+        expected = self._law({"type": "ElasticAnisotropic", "Anisotropic": _ORTHOTROPIC})
+        law = self._law({"type": kind, "Elastic": {**_ORTHOTROPIC, **scalars}})
+        assert type(law) is type(expected) is ElasticAnisotropic
+        np.testing.assert_array_equal(law.C_tensor_np, _ORTHOTROPIC["C_voigt"])
+        np.testing.assert_array_equal(law.P(self.F), expected.P(self.F))
+        np.testing.assert_array_equal(law.dP_dF(self.F), expected.dP_dF(self.F))
+
+    def test_an_isotropic_card_stays_saint_venant_kirchhoff(self) -> None:
+        assert isinstance(self._law({"type": "Elastic", **_OTHER}), StVenantKirchhoff)
+
+    @pytest.mark.parametrize("scalars", [{}, {"E": 9.0, "nu": 0.2}])
+    @pytest.mark.parametrize(
+        ("card", "source"),
+        [
+            (
+                {
+                    "type": "PowerLawSimp",
+                    "Plastic": {"sigma0": 100.0, "K": 200.0, "n": 0.2, "p0": 0.001},
+                },
+                "isotropic 'Elastic' block",
+            ),
+            ({"type": "LogStrainHill", "Hill": _HILL}, "'Hill' block"),
+            (
+                {
+                    "type": "j2finitestrain",
+                    "Plastic": {"K": 5.0, "mu": 2.0, "H": 0.1, "tauy0": 0.01},
+                },
+                "'Plastic' block",
+            ),
+        ],
+        ids=["registered", "hill", "j2"],
+    )
+    def test_plastic_cards_refuse_it(self, card, source, scalars) -> None:
+        """Their laws take two isotropic moduli; C_voigt would be ignored."""
+        elastic = {**_ORTHOTROPIC, **scalars}
+        with pytest.raises(ValidationError, match="does not support anisotropic") as caught:
+            MaterialConfig.model_validate({"id": 0, **card, "Elastic": elastic})
+        assert source in str(caught.value)
+
+    @pytest.mark.parametrize(
+        ("card", "block"),
+        [
+            ({"type": "ElasticAnisotropic", "Anisotropic": _ORTHOTROPIC}, "Anisotropic"),
+            (
+                {
+                    "type": "HyperElasticHGO",
+                    "HGO": {
+                        "model": "hgo",
+                        "mu": 1.0,
+                        "kappa": 10.0,
+                        "fibers": [{"a0": [1.0, 0.0, 0.0], "k1": 1.0, "k2": 1.0}],
+                    },
+                },
+                "HGO",
+            ),
+            (
+                {
+                    "type": "HyperElasticNeoHookeanLogJ",
+                    "NeoHookeanLogJ": {"model": "neo_hookean_logj", "lam": 2.0, "mu": 1.0},
+                },
+                "NeoHookeanLogJ",
+            ),
+        ],
+        ids=["anisotropic", "hgo", "neo-hookean"],
+    )
+    def test_types_with_a_block_of_their_own_refuse_a_second_stiffness(self, card, block) -> None:
+        assert MaterialConfig.model_validate({"id": 0, **card}).type == card["type"]
+        with pytest.raises(ValidationError, match=f"'{block}'"):
+            MaterialConfig.model_validate({"id": 0, **card, "Elastic": _ORTHOTROPIC})
+
+    @pytest.mark.parametrize("split", ["spectral", "modal_amor"])
+    def test_both_ways_refuse_a_mechanical_split_with_the_same_words(self, split) -> None:
+        pf = {
+            "pf_type": split,
+            "mechanical_degradation": split,
+            "params": {"model": "at2_miehe", "Gc": 4.7, "ell": 0.125},
+        }
+        messages = []
+        for card in (
+            {"type": "Elastic", "Elastic": _ORTHOTROPIC},
+            {"type": "ElasticAnisotropic", "Anisotropic": _ORTHOTROPIC},
+        ):
+            with pytest.raises(ValueError, match="requires formulation='small_strain'") as caught:
+                self._law({**card, "PF_model": pf})
+            messages.append(str(caught.value))
+        assert messages[0] == messages[1]
 
 
 class TestBehaviourCriterionBlocks:

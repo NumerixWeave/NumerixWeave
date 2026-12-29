@@ -8,7 +8,7 @@ macroscopic load is an off-axis shear (F_xy) so the in-plane-tilted fibres carry
 asymmetric stress and the per-tow orientation is visible in the PK1 field <P>.
 
 A second config, ``config_hill.yaml``, swaps the stateless HGO tows for
-finite-strain anisotropic (Hill 1948) PLASTIC tows (the P4-3 oriented history
+finite-strain anisotropic (Hill 1948) PLASTIC tows (the oriented history
 route, MINRES inner solve).
 
 Usage:

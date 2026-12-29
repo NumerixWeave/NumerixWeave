@@ -68,6 +68,63 @@ def assemble_dense_helmholtz(
     return np.eye(n_total, dtype=np.float64) + coeff * a_mat
 
 
+def assemble_dense_variable_helmholtz(
+    diffusivity: np.ndarray,
+    dx: float,
+    coeff: float,
+    face_kinds: dict[str, str],
+) -> np.ndarray:
+    """Dense ``H = I - coeff·∇·(D ∇·)`` of the species update's conservative stencils.
+
+    Every link of a cell to an axial or face-diagonal neighbour carries ``w·D_link``. In 2-D
+    the weights are 2/3 (axial) and 1/6 (diagonal). A diagonal ``D_link`` is the mean ``Q`` of
+    the four cells around the shared corner, an axial one ``(D_I + D_J + Q_1 + Q_2)/4`` with
+    the two corners of the face. In 3-D the weights are 1/3 and 1/6 and ``D_link`` is the
+    mean of the two cells.
+    """
+    shape = diffusivity.shape
+    ndim = len(shape)
+    axes = ("x", "y", "z")[:ndim]
+    size = int(np.prod(shape))
+    matrix = np.eye(size)
+
+    def at(index: tuple[int, ...], offset: tuple[int, ...]) -> tuple[int, ...]:
+        return tuple(
+            fold(index[d] + offset[d], shape[d], face_kinds[f"{a}_min"], face_kinds[f"{a}_max"])
+            for d, a in enumerate(axes)
+        )
+
+    offsets = [o for o in np.ndindex(*(3,) * ndim) if sum(abs(v - 1) for v in o) in (1, 2)]
+    for index in np.ndindex(*shape):
+        row = int(np.ravel_multi_index(index, shape))
+        for raw in offsets:
+            offset = tuple(int(v) - 1 for v in raw)
+            diagonal = sum(map(abs, offset)) == 2
+            here, there = diffusivity[index], diffusivity[at(index, offset)]
+            if ndim == 3:
+                weight, link = (1 / 6 if diagonal else 1 / 3), 0.5 * (here + there)
+            else:
+
+                def corner(sx: int, sy: int, index: tuple[int, ...] = index) -> float:
+                    cells = ((0, 0), (sx, 0), (0, sy), (sx, sy))
+                    return float(np.mean([diffusivity[at(index, cell)] for cell in cells]))
+
+                if diagonal:
+                    weight, link = 1 / 6, corner(*offset)
+                else:
+                    ends = (1, -1)
+                    if offset[0]:
+                        corners = [corner(offset[0], end) for end in ends]
+                    else:
+                        corners = [corner(end, offset[1]) for end in ends]
+                    weight, link = 2 / 3, 0.25 * (here + there + sum(corners))
+            column = int(np.ravel_multi_index(at(index, offset), shape))
+            value = coeff * weight * link / dx**2
+            matrix[row, row] += value
+            matrix[row, column] -= value
+    return matrix
+
+
 def numpy_g_and_mask(
     shape: tuple[int, ...],
     components: int,

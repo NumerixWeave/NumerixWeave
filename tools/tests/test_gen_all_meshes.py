@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -146,8 +147,15 @@ def test_every_demo_config_mesh_is_committed_or_in_the_manifest(manifest):
             repo_rel = str(target)
         if repo_rel not in tracked:
             missing.append(f"{cfg.relative_to(REPO_ROOT)} -> {rel}")
-    # The 27 specimen is rebuilt by run.py on every run and is not a manifest entry.
-    assert [m for m in missing if "27_composite_boxel" not in m] == []
+    # Their run.py writes these meshes on every run, so they are no manifest entries.
+    built_by_run = ("27_composite_boxel", "31_chaboche_cyclic_cube")
+    assert [m for m in missing if not any(demo in m for demo in built_by_run)] == []
+
+
+def test_only_the_meshes_with_an_unstructured_cross_section_depend_on_the_processor(manifest):
+    unstructured = {"plate_hole_quarter", "round_bar_quarter"}
+    for e in manifest:
+        assert e.processor_dependent == (e.generator.get("geometry") in unstructured), e.name
 
 
 def test_default_selection_holds_no_large_mesh(manifest):
@@ -168,6 +176,8 @@ def test_default_selection_holds_no_large_mesh(manifest):
         ([_entry("a", "a.inp", generator={"kind": "script", "args": []})], "needs 'script'"),
         ([_entry("a", "a.inp", generator={"kind": "refine", "source": "nope"})], "unknown"),
         ([{"name": "a", "path": "a.inp"}], "has no 'generate'"),
+        ([_entry("a", "a.inp", processor_dependent="yes")], "must be true or false"),
+        ([_entry("a", "a.inp", processor_dependent=True)], "needs the reference 'sha256'"),
     ],
 )
 def test_malformed_manifests_are_rejected(entries, message):
@@ -267,11 +277,55 @@ def test_gmsh_required_reads_the_environment(monkeypatch, value, required):
     assert gam.gmsh_required() is required
 
 
-def test_a_digest_mismatch_fails_and_keeps_the_file(fake_repo, capsys):
-    manifest = _write_manifest(fake_repo, [_entry("a", "m/a.inp", sha256="0" * 64)])
+@pytest.mark.parametrize(
+    ("machine", "flag"),
+    [
+        ("arm64", {"processor_dependent": True}),
+        ("aarch64", {"processor_dependent": True}),
+        ("arm64", {}),
+        ("x86_64", {}),
+        ("x86_64", {"processor_dependent": False}),
+    ],
+)
+def test_a_digest_mismatch_fails_and_keeps_the_file(fake_repo, monkeypatch, capsys, machine, flag):
+    monkeypatch.setattr(gam.platform, "machine", lambda: machine)
+    manifest = _write_manifest(fake_repo, [_entry("a", "m/a.inp", sha256="0" * 64, **flag)])
     assert gam.main(["--manifest", str(manifest), "--repo-root", str(fake_repo)]) == 1
     assert (fake_repo / "m/a.inp").is_file()
-    assert "sha256 differs" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "sha256 differs" in out and "Note:" not in out
+    (fake_repo / "m/a.inp").unlink()
+    with pytest.raises(RuntimeError, match="differs from"):
+        gam.ensure(["a"], manifest=manifest, repo_root=fake_repo)
+
+
+def test_a_processor_dependent_mesh_may_differ_from_the_reference_on_x86(
+    fake_repo, monkeypatch, capsys
+):
+    monkeypatch.setattr(gam.platform, "machine", lambda: "x86_64")
+    entry = _entry("a", "m/a.inp", sha256="0" * 64, processor_dependent=True)
+    manifest = _write_manifest(fake_repo, [entry])
+    assert gam.main(["--manifest", str(manifest), "--repo-root", str(fake_repo)]) == 0
+    assert (fake_repo / "m/a.inp").is_file()
+    out = capsys.readouterr().out
+    assert "not the reference mesh" in out and "README" in out
+    assert "1 generated, 0 already present, 0 failed" in out
+    # The demos and the tests that read the mesh build it this way.
+    (fake_repo / "m/a.inp").unlink()
+    (result,) = gam.ensure(["a"], manifest=manifest, repo_root=fake_repo)
+    assert result.status == "generated"
+
+
+def test_a_processor_dependent_mesh_equal_to_the_reference_gets_no_note(
+    fake_repo, monkeypatch, capsys
+):
+    monkeypatch.setattr(gam.platform, "machine", lambda: "x86_64")
+    reference = hashlib.sha256(b"mesh a.inp\n").hexdigest()
+    entry = _entry("a", "m/a.inp", sha256=reference, processor_dependent=True)
+    manifest = _write_manifest(fake_repo, [entry])
+    assert gam.main(["--manifest", str(manifest), "--repo-root", str(fake_repo)]) == 0
+    out = capsys.readouterr().out
+    assert "sha256 matches" in out and "Note:" not in out
 
 
 def test_list_prints_every_entry(fake_repo, capsys):

@@ -13,7 +13,8 @@
   device at the end of every step (one host read per step) and raises ``FloatingPointError`` or
   warns, per ``nan_inf_raise``.
 
-Relative CSV paths resolve against the working directory, like ``output.directory``.
+Relative CSV paths resolve against the working directory, like ``output.directory``. A restarted run
+keeps the rows of the steps before its checkpoint and writes the later ones again.
 """
 
 from __future__ import annotations
@@ -66,12 +67,30 @@ def _mech_columns(mech: Any) -> dict[str, Any]:
     return {f"mech_{k}": mech.get(k) for k in _MECH_KEYS}
 
 
+def _rows_before(path: Path, columns: tuple[str, ...], first_step: int) -> list[dict[str, str]]:
+    """The complete rows of ``path`` of the steps before ``first_step``."""
+    if first_step == 0 or not path.exists():
+        return []
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle)
+        if tuple(reader.fieldnames or ()) != columns:
+            raise ValueError(
+                f"{path} has other columns than this run writes, so a restart cannot continue it. "
+                "Move it away or set another path."
+            )
+        # A run that was stopped may have left a part of its last row.
+        rows = [row for row in reader if None not in row.values()]
+    return [row for row in rows if int(row["step"]) < first_step]
+
+
 class _CsvSink:
-    def __init__(self, path: Path, columns: tuple[str, ...]) -> None:
+    def __init__(self, path: Path, columns: tuple[str, ...], kept: list[dict[str, str]]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._handle = path.open("w", newline="")
         self._writer = csv.DictWriter(self._handle, fieldnames=list(columns))
         self._writer.writeheader()
+        self._writer.writerows(kept)
+        self._handle.flush()
 
     def write(self, row: dict[str, Any]) -> None:
         self._writer.writerow(row)
@@ -83,7 +102,11 @@ class _CsvSink:
 
 
 class RunDiagnostics:
-    """Debug outputs for one ``UnifiedSimManager.run`` call."""
+    """Debug outputs for one ``UnifiedSimManager.run`` call, which starts at ``first_step``.
+
+    The constructor reads the CSV files of an earlier run and refuses what cannot be continued;
+    :meth:`open` is the first to change them.
+    """
 
     def __init__(
         self,
@@ -95,20 +118,23 @@ class RunDiagnostics:
         step_diagnostics_csv: Path | None,
         sim_data: Any | None,
         stagger_rows: bool,
+        first_step: int = 0,
     ) -> None:
         self._print = bool(print_solver_diagnostics)
         self._nan_raise = bool(nan_inf_raise)
         self._stagger_rows = bool(stagger_rows)
-        self._iter_sink = (
-            _CsvSink(Path(solver_iteration_csv), ITERATION_COLUMNS)
-            if solver_iteration_csv is not None
-            else None
-        )
-        self._step_sink = (
-            _CsvSink(Path(step_diagnostics_csv), STEP_COLUMNS)
-            if step_diagnostics_csv is not None
-            else None
-        )
+        self._files = [
+            None if path is None else (Path(path), columns)
+            for path, columns in (
+                (solver_iteration_csv, ITERATION_COLUMNS),
+                (step_diagnostics_csv, STEP_COLUMNS),
+            )
+        ]
+        self._kept = [
+            [] if file is None else _rows_before(*file, first_step) for file in self._files
+        ]
+        self._iter_sink: _CsvSink | None = None
+        self._step_sink: _CsvSink | None = None
         self._counter: NonFiniteCounter | None = None
         self._check_host = False
         if check_nan_inf:
@@ -119,10 +145,17 @@ class RunDiagnostics:
             else:
                 self._check_host = True
 
+    def open(self) -> None:
+        """Start the CSV files with the rows they keep. Call it before the first record."""
+        self._iter_sink, self._step_sink = (
+            None if file is None else _CsvSink(*file, rows)
+            for file, rows in zip(self._files, self._kept, strict=True)
+        )
+
     @property
     def wants_stagger_records(self) -> bool:
         """True when stagger-pass records should be routed here."""
-        return self._stagger_rows and (self._iter_sink is not None or self._print)
+        return self._stagger_rows and (self._files[0] is not None or self._print)
 
     def on_stagger(self, step_idx: int, record: dict[str, Any]) -> None:
         """Strategy ``stagger_progress_fn`` hook: one row per outer stagger pass."""

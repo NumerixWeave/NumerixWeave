@@ -9,7 +9,7 @@
     "package": "tipf",
     "module": "tipf.Sim_managers.strategies.implicit_fd",
     "file": "apps/tipf/src/tipf/Sim_managers/strategies/implicit_fd.py",
-    "symbol": "ImplicitFDStrategy._eval_residual",
+    "symbol": "ImplicitFDStrategy.step",
     "line_hint": "step-start state restoration in a finally block"
   },
   "found_by": {

@@ -15,6 +15,8 @@ consistent internal force. The derivation is in docs/apps/tifem/workflows/fbar-h
 import taichi as ti
 import taichi.math as tm
 
+from ticonstit.utils import native_inverse3
+
 
 class FBarKinematicsMixin:
     """F-bar element dilatation; needs ``self.Sim`` (element, ``Vol0``) only."""
@@ -41,23 +43,39 @@ class FBarKinematicsMixin:
         if ti.static(self._fbar_mode == "centroid"):
             dN_dxi = self.Sim.element.get_dN(0.0, 0.0, 0.0)
             J_ref = Nodes_xyz.transpose() @ dN_dxi
-            dN_dX = dN_dxi @ J_ref.inverse()
-            F = U.transpose() @ dN_dX + eye
-            J_bar = F.determinant()
-            g_bar = dN_dX @ F.inverse()
+            if ti.static(native_inverse3.use_native(J_ref)):
+                dN_dX = dN_dxi @ native_inverse3.native_inverse3(J_ref)
+                F = U.transpose() @ dN_dX + eye
+                Finv, J_bar, _status = native_inverse3.native_inverse3_det(F)
+                g_bar = dN_dX @ Finv
+            else:
+                dN_dX = dN_dxi @ J_ref.inverse()
+                F = U.transpose() @ dN_dX + eye
+                J_bar = F.determinant()
+                g_bar = dN_dX @ F.inverse()
         elif ti.static(self._fbar_mode == "volume_average"):
             v_sum = J_bar * 0.0
             V_sum = J_bar * 0.0
             for GPi in range(self.Sim.element.nGP):
                 dN_dxi = self.Sim.element.dN_at_GP(GPi)
                 J_ref = Nodes_xyz.transpose() @ dN_dxi
-                dN_dX = dN_dxi @ J_ref.inverse()
-                F = U.transpose() @ dN_dX + eye
-                detF = F.determinant()
-                w0 = self.Sim.element.GPs[GPi][3] * J_ref.determinant()
-                v_sum += w0 * detF
-                V_sum += w0
-                g_bar += (w0 * detF) * (dN_dX @ F.inverse())
+                if ti.static(native_inverse3.use_native(J_ref)):
+                    J_ref_inv, det_J_ref, _status_ref = native_inverse3.native_inverse3_det(J_ref)
+                    dN_dX = dN_dxi @ J_ref_inv
+                    F = U.transpose() @ dN_dX + eye
+                    Finv, detF, _status = native_inverse3.native_inverse3_det(F)
+                    w0 = self.Sim.element.GPs[GPi][3] * det_J_ref
+                    v_sum += w0 * detF
+                    V_sum += w0
+                    g_bar += (w0 * detF) * (dN_dX @ Finv)
+                else:
+                    dN_dX = dN_dxi @ J_ref.inverse()
+                    F = U.transpose() @ dN_dX + eye
+                    detF = F.determinant()
+                    w0 = self.Sim.element.GPs[GPi][3] * J_ref.determinant()
+                    v_sum += w0 * detF
+                    V_sum += w0
+                    g_bar += (w0 * detF) * (dN_dX @ F.inverse())
             J_bar = v_sum / V_sum
             g_bar = g_bar / v_sum
         return J_bar, g_bar

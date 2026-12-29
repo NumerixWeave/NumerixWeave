@@ -56,7 +56,8 @@ wall ramp is not replayed.
 
 Other erosion routes still write checkpoints when `checkpoint_frequency > 0`,
 with a warning: those checkpoints do not hold the erosion latch, the reduced
-lumped mass or the energy ledger, so `restart_from` is refused on them.
+lumped mass or the energy ledger, so `restart_from` is refused on them. Without exactly two
+material cards the configuration is refused at validation; with two, when the checkpoint is read.
 
 When the continuation first earns a diagnostic row, it appends rows to
 `erosion_log.restart-step-<N>.csv` in the configured output directory, where `<N>`
@@ -89,7 +90,7 @@ total counts, and how many were set off by the distortion trigger alone.
 step). On the total-Lagrangian route the explicit dt follows the smallest current element length
 (the deformed-mesh CFL). An element squeezed flat at a finite speed then makes dt shrink
 geometrically, and the time never reaches the collapse. The fem/12 `hex20_contact` variant is an
-example: HEX20 elements next to the eroded impact face were 98-99.8 % shear-damaged and pressed
+example (seen with ASB `Gc = 1.6e4`): HEX20 elements next to the eroded impact face were 98-99.8 % shear-damaged and pressed
 onto the wall at constant volume (`det F ~ 1`), so neither `phi_threshold` nor `min_jacobian`
 fired. Deleting such an element lets dt grow back to the limit of the remaining mesh, never above
 the initial dt. The events record `n_collapsed`. Without the trigger, the run stops with
@@ -120,14 +121,17 @@ mode, so with the collapse trigger alone no element would become pressure-only.
 * **Mass.** The lumped mass is rebuilt without the eroded elements. A node still attached to a
   live element keeps a positive mass (its live elements' HRZ share). A node with no live
   element left (an orphan) is frozen: `v = a = 0` from then on, a placeholder mass of 1 in the
-  corrector (its force is zero) and zero kinetic mass in the ledger. The acceleration of the
+  corrector (its force is zero) and zero kinetic mass in the ledger. A prescribed displacement
+  or velocity no longer moves it. The acceleration of the
   remaining nodes is restated as `a = -F / m_new`, so the next step starts from a consistent
   state.
 * **Time step.** tifem's explicit `dt` starts at `initialize` from the reference mesh (the
   P-wave CFL, the hourglass element bound and the damage limit). On the total-Lagrangian route
   the P-wave part then follows the deformed mesh: every `_CFL_REFRESH_INTERVAL` steps the
   smallest current element length rescales it, and dt is cut once the running step would exceed
-  `_CFL_COURANT_MAX` of that length (`_refresh_deformed_cfl`). Deleted elements (every eroded
+  `_courant_max` of that length (`_refresh_deformed_cfl`; at most 0.97 of what one free element
+  allows, see the architecture overview). When the elements change shape, that value is taken again
+  from the live elements of the deformed mesh. Deleted elements (every eroded
   one under `delete`) are left out of that length, and `_estimate_min_element_length` skips
   eroded elements, so a removed element never sets dt; after a collapse erosion
   (`min_cfl_ratio`) `_regrow_deformed_cfl` raises dt back to the limit of the remaining mesh,
@@ -140,6 +144,17 @@ mode, so with the collapse trigger alone no element would become pressure-only.
   1 would degrade the live neighbours, which is exactly the spurious spreading to avoid. The
   eroded element counts as fully damaged through the `eroded` flag, and its orphaned nodes are
   pinned to `phi = 1` (both fields) and leave the damage update (zero residual, placeholder lump).
+
+* **Loads.** A follower `pressure` load (HEX8 faces only) ends with the element that owns its
+  face: the first force evaluation after the deletion leaves that face out. A pressure-only
+  element (`compression_only`, state 1) carries compression, so its face keeps the load until the
+  element is deleted (state 2). The other faces of the region keep their load, also on the nodes
+  they share with the deleted one, and the faces a deletion opens carry none. The test reads the
+  erosion state on the device; a run without erosion does not compile it. In a decomposed run the
+  rank that holds a face holds its element, so nothing is exchanged for it.
+  `traction` and `body_force` are forces on nodes, not on an element: they go on for the whole
+  run. On an orphaned node they do no work, since the node is frozen; on a node that keeps a live
+  element they move the smaller remaining mass.
 
 * **Contact.** HEX8 retains its existing extension to live nodes and per-node release test.
   HEX20 refreshes the exposed quad8 surface after mechanical mass rebuilding. A cached
@@ -253,16 +268,19 @@ velocity: the impact loss of a perfectly plastic rigid wall) plus the inertial w
 displacement correction. `E_wall` is minus its sum over the dofs that touch an active wall in
 that step, `E_bc_kin` over the Dirichlet dofs (positive = energy removed); the log's
 `E_kin_other` sums the remaining dofs and is the check: the corrector and the ledger form
-`v*` with the same exact halvings, so it is zero. Without `E_wall` the fem/12 balance drifted to
--4.1 % of the 196 J impact energy by 100 us; with it the balance is -6e-14 J, `E_wall` = 8.1 J
-(the ledger table is in the fem/12 README). Erosion books into `E_kin_eroded` the change
+`v*` with the same exact halvings, so it is zero. Without `E_wall` the fem/12 balance would
+miss 7.1 % of the 196 J impact energy at 99 us (`E_wall` = 13.9 J); with it the balance is
+2e-12 J (measured 2026-12-25, the ledger table is in the fem/12 README). Erosion books into `E_kin_eroded` the change
 of the modified kinetic energy `sum m (|v|^2/2 - dt^2/8 |a|^2)` when the mass drops and the
 orphans freeze. The internal energy splits as `E_int_live = sum_live W_e` and
 `E_int_eroded = sum_eroded W_e`, with `W_e` the trapezoidal work of each element's internal force
 (hourglass and F-bar terms included); an eroded element adds the release work of its last force
 over one step, then stays constant. `W_loads = sum_e W_e - W_F` is the work of the external
-loads. Under `compression_only` a pressure-only element's `W_e` keeps accruing its pressure
-work, so `E_int_eroded` holds the eroded elements' compressive (stored, recoverable) energy;
+loads. The pressure on a deleted element leaves the same way: it is part of the `F_n+1` that the
+erosion event restates the acceleration with, `a_n+1 = -F_n+1 / m_new`, and that the ledger
+keeps, and it is absent from `F_n+2`. `W_loads` so gets the release work of its last force over
+one step, and the identity above, which holds for any `F`, still closes. Under
+`compression_only` a pressure-only element's `W_e` keeps accruing its pressure work, so `E_int_eroded` holds the eroded elements' compressive (stored, recoverable) energy;
 the central-difference identity is unchanged, so the balance still closes to round-off on a free
 body (`test_element_erosion_compression_only.py`).
 
@@ -294,17 +312,20 @@ written fields (VTU cell data, npz) whenever erosion is on.
 `<output.directory>/erosion_log.csv` has one row per erosion step and every `log_interval`
 steps: `step, time, n_eroded, n_new, n_frozen_nodes, KE, E_int_live, E_int_eroded,
 E_kin_eroded, E_wall, E_bc_kin, E_kin_other, W_F, W_R, W_loads, C, balance, balance_rel` (`compression_only` adds
-`n_deleted` before `n_frozen_nodes`).
+`n_deleted` before `n_frozen_nodes`). `step` counts from 1; the output frame of step `n` is
+number `n - 1`.
 
 ## Limits
 
 * **Compression-only results.** fem/26 (Zhang 2023 shell, quick mesh, `field: combined` 0.95,
   `min_jacobian: 0.1`): the run reaches 6 us with 342 elements eroded (52 of them deleted by the
   guard, none frozen), R_i = 3.20 mm at 3.7 us (3.20 mm without erosion, 3.24 mm in the paper;
-  3.96 mm under `delete`) and the ledger closes to 6e-15. fem/12 (coupled, F-bar, ASB `Gc = 1.6e4`) reaches
-  100 us, but the guard deletes 1208 of the 1455 eroded elements (crushed against the wall),
-  144 of 2002 steps miss the PF stagger against 98 under `delete`, and it runs 27 % longer; both
-  modes close the ledger once `E_wall` is booked. On a rigid-wall impact the mode buys little.
+  3.96 mm under `delete`) and the ledger closes to 6e-15. fem/12 (coupled, F-bar, ASB `Gc = 1.1e4`; measured on
+  2026-12-25) reaches 100 us with the same shear-band and spall onsets as under `delete`, and
+  both modes close the ledger to round-off. But it takes 165509 steps against 12256, 13.5 times
+  as many: the guard deletes 1181 of the 1300 eroded elements (crushed against the wall), and
+  the ones that stay flatten and shorten the stable step, down to 9.9e-11 s against 8.2e-10 s.
+  On a rigid-wall impact the mode costs much and buys little.
 
 * **Under `mode: delete` an eroded element carries no compression.** tifem has no
   fragment-to-fragment contact, so a crack whose elements erode can no longer close: whatever
@@ -317,17 +338,29 @@ E_kin_eroded, E_wall, E_bc_kin, E_kin_other, W_F, W_R, W_loads, C, balance, bala
   stay open (fem/12: the impact-face shear band, removed against the wall), or keep `field`
   narrow and use `min_jacobian` as the safety trigger.
 
-* A follower pressure load on a face of an eroded element keeps acting on its nodes; on an
-  orphaned node it does nothing (the node is frozen).
+* The load of a deleted face is not moved to the face the deletion opens, as a gas or a fluid
+  would move it (issue 1486). A run whose loaded surface erodes therefore loses load.
+* A decomposed run (`parallel.decomposition`) erodes on the coupled `JohnsonCook` route only, in
+  either mode, without contact and without checkpoints. A node is frozen when no rank holds an
+  element with mass at it, and its damage is pinned to 1 when no rank holds one with a phase
+  field. The lumped masses are summed over the ranks after an erosion that
+  changes them: under `compression_only` the nodal mass only when an element is deleted, on
+  whichever rank. The guard and the pressure of a pressure-only element are evaluated on the rank
+  that holds it, with the time step all ranks share. The ledger is that of the whole mesh: rank 0
+  writes one `erosion_log.csv` (`n_deleted` included) in the run's output directory, and each rank
+  writes `eroded` of its own elements.
 * A wall that is armed but not yet active when an element erodes is not extended (its plane is
   only known at activation); fem/12 releases its wall at 5 us, before any erosion.
 
 Code: `tifem.FE_integrators._erosion.ErosionMixin` (latch, criterion, zeroing, element work),
 `tifem.Sim_managers.strategies._erosion.ErosionDriver` (mass, damage lumps, ledger, log),
 `tifem.Sim_managers.strategies._erosion_kernels` (device ledger sums, collapse latch, erosion
-event kernels).
-Tests: `apps/tifem/tests/integration/pff/test_element_erosion.py`,
+event kernels), `tifem.Sim_managers.strategies._erosion_distributed` (what the ranks of a
+decomposed run agree on).
+Tests: `apps/tifem/tests/integration/time_integration/test_parallel_explicit_erosion.py`,
+`apps/tifem/tests/integration/pff/test_element_erosion.py`,
 `apps/tifem/tests/integration/pff/test_element_erosion_compression_only.py`,
+`apps/tifem/tests/integration/pff/test_element_erosion_loads.py`,
 `apps/tifem/tests/integration/pff/test_element_erosion_collapse.py`,
 `apps/tifem/tests/integration/pff/test_element_erosion_device_pass.py`,
 `apps/tifem/tests/integration/pff/test_element_erosion_device_events.py`,

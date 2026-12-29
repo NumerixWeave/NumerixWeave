@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import taichi as ti
 
+from ..utils.backend import coefficient_kernel
 from ..utils.spd_contract import chebyshev_coefficients
 from .base import PreconditionerBase
 
@@ -31,13 +32,13 @@ def _zero(dst: ti.template()):
         dst[I] = ti.zero(dst[I])
 
 
-@ti.kernel
+@coefficient_kernel
 def _scale(dst: ti.template(), a: float):
     for I in ti.grouped(dst):
         dst[I] = a * dst[I]
 
 
-@ti.kernel
+@coefficient_kernel
 def _axpy(dst: ti.template(), a: float, x: ti.template()):
     for I in ti.grouped(dst):
         dst[I] = dst[I] + a * x[I]

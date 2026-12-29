@@ -125,16 +125,27 @@ temperature condition only rewrites its constraint value at the start of a step;
   tolerance for such loading. The phase-field check stays an
   absolute L2 change (the field lies in $[0, 1]$) against `solver.damage.stagger_tol`, and
   `solver.damage.max_stagger` caps the passes (10 without a `solver.damage` block). A step
-  that runs out of passes follows `solver.thermal.on_stagger_failure`: `raise` (default)
-  stops the run, naming the step, the pass count and each field change against its tolerance;
-  `accept_last` keeps the last pass, commits it like a converged step (stress, strain, plastic
-  state, eigenstrain start temperature, phase field and drive history advance), logs a warning
-  and reports the step as not converged. The displacement check is this route's mechanical
-  convergence test (one linear solve per pass), so an accepted step is not in equilibrium to
-  `solver.mechanical.stagger_tol`. The first pass compares with the step start, so with
-  `max_stagger: 1` any step in which a field moves is unconverged. A last pass whose
-  mechanical linear solve failed is never committed. Cut-back (`solver.time.cutback`) does not
-  apply to this route: no smaller step is tried before the policy acts.
+  that runs out of passes follows `solver.thermal.on_stagger_failure`. Under `raise` (default)
+  the step fails: it is rolled back to the last accepted state and retried with a smaller dt
+  (`solver.time.cutback`), and the run stops with `CutbackBudgetExhausted` when the cuts are used
+  up. With `solver.time.cutback.enabled: false` the run stops at once. The message names the pass
+  count and each field change against its tolerance. `accept_last` keeps the last pass, commits it
+  like a converged step (stress, strain, plastic state, eigenstrain start temperature, phase
+  field and drive history advance), logs a warning and reports the step as not converged. The
+  displacement check is this route's mechanical convergence test (one linear solve per pass), so
+  an accepted step is not in equilibrium to `solver.mechanical.stagger_tol`. The first
+  pass compares with the step start, so with `max_stagger: 1` any step in which a field moves is
+  unconverged. A pass whose mechanical or phase-field linear solve failed never
+  counts as converged; if it is the last one, the step is cut under either policy. With
+  the cut-back off, `raise` stops the run and `accept_last` goes on without committing the step.
+  A failed thermal solve, a failed direct mechanical solve, a failed local return and a
+  non-finite field also cut the step. Every sub-step is one backward-Euler step with its own dt
+  from the last accepted temperature, so the plastic heat of a rejected trial does not count. For the mechanical solve the message names
+  the solver, the preconditioner, the iterations, the residual and its tolerance: raise
+  `solver.mechanical.nk_krylov_maxiter` (500 iterations when the deck does not set it) or use a
+  stronger `solver.mechanical.preconditioner`, for example `hp_multigrid` on a large mesh. The
+  thermal solve follows `solver.thermal.preconditioner`,
+  `rtol` and `maxiter`; with the cut-back off the run stops when it fails.
 - `implicit_dynamic` (elastic and rate-form routes): one mechanical solve per step, before the
   thermal step, so the mechanics of step $n$ sees the temperature at the end of step $n-1$.
   Under a prescribed ramp the thermal stress lags the temperature by one step.
@@ -277,7 +288,8 @@ equilibrium. `test_eigenstrain_corotational_convergence.py` refines exact rotati
 checks the documented second order for both free expansion and held shape.
 `test_eigenstrain_adiabatic_drive.py` also covers the adiabatic drive under restart,
 cut-back (quasi-static and implicit dynamic), TL implicit dynamics, grouped TL and an EOS card
-(quasi-static runs with the thermal PDE on use the stagger, which has no cut-back);
+(the cut-back of quasi-static runs with the thermal PDE on, which use the stagger, is tested in
+`test_step_cutback_rollback.py`);
 `test_eigenstrain_compact_storage.py` the adiabatic drive under compact plastic storage;
 `test_eigenstrain_rate_form_closed_forms.py` the rate-form closed forms, EOS cards and
 small-strain orthotropic expansion on the single, grouped and implicit-dynamic rate-form routes,

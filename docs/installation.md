@@ -8,7 +8,7 @@ commands below needs a checkout of the repository.
 
 ## Install the beta
 
-The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+The beta uses NW_Engine 0.2 (`nw-engine` on PyPI), which supplies the `taichi` import package.
 Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
 arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 
@@ -23,15 +23,22 @@ NW_Engine supply the same `taichi` import package.
 
 `nw-capabilities` is the import-light contract package that the applications'
 capability providers depend on and that a client such as NumerixWeave Studio
-talks to; its status is alpha. `nw-flowtrace`, the execution-flow tracer, is a
-workspace member for development and is not published: it is not on PyPI and no
-extra installs it.
+talks to; its status is alpha. It also holds the case tools for AI assistants and
+the command line, see [AI assistants and the case tools](capabilities/assistant.md).
+`nw-flowtrace`, the execution-flow tracer, is a workspace member for
+development and is not published: it is not on PyPI and no extra installs it.
 
 `uv pip install` accepts the same arguments.
 
 Between NumerixWeave packages the requirements are pinned to one minor
-version (`nw-ticonstit>=0.18.0,<0.19`): under 0.x versioning a minor release
-may change the API, so upgrade the packages together, using the same release wheel listing.
+version (`nw-ticonstit>=0.20.0,<0.21`): under 0.x versioning a minor release
+may change the API, so upgrade the packages together. The bundle does the same for the engine:
+`numerixweave-engine` 0.2 takes `nw-engine>=0.2,<0.3`. To upgrade an environment, name the bundle
+with its extras:
+
+```bash
+pip install --upgrade "numerixweave-engine[all]"
+```
 
 ### Optional extras
 
@@ -59,6 +66,7 @@ may change the API, so upgrade the packages together, using the same release whe
 | | `torch` | `torch` (the `host` transport over gloo, and the `nccl` transport) |
 | | `full` | both of the above |
 | `nw-capabilities` | `server` | FastAPI and Uvicorn, for hosting the local capability service |
+| | `mcp` | the MCP SDK, for the server that offers the [case tools](capabilities/assistant.md) to an AI assistant |
 
 Example: `pip install "numerixweave-engine[tifem]" "nw-tifem[mesh,viz]"`.
 
@@ -103,7 +111,7 @@ uv sync --all-packages
 uv run pytest libs/tisolvers/tests -q
 ```
 
-The workspace root installs `nw-engine` from PyPI. Engine wheels exist only for
+The workspace root installs `nw-engine` 0.2 from PyPI. Engine wheels exist only for
 CPython 3.12 on Linux x86_64, Linux aarch64 and macOS arm64, so the workspace
 requires Python 3.12; `uv sync` selects or downloads it.
 

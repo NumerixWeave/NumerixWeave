@@ -16,6 +16,7 @@ from .loads import (
 from .manager import BCContext
 from .pressure import PressureLoad, hex8_boundary_faces
 from .radiation import RadiationBC
+from .roller import RollerContact
 from .utils import copy_field, subtract_fields, zero_field
 
 __all__ = [
@@ -30,6 +31,7 @@ __all__ = [
     "PressureLoad",
     "RadiationBC",
     "RigidWallContact",
+    "RollerContact",
     "SurfaceIntegralLoad",
     "copy_field",
     "hex8_boundary_faces",

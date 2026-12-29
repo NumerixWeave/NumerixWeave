@@ -2,7 +2,11 @@
 
 import pytest
 
-from tifem.cli.to_vtu import main
+from tifem.cli.to_vtu import _build_parser, main
+
+
+def test_spr_fits_are_linear_by_default(tmp_path):
+    assert _build_parser().parse_args([str(tmp_path)]).spr_order == "Linear"
 
 
 def test_help_exits_zero_and_names_the_command(capsys):

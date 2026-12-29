@@ -1252,12 +1252,12 @@ def test_gmres_backend_selection(monkeypatch):
         _gmres_small_solve_backend("device", ti.f64)
     with pytest.raises(ValueError, match="unknown"):
         _gmres_small_solve_backend("other", ti.f64)
-    nw = SimpleNamespace(capabilities=lambda: {"version": 6}, supports=lambda *a, **kw: True)
+    nw = SimpleNamespace(capabilities=lambda: {"version": 7}, supports=lambda *a, **kw: True)
     monkeypatch.setattr(ti, "nw", nw, raising=False)
     assert _gmres_small_solve_backend("auto", ti.f64) == "host"
     with pytest.raises(ValueError, match="device GMRES"):
         _gmres_small_solve_backend("device", ti.f64)
-    nw.capabilities = lambda: {"version": 7}
+    nw.capabilities = lambda: {"version": 8}
     nw.supports = lambda *a, **kw: False
     assert _gmres_small_solve_backend("auto", ti.f32) == "host"
     arch = ti.lang.impl.current_cfg().arch
@@ -1274,11 +1274,11 @@ def _require_device_gmres():
     arch = ti.lang.impl.current_cfg().arch
     if (
         nw is None
-        or nw.capabilities().get("version", 0) < 7
+        or nw.capabilities().get("version", 0) < 8
         or arch not in (ti.cpu, ti.cuda)
         or not nw.supports("solvers.givens_rotation", dtype=ti.f64, arch=arch)
     ):
-        pytest.skip("requires capabilities version 7 with device Givens rotations")
+        pytest.skip("requires capabilities version 8 with device Givens rotations")
 
 
 @pytest.fixture(params=[False, True], ids=["strict", "fast"])
@@ -1652,3 +1652,42 @@ def test_fused_presets():
     )
     with pytest.raises(ValueError, match="reorth_policy"):
         GMRESSolver(layout, reorth_policy="sometimes")
+
+
+# ---------------------------------------------------------------------------
+# f64 fields under an f32 default: Arnoldi coefficients keep f64 precision
+# ---------------------------------------------------------------------------
+
+
+def _relative_error(got: float, a: np.ndarray, b: np.ndarray) -> float:
+    exact = math.fsum(float(x) * float(y) for x, y in zip(a.tolist(), b.tolist(), strict=True))
+    return abs(got - exact) / abs(exact)
+
+
+@pytest.mark.parametrize("reduction_mode", ["kahan", "pairwise"])
+def test_projection_coefficient_keeps_f64_precision_under_f32_default(
+    taichi_suite_init, reduction_mode
+):
+    # Entries in [1, 2) with full 53-bit mantissas and positive products: the f64 dot is
+    # well conditioned (relative error about 1e-15), while one product rounded to f32
+    # anywhere costs about 1e-8. Subnormals play no part, so the result does not depend on
+    # whether the machine flushes them.
+    taichi_suite_init(default_fp=ti.f32)
+    n = 64
+    solver = GMRESSolver(
+        LayoutSpec(ndim=1, dims=(n,), kind="scalar"),
+        dtype=ti.f64,
+        restart=2,
+        reduction_mode=reduction_mode,
+    )
+    (w,) = new_fields(solver, ["w"])
+    rng = np.random.default_rng(20261219)
+    v = 1.0 + rng.random(n)
+    values = 1.0 + rng.random(n)
+    basis = solver.V.to_numpy()
+    basis[:, 0] = v
+    solver.V.from_numpy(basis)
+    w.from_numpy(values)
+
+    coefficient = solver._dot_V(0, w)
+    assert _relative_error(coefficient, v, values) < 1e-13

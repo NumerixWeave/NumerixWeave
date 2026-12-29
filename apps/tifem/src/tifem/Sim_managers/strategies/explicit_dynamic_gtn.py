@@ -58,8 +58,10 @@ class ExplicitDynamicGTNStrategy(ExplicitDynamicStrategy):
         The parent's ``_step`` resolves dt (ramp windows, the end time, the deformed-mesh CFL;
         the setter pushes it to ``sim.dt`` before the stress update reads it), calls this and
         archives the state. The stress update evolves the porosity once per step and the
-        element-failure pass runs on its result before the internal force is assembled. The
-        grouped generalized-GTN operator takes the parent's grouped trial.
+        element-failure pass runs on its result before the internal force is assembled. A point
+        whose local return fails in every sub-step attempt has not taken its strain increment, and
+        the ungrouped step has no snapshot to retry from: the run stops at the next read of the
+        flags (``_check_steps``). The grouped operators take the parent's grouped trial.
         """
         if self._grouped_step_snapshot is not None:
             return super()._advance_explicit_trial()
@@ -68,6 +70,9 @@ class ExplicitDynamicGTNStrategy(ExplicitDynamicStrategy):
         t = self._step_end_time()
 
         self._update_bcs(t)
+
+        # The predictor integrates the prescribed motion of the velocity-driven DOFs.
+        self._apply_predictor_velocity_bcs()
 
         # Predictor: u^{n+1} = u^n + dt*v^n + 0.5*dt^2*a^n
         self._update_displacement()

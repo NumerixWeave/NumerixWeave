@@ -3,6 +3,8 @@
 Convergence, breakdown and candidate commits are decided on device; within a
 restart block nothing is read back. ``host_stop_check=True`` reads one i32 flag
 per block; ``False`` runs the full ``maxiter`` schedule with only the final export.
+With a ``CollectiveSpace`` the partial sums are summed over the ranks between the
+kernels that produce them and the kernels that read them (see :class:`FGMRESSolver`).
 """
 
 import math
@@ -12,14 +14,45 @@ import taichi as ti
 
 from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
-from .base import LayoutSpec, LinearSolverBase, PreconditionerBase
+from .base import LayoutSpec, LinearSolverBase, PreconditionerBase, check_restart_capacity
 
 
 @ti.data_oriented
 class FGMRESSolver(LinearSolverBase):
-    """Right-flexible GMRES with retained preconditioned vectors ``Z``."""
+    """Right-flexible GMRES with retained preconditioned vectors ``Z``.
+
+    Each restart block runs Arnoldi with two classical Gram-Schmidt passes per column,
+    then builds one candidate iterate, certifies it on the true residual and commits or
+    rejects it. ``solve`` returns ``(info, iters, rnorm)``: 0 converged, 1 maxiter,
+    2 breakdown or a non-finite value, -1 no operator.
+
+    Distributed use: with a ``space`` (a ``CollectiveSpace``) every partial sum counts
+    owned entries only and is summed over the ranks before a kernel reads it: the initial
+    residual, right-hand side and non-finite count; both Gram-Schmidt coefficient sets
+    (the first with the incoming ``||w||^2``); the squared norm after the second pass;
+    the candidate's true residual and non-finite count. The numerical-failure flag of the
+    candidate accumulation is OR-ed over the ranks before the candidate is masked,
+    applied, judged or committed. Every breakdown, convergence, commit, restart and
+    failure is therefore decided from the same numbers on every rank. Products and
+    squared norms are formed in the reduction dtype. Each solve starts with one
+    agreement collective (``agree_solve``) that also compares the restart length,
+    ``host_stop_check`` and whether a masked operator is set; ``reduction_mode`` is
+    not compared, since this class always folds partial lanes.
+
+    The preconditioner may change from one application to the next (that is what the
+    flexible variant is for), but where ownership matters only classes declaring
+    ``POINTWISE_APPLY`` are accepted, and any change must follow the count of active
+    applications, which every rank sees alike, not rank-local data. On a space without
+    ghosts a class that declares ``COLLECTIVE_APPLY`` is accepted too, with ghosts only one
+    that also declares ``EXCHANGES_GHOSTS``; it is one fixed
+    operator, and it is applied in inactive slots as well, so that the ranks stay in step.
+    An inner Krylov solve or any other preconditioner is refused there. The operator must
+    refresh the halo entries of its input and complete the owned rows of its output on
+    every call, also when the masked form is called with an inactive slot.
+    """
 
     supports_masked_operator = True
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -32,11 +65,13 @@ class FGMRESSolver(LinearSolverBase):
         name="FGMRES",
         *,
         reductions=None,
+        space=None,
     ):
-        if max_restart is None:
-            max_restart = restart
-        if not 2 <= restart <= max_restart <= 100:
-            raise ValueError("require 2 <= restart <= max_restart <= 100")
+        restart, max_restart = check_restart_capacity(type(self).__name__, restart, max_restart)
+        # The bases hold ``max_restart + 1`` (V) and ``max_restart`` (Z) vectors of the
+        # layout's size; there is no fixed ceiling.
+        if not 2 <= restart <= max_restart:
+            raise ValueError("require 2 <= restart <= max_restart")
         if restart > 40:
             warnings.warn(
                 f"FGMRES restart={restart} has quadratic orthogonalization cost",
@@ -52,8 +87,22 @@ class FGMRESSolver(LinearSolverBase):
         self.host_stop_check = bool(host_stop_check)
         # Needed by _partials_lanes_needed(), called from the base constructor.
         self._fgmres_lanes = max_restart + 2
+        # Local scalars of the small QR solve are Taichi's default float unless typed.
+        # Under default_fp=ti.f32 they would round f64 Hessenberg entries to f32 and
+        # overflow or flush for f64 fields, so those fields type them as f64; every
+        # other dtype combination keeps its arithmetic.
+        default_fp = ti.lang.impl.get_runtime().default_fp
+        self._coeff_dtype = ti.f64 if dtype == ti.f64 and default_fp != ti.f64 else float
+        # With a space every partial sum counts owned entries only and the squared norm
+        # of each column is summed over the ranks between its fold and the QR update.
+        self._owned_sums = space is not None
         super().__init__(
-            layout, dtype=dtype, reduction_mode=reduction_mode, name=name, reductions=reductions
+            layout,
+            dtype=dtype,
+            reduction_mode=reduction_mode,
+            name=name,
+            reductions=reductions,
+            space=space,
         )
 
     def _partials_lanes_needed(self):
@@ -126,6 +175,9 @@ class FGMRESSolver(LinearSolverBase):
         self.builder.place(self.active)
         self.builder.dense(ti.i, 8).place(self.diag)
         self.builder.place(self.norm_acc, self.norm_comp)
+        if self._device_sums:
+            self._failure = ti.field(ti.i32, name="fgmres_failure")
+            self.builder.place(self._failure)
         self.fields = finalize_tree(self.builder)
 
     def can_escalate_restart(self):
@@ -218,6 +270,14 @@ class FGMRESSolver(LinearSolverBase):
         return s
 
     @ti.func
+    def _owned_entry(self, I) -> ti.i32:
+        """1 if entry ``I`` enters a reduction: every entry, or the owned ones with a space."""
+        owned = 1
+        if ti.static(self._owned_sums):
+            owned = self.space._is_owned(I)
+        return owned
+
+    @ti.func
     def _finite_value(self, a: ti.template()):
         # Exponent-bit test: ``a == a`` folds to true under fast math.
         ok = 1
@@ -243,15 +303,16 @@ class FGMRESSolver(LinearSolverBase):
         for I in ti.grouped(b):
             rv = b[I] - self.Ax[I]
             self.r[I] = rv
-            slot = self._partial_slot(self._lin_index(I))
-            ti.atomic_add(self.acc_partials[0, slot], self._inner(rv, rv))
-            ti.atomic_add(self.acc_partials[1, slot], self._inner(b[I], b[I]))
-            if (
-                not self._finite_value(rv)
-                or not self._finite_value(b[I])
-                or not self._finite_value(x[I])
-            ):
-                ti.atomic_add(self.acc_partials[2, slot], 1.0)
+            if self._owned_entry(I):
+                slot = self._partial_slot(self._lin_index(I))
+                ti.atomic_add(self.acc_partials[0, slot], self._inner(rv, rv))
+                ti.atomic_add(self.acc_partials[1, slot], self._inner(b[I], b[I]))
+                if (
+                    not self._finite_value(rv)
+                    or not self._finite_value(b[I])
+                    or not self._finite_value(x[I])
+                ):
+                    ti.atomic_add(self.acc_partials[2, slot], 1.0)
 
     @ti.kernel
     def _setup_initial(self, rtol: float, atol: float):
@@ -275,7 +336,7 @@ class FGMRESSolver(LinearSolverBase):
         self.state[3] = 0  # cycle length
         self.state[4] = 0  # numerical failure
         self.state[5] = 0  # candidate active
-        self.state[6] = 0  # Arnoldi frozen after near-breakdown
+        self.state[6] = 0  # Arnoldi frozen: 1 near-breakdown, 2 estimated residual small enough
         self.state[7] = 1  # operator useful calls (initial residual)
         for i in range(ti.static(self._max_restart + 1)):
             self.g[i] = 0.0
@@ -318,11 +379,13 @@ class FGMRESSolver(LinearSolverBase):
             slot = self._partial_slot(self._lin_index(I))
             value = self.w[I] if self.active[None] != 0 else self._zero_value()
             self.w[I] = value
-            for i in range(j + 1):
-                ti.atomic_add(
-                    self.acc_partials[i, slot], self._inner(self._basis_get(self.V, i, I), value)
-                )
-            ti.atomic_add(self.acc_partials[j + 1, slot], self._inner(value, value))
+            if self._owned_entry(I):
+                for i in range(j + 1):
+                    ti.atomic_add(
+                        self.acc_partials[i, slot],
+                        self._inner(self._basis_get(self.V, i, I), value),
+                    )
+                ti.atomic_add(self.acc_partials[j + 1, slot], self._inner(value, value))
 
     @ti.kernel
     def _subtract_first_second_partials(self, j: ti.i32):
@@ -334,11 +397,13 @@ class FGMRESSolver(LinearSolverBase):
                 value -= self.h_first[i] * self._basis_get(self.V, i, I)
             value = ti.cast(value, self.dtype)
             self.w1[I] = value
-            slot = self._partial_slot(self._lin_index(I))
-            for i in range(j + 1):
-                ti.atomic_add(
-                    self.acc_partials[i, slot], self._inner(self._basis_get(self.V, i, I), value)
-                )
+            if self._owned_entry(I):
+                slot = self._partial_slot(self._lin_index(I))
+                for i in range(j + 1):
+                    ti.atomic_add(
+                        self.acc_partials[i, slot],
+                        self._inner(self._basis_get(self.V, i, I), value),
+                    )
 
     @ti.kernel
     def _second_subtract_norm_partials(self, j: ti.i32):
@@ -350,15 +415,23 @@ class FGMRESSolver(LinearSolverBase):
                 value -= self.h_second[i] * self._basis_get(self.V, i, I)
             value = ti.cast(value, self.dtype)
             self.w1[I] = value
-            ti.atomic_add(
-                self.acc_partials[0, self._partial_slot(self._lin_index(I))],
-                self._inner(value, value),
-            )
+            if self._owned_entry(I):
+                ti.atomic_add(
+                    self.acc_partials[0, self._partial_slot(self._lin_index(I))],
+                    self._inner(value, value),
+                )
 
     @ti.kernel
     def _finish_column(self, j: ti.i32):
-        # The norm fold and the small QR update share one kernel call.
-        self._fold_lane_into(self.norm_acc, self.norm_comp, 0, j)
+        """Hessenberg column, Givens QR and breakdown or failure status of column ``j``.
+
+        Serially the squared norm of the new vector is folded here, in the same launch.
+        On a space the caller has folded it and summed it over the ranks into
+        ``norm_acc`` (:meth:`_sum_column_norm`), so this kernel and every test in it
+        read the same values on every rank.
+        """
+        if ti.static(not self._owned_sums):
+            self._fold_lane_into(self.norm_acc, self.norm_comp, 0, j)
         if self.active[None] != 0:
             eps = 2.220446049250313e-16
             if ti.static(self.dtype == ti.f32):
@@ -381,7 +454,7 @@ class FGMRESSolver(LinearSolverBase):
             a = self.R[j, j]
             b = self.R[j + 1, j]
             scale = ti.max(ti.abs(a), ti.abs(b))
-            den = 0.0
+            den = ti.cast(0.0, self._coeff_dtype)
             if scale > 0.0:
                 den = scale * ti.sqrt((a / scale) * (a / scale) + (b / scale) * (b / scale))
             if den > 0.0 and finite:
@@ -405,6 +478,11 @@ class FGMRESSolver(LinearSolverBase):
             elif breakdown:
                 # Freeze the remaining slots; the candidate is certified at the block boundary.
                 self.state[6] = 1
+            elif ti.abs(self.g[j + 1]) <= self.scalars[2]:
+                # The estimated residual meets the tolerance. More columns would only add
+                # normalized rounding errors; on a singular consistent system these lie in the
+                # null space, where the residual cannot see them.
+                self.state[6] = 2
 
     @ti.kernel
     def _normalize_next(self, j: ti.i32):
@@ -431,7 +509,7 @@ class FGMRESSolver(LinearSolverBase):
             i = m - 1 - ii
             if 0 <= i < m:
                 rhs = self.g[i]
-                rowmax = 0.0
+                rowmax = ti.cast(0.0, self._coeff_dtype)
                 for k in range(i, m):
                     rowmax = ti.max(rowmax, ti.abs(self.R[i, k]))
                 for k in range(i + 1, m):
@@ -458,7 +536,7 @@ class FGMRESSolver(LinearSolverBase):
             else:
                 value = self._zero_value()
             self.candidate[I] = value
-            if self.state[5] != 0 and not self._finite_value(value):
+            if self._owned_entry(I) and self.state[5] != 0 and not self._finite_value(value):
                 self.state[4] = 1
 
     @ti.kernel
@@ -481,7 +559,7 @@ class FGMRESSolver(LinearSolverBase):
             rv = b[I] - self.candidate_Ax[I]
             finite = self._finite_value(self.candidate[I]) and self._finite_value(rv)
             slot = self._partial_slot(self._lin_index(I))
-            if self.state[5] != 0 and self.state[4] == 0:
+            if self.state[5] != 0 and self.state[4] == 0 and self._owned_entry(I):
                 ti.atomic_add(self.acc_partials[0, slot], self._inner(rv, rv))
                 if not finite:
                     ti.atomic_add(self.acc_partials[1, slot], 1.0)
@@ -500,7 +578,7 @@ class FGMRESSolver(LinearSolverBase):
                 if norm <= self.scalars[2]:
                     self.state[0] = 0
                     self.state[1] = 0
-                elif self.state[6] != 0:
+                elif self.state[6] == 1:
                     self.state[0] = 0
                     self.state[1] = 2
 
@@ -548,7 +626,46 @@ class FGMRESSolver(LinearSolverBase):
         self.diag[7] = ti.cast(blocks, self._reduce_dtype)
 
     def _fold_lanes(self, count, target):
+        """Fold partial lanes ``[0, count)`` into ``target``; on ranks, sum them over the ranks.
+
+        No kernel reads ``target`` before this returns, so the kernels after it see the
+        global values.
+        """
         self._reduce_lanes_into(target, count)
+        if self._distributed:
+            self.reductions.reduce_lanes(target, count, "sum")
+
+    def _sum_column_norm(self):
+        """Fold this rank's squared column norm into ``norm_acc`` and sum it over the ranks.
+
+        Only on a space: there :meth:`_finish_column` reads ``norm_acc`` instead of folding
+        the lane itself, so its breakdown test and QR update read the global norm.
+        """
+        self._reduce_lane(self.norm_acc, self.norm_comp, 0)
+        self._sum_over_ranks(self.norm_acc)
+
+    @ti.kernel
+    def _load_failure(self):
+        self._failure[None] = self.state[4]
+
+    @ti.kernel
+    def _store_failure(self):
+        self.state[4] = self._failure[None]
+
+    def _agree_candidate_failure(self):
+        """OR the candidate's numerical-failure flag ``state[4]`` over the ranks.
+
+        The accumulation tests only this rank's owned entries, so one rank may see a
+        non-finite candidate the others do not. Every later step of the block (the input
+        mask, the masked operator call, the decision and the commit) reads the OR-ed flag,
+        so all ranks discard the candidate together or keep it together.
+        """
+        if self._device_sums:
+            self._load_failure()
+            self.reductions.reduce_scalars((self._failure,), "or")
+            self._store_failure()
+        elif self._distributed:
+            self.state[4] = self.reductions.or_bits(int(self.state[4]))
 
     def _apply_operator_masked(self, out, inp, active):
         if self._A_apply_masked is not None:
@@ -565,10 +682,33 @@ class FGMRESSolver(LinearSolverBase):
         maxiter=500,
         precond: PreconditionerBase | None = None,
     ):
+        """Solve ``A x = b`` from the given ``x``; see the class docstring for ``info``.
+
+        A NaN or infinite tolerance returns ``info = 2`` with ``x`` unchanged and the
+        initial true residual: an outer solver that scales its tolerance by a non-finite
+        residual norm then sees a failed solve, as with ``GMRESSolver``.
+
+        Raises:
+            ValueError: ``rtol`` or ``atol`` is negative.
+            DistributedReductionsUnsupported: with a space, the preconditioner is refused
+                by :meth:`refuse_unqualified_preconditioner` on some rank (raised on
+                every rank).
+            CollectiveFailure: with a space on more than one rank, the ranks disagree on
+                the solve's controls or one failed its admission (see :meth:`agree_solve`).
+        """
+        if self.space is not None:
+            # The installed preconditioner is used when ``precond`` is None.
+            self.agree_solve(
+                precond if precond is not None else self._precond,
+                rtol,
+                atol,
+                maxiter,
+                fields={"b": b, "x": x},
+            )
         if self._A_apply is None:
             return -1, 0, math.inf
-        if not math.isfinite(rtol) or not math.isfinite(atol) or rtol < 0.0 or atol < 0.0:
-            raise ValueError("rtol and atol must be finite and nonnegative")
+        if rtol < 0.0 or atol < 0.0:
+            raise ValueError("rtol and atol must be nonnegative")
         if precond is not None:
             self.set_preconditioner(precond)
         maxiter = max(0, int(maxiter))
@@ -578,6 +718,8 @@ class FGMRESSolver(LinearSolverBase):
         self._apply_operator_masked(self.Ax, x, self.active)
         self._initial_partials(b, x)
         self._fold_lanes(3, self.h_first)
+        if not (math.isfinite(rtol) and math.isfinite(atol)):
+            return self._reject_tolerances()
         self._setup_initial(rtol, atol)
         self._seed_basis()
 
@@ -603,6 +745,8 @@ class FGMRESSolver(LinearSolverBase):
                 self._subtract_first_second_partials(j)
                 self._fold_lanes(j + 1, self.h_second)
                 self._second_subtract_norm_partials(j)
+                if self._owned_sums:
+                    self._sum_column_norm()
                 self._finish_column(j)
                 self._normalize_next(j)
 
@@ -610,6 +754,7 @@ class FGMRESSolver(LinearSolverBase):
             self._mark_boundary(1)
             self._build_candidate(x)
             self._accumulate_candidate(x)
+            self._agree_candidate_failure()
             self._candidate_input_mask()
             self._refresh_candidate_active()
             self._apply_operator_masked(self.candidate_Ax, self.candidate, self.active)
@@ -622,6 +767,37 @@ class FGMRESSolver(LinearSolverBase):
 
         self._finalize(1 + launched + blocks, blocks)
         return self._export_result()
+
+    def _reject_tolerances(self):
+        """End a solve whose tolerance is NaN or infinite: ``info = 2``, no iteration.
+
+        Decided on the host because the kernels' ``ti.max`` may drop a NaN. The ranks have
+        agreed on the tolerances, so all of them end here, after the same collectives.
+        """
+        self._setup_initial(0.0, 0.0)  # the initial residual norm and the counters
+        self.active[None] = 0
+        self.state[0] = 0
+        self.state[1] = 2
+        self.scalars[2] = math.nan  # no acceptance threshold
+        self._finalize(1, 0)
+        return self._export_result()
+
+    def solve_signature_extras(self) -> tuple[tuple[str, float], ...]:
+        """The controls that set the number and order of collectives of a solve.
+
+        The restart length sets the columns per block; ``host_stop_check`` whether the
+        schedule stops at the first converged block; a masked operator whether masked
+        slots call the operator at all, which matters to an operator that exchanges halos.
+        """
+        return (
+            ("restart", float(self.restart)),
+            ("host_stop_check", float(self.host_stop_check)),
+            ("masked operator", float(self._A_apply_masked is not None)),
+        )
+
+    def solve_reduction_mode(self) -> str:
+        """Always ``"kahan"``: this class folds partial lanes whatever ``reduction_mode``."""
+        return "kahan"
 
     def _export_result(self):
         """Export the terminal diagnostic (the only bulk transfer) and return ``(info, iters, rnorm)``.

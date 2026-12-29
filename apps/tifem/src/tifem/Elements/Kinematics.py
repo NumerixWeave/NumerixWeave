@@ -9,7 +9,7 @@ from math import sqrt
 import taichi as ti
 import taichi.math as tm
 
-from ticonstit.utils import native_tensor
+from ticonstit.utils import native_inverse3, native_tensor
 
 #: (row, column) of each tensorial-Voigt slot [xx, yy, zz, xy, xz, yz].
 _VOIGT_PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
@@ -188,6 +188,9 @@ class TLCorotated:
         """Pull a spatial tangent back to the material frame; ``opt_in`` as in
         :meth:`rotate_tangent_selected_path`."""
         if ti.static(native_tensor.selected_path(C_V.element_type(), "mandel", opt_in) == "native"):
+            if ti.static(native_inverse3.use_native(F)):
+                Finv, J, _status = native_inverse3.native_inverse3_det(F)
+                return self.transform_tangent_voigt_tensorial(C_V, Finv, J, True, opt_in)
             return self.transform_tangent_voigt_tensorial(
                 C_V, F.inverse(), F.determinant(), True, opt_in
             )
@@ -326,8 +329,13 @@ class TLCorotated:
 
     @ti.func
     def spatial_to_PK2(self, sigma_spatial, F):
-        J = F.determinant()
-        Finv = F.inverse()
+        Finv = F * 0
+        J = F[0, 0] * 0
+        if ti.static(native_inverse3.use_native(F)):
+            Finv, J, _status = native_inverse3.native_inverse3_det(F)
+        else:
+            J = F.determinant()
+            Finv = F.inverse()
         return J * (Finv @ sigma_spatial @ Finv.transpose())
 
     @ti.func
@@ -339,8 +347,13 @@ class TLCorotated:
         (the unnormalised Voigt basis would double-count shear). The result is symmetrised,
         which spoils asymmetric tangents (e.g. Jaumann-rate GTN) in Newton-Krylov.
         """
-        Finv = F.inverse()
-        J = F.determinant()
+        Finv = F * 0
+        J = F[0, 0] * 0
+        if ti.static(native_inverse3.use_native(F)):
+            Finv, J, _status = native_inverse3.native_inverse3_det(F)
+        else:
+            Finv = F.inverse()
+            J = F.determinant()
         C_M = self.C_voigt_tensorial_to_mandel(C_spatial_6)
         # Mandel push operator; the pushed bases depend only on a and are hoisted out of the A-loop.
         pushed = ti.static([Finv @ self.mandel_basis(a) @ Finv.transpose() for a in range(6)])
@@ -403,9 +416,16 @@ class TLCorotated:
         δP = J [c : sym(δF F⁻¹) + σ tr(sym(δF F⁻¹))] F⁻ᵀ − τ F⁻ᵀ δFᵀ F⁻ᵀ, τ = Jσ.
         Element stiffness: K_ab += ∇_X N_a : δP(e_k ⊗ ∇_X N_b) w0.
         """
-        Finv = F.inverse()
-        FinvT = Finv.transpose()
-        J = F.determinant()
+        Finv = F * 0
+        FinvT = F * 0
+        J = F[0, 0] * 0
+        if ti.static(native_inverse3.use_native(F)):
+            Finv, J, _status = native_inverse3.native_inverse3_det(F)
+            FinvT = Finv.transpose()
+        else:
+            Finv = F.inverse()
+            FinvT = Finv.transpose()
+            J = F.determinant()
         tau = J * sigma_spatial
 
         X = dF @ Finv

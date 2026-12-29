@@ -19,6 +19,7 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+import taichi as ti
 
 pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
 
@@ -207,3 +208,43 @@ def test_inert_thermal_stagger_moves_like_plain_explicit(tmp_path, material, dri
         assert got["time"] == ref["time"]
         for name in ("Displacement", "Velocity", "Stress"):
             np.testing.assert_array_equal(got[name], ref[name], err_msg=f"{name} at step {n}")
+
+
+def test_deleted_points_take_no_update_on_the_stagger(tmp_path, monkeypatch):
+    """An element with four failed points is deleted whole. Its points do not enter the law again,
+    which rejects them here; a rejected live point stops the run."""
+    manager = _manager(tmp_path, "gtn", "velocity", thermal=True)
+    strategy = manager.strategy
+    sim = strategy._get_sim()
+    law = sim.Constit
+    update = law.Stress_Update_substepped_elem
+    rejected = ti.field(ti.i32, shape=())
+    rejected[None] = -1
+
+    @ti.func
+    def reject(inp, element, max_substeps, cut_factor):
+        out, used = update(inp, element, max_substeps, cut_factor)
+        if element == rejected[None]:
+            out.converged = 0
+            out.failure = 1
+        return out, used
+
+    monkeypatch.setattr(law, "Stress_Update_substepped_elem", reject)
+    strategy.initialize()
+    porosity = sim.VolFrc.to_numpy()
+    porosity[1, :4] = 0.24
+    sim.VolFrc.from_numpy(porosity)
+
+    def step(number):
+        strategy._step_count = number
+        strategy._time = strategy._step().time
+
+    step(1)
+    np.testing.assert_array_equal(sim.is_vanished.to_numpy(), [[0] * 8, [2] * 8, [0] * 8])
+    rejected[None] = 1
+    step(2)
+    step(3)
+    np.testing.assert_array_equal(sim.ramp_counter.to_numpy()[1], 47.0)
+    rejected[None] = 2
+    with pytest.raises(RuntimeError, match="local GTN return failed at element 2"):
+        step(4)

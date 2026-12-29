@@ -70,7 +70,7 @@ class _PointKernels:
         self.sig = ti.Vector.field(6, ti.f64, shape=())
         self.D = ti.Vector.field(6, ti.f64, shape=())
         self.sc = ti.field(ti.f64, shape=(4,))  # peeq_n, f_n, chi_n, theta
-        self.x = ti.field(ti.f64, shape=(3,))  # dEp, dEq, edot for the local system
+        self.x = ti.field(ti.f64, shape=(2,))  # dEp, dEq for the local system
         self.o_s = ti.Vector.field(6, ti.f64, shape=())
         self.o_sc = ti.field(ti.f64, shape=(8,))
         self.cep = ti.Matrix.field(6, 6, ti.f64, shape=())
@@ -127,26 +127,33 @@ class _PointKernels:
                 s_n = sig[None]
                 sb_n, _h = m._matrix_flow_stress(sc[0], 0.0, _T, 1.0, gp)
                 chi_eff = m._stress_nuc_threshold(sc[2], sb_n, (s_n[0] + s_n[1] + s_n[2]) / 3.0)
-                _p, _q, _sb, _dm, _f, R1, R2, J11, J12, J21, J22 = m._implicit_local_system(
+                inp = m._make_input(D[None], s_n, sc[0], sc[1], _T, _DT)
+                p, q, sb, deM, f, _ok = m._implicit_state(
+                    x[0], x[1], p_tr, q_tr, s_tr, normal, chi_eff, inp, gp
+                )
+                dpdq, dpdp, _ds, _df = m._eval_dphi(q, p, sb, f, gp)
+                J11, J12, J21, J22, _t1, _t2, _t3, _t4, _t5, _t6, _t7 = m._implicit_jacobian(
                     x[0],
                     x[1],
-                    x[2],
+                    f,
+                    deM / _DT,
                     p_tr,
                     q_tr,
-                    s_tr,
-                    normal,
+                    (s_n[0] + s_n[1] + s_n[2]) / 3.0,
+                    sb_n,
                     sc[0],
                     sc[1],
-                    chi_eff,
                     _T,
+                    _DT,
                     1.0,
                     1,
+                    sc[2],
                     gp,
                     0.0,
                     0.0,
                 )
-                rj[0] = R1
-                rj[1] = R2
+                rj[0] = x[0] * dpdq - x[1] * dpdp
+                rj[1] = m._eval_phi(q, p, sb, f, gp)
                 rj[2] = J11
                 rj[3] = J12
                 rj[4] = J21
@@ -170,9 +177,9 @@ class _PointKernels:
         self._k_cep()
         return self.cep[None].to_numpy()
 
-    def local(self, sigma_n, D, peeq_n, f_n, chi_n, dEp, dEq, edot):
+    def local(self, sigma_n, D, peeq_n, f_n, chi_n, dEp, dEq):
         self._set(sigma_n, D, peeq_n, f_n, chi_n, 1.0)
-        self.x[0], self.x[1], self.x[2] = dEp, dEq, edot
+        self.x[0], self.x[1] = dEp, dEq
         self._k_local()
         r = self.rj.to_numpy()
         return r[:2].copy(), r[2:].reshape(2, 2).copy()
@@ -238,13 +245,16 @@ def _tangent_plateau(k, peeq_n, chi_n, theta):
 
 @pytest.mark.parametrize("do_rate", [0, 1])
 def test_implicit_local_jacobian_matches_fd(env, do_rate):
-    """J = d(R1, R2)/d(dEp, dEq) of the Implicit map, stress nucleation on, below/at/above/cut."""
+    """J = d(R1, R2)/d(dEp, dEq) of the Implicit map, stress nucleation on, below/at/above/cut.
+
+    The flow stress follows the matrix strain and rate of each perturbed state.
+    """
     k = env[("Implicit", do_rate)]
     for label, (peeq_n, chi_n) in _fd_states(k).items():
         _s, out = k.step(_FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n)
         assert out[6] == 1.0, label
-        dEp, dEq, edot = out[0], out[1], out[2]
-        _R, J = k.local(_FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n, dEp, dEq, edot)
+        dEp, dEq = out[0], out[1]
+        _R, J = k.local(_FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n, dEp, dEq)
         scale = max(abs(dEp), abs(dEq))
         errors = []
         for hrel in (1e-3, 1e-4, 1e-5, 1e-6, 1e-7):
@@ -252,12 +262,8 @@ def test_implicit_local_jacobian_matches_fd(env, do_rate):
             for j in range(2):
                 dx = [0.0, 0.0]
                 dx[j] = hrel * scale
-                Rp, _ = k.local(
-                    _FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n, dEp + dx[0], dEq + dx[1], edot
-                )
-                Rm, _ = k.local(
-                    _FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n, dEp - dx[0], dEq - dx[1], edot
-                )
+                Rp, _ = k.local(_FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n, dEp + dx[0], dEq + dx[1])
+                Rm, _ = k.local(_FD_SIGMA_N, _FD_D, peeq_n, _FD_F, chi_n, dEp - dx[0], dEq - dx[1])
                 JF[:, j] = (Rp - Rm) / (2.0 * hrel * scale)
             # R1 and R2 carry different units: compare row by row.
             errors.append(
@@ -548,7 +554,7 @@ def test_implicit_local_system_and_step_match_the_oracle(oracle_env, case):
     st = _oracle_state(sigma_n, D, peeq_n, f_n, chi_n)
     chi_k = chi_n if math.isfinite(chi_n) else _CHI_UNSET
     for dEp, dEq in ((2.0e-5, 6.0e-4), (5.0e-5, 1.2e-3)):
-        R, J = oracle_env.local(sigma_n, D, peeq_n, f_n, chi_k, dEp, dEq, 0.0)
+        R, J = oracle_env.local(sigma_n, D, peeq_n, f_n, chi_k, dEp, dEq)
         np.testing.assert_allclose(R, o.residual(dEp, dEq, st), rtol=1e-10, atol=1e-14)
         np.testing.assert_allclose(J, o.jacobian(dEp, dEq, st), rtol=1e-10)
     dEp, dEq, ok = o._newton_aravas(st, 1e-6, 1e-3, tol=1e-13)

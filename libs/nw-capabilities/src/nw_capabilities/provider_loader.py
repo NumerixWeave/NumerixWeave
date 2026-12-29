@@ -20,14 +20,17 @@ from .contracts import (
     SemanticVersion,
     is_incompatible_major,
 )
-from .discovery import DiscoveredProvider, ProviderLoadResult
+from .discovery import DiscoveredProvider
 from .provider import ProviderRegistration
 
-PROVIDER_API_VERSION = SemanticVersion(major=1, minor=0, patch=0)
+PROVIDER_API_VERSION = SemanticVersion(major=1, minor=1, patch=0)
 # Each descriptor loads in a fresh Python process, so the measured time includes
 # interpreter start-up, which alone can take about half a second on a loaded machine or a
 # network file system. The budget only has to catch a descriptor that hangs.
 DEFAULT_DESCRIPTOR_TIME_BUDGET_SECONDS = 30.0
+#: A descriptor that ran out of time is read again after this pause. A busy machine is a passing
+#: cause, and without the pause a descriptor that always hangs would hold up every listing.
+DESCRIPTOR_RETRY_SECONDS = 30.0
 DEFAULT_BLOCKED_DESCRIPTOR_IMPORTS = frozenset({"taichi", "torch", "tifem", "tifft", "tipf"})
 
 
@@ -147,6 +150,7 @@ def _load_registration_under_guard(
         app_id=str(payload["app_id"]),
         descriptor=descriptor,
         provider_factory=load_selected_provider,
+        label=str(payload["label"]),
     )
 
 
@@ -218,7 +222,7 @@ def _incompatible_error(
 
 
 class ProviderLoader:
-    """Own descriptor/provider caches and contain every provider-side failure."""
+    """Own the descriptor cache and the record of provider failures."""
 
     def __init__(
         self,
@@ -233,7 +237,8 @@ class ProviderLoader:
         self.max_descriptor_seconds = max_descriptor_seconds
         self.blocked_descriptor_imports = blocked_descriptor_imports
         self._descriptor_cache: dict[EntryPointIdentity, DiscoveredProvider] = {}
-        self._provider_cache: dict[EntryPointIdentity, ProviderLoadResult] = {}
+        #: When the descriptors that ran out of time may be read again (``time.monotonic``).
+        self._retry_at: dict[EntryPointIdentity, float] = {}
         self._runtime_errors: dict[EntryPointIdentity, ErrorEnvelope] = {}
         self._lock = RLock()
 
@@ -241,8 +246,10 @@ class ProviderLoader:
         identity = EntryPointIdentity.from_entry_point(entry_point)
         with self._lock:
             cached = self._descriptor_cache.get(identity)
-            if cached is not None:
+            retry_at = self._retry_at.get(identity)
+            if cached is not None and (retry_at is None or time.monotonic() < retry_at):
                 return identity, cached
+            self._retry_at.pop(identity, None)
             try:
                 registration = _load_registration_under_guard(
                     identity,
@@ -255,6 +262,8 @@ class ProviderLoader:
                         f"app id {registration.app_id!r}"
                     )
             except Exception as exception:
+                if isinstance(exception, DescriptorTimeBudgetError):
+                    self._retry_at[identity] = time.monotonic() + DESCRIPTOR_RETRY_SECONDS
                 record = DiscoveredProvider(
                     app_id=identity.name,
                     distribution=identity.distribution,
@@ -288,50 +297,9 @@ class ProviderLoader:
             self._descriptor_cache[identity] = record
             return identity, record
 
-    def load_provider(
-        self,
-        identity: EntryPointIdentity,
-        record: DiscoveredProvider,
-    ) -> ProviderLoadResult:
-        if not record.available:
-            return ProviderLoadResult(
-                app_id=record.app_id,
-                descriptor=record.descriptor,
-                error=record.error,
-            )
-        with self._lock:
-            cached = self._provider_cache.get(identity)
-            if cached is not None:
-                return cached
-            try:
-                provider = record.registration.load()
-            except Exception as exception:
-                result = ProviderLoadResult(
-                    app_id=record.app_id,
-                    descriptor=record.descriptor,
-                    error=_failure_error(
-                        identity,
-                        stage="implementation-load",
-                        exception=exception,
-                        producer_version=record.registration.descriptor.provider_api_version,
-                    ),
-                )
-            else:
-                result = ProviderLoadResult(
-                    app_id=record.app_id,
-                    descriptor=record.descriptor,
-                    provider=provider,
-                )
-            self._provider_cache[identity] = result
-            return result
-
     def cached_error(self, identity: EntryPointIdentity) -> ErrorEnvelope | None:
         with self._lock:
-            runtime_error = self._runtime_errors.get(identity)
-            if runtime_error is not None:
-                return runtime_error
-            loaded = self._provider_cache.get(identity)
-            return loaded.error if loaded is not None else None
+            return self._runtime_errors.get(identity)
 
     def record_runtime_failure(
         self,
@@ -351,10 +319,17 @@ class ProviderLoader:
             self._runtime_errors[identity] = error
         return error
 
+    def clear_runtime_failure(self, app_id: str) -> None:
+        """Forget the recorded failure of an app that has answered a call since."""
+        with self._lock:
+            for identity in [item for item in self._runtime_errors if item.name == app_id]:
+                del self._runtime_errors[identity]
+
 
 __all__ = [
     "DEFAULT_BLOCKED_DESCRIPTOR_IMPORTS",
     "DEFAULT_DESCRIPTOR_TIME_BUDGET_SECONDS",
+    "DESCRIPTOR_RETRY_SECONDS",
     "PROVIDER_API_VERSION",
     "DescriptorProbeError",
     "DescriptorTimeBudgetError",

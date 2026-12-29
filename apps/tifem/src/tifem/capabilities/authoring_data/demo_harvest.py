@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from tifem.capabilities.authoring_data.evidence import EvidenceLevel
-from tifem.capabilities.authoring_data.source_inventory import discover_demos, find_repo_root
+from tifem.capabilities.authoring_data.source_inventory import discover_demos, source_root
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime taichi import
     from tifem.Sim_managers.config.schema import SimConfig
@@ -34,6 +34,7 @@ MATERIAL_BLOCK_ATTRS: tuple[str, ...] = (
     "PF_model",
     "Thermal",
     "Cohesive",
+    "Law",
 )
 
 
@@ -221,7 +222,7 @@ def harvest_demos(repo_root: Path | None = None, *, strict: bool = False) -> Har
 
     from tifem.Sim_managers.config.schema import SimConfig
 
-    root = repo_root if repo_root is not None else find_repo_root()
+    root = repo_root if repo_root is not None else source_root()
 
     harvested: list[HarvestedDemo] = []
     failures: list[UnharvestableConfig] = []

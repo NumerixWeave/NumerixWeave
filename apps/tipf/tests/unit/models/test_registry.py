@@ -180,7 +180,7 @@ class TestModelRegistry:
         assert "1" in kks_message
 
     def test_validator_capability_mismatch_anisotropy(self, minimal_config_dict: dict) -> None:
-        """Non-isotropic kinds fail on capability or on missing wiring; isotropic always validates."""
+        """Cubic anisotropy needs a model that declares support; isotropic always validates."""
         from tipf.Sim_managers.config.schema import SimConfig
 
         nested_ok = _nested_config(minimal_config_dict)
@@ -191,7 +191,7 @@ class TestModelRegistry:
         nested_cap = _nested_config(minimal_config_dict)
         nested_cap["physics"] = {
             "model": "_test_fake_isotropic_only",
-            "anisotropy": {"kind": "cubic"},
+            "anisotropy": {"kind": "cubic", "zeta": 0.05, "angle_deg": 0.0},
         }
         with pytest.raises(ValidationError) as exc_cap:
             SimConfig.model_validate(nested_cap)
@@ -200,17 +200,14 @@ class TestModelRegistry:
         assert "anisotropy" in cap_message
         assert "supports_anisotropy" in cap_message
 
-        # multiphase_kks supports anisotropy, but cubic has no construction wiring.
-        nested_wire = _nested_config(minimal_config_dict)
-        nested_wire["physics"] = {
+        # multiphase_kks supports it, as an experimental option.
+        nested_cubic = _nested_config(minimal_config_dict)
+        nested_cubic["physics"] = {
             "model": "multiphase_kks",
-            "anisotropy": {"kind": "cubic"},
+            "anisotropy": {"kind": "cubic", "zeta": 0.05, "angle_deg": 0.0},
         }
-        with pytest.raises(ValidationError) as exc_wire:
-            SimConfig.model_validate(nested_wire)
-        wire_message = str(exc_wire.value)
-        assert "not yet wired" in wire_message
-        assert "isotropic" in wire_message
+        nested_cubic["allow_experimental"] = True
+        assert SimConfig.model_validate(nested_cubic).physics.anisotropy.kind == "cubic"
 
         nested_iso = _nested_config(minimal_config_dict)
         nested_iso["physics"] = {"model": "multiphase_kks", "anisotropy": {"kind": "isotropic"}}

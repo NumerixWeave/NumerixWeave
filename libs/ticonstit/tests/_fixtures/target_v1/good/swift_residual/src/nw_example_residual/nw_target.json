@@ -1,0 +1,42 @@
+{
+  "target": "numerixweave-target/1",
+  "revision": 1,
+  "generator": {"name": "hand-written", "version": "1"},
+  "items": [
+    {
+      "kind": "local_residual/1",
+      "name": "J2SwiftResidual",
+      "version": "1",
+      "licence": "MIT",
+      "device": "j2_swift.py:J2SwiftResidual",
+      "parameters": [
+        {
+          "name": "sigma0",
+          "units": "Pa",
+          "min": 0.0,
+          "min_open": true,
+          "doc": "initial yield radius; also the residual scale"
+        },
+        {"name": "K", "units": "Pa", "min": 0.0, "doc": "hardening factor"},
+        {"name": "n", "units": "1", "min": 0.0, "min_open": true, "max": 1.0, "doc": "exponent"},
+        {"name": "p0", "units": "1", "min": 1e-08, "doc": "strain shift; keeps dR finite at p = 0"}
+      ],
+      "less_than": [],
+      "guards": [],
+      "spec": "spec/j2_swift.yaml",
+      "reference": "reference/j2_swift.json",
+      "sha256": {
+        "j2_swift.py": "19fa7c8ae35ba18dcb54ac7b27a2c6fb2316f5f851a24fed3433e32f8e272bd0",
+        "reference/j2_swift.json": "53492f2f76f7e2676e6708d7725988ba67947290f9ea7a9d30bf8f0f187f5126",
+        "spec/j2_swift.yaml": "eb24f8e4198ec7987bddbae92bbfbfccd91c4e71208391468d95c6e7fc5733d1"
+      },
+      "n_unknowns": 1,
+      "state": [
+        {"name": "p", "kind": "scalar", "initial": 0.0, "units": "1"}
+      ],
+      "rate_dependent": false,
+      "tangent_symmetry": "symmetric",
+      "stiffer_than_elastic": false
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "L20261228-aw78",
+  "date_found": "2026-12-26",
+  "date_fixed": "2026-12-26",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN_Uni",
+    "file": "libs/ticonstit/src/ticonstit/GTN_Uni.py",
+    "symbol": "constitutive_model._Implicit_impl",
+    "line_hint": "rel_flow, size_R1, floor_R1 and r1_norm = sigbar_tr * R1"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Review of the acceptance test of the implicit GTN return: the flow-rule residual was compared with the same absolute number as the yield function."
+  },
+  "symptom": "The implicit GTN return took other iterates, and accepted other states, for the same material in Pa than in MPa. A tiny plastic step under a large pressure could be accepted while the flow rule was violated by about a quarter, because the yield function was already closed.",
+  "root_cause": "The two residuals have different dimensions. Phi has none, but R1 = dEp dPhi/dq - dEq dPhi/dp has the unit strain/stress. Comparing R1 with an absolute tolerance, and adding R1^2 to Phi^2 in the line search, makes both the stop and the accepted step length depend on the unit of stress. With stresses in Pa, R1 is a million times smaller and always passes.",
+  "fix": "R1 is judged relative to the sizes of its own two terms, with a floor from the round-off of the trial stresses. The line search multiplies R1 by the flow stress at the start of the step, so it adds numbers of one dimension.",
+  "prevention": "Write down the dimension of every residual before giving it a tolerance; judge it relative to its own terms and never add residuals of different dimension in a norm. Test unit invariance: run the model with every stress scaled by a power of two (2^20), which rounds nothing, and require equal convergence flags and equal scaled results; add MPa against Pa. See test_the_return_does_not_depend_on_the_unit_of_stress and test_an_accepted_return_follows_the_flow_rule in libs/ticonstit/tests/integration/gtn/test_implicit_return_acceptance.py.",
+  "references": {
+    "commit": "72d64e6ee",
+    "issue": "",
+    "pr": "1525",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

@@ -1,0 +1,35 @@
+{
+  "id": "L20261223-x7dw",
+  "date_found": "2026-12-23",
+  "date_fixed": "2026-12-24",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.damage",
+    "file": "libs/tisolvers/src/tisolvers/damage/pdas_vi.py",
+    "symbol": "_projected_gradient",
+    "line_hint": "also PDASCGSolver's active set, the counts in damage/base.py, and tifft's natural-map kernels in Sim_managers/strategies/sub_solvers/phase_field.py"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "A review of the tifft convergence check, followed by a kernel run with one NaN residual at a point on its lower bound."
+  },
+  "symptom": "A bounded damage solve returned converged with a zero residual when the gradient was NaN or infinite at a point on its bound (tifft phase-field solve, PDAS-VI, PDAS-CG). After the first fix the count of moving entries became NaN on an arm64 CPU, and round() raised before the solver could report nonfinite; CUDA passed.",
+  "root_cause": "ti.min, ti.max and the atomic forms return the finite operand, so the clip removed the NaN before the guard read the result, and clipped an infinity to the bound. Under fast math a float comparison with a NaN has no defined result, so a count set by 'if x != 0.0' could take the value of x itself, and an active set chosen by comparisons moved an infinite entry out of the residual that the stop reads.",
+  "fix": "The guards test the raw inputs by their exponent bits (finite_as), counts use nonzero_as, a point with a non-finite gradient is always free, and non-finite norms end the solve as nonfinite before any count is rounded.",
+  "prevention": "Decide finiteness from the bits of the raw value, before any clip and before any float comparison. Return NaN norms, so that a reader that ignores the flag also fails. Python's max() drops a NaN that is not its first argument. Test NaN and both infinities at each bound and at a free point, on CPU and CUDA. Regression tests: libs/tisolvers/tests/unit/damage/test_damage_nonfinite.py and apps/tifft/tests/unit/strategies/test_natural_map_nonfinite_solve.py.",
+  "references": {
+    "commit": "88b4c4f87",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L124",
+    "L392",
+    "L400"
+  ],
+  "notes": ""
+}

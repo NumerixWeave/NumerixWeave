@@ -23,7 +23,9 @@ from typing import Any
 import numpy as np
 import taichi as ti
 
+from tifem.Sim_managers.strategies._material_trial import reset_failure_flags
 from tifem.utils.field_ops import axpby_field
+from tisolvers.utils.partials import InvalidResidual
 
 
 @dataclass(frozen=True)
@@ -32,7 +34,8 @@ class PredictorResult:
 
     ``reference_norm`` is ``||R||`` at the plain start ``u_n + du_d`` (the Newton
     tolerance reference either way, so the predictor never loosens or tightens the
-    convergence test); ``start_norm`` is ``||R||`` at the start Newton gets.
+    convergence test); ``start_norm`` is ``||R||`` at the start Newton gets. Where ranks flag the
+    plain start as invalid, the reference is the norm of its linearised residual instead.
     """
 
     applied: bool
@@ -60,6 +63,8 @@ class TangentLoadPredictor:
         rtol: float,
         maxiter: int,
         residual_norm: Callable[[Any], float] | None = None,
+        norm: Callable[[Any], float] | None = None,
+        probe_flags: tuple = (),
     ) -> None:
         self.sim = sim
         self.mech_op = mech_op
@@ -67,7 +72,12 @@ class TangentLoadPredictor:
         self.nonlinear = nonlinear
         self.rtol = float(rtol)
         self.maxiter = int(maxiter)
-        self._residual_norm = _norm if residual_norm is None else residual_norm
+        # On several ranks ``norm`` is the global one, so every rank decides alike.
+        self._norm = _norm if norm is None else norm
+        self._residual_norm = self._norm if residual_norm is None else residual_norm
+        # Flags that only rule a state out as a start. They must mark stateless failures (an
+        # inverted element), which leave nothing behind once cleared.
+        self._probe_flags = probe_flags
         u = sim.Displacement
         n = u.n if isinstance(u, ti.MatrixField) else None
 
@@ -81,6 +91,16 @@ class TangentLoadPredictor:
         self._rhs = _like()
         self._corr = _like()
 
+    def _probe(self, force: Any) -> tuple[float, InvalidResidual | None]:
+        """``||R||`` of a state Newton need not start from: ``(inf, error)`` if it is flagged."""
+        try:
+            return self._residual_norm(force), None
+        except InvalidResidual as error:
+            if not self._probe_flags:
+                raise
+            reset_failure_flags(self._probe_flags)
+            return math.inf, error
+
     def predict(
         self,
         *,
@@ -93,7 +113,9 @@ class TangentLoadPredictor:
         ``eval_residual`` writes the Dirichlet-projected residual into ``sim.Force``.
         Falls back to the plain start (BC values written, interior unchanged) when
         there is no Dirichlet increment, the solve breaks down or the prediction does
-        not lower ``||R||``.
+        not lower ``||R||``. The increment can invert the first element layer at the plain
+        start. With ``probe_flags`` such a plain start is no failure while the prediction is
+        valid; without a valid start of either kind ``InvalidResidual`` is raised.
         """
         sim, constraints = self.sim, self.constraints
         u, force = sim.Displacement, sim.Force
@@ -103,13 +125,15 @@ class TangentLoadPredictor:
         self._du.copy_from(u)
         constraints.apply_state(self._du, None)
         axpby_field(self._du, 1.0, self._du, -1.0, self._u_old)
-        du_norm = _norm(self._du)
+        du_norm = self._norm(self._du)
 
         # plain start: the reference norm
         constraints.apply_state(u, None)
         eval_residual()
-        r_plain = self._residual_norm(force)
-        if du_norm == 0.0 or not math.isfinite(r_plain):
+        r_plain, invalid = self._probe(force)
+        if invalid is not None and du_norm == 0.0:
+            raise invalid
+        if invalid is None and (du_norm == 0.0 or not math.isfinite(r_plain)):
             return PredictorResult(False, r_plain, r_plain, reason="no Dirichlet increment")
 
         # linearise at u_n: rhs = -P (R(u_n) + K du_d)
@@ -122,6 +146,8 @@ class TangentLoadPredictor:
         constraints.project_free(self._rhs, self._rhs)
         axpby_field(self._rhs, -1.0, self._rhs, -1.0, force)
         rhs_norm = self._residual_norm(self._rhs)
+        # An inverted plain start has no usable norm; ``rhs`` is its residual to first order.
+        reference = r_plain if invalid is None else rhs_norm
 
         info = 0
         iters = 0
@@ -149,12 +175,14 @@ class TangentLoadPredictor:
         if info != 2:
             axpby_field(u, 1.0, u, 1.0, self._corr)
             eval_residual()
-            r_pred = self._residual_norm(force)
+            r_pred, _ = self._probe(force)
             if math.isfinite(r_pred) and r_pred < r_plain:
-                return PredictorResult(True, r_plain, r_pred, iters, info)
+                return PredictorResult(True, reference, r_pred, iters, info)
             reason = f"prediction did not lower ||R|| ({r_pred:.3e} >= {r_plain:.3e})"
             axpby_field(u, 1.0, self._u_old, 1.0, self._du)
         else:
             reason = "Krylov breakdown in the predictor solve"
+        if invalid is not None:
+            raise invalid
         eval_residual()
         return PredictorResult(False, r_plain, r_plain, iters, info, reason)

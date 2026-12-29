@@ -1,16 +1,18 @@
 """Distributed runs of tipf: one rank per process, the grid cut along x into slabs.
 
-Admitted today: ``binary_allen_cahn`` and isotropic ``multiphase_kks`` with ``explicit_fd``,
-and ``binary_allen_cahn`` with MINRES ``imex_fd`` (:mod:`tipf.parallel.admission`). The
-pieces:
+Admitted today: ``binary_allen_cahn`` and ``multiphase_kks`` with ``explicit_fd`` (KKS also with
+cubic anisotropy in 2-D) and, isotropic, with ``implicit_fd``, and ``binary_allen_cahn`` with
+``imex_fd`` (:mod:`tipf.parallel.admission`). The pieces:
 
 - :mod:`tipf.parallel.admission`: which configurations a decomposition accepts (Taichi-free,
   used by the config schema);
 - :mod:`tipf.parallel.slab`: the x-slab partition of a config, ghost-plane refresh before
   each stage that reads a neighbour, the per-step collective status, and owned-slab
   gather/scatter;
-- :mod:`tipf.parallel.imex`: the distributed Helmholtz operator and the IMEX step (MINRES
-  with the run's reductions, lifted Dirichlet);
+- :mod:`tipf.parallel.imex`: the distributed Helmholtz operator and the IMEX step (a Krylov
+  solve with the run's reductions, lifted Dirichlet);
+- :mod:`tipf.parallel.implicit`: the field operations of a backward-Euler step on a slab,
+  under tisolvers' Newton-Krylov solver, and of the linearly implicit KKS concentration solve;
 - :mod:`tipf.parallel.output`: sharded field dumps (NPZ shards or VTI pieces with a
   ``.pvti`` index), the sharded handoff, versioned manifests and run records, written
   collectively in bounded memory (:mod:`tipf.parallel.staging`,

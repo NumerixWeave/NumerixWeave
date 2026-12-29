@@ -1,8 +1,9 @@
-"""RVE mesh reader: ``MeshClass_RVE`` (meshio file, boundary sets "Surface_<n>_<direction>")."""
+"""RVE mesh reader: ``MeshClass_RVE`` (``read_mesh_file``, boundary sets "Surface_<n>_<direction>")."""
 
-import meshio
 import numpy as np
 import taichi as ti
+
+from tifem.Mesh.mesh_files import read_mesh_file
 
 
 @ti.data_oriented
@@ -16,7 +17,7 @@ class MeshClass_RVE:
 
     def read_mesh(self, mesh_path, factor):
         directions = ["bottom", "top", "left", "right", "front", "back"]
-        mesh = meshio.read(mesh_path)
+        mesh = read_mesh_file(mesh_path)
         element_types = list(mesh.cells_dict.keys())
         print("element types:")
         print(element_types)

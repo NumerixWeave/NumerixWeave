@@ -15,12 +15,19 @@ times the forward-Euler damage limit while the spall band forms (onset ~0.31 us)
   free-surface velocity history agree within stated tolerances, and the difference shrinks
   when the mechanical step is refined (both runs at the same capped ``solver.time.dt``);
 * the damage-increment cap shortens the step after a step that exceeded it;
-* a restart from a checkpoint taken while the cap is active reproduces the uninterrupted run.
+* a restart from a checkpoint taken while the cap is active reproduces the uninterrupted run,
+  and so does one of the unsubcycled run while the damage reaction limits its step;
+* a checkpoint without the reaction tangent, as earlier versions wrote it, loads with a warning:
+  the first step is sized by the tangent of the restored state, far below the mechanical limit.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import math
+import shutil
+from contextlib import contextmanager
 from functools import partial
 
 import numpy as np
@@ -38,6 +45,7 @@ _PURE = {"enabled": True, "max_substeps": 1000, "max_damage_increment": 1.0}
 _FINE_DT = 2.5e-10  # [s] a quarter of the mechanical limit
 _CAP_LIMIT = 0.003  # below the ~0.01 peak nodal rise per step of the uncapped run
 _CHECKPOINT_EVERY = 10
+_OFF_CHECKPOINT_EVERY = 100
 
 
 @pytest.fixture(scope="module")
@@ -49,6 +57,11 @@ def runs(tmp_path_factory, bit_identity_init_kwargs):
         tmp / "capped",
         subcycling={"enabled": True, "max_substeps": 1000, "max_damage_increment": _CAP_LIMIT},
     )
+    off = spall_column_raw(tmp / "off")
+    off["restart"] = {
+        "checkpoint_frequency": _OFF_CHECKPOINT_EVERY,
+        "checkpoint_directory": str(tmp / "off" / "checkpoints"),
+    }
     checkpoints = tmp / "capped" / "checkpoints"
     capped["restart"] = {
         "checkpoint_frequency": _CHECKPOINT_EVERY,
@@ -56,7 +69,7 @@ def runs(tmp_path_factory, bit_identity_init_kwargs):
         "keep_last": 100000,
     }
     out = {
-        "off": run(spall_column_raw(tmp / "off")),
+        "off": run(off),
         "off_block": run(spall_column_raw(tmp / "off_block", subcycling=off_block)),
         "one_sweep": run(
             spall_column_raw(
@@ -86,7 +99,36 @@ def runs(tmp_path_factory, bit_identity_init_kwargs):
     restarted["restart"] = {"restart_from": str(checkpoints), "restart_step": restart_step}
     out["restarted"] = run(restarted)
     out["restart_step"] = restart_step
+    # The last checkpoint of the unsubcycled run, as it is and without the reaction tangent.
+    last = sorted((tmp / "off" / "checkpoints").glob("step_*"))[-1]
+    out["off_restart_step"] = int(last.name.removeprefix("step_"))
+    old = tmp / "old_checkpoint" / last.name
+    shutil.copytree(last, old)
+    metadata = json.loads((old / "metadata.json").read_text())
+    assert metadata["controls"].pop("_reaction_k2_spall") > 0.0
+    del metadata["control_names"]
+    (old / "metadata.json").write_text(json.dumps(metadata))
+    for name, folder in (("off_restarted", last.parent), ("off_old", old.parent)):
+        raw = spall_column_raw(tmp / name)
+        raw["restart"] = {"restart_from": str(folder)}
+        with _warnings_of("tifem.Sim_managers.strategies.explicit_forward_euler_pff") as warned:
+            out[name] = run(raw)
+        out[name]["warned"] = [text for text in warned if "reaction tangent" in text]
     return out
+
+
+@contextmanager
+def _warnings_of(name):
+    """The warnings logged under ``name``; ``caplog`` is not there for a module fixture."""
+    texts = []
+    handler = logging.Handler(logging.WARNING)
+    handler.emit = lambda record: texts.append(record.getMessage())
+    logger = logging.getLogger(name)
+    logger.addHandler(handler)
+    try:
+        yield texts
+    finally:
+        logger.removeHandler(handler)
 
 
 _STATE = ("Phi", "Displacement", "Velocity", "Stress")
@@ -176,6 +218,24 @@ def test_restart_with_an_active_cap_reproduces_the_uninterrupted_run(runs):
     np.testing.assert_array_equal(restarted["n_sub"], full["n_sub"][k + 1 :])
     for key in _STATE:
         np.testing.assert_array_equal(restarted[key], full[key], err_msg=key)
+
+
+def test_restart_under_the_reaction_limit_reproduces_the_uninterrupted_run(runs):
+    full, restarted, k = runs["off"], runs["off_restarted"], runs["off_restart_step"]
+    # The damage limits the step here: the mechanical limit, the first step, is far above it.
+    assert full["dt"][k + 1] < 0.5 * full["dt"][0]
+    assert restarted["start_step"] == k + 1 and not restarted["warned"]
+    for key in _RECORD:
+        np.testing.assert_array_equal(restarted[key], full[key][k + 1 :], err_msg=key)
+    for key in _STATE:
+        np.testing.assert_array_equal(restarted[key], full[key], err_msg=key)
+
+
+def test_a_checkpoint_without_the_reaction_tangent_restarts_near_the_same_step(runs):
+    full, old, k = runs["off"], runs["off_old"], runs["off_restart_step"]
+    assert len(old["warned"]) == 1
+    assert old["dt"][0] == pytest.approx(full["dt"][k + 1], rel=0.05)
+    assert old["phi"][-1] == pytest.approx(full["phi"][-1], rel=0.01)
 
 
 def test_progress_line_reports_the_sub_sweeps_and_the_governing_bound(runs):

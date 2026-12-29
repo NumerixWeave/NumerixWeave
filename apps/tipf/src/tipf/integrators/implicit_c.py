@@ -24,6 +24,7 @@ from typing import Any
 import taichi as ti
 
 from tipf.integrators.operators import LiftedDirichletOperator, VariableCoefficientHelmholtzOperator
+from tisolvers.utils import native_field
 
 #: Default CG relative tolerance per working dtype (an f32 solve stalls near 1e-6).
 _DEFAULT_RTOL = {"f64": 1e-10, "f32": 1e-5}
@@ -64,6 +65,93 @@ class ImplicitConcentrationResult:
 
 
 @ti.data_oriented
+class SerialConcentrationOps:
+    """The field operations of the concentration solve on a whole serial grid.
+
+    An x-slab run uses :class:`tipf.parallel.implicit.SlabConcentrationOps`, whose solver
+    vectors hold the rank's owned planes only, with the same methods:
+
+    - ``refresh_coefficient()`` makes the ghost planes of ``D_eff`` current;
+    - ``prepare_rhs(rate, dt)`` returns ``b = dt rate``, zero on prescribed cells, and sets the
+      operator's coefficient; ``apply(y, x)`` is the operator, lifted with a Dirichlet face;
+    - ``agree_outcome(status, iters)`` compares the solve's outcome across the ranks;
+    - ``add_increment(c, x)`` adds the solution to species 0;
+    - ``layout()``, ``solution_shape`` and ``solver_options()`` describe the solver vectors.
+    """
+
+    def __init__(self, model: Any, boundary_plan: Any | None, dtype: Any) -> None:
+        dims = tuple(int(d) for d in model.c.shape)
+        self.dtype = dtype
+        self.solution_shape = dims
+        self._boundary_plan = boundary_plan
+        self.operator = VariableCoefficientHelmholtzOperator(
+            dims, model.dx, coefficient=model.D_eff, neighbor_map=model._c_map, dtype=dtype
+        )
+        self._solve_operator = self.operator
+        self.b = ti.field(dtype=dtype, shape=dims, name="implicit_c_b")
+        self.b_free = None
+        if boundary_plan is not None and boundary_plan.prescribed_field("c") is not None:
+            self._solve_operator = boundary_plan.lifted_operator(
+                self.operator, field_name="c", factory=LiftedDirichletOperator
+            )
+            self.b_free = ti.field(dtype=dtype, shape=dims, name="implicit_c_b_free")
+
+    def layout(self) -> Any:
+        return self.operator.layout()
+
+    def solver_options(self) -> dict[str, Any]:
+        """Extra keyword arguments of the CG solver: none."""
+        return {}
+
+    def refresh_coefficient(self) -> None:
+        """No ghost planes."""
+
+    def prepare_rhs(self, rate: Any, dt: float) -> Any:
+        if self.dtype == ti.f32:
+            self._assemble_b_f32(self.b, rate, dt)
+        else:
+            self._assemble_b(self.b, rate, dt)
+        self.operator.set_coeff(dt)
+        if self.b_free is None:
+            return self.b
+        # The increment vanishes on prescribed cells: solve on the free rows only.
+        self._boundary_plan.project_free(self.b, self.b_free, field_name="c")
+        return self.b_free
+
+    def apply(self, y: Any, x: Any) -> None:
+        self._solve_operator.apply_A(y, x)
+
+    def agree_outcome(self, status: int, iters: int) -> None:
+        """One process: nothing to compare."""
+
+    def add_increment(self, c: Any, x: Any) -> None:
+        self._add_increment(c, x)
+
+    def floating_fields(self) -> dict[str, ti.Field]:
+        """Right-hand sides and operator scratch, for the precision registry."""
+        prefix = "tipf.integrators.implicit_c.SerialConcentrationOps"
+        fields = {f"{prefix}.b": self.b}
+        if self.b_free is not None:
+            fields[f"{prefix}.b_free"] = self.b_free
+        fields.update(self.operator.floating_fields())
+        return fields
+
+    @ti.kernel
+    def _assemble_b(self, b: ti.template(), rate: ti.template(), dt: ti.f64):
+        for I in ti.grouped(b):
+            b[I] = dt * rate[I][0]
+
+    @ti.kernel
+    def _assemble_b_f32(self, b: ti.template(), rate: ti.template(), dt: ti.f32):
+        for I in ti.grouped(b):
+            b[I] = dt * rate[I][0]
+
+    @ti.kernel
+    def _add_increment(self, c: ti.template(), x: ti.template()):
+        for I in ti.grouped(x):
+            c[I][0] += x[I]
+
+
 class LinearlyImplicitConcentrationStage:
     """Zero-argument post-advance stage: the linearly implicit species update of species 0.
 
@@ -73,6 +161,13 @@ class LinearlyImplicitConcentrationStage:
     :class:`LiftedDirichletOperator` (the increment is zero on prescribed cells) and the exact
     slabs are written back afterwards. A non-converged CG raises unless
     ``options.raise_on_nonconvergence`` is false; the diagnostics are in :attr:`last`.
+
+    ``ops`` are the field operations of the solve, by default those of a whole grid. On an
+    x-slab every product of the operator refreshes its operand, and ``D_eff`` is refreshed
+    once per step, here: right after the stage computed it from the owned cells and before the
+    first product. The strategy completed the exchanges the species rate reads before it called
+    the stage. The re-partition at the end leaves the ghost planes of ``c_i`` out of date;
+    the next step exchanges ``c_i`` again before anything reads them.
     """
 
     def __init__(
@@ -82,6 +177,7 @@ class LinearlyImplicitConcentrationStage:
         *,
         boundary_plan: Any | None = None,
         dtype=ti.f64,
+        ops: Any | None = None,
     ) -> None:
         from tisolvers.linear import CGPCGSolver
 
@@ -112,29 +208,13 @@ class LinearlyImplicitConcentrationStage:
         self._model = model
         self.options = options if options is not None else ImplicitConcentrationOptions()
         self.dtype = dtype
-        dims = tuple(int(d) for d in model.c.shape)
-        self.dims = dims
         self._boundary_plan = boundary_plan
-        self._operator = VariableCoefficientHelmholtzOperator(
-            dims, model.dx, coefficient=model.D_eff, neighbor_map=model._c_map, dtype=dtype
+        self.ops = ops if ops is not None else SerialConcentrationOps(model, boundary_plan, dtype)
+        self._solver = CGPCGSolver(
+            layout=self.ops.layout(), dtype=dtype, **self.ops.solver_options()
         )
-        self._has_dirichlet = False
-        if boundary_plan is not None and boundary_plan.prescribed_field("c") is not None:
-            self._has_dirichlet = True
-            self._solve_operator = boundary_plan.lifted_operator(
-                self._operator, field_name="c", factory=LiftedDirichletOperator
-            )
-        else:
-            self._solve_operator = self._operator
-        self._solver = CGPCGSolver(layout=self._operator.layout(), dtype=dtype)
-        self._solver.set_operator(self._solve_operator.apply_A)
-        self._b = ti.field(dtype=dtype, shape=dims, name="implicit_c_b")
-        self._x = ti.field(dtype=dtype, shape=dims, name="implicit_c_x")
-        self._b_free = (
-            ti.field(dtype=dtype, shape=dims, name="implicit_c_b_free")
-            if self._has_dirichlet
-            else None
-        )
+        self._solver.set_operator(self.ops.apply)
+        self._x = ti.field(dtype=dtype, shape=self.ops.solution_shape, name="implicit_c_x")
         self._rtol = (
             float(self.options.rtol)
             if self.options.rtol is not None
@@ -145,31 +225,26 @@ class LinearlyImplicitConcentrationStage:
     def floating_fields(self) -> dict[str, ti.Field]:
         """Solver buffers and the operator scratch, for the precision registry."""
         prefix = "tipf.integrators.implicit_c.LinearlyImplicitConcentrationStage"
-        fields = {f"{prefix}._b": self._b, f"{prefix}._x": self._x}
-        if self._b_free is not None:
-            fields[f"{prefix}._b_free"] = self._b_free
-        fields.update(self._operator.floating_fields())
-        return fields
+        return {f"{prefix}._x": self._x, **self.ops.floating_fields()}
+
+    def named_buffers(self) -> list[tuple[str, Any, str]]:
+        """``(name, field, layout)`` of the slab solve's buffers, for the allocation records."""
+        return self.ops.named_buffers(self._solver, self._x)
 
     def __call__(self) -> None:
         model = self._model
         dt = float(model.dt[None])
+        ops = self.ops
         model.compute_effective_diffusivity()
+        ops.refresh_coefficient()
         model.compute_c_rate()
-        if self.dtype == ti.f32:
-            self._assemble_b_f32(self._b, model.c_rate, dt)
-        else:
-            self._assemble_b(self._b, model.c_rate, dt)
-        self._operator.set_coeff(dt)
-        rhs = self._b
-        if self._has_dirichlet:
-            # The increment vanishes on prescribed cells: solve on the free rows only.
-            self._boundary_plan.project_free(self._b, self._b_free, field_name="c")
-            rhs = self._b_free
-        self._zero(self._x)
+        rhs = ops.prepare_rhs(model.c_rate, dt)
+        native_field.fill(self._x, 0.0)
         status, iters, residual = self._solver.solve(
             rhs, self._x, rtol=self._rtol, atol=self.options.atol, maxiter=self.options.maxiter
         )
+        # Before anything branches on the status.
+        ops.agree_outcome(int(status), int(iters))
         self.last = ImplicitConcentrationResult(
             linear_status=int(status),
             linear_iters=int(iters),
@@ -184,7 +259,7 @@ class LinearlyImplicitConcentrationStage:
                 f"dt/dt_c={dt / float(model.dt_c):.3g}). INV-IMP-4: no hand-rolled fallback "
                 "solver. Raise solver.implicit.concentration_linear.maxiter or loosen rtol."
             )
-        self._add_increment(model.c, self._x)
+        ops.add_increment(model.c, self._x)
         ti.sync()
         if self._boundary_plan is not None:
             self._boundary_plan.final_writeback()
@@ -193,30 +268,11 @@ class LinearlyImplicitConcentrationStage:
         # noise then breaks the FD Jacobian; see lesson L20261107-jaca
         model.repartition()
 
-    @ti.kernel
-    def _assemble_b(self, b: ti.template(), rate: ti.template(), dt: ti.f64):
-        for I in ti.grouped(b):
-            b[I] = dt * rate[I][0]
-
-    @ti.kernel
-    def _assemble_b_f32(self, b: ti.template(), rate: ti.template(), dt: ti.f32):
-        for I in ti.grouped(b):
-            b[I] = dt * rate[I][0]
-
-    @ti.kernel
-    def _zero(self, x: ti.template()):
-        for I in ti.grouped(x):
-            x[I] = 0.0
-
-    @ti.kernel
-    def _add_increment(self, c: ti.template(), x: ti.template()):
-        for I in ti.grouped(x):
-            c[I][0] += x[I]
-
 
 __all__ = [
     "ImplicitConcentrationOptions",
     "ImplicitConcentrationResult",
     "LinearlyImplicitConcentrationStage",
+    "SerialConcentrationOps",
     "default_implicit_c_rtol",
 ]

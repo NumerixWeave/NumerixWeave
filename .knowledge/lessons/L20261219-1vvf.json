@@ -1,0 +1,31 @@
+{
+  "id": "L20261219-1vvf",
+  "date_found": "2026-12-19",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-19",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "tools",
+    "package": "tools",
+    "module": "tools.gen_fem_meshes",
+    "file": "tools/gen_fem_meshes.py",
+    "symbol": "_setup",
+    "line_hint": "gmsh.option.restoreDefaults()"
+  },
+  "found_by": {
+    "type": "agent",
+    "trigger": "A coding agent with shell access, fixing options that leaked from one generator call to the next in one process, tried gmsh.option.restoreDefaults() as the reset. The developer's ~/.gmshrc (3,298 bytes) and ~/.gmsh-options (1,199 bytes) were gone afterwards; the machine had no backup of them."
+  },
+  "symptom": "Two files in the developer's home directory, ~/.gmshrc and ~/.gmsh-options, were deleted by a mesh-generation test run. No error or warning was printed. The generator itself was unaffected (it runs with General.ReadConfigFiles off), so nothing in the repository showed the loss.",
+  "root_cause": "gmsh.option.restoreDefaults() is the API form of the GUI's 'Restore all options to default settings': besides resetting the in-memory options it removes the saved session and option files in the user's home directory. The name reads like an in-process reset. The call was made from library code that runs with the developer's HOME, so it reached personal files outside the repository.",
+  "fix": "The call was removed. Options that one generator call sets are restored to their previous values by reading each with gmsh.option.getNumber before setting it and writing it back afterwards. The docstring of _setup states that restoreDefaults must not be used and why.",
+  "prevention": "Never call gmsh.option.restoreDefaults() from repository code or tests: save and restore the specific options instead, or run gmsh in a fresh process. More generally, before calling a 'reset' or 'restore defaults' function of a tool that keeps per-user configuration, check whether it touches files under HOME, and run such experiments with HOME pointed at a temporary directory. Briefs for agents that work with gmsh say this explicitly.",
+  "references": {
+    "commit": "919c32537",
+    "issue": "#1439",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The two files could not be recovered (no Time Machine destination, nothing in the Trash). gmsh recreates defaults on its next interactive start."
+}

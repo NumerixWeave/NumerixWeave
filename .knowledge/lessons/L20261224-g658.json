@@ -1,0 +1,31 @@
+{
+  "id": "L20261224-g658",
+  "date_found": "2026-12-24",
+  "date_fixed": "2026-12-24",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "nw-capabilities",
+    "module": "nw_capabilities.services",
+    "file": "libs/nw-capabilities/src/nw_capabilities/services/__init__.py",
+    "symbol": "invoke_with_timeout",
+    "line_hint": "also provider_runtime.py and the normalize, render and prepare_run paths of the three apps' capabilities packages"
+  },
+  "found_by": {
+    "type": "manual run",
+    "trigger": "Driving the capability service with faulty input files, to see what a client without a form would read."
+  },
+  "symptom": "A document that named a missing voxel file made run preparation answer HTTP 503 with 'repair or reinstall nw-tifft', without the field at fault, and the app was listed as degraded until the service restarted. The same happened for an invalid field in normalize and render, and for an unimplemented loading control.",
+  "root_cause": "The process boundary carried only the type name and text of an exception, and the service treated every exception as a failure of the provider. The apps raised their RunPreparationError with diagnostics attached, and the diagnostics were lost at the boundary.",
+  "fix": "DocumentRefusedError in nw_capabilities.provider marks a refusal. Its diagnostics cross the process boundary, the service answers 422 document_refused with the pointer of the field, and only other exceptions degrade the app.",
+  "prevention": "An error that crosses a process or protocol boundary needs a type that says who has to act. Test a provider through the HTTP routes with each kind of wrong input and check the state of the app afterwards, not only the provider's own exception. Regression test: libs/nw-capabilities/tests/services/test_document_refusals.py.",
+  "references": {
+    "commit": "",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

@@ -1,0 +1,35 @@
+{
+  "id": "L20261228-n8ba",
+  "date_found": "2026-12-27",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "approximate",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifft",
+    "module": "tests._helpers.tifft_restart_programs",
+    "file": "apps/tifft/tests/integration/parallel/test_restart.py and libs/ticonstit/tests/integration/gtn/test_implicit_return.py and apps/tifem/tests/integration/manager/test_restart_controls.py",
+    "symbol": "launch of rank processes; kernels built inside a loop",
+    "line_hint": "ti.init(offline_cache_file_path=...) and ti.reset() at the end of a rank program"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "Test files whose estimated run time in the gate decks was hours."
+  },
+  "symptom": "Test files took up to hours although their models have a few elements or points. Nearly all of the time was compilation of the same kernels: each rank process compiled everything again, and two material-point drivers took 48 and 21 minutes because they built one kernel per load step.",
+  "root_cause": "Three causes. A kernel defined inside a loop or a helper is a new kernel each time. A new process has only the kernels of the offline cache, and Taichi writes the index of that cache in ti.reset() or at a normal exit; rank processes end without exit handlers, so their cache was never found again. The control-flow optimization takes most of the compile time of large constitutive kernels, which a run of a few steps never earns back.",
+  "fix": "Drivers build their kernel once and pass the load step as an argument (20 s each). Rank programs keep a cache folder per rank and end with ti.reset(). Large kernels in small runs compile with cfg_optimization=False. Cases with the same number of ranks share a launch. The tifft restart tests take a fifth of the time.",
+  "prevention": "Look at compile time first when a small test is slow. Build kernels once per module, never per step. A process that should leave a kernel cache must call ti.reset() before it ends, and processes that run at the same time need separate cache folders. Turn the control-flow optimization off for large kernels in short tests, but use strict math where bits or a few ulp are compared: without the pass, fast-math results differed by 18 ulp.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L404",
+    "L20261125-eyz3",
+    "L503"
+  ],
+  "notes": "On main: 4d2c861b7. On branch feat/mgpu-implicit-damage: 'tifft: the restart tests run in a fifth of the time'. On branch fix/gtn-hardening-end-of-step: 'ticonstit tests: the oracle drivers of the GTN return compile their kernel once' and 'tifem tests: the comparison of the GTN layouts runs in strict math'."
+}

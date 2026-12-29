@@ -41,7 +41,8 @@ With the block on:
    `cfl_factor` sets this step at the start and after each deformed-mesh rescale. The
    rescale check runs every 10 steps and cuts the step only once its Courant number on the
    smallest current element, `dt * c / h`, would exceed 0.9; between cuts the Courant number
-   rises from `cfl_factor` up to 0.9 as elements shrink. Since the mechanical limit sets the
+   rises from `cfl_factor` up to 0.9 as elements shrink. Both values are lower on a mesh that is
+   not stable up to them (`architecture/overview.md`, `solver.time.cfl_factor`). Since the mechanical limit sets the
    step here, the progress line shows this directly (below).
 2. The stable damage step `dt_damage` is the smallest driver bound at the tangents of the last
    step: `dt_diff / (1 + lambda_reac dt_diff / (2 cfl))`, the bound that caps the whole step
@@ -55,7 +56,10 @@ With the block on:
    sweep, then shear `PF_R` (which reads the updated spall field) and sweep. Prescribed
    phase values and crack pins are applied after every sweep; irreversibility holds in every
    sub-sweep because each starts from the last.
-6. Erosion, the state swap, output and checkpoints follow once per mechanical step.
+6. The run stops if the internal force or a damage residual is NaN or infinite (one scalar read
+   per mechanical step). The drives are frozen over the step, so the residuals of the last
+   sub-sweep show a nonfinite drive of any of them.
+7. Erosion, the state swap, output and checkpoints follow once per mechanical step.
 
 ## Stability inside the step
 
@@ -107,7 +111,9 @@ between `cfl_factor` and 0.9 are the expected drift between rescales.
 
 The cap and the driver tangents are checkpoint controls, so a restart steps as the
 uninterrupted run (verified bitwise on the plate-impact column). A checkpoint written with the
-block on restarts only with it on, and vice versa.
+block on restarts only with it on, and vice versa. Without the block the driver tangents are
+checkpointed too; one written before they were loads with a warning, and its first step is
+sized by the tangent of the restored state.
 
 ## Cost
 

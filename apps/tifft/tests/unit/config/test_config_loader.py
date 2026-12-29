@@ -137,3 +137,25 @@ def test_optimization_config_ti_type_is_f32_or_f64() -> None:
     assert OptimizationConfig.model_validate({"ti_type": "f64"}).ti_type == "f64"
     with pytest.raises(ValidationError):
         OptimizationConfig.model_validate({"ti_type": "f128"})
+
+
+def test_a_repeated_key_is_a_config_error(tmp_path) -> None:
+    text = yaml.safe_dump(reference_deck()) + "name: a_second_name\n"
+    with pytest.raises(ConfigError, match="/name is given more than once"):
+        load_config(_write(tmp_path, text))
+
+
+@pytest.mark.parametrize("spacing", [0.0, -1.0, float("nan"), float("inf"), [1.0, 0.0, 1.0]])
+def test_grid_spacing_must_be_positive_and_finite(spacing) -> None:
+    deck = reference_deck()
+    deck["grid"]["spacing"] = spacing
+    with pytest.raises(ValidationError, match="spacing must be positive and finite") as raised:
+        SimConfig.model_validate(deck)
+    assert raised.value.errors()[0]["loc"] == ("grid", "spacing")
+
+
+def test_grid_dims_must_be_positive() -> None:
+    deck = reference_deck()
+    deck["grid"]["dims"] = [8, 0, 8]
+    with pytest.raises(ValidationError):
+        SimConfig.model_validate(deck)

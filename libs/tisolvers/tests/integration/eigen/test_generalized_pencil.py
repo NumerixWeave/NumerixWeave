@@ -220,8 +220,12 @@ def test_deliberately_missed_lowest_mode_is_device_converged_but_host_rejected()
     acceptance = host_acceptance(a, mass, values, vectors, tolerance=HOST_TOLERANCE)
     assert not acceptance["accepted"]
     assert acceptance["reasons"] == ["missed_mode"]
-    assert acceptance["beyond"] == 1 == count_below(a, mass, values[0] - acceptance["delta"][0])
-    assert np.sum(sla.eigh(a, mass, eigvals_only=True) < values[0]) == 1
+    shift = values[0] - acceptance["delta"][0]
+    assert acceptance["beyond"] == 1 == count_below(a, mass, shift)
+    # The dense solver confirms it at the same shift. Not at values[0] itself: the device value
+    # is the second eigenvalue to a few ulps, so a strict "<" against it counts that eigenvalue
+    # or not depending on rounding (both happen across platforms).
+    assert np.sum(sla.eigh(a, mass, eigvals_only=True) < shift) == 1
 
 
 @pytest.mark.parametrize("cluster", [2, 3])

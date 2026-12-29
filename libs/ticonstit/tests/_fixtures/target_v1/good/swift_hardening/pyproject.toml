@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nw-example-swift"
+version = "0.1.0"
+description = "Example hardening/1 package for numerixweave-target/1"
+license = "MIT"
+requires-python = ">=3.12"
+
+[project.entry-points."numerixweave.laws"]
+SwiftJ2 = "nw_example_swift"
+
+[tool.setuptools.package-data]
+nw_example_swift = ["nw_target.json", "spec/*.yaml", "reference/*.json"]

@@ -324,7 +324,12 @@ def test_restart_continues_the_iterated_stagger(tmp_path):
         tmp_path / "first",
         "iterated",
         thermal=True,
-        restart={"checkpoint_frequency": checkpoint_step, "checkpoint_directory": str(checkpoints)},
+        restart={
+            "checkpoint_frequency": checkpoint_step,
+            "checkpoint_directory": str(checkpoints),
+            # The default keeps the last three; the automatic step sets how many there are.
+            "keep_last": 100,
+        },
     )
     uninterrupted = _execute(first)
     resumed = _manager(

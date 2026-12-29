@@ -2,8 +2,6 @@
 points: oracle goldens for linear, Voce and Johnson-Cook matrix laws, the pure-shear
 zero-growth limit, the FD-checked tangent, and the stress-nucleation coupling."""
 
-from __future__ import annotations
-
 import gc
 import math
 
@@ -81,18 +79,15 @@ def _voce_flow_stress(params=_VOCE_PARAMS):
 
 def _jc_flow_stress(params=_JC_PARAMS):
     """NumPy transcription of ``JohnsonCook.eval_components`` (do_rate=0,
-    thermal-neutral, at T = T_ref so Q = 1): sigbar = A + B*max(eps_M,1e-12)^n.
-    Mirrors ``get_R`` / ``get_dR`` (including the 1e-12 floor) byte-for-byte."""
+    thermal-neutral, at T = T_ref so Q = 1): sigbar = A + B*(max(eps_M,0)+1e-12)^n.
+    Mirrors ``get_R`` / ``get_dR``, the 1e-12 shift of the base included."""
     A = params["A"]
     B = params["B"]
     n = params["n"]
 
     def flow_stress(eps_M: float) -> tuple[float, float]:
-        peeq_safe = max(eps_M, 1e-12)
-        R = A + B * peeq_safe**n
-        # get_dR: B*n*peeq_safe^n / peeq_safe  (== B*n*peeq_safe^(n-1))
-        dR = B * n * peeq_safe**n / peeq_safe
-        return R, dR
+        base = max(eps_M, 0.0) + 1e-12
+        return A + B * base**n, B * n * base**n / base
 
     return flow_stress
 
@@ -119,20 +114,40 @@ class _PluggableState:
         self.isnuc = isnuc
 
 
+def _matrix_increment(work, st):
+    """``(x, sigbar, h)`` with ``(1 - f0) x sigbar(eps_M0 + x) = work``, by Newton to round-off.
+
+    ``x sigbar`` is convex for the hardening laws here, so Newton from ``w / sigbar(eps_M0)``, above
+    the root, runs down to it. Negative work keeps the flow stress of the start, with slope 0;
+    at zero work the slope is that of the start.
+    """
+    s0, _ = st.flow_stress(st.eps_M0)
+    w = work / (1.0 - st.f0)
+    x = w / s0
+    if w < 0.0:
+        return x, s0, 0.0
+    for _ in range(100):
+        s, h = st.flow_stress(st.eps_M0 + x)
+        step = (x * s - w) / (s + h * x)
+        x -= step
+        if abs(step) <= 1e-16 * x:
+            break
+    return (x, *st.flow_stress(st.eps_M0 + x))
+
+
 def _state_from_increments_pluggable(dEp, dEq, st):
     """Oracle ``_state_from_increments`` with a pluggable flow stress.
 
     Identical closure to ``o._state_from_increments`` (relaxation sign
-    convention p = p_tr - K dEp, q = q_tr - 3 mu dEq; lagged sigbar at eps_M0;
+    convention p = p_tr - K dEp, q = q_tr - 3 mu dEq; sigbar at the end of the step;
     nucleation off unless ``prm.stress_nuc``) — only ``matrix_flow_stress`` is
     swapped for ``st.flow_stress``.
     """
     prm = st.prm
     p = st.p_tr - prm.K * dEp
     q = st.q_tr - 3.0 * prm.mu * dEq
-    sigbar, _ = st.flow_stress(st.eps_M0)
     one_m_f = 1.0 - st.f0
-    d_eps_M = (p * dEp + q * dEq) / (one_m_f * sigbar)
+    d_eps_M, sigbar, h = _matrix_increment(p * dEp + q * dEq, st)
     eps_M = st.eps_M0 + d_eps_M
     A_val = o.A(st.eps_M0, prm.fN, prm.sN, prm.eN)
     B_val = o.B(sigbar, p, prm.fN, prm.sN, prm.sigN, st.isnuc) if prm.stress_nuc else 0.0
@@ -144,6 +159,7 @@ def _state_from_increments_pluggable(dEp, dEq, st):
         "p": p,
         "q": q,
         "sigbar": sigbar,
+        "h": h,
         "eps_M": eps_M,
         "d_eps_M": d_eps_M,
         "f": f,
@@ -182,30 +198,35 @@ def _jacobian_pluggable(dEp, dEq, st):
     a_pp = 2.0 * q1 * fst * math.cosh(arg) * (1.5 * q2 / sb) ** 2
     a_pf = 2.0 * q1 * math.sinh(arg) * (1.5 * q2 / sb)
     a_qf = 0.0
+    a_qs = -4.0 * q / sb**3
+    a_ps = -2.0 * q1 * fst * (1.5 * q2 / sb**2) * (math.sinh(arg) + arg * math.cosh(arg))
     dPhi_dfst = o.dPhi_dfstar(q, p, sb, fst, q1, q2)
+    dpds = o.dPhi_dsigbar(q, p, sb, fst, q1, q2)
 
     one_m_f = 1.0 - st.f0
     A_val = s["A"]
     B_val = s["B"]
-    denom = one_m_f * sb
+    denom = one_m_f * (sb + s["h"] * s["d_eps_M"])
     ddeM_dEp = (p + dEp * dp_dEp) / denom
     ddeM_dEq = (q + dEq * dq_dEq) / denom
+    dsb_dEp = s["h"] * ddeM_dEp
+    dsb_dEq = s["h"] * ddeM_dEq
     df_dEp = one_m_f + A_val * ddeM_dEp + B_val * 0.0
     df_dEq = A_val * ddeM_dEq + B_val * dq_dEq
     dfst_df = o.dfstar_df(s["f"], prm.fc, prm.ff, prm.q1)
     dfst_dEp = dfst_df * df_dEp
     dfst_dEq = dfst_df * df_dEq
 
-    d_dpdq_dEp = a_qf * dfst_dEp
-    d_dpdp_dEp = a_pp * dp_dEp + a_pf * dfst_dEp
+    d_dpdq_dEp = a_qf * dfst_dEp + a_qs * dsb_dEp
+    d_dpdp_dEp = a_pp * dp_dEp + a_pf * dfst_dEp + a_ps * dsb_dEp
     dR1_dEp = dpdq + dEp * d_dpdq_dEp - dEq * d_dpdp_dEp
 
-    d_dpdq_dEq = a_qq * dq_dEq + a_qf * dfst_dEq
-    d_dpdp_dEq = a_pf * dfst_dEq
+    d_dpdq_dEq = a_qq * dq_dEq + a_qf * dfst_dEq + a_qs * dsb_dEq
+    d_dpdp_dEq = a_pf * dfst_dEq + a_ps * dsb_dEq
     dR1_dEq = -dpdp + dEp * d_dpdq_dEq - dEq * d_dpdp_dEq
 
-    dR2_dEp = dpdp * dp_dEp + dPhi_dfst * dfst_dEp
-    dR2_dEq = dpdq * dq_dEq + dPhi_dfst * dfst_dEq
+    dR2_dEp = dpdp * dp_dEp + dPhi_dfst * dfst_dEp + dpds * dsb_dEp
+    dR2_dEq = dpdq * dq_dEq + dPhi_dfst * dfst_dEq + dpds * dsb_dEq
 
     return np.array([[dR1_dEp, dR1_dEq], [dR2_dEp, dR2_dEq]], dtype=float)
 
@@ -386,23 +407,19 @@ def gtn_env():
 # ===========================================================================
 # Helper: drive the Taichi inner return map for a single (p_tr, q_tr, state).
 # ===========================================================================
-def _run_inner(model, out_scalars, *, p_tr, q_tr, eps_M0, f0, dt, do_rate, T=300.0):
-    """Solve one Aravas return map with the Taichi ``_Implicit_impl`` kernel and
-    return the converged state dict mirroring the oracle's keys.
-
-    The trial stress is built as a uniaxial-deviatoric + hydrostatic Voigt vector
-    whose VM equals ``q_tr`` and whose mean equals ``p_tr`` (the deviator
-    direction is irrelevant — the return map only sees q_tr / p_tr).
-    """
-    s11 = q_tr / 1.5
-    dev = np.array([s11, -0.5 * s11, -0.5 * s11, 0.0, 0.0, 0.0])
-    stress_tr = dev + p_tr * _IV
-    stress_np = stress_tr.copy()
+def _inner_kernel(model, out_scalars):
+    """The return map kernel of ``model``, compiled once: the drivers below call it at every step."""
 
     @ti.kernel
-    def run():
+    def run(
+        s0: ti.types.vector(6, ti.f64),
+        eps_M0: ti.f64,
+        f0: ti.f64,
+        T: ti.f64,
+        dt: ti.f64,
+        do_rate: ti.i32,
+    ):
         D = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-        s0 = ti.Vector([stress_np[i] for i in ti.static(range(6))])
         inp = model._make_input(D, s0, eps_M0, f0, T, dt)
         inp.do_rate = do_rate  # inert: the model's do_rate is resolved at compile time
         # Match the oracle's inner solve tolerance so the increments agree to
@@ -424,7 +441,23 @@ def _run_inner(model, out_scalars, *, p_tr, q_tr, eps_M0, f0, dt, do_rate, T=300
         psi = out.plastic_strain_inc
         out_scalars[8] = psi[0] + psi[1] + psi[2]
 
-    run()
+    return run
+
+
+def _run_inner(model, out_scalars, *, p_tr, q_tr, eps_M0, f0, dt, do_rate, T=300.0):
+    """Solve one Aravas return map with the Taichi ``_Implicit_impl`` kernel and
+    return the converged state dict mirroring the oracle's keys.
+
+    The trial stress is built as a uniaxial-deviatoric + hydrostatic Voigt vector
+    whose VM equals ``q_tr`` and whose mean equals ``p_tr`` (the deviator
+    direction is irrelevant — the return map only sees q_tr / p_tr).
+    """
+    s11 = q_tr / 1.5
+    dev = np.array([s11, -0.5 * s11, -0.5 * s11, 0.0, 0.0, 0.0])
+    stress_tr = dev + p_tr * _IV
+    if not hasattr(model, "_test_inner_kernel"):
+        model._test_inner_kernel = _inner_kernel(model, out_scalars)
+    model._test_inner_kernel(ti.Vector(stress_tr.tolist()), eps_M0, f0, T, dt, do_rate)
     s = out_scalars.to_numpy()
     return {
         "dEp": s[0],
@@ -506,10 +539,10 @@ def _integrate_taichi(
             p_prev_outer, g_prev = p_tr, g
             p_tr = p_next
 
-        sigbar, _ = flow_stress(eps_M)
         p_cur, q_cur = res["p"], res["q"]
         eps_M = res["eps_M"]
         f = res["f"]
+        sigbar, _ = flow_stress(eps_M)
 
         rows["dEp"].append(res["dEp"])
         rows["dEq"].append(res["dEq"])

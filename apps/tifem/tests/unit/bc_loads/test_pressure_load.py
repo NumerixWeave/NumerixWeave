@@ -3,6 +3,7 @@
 The nodal forces of a uniform pressure sum to ``-p`` times the (current) area vector of the
 loaded surface, split equally over a flat rectangle's corners; the faces come out ordered
 outward whatever the element orientation, and only boundary faces in the node set are loaded.
+Bound to an erosion latch, the load drops the face of a deleted element.
 """
 
 import numpy as np
@@ -10,6 +11,7 @@ import pytest
 import taichi as ti
 
 from tifem.bc_loads import PressureLoad, hex8_boundary_faces
+from tifem.bc_loads.pressure import hex8_face_owners
 
 # Unit-cube HEX8, bottom counter-clockwise then top.
 _CUBE = np.array(
@@ -90,3 +92,52 @@ def test_subtract_from_internal_force_is_minus_fext():
     force = ti.Vector.field(3, ti.f64, shape=8)
     load.subtract_from_internal_force(sim, force)
     np.testing.assert_allclose(force.to_numpy(), -_force(load, sim, 8), rtol=1e-12)
+
+
+# Two cubes side by side along x.
+_PAIR = np.array([[x, y, z] for z in (0, 1) for y in (0, 1) for x in (0, 1, 2)], dtype=np.float64)
+_PAIR_CONN = np.array([[0, 1, 4, 3, 6, 7, 10, 9], [1, 2, 5, 4, 7, 8, 11, 10]])
+
+
+def test_every_boundary_face_knows_its_element():
+    faces = hex8_boundary_faces(_PAIR_CONN, _PAIR, np.arange(12))
+    owners = hex8_face_owners(_PAIR_CONN, faces)
+    assert len(faces) == 10
+    assert np.bincount(owners).tolist() == [5, 5]
+    for face, owner in zip(faces, owners, strict=True):
+        assert np.isin(face, _PAIR_CONN[owner]).all()
+
+
+def test_a_face_of_two_elements_or_of_none_has_no_owner():
+    for quad in ([1, 4, 10, 7], [0, 1, 4, 9]):
+        with pytest.raises(ValueError, match="exactly one HEX8 element"):
+            hex8_face_owners(_PAIR_CONN, np.array([quad]))
+
+
+def test_the_load_on_a_face_ends_when_the_latch_of_its_element_says_deleted():
+    top = np.flatnonzero(_PAIR[:, 2] == 1.0)
+    faces = hex8_boundary_faces(_PAIR_CONN, _PAIR, top)
+    sim = _Sim(_PAIR)
+    latch = ti.field(ti.i8, shape=2)
+    owners = hex8_face_owners(_PAIR_CONN, faces)
+    # (latch of the two elements, first deleted value) -> loaded elements
+    for state, deleted_from, loaded in (
+        ([0, 0], 1, [0, 1]),
+        ([0, 1], 1, [0]),
+        ([0, 1], 2, [0, 1]),  # compression_only: 1 is pressure-only and stays loaded
+        ([2, 1], 2, [1]),
+        ([1, 1], 1, []),
+    ):
+        load = PressureLoad(faces, lambda t: 4.0, owners=owners)
+        load.end_with_element(latch, deleted_from)
+        latch.from_numpy(np.array(state, dtype=np.int8))
+        expected = np.zeros((12, 3))
+        for element in loaded:
+            expected[np.intersect1d(_PAIR_CONN[element], top), 2] -= 1.0  # -p A / 4
+        np.testing.assert_allclose(_force(load, sim, 12), expected, atol=1e-14)
+
+
+def test_a_load_without_owners_cannot_follow_an_erosion_latch():
+    faces = hex8_boundary_faces(_PAIR_CONN, _PAIR, np.arange(6, 12))
+    with pytest.raises(ValueError, match="does not know the elements"):
+        PressureLoad(faces, lambda t: 1.0).end_with_element(ti.field(ti.i8, shape=2), 1)

@@ -58,3 +58,18 @@ def test_empty_v2_boundary_block_keeps_all_periodic_default() -> None:
         assert {getattr(policy, face).kind for face in ("x_min", "x_max", "y_min", "y_max")} == {
             "periodic"
         }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("case.yaml", 'version: "2.0"\nname: first\nname: second\n'),
+        ("case.json", '{"version": "2.0", "name": "first", "name": "second"}'),
+    ],
+)
+def test_a_repeated_key_is_a_config_error(tmp_path, name: str, text: str) -> None:
+    path = tmp_path / name
+    path.write_text(text)
+    with pytest.raises(ConfigError, match=r"'name'.* is given more than once"):
+        ConfigLoader.load(path)

@@ -18,7 +18,12 @@ from .scales import INFINITY_BITS, SMALLEST_NORMAL_BITS, magnitude_bits, usable_
 
 @ti.data_oriented
 class BatchedLOBPCGSolver:
-    """A bounded batch of independent smallest-algebraic eigenproblems."""
+    """A bounded batch of independent smallest-algebraic eigenproblems.
+
+    Runs on one rank only: it takes no reduction provider, so on fields split
+    between ranks its block inner products, Rayleigh quotients and residual norms
+    are rank-local and the eigenpairs are wrong.
+    """
 
     def __init__(
         self,
@@ -459,7 +464,7 @@ class BatchedLOBPCGSolver:
             if ti.static(final):
                 live = self.status[f] <= 2
             self.accept[f] = ti.cast(
-                live and finite(norm) and norm > ti.cast(1e-24, ti.f64) * self.original_norm[f],
+                live and finite(norm) and norm > ti.f64(1e-24) * self.original_norm[f],
                 ti.i32,
             )
             self.scale[f] = ti.sqrt(ti.max(norm, ti.bit_cast(ti.u64(0x01A56E1FC2F8F359), ti.f64)))
@@ -777,7 +782,7 @@ class BatchedLOBPCGSolver:
             if bad:
                 self.status[f] = ti.max(self.status[f], 4)
             elif self.status[f] == 0 or (ti.static(final) and self.status[f] <= 2):
-                if count == self.nev and orth < ti.cast(1e-8, ti.f64):
+                if count == self.nev and orth < ti.f64(1e-8):
                     self.status[f] = 1
                 elif ti.static(final):
                     self.status[f] = 2

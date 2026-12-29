@@ -1,8 +1,10 @@
 """Local substepping of the ``GTN_Uni`` implicit return (``Stress_Update_substepped_elem``).
 
-The implicit GTN map diverges on large increments that converge when split; the
+An increment can fail whole and converge when split; the
 wrapper splits the time step (keeping the strain rate D), so a rate-dependent
-matrix sees the correct edot, and its diagnostics stay valid on exhaustion.
+matrix sees the correct edot, and its diagnostics stay valid on exhaustion. The tests make a
+step hard by an iteration budget one short of what it needs whole (``hard_budget``), with a
+potential of a type for which the return has no search that would finish the step instead.
 """
 
 import gc
@@ -81,9 +83,13 @@ def gtn_env(taichi_initialized, bit_identity_init_kwargs):
     ti.init(default_fp=ti.f64, arch=ti.cpu, **bit_identity_init_kwargs)
 
     from ticonstit import GTN_Uni as gtn_module
+    from ticonstit.GTN import FStarTvergaard, GursonTvergaardNeedleman
     from ticonstit.Stress_models.ElasticIsotropic import ElasticIsotropic
 
     elastic = ElasticIsotropic({"E": _E, "nu": _NU, "rho": 7800.0}, ti_type=ti.f64)
+
+    class _OwnPotential(GursonTvergaardNeedleman):
+        """The same potential; the return searches for a state with the library's type only."""
 
     def _model(rate):
         plastic = _RateHard(_SIG_Y0, _HARD) if rate else LinearHardening(_SIG_Y0, _HARD)
@@ -94,6 +100,9 @@ def gtn_env(taichi_initialized, bit_identity_init_kwargs):
             Use_Is=False,
             do_rate=1 if rate else 0,
             ti_type=ti.f64,
+            porous_potential=_OwnPotential(
+                FStarTvergaard(_GTN["q1"], _GTN["fc"], _GTN["ff"]), _GTN["q1"], _GTN["q2"]
+            ),
             **_GTN,
         )
 
@@ -114,11 +123,11 @@ def gtn_env(taichi_initialized, bit_identity_init_kwargs):
     # Compile-once kernels (allocated up front, arm64 place-SNodes rule).
     def _make_kernels(model):
         @ti.kernel
-        def k_whole():
+        def k_whole(max_iter: ti.i32):
             inp = model._make_input(Df[None], sigf[None], 0.0, _F0, 300.0, _DT)
             inp.tol_res = 1e-9
             inp.tol_inc = 1e-11
-            inp.max_iter = 100
+            inp.max_iter = max_iter
             inp.line_iter_max = 50
             inp.isnuc = 1
             o = model.Stress_Update_elem(inp, 0)
@@ -126,11 +135,11 @@ def gtn_env(taichi_initialized, bit_identity_init_kwargs):
             sc[0] = ti.cast(o.converged, ti.f64)
 
         @ti.kernel
-        def k_sub(ms: ti.i32, cut: ti.i32):
+        def k_sub(ms: ti.i32, cut: ti.i32, max_iter: ti.i32):
             inp = model._make_input(Df[None], sigf[None], pq0[None], _F0, 300.0, _DT)
             inp.tol_res = 1e-9
             inp.tol_inc = 1e-11
-            inp.max_iter = 100
+            inp.max_iter = max_iter
             inp.line_iter_max = 50
             inp.isnuc = 1
             o, n = model.Stress_Update_substepped_elem(inp, 0, ms, cut)
@@ -171,19 +180,21 @@ def gtn_env(taichi_initialized, bit_identity_init_kwargs):
         d[0] = axial / _DT  # increment applied is D·dt; here D=Δε/dt (== Δε at dt=1)
         return d
 
-    def run_whole(which, axial):
+    def run_whole(which, axial, max_iter=100):
         k_whole = kern[which][0]
         Df.from_numpy(_axialD(axial))
         sigf.from_numpy(np.zeros(6))
-        k_whole()
+        k_whole(max_iter)
         return bool(sc[0] > 0.5), out.to_numpy().copy()
 
-    def run_sub(which, axial, max_substeps=32, cut=2, start_stress=None, start_peeq=0.0):
+    def run_sub(
+        which, axial, max_substeps=32, cut=2, start_stress=None, start_peeq=0.0, max_iter=100
+    ):
         k_sub = kern[which][1]
         Df.from_numpy(_axialD(axial))
         sigf.from_numpy(np.zeros(6) if start_stress is None else np.asarray(start_stress, float))
         pq0[None] = float(start_peeq)
-        k_sub(int(max_substeps), int(cut))
+        k_sub(int(max_substeps), int(cut), max_iter)
         return {
             "converged": bool(sc[0] > 0.5),
             "n_used": round(float(sc[1])),
@@ -217,7 +228,19 @@ def gtn_env(taichi_initialized, bit_identity_init_kwargs):
             all_ok = all_ok and bool(sc[0] > 0.5)
         return all_ok, st.to_numpy().copy()
 
-    return {"run_whole": run_whole, "run_sub": run_sub, "run_manual": run_manual}
+    def hard_budget(which, axial, **start):
+        """Largest iteration budget, up to 100, with which the whole step does not converge."""
+        for max_iter in range(100, 0, -1):
+            if not run_sub(which, axial, max_substeps=1, max_iter=max_iter, **start)["converged"]:
+                return max_iter
+        raise AssertionError("the step converges with a single iteration")
+
+    return {
+        "run_whole": run_whole,
+        "run_sub": run_sub,
+        "run_manual": run_manual,
+        "hard_budget": hard_budget,
+    }
 
 
 class TestGTNSubstepping:
@@ -228,10 +251,11 @@ class TestGTNSubstepping:
         assert r["n_used"] == 1
 
     def test_hard_step_rescued_by_substepping(self, gtn_env):
-        """A 10 % axial step diverges whole (max_iter=100) but converges when split."""
-        whole_conv, _ = gtn_env["run_whole"]("m0", 0.1)
-        assert whole_conv is False  # Aravas Newton diverges on the whole step
-        r = gtn_env["run_sub"]("m0", 0.1)
+        """A 12 % axial step that its iteration budget cannot return whole converges when split."""
+        budget = gtn_env["hard_budget"]("m0", 0.12)
+        whole_conv, _ = gtn_env["run_whole"]("m0", 0.12, budget)
+        assert whole_conv is False
+        r = gtn_env["run_sub"]("m0", 0.12, max_iter=budget)
         assert r["converged"] is True
         assert r["n_used"] > 1  # rescued by subdivision
 
@@ -242,9 +266,9 @@ class TestGTNSubstepping:
         and CUDA contracts their multiply-adds differently (about 22 ulps of the largest
         entry measured), so elsewhere the match allows 64 ulps of max|reference|.
         """
-        r = gtn_env["run_sub"]("m1", 0.15)
+        r = gtn_env["run_sub"]("m1", 0.15, max_iter=gtn_env["hard_budget"]("m1", 0.15))
         assert r["converged"] is True
-        assert r["n_used"] > 1  # rate-active model splits at 15 %
+        assert r["n_used"] > 1
         ok_rc, manual_rc = gtn_env["run_manual"]("m1", 0.15, r["n_used"], "rc")
         ok_pt, manual_pt = gtn_env["run_manual"]("m1", 0.15, r["n_used"], "passthru")
         assert ok_rc and ok_pt
@@ -269,22 +293,22 @@ class TestGTNSubstepping:
         three ulps of its largest trial component, (lambda + 2 mu) * deps / n on top of the
         incoming stress, and the n sub-steps add up (L503).
         """
-        r = gtn_env["run_sub"]("m0", 0.1)
+        r = gtn_env["run_sub"]("m0", 0.12, max_iter=gtn_env["hard_budget"]("m0", 0.12))
         n = r["n_used"]
         assert r["converged"] is True and n > 1
         assert n & (n - 1) == 0  # cut factor 2: dt / n and D / n are exact scalings
-        ok_rc, manual_rc = gtn_env["run_manual"]("m0", 0.1, n, "rc")
-        ok_pt, manual_pt = gtn_env["run_manual"]("m0", 0.1, n, "passthru")
+        ok_rc, manual_rc = gtn_env["run_manual"]("m0", 0.12, n, "rc")
+        ok_pt, manual_pt = gtn_env["run_manual"]("m0", 0.12, n, "passthru")
         assert ok_rc and ok_pt
         np.testing.assert_array_equal(manual_pt, manual_rc)
         c11 = _E * (1.0 - _NU) / ((1.0 + _NU) * (1.0 - 2.0 * _NU))
-        trial = float(np.max(np.abs(manual_rc))) + c11 * 0.1 / n
+        trial = float(np.max(np.abs(manual_rc))) + c11 * 0.12 / n
         tol = 3.0 * n * np.spacing(trial)
         np.testing.assert_allclose(r["stress"], manual_rc, rtol=0.0, atol=tol)
 
     def test_success_sigbar_consistent_with_whole_step_rate(self, gtn_env):
         """On success sigbar is the flow stress at the whole-step edot, not the last substep rate."""
-        r = gtn_env["run_sub"]("m1", 0.15)
+        r = gtn_env["run_sub"]("m1", 0.15, max_iter=gtn_env["hard_budget"]("m1", 0.15))
         assert r["converged"] is True and r["n_used"] > 1
         expected = _R(r["peeq"]) * _Hrate(r["edot"])
         assert np.isclose(r["sigbar"], expected, rtol=1e-9), (
@@ -298,9 +322,10 @@ class TestGTNSubstepping:
         """On exhaustion the state reverts and VM, p, sigbar, f*, edot describe the start-of-step state."""
         s0 = [100.0e6, 20.0e6, -10.0e6, 0.0, 0.0, 0.0]
         peeq0 = 0.05
-        # 0.15 axial from this pre-stressed state diverges whole (max_substeps=1
-        # ⇒ exhaustion); 0.1 would converge (pre-hardening stabilises the map).
-        r = gtn_env["run_sub"]("m0", 0.15, max_substeps=1, start_stress=s0, start_peeq=peeq0)
+        # One sub-step only, with a budget the whole step exceeds: exhaustion.
+        start = {"start_stress": s0, "start_peeq": peeq0}
+        budget = gtn_env["hard_budget"]("m0", 0.15, **start)
+        r = gtn_env["run_sub"]("m0", 0.15, max_substeps=1, max_iter=budget, **start)
         assert r["converged"] is False
         np.testing.assert_array_equal(r["stress"], np.asarray(s0))  # clean revert
         assert np.isclose(r["peeq"], peeq0, rtol=1e-12)

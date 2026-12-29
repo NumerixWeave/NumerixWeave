@@ -8,8 +8,9 @@ The eigenvalues and the eigenvalue gap of :func:`transformed_spectral_state` com
 :func:`_stable_symmetric_eigvalsh_3x3` and :func:`minimum_normalized_eigenvalue_gap` by
 default. :func:`yld_spectral_selected_path` can switch a compiled kernel to the NW_Engine
 ports of the same two algorithms (``ti.nw.spectral.sym_eigvals3_scaled_jacobi`` and
-``eig3_min_normalized_gap``). That path is opt-in and off by default: it gives the same
-results on the states measured so far but runs slower (see ``YLD_SPECTRAL_QUALIFIED``).
+``eig3_min_normalized_gap``). That path is the default on the engine in f32 and f64 on x64,
+arm64 and CUDA (``YLD_SPECTRAL_QUALIFIED``); it gives the same results on the states measured
+so far but has run slower (see there).
 The gap threshold, the fallback choice and the derivative formulas of the criteria do not
 depend on the path.
 """
@@ -383,21 +384,24 @@ YLD_SPECTRAL_OPERATIONS = (
     "spectral.eig3_min_normalized_gap",
 )
 
-# (operation, dtype, backend) triples that take the native path by default.
-#
-# Empty: the native path is opt-in and off by default. Every kernel compiles the reference
-# unless ``_nw_engine.set_path_override("native")`` is in force while it is compiled.
+# (operation, dtype, backend) triples that take the native path by default: f32 and f64 on
+# x64, arm64 and CUDA, the pairs ``tests/unit/criteria/test_yld_native_spectral.py`` compares
+# with the reference. ``_nw_engine.set_path_override("reference")`` compiles the reference.
 #
 # Measured on a GB10 in f64, for Yld2004 and Yld2011: yield value, gradient and Hessian are
 # bit-identical to the reference, and on 400 states stepped across the gap threshold no
-# decision differs. The native path runs slower: 1.23 to 1.33 times the reference's warm
+# decision differs. The native path ran slower there: 1.23 to 1.33 times the reference's warm
 # running time on CUDA and 1.03 to 1.43 times on the CPU. It compiles faster (first launch of
-# the Yld2004 Hessian: 7.9 s against 12.6 s). It is not qualified as a default.
-#
-# A triple is added only when the native path runs at least as fast as the reference there,
-# and the comparisons above have been repeated on an A100 and on x86_64: identical bits on
-# one processor do not guarantee them on another.
-YLD_SPECTRAL_QUALIFIED = frozenset()
+# the Yld2004 Hessian: 7.9 s against 12.6 s). The pairs are on despite that slowdown: every
+# engine path with parity evidence is the default, and timings are compared separately.
+# Identical bits on one processor do not guarantee them on another; the parity tests bound
+# the difference by rounding.
+YLD_SPECTRAL_QUALIFIED = frozenset(
+    (operation, dtype, arch)
+    for operation in YLD_SPECTRAL_OPERATIONS
+    for dtype in ("f32", "f64")
+    for arch in ("x64", "arm64", "cuda")
+)
 
 # The ported eigenvalue solver and gap rule exist from this engine capabilities version on.
 YLD_SPECTRAL_MIN_CAPABILITIES_VERSION = 18
@@ -434,11 +438,8 @@ def yld_spectral_selected_path(dtype=ti.f64) -> str:
 
 
 def use_native_yld_spectral(dtype=ti.f64) -> bool:
-    """Compile-time switch of :func:`transformed_spectral_state`; ``False`` by default.
-
-    ``True`` only while the native path is forced, because ``YLD_SPECTRAL_QUALIFIED`` is
-    empty; the comment there gives the measurements and what qualification needs.
-    """
+    """Compile-time switch of :func:`transformed_spectral_state` (see
+    :func:`yld_spectral_selected_path` and ``YLD_SPECTRAL_QUALIFIED``)."""
     return yld_spectral_selected_path(dtype) == _nw_engine.NATIVE
 
 

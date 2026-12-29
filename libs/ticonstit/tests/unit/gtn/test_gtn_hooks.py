@@ -201,6 +201,24 @@ def test_cosh_clamp_is_inactive_in_physical_range_and_saturates_beyond():
     np.testing.assert_allclose(dp_500, o.dPhi_dp(q, p_500, _SIGBAR, fst, _Q1, _Q2), rtol=1e-12)
 
 
+def test_cosh_clamp_keeps_single_precision_finite():
+    """At f = 0 the pressure drops out of Phi, also where cosh of its argument overflows f32."""
+    assert _potential_hook().cosh_arg_max == o.COSH_ARG_MAX
+    fstar = FStarTvergaard(q1=_Q1, fc=_FC, ff=_FF, ti_type=ti.f32)
+    hook = GursonTvergaardNeedleman(fstar=fstar, q1=_Q1, q2=_Q2, ti_type=ti.f32)
+    assert 39.0 < hook.cosh_arg_max < 41.0
+    assert np.isfinite(np.cosh(np.float32(hook.cosh_arg_max)) ** 2)
+
+    @ti.kernel
+    def k():
+        x = ti.Vector([ti.cast(_X[i], ti.f32) for i in ti.static(range(4))])
+        _Y[0] = hook.Phi(x[0], x[1], x[2], x[3])
+
+    for argument in (-105.0, -45.0, 45.0, 105.0):
+        p = argument / (1.5 * _Q2) * _SIGBAR
+        assert _run(k, 2.0 * _SIGBAR, p, _SIGBAR, 0.0)[0] == pytest.approx(3.0, rel=1e-6)
+
+
 # ------------------------------------------------------------------ void growth
 
 

@@ -35,11 +35,9 @@ from tifem.Sim_managers.allocation.scope_support import (
 from tifem.Sim_managers.allocation.thermal_support import ThermalSupport
 from tifem.Sim_managers.config.predicates import (
     allocation_route,
-    has_finite_strain_plasticity,
-    has_plasticity,
-    pf_drive_field_names,
+    field_registry_flags,
+    has_cohesive_interface,
     uses_grouped_generalized_gtn,
-    uses_rate_form_eigenstrain_rotation,
 )
 
 if TYPE_CHECKING:
@@ -437,9 +435,7 @@ def partial_scope_storage_limitation(config: SimConfig, domain_mgr: Any) -> str 
         return "partial storage is verified in f64 only"
     if not is_grouped_hexahedral_mesh(mesh):
         return "partial storage is verified on full-integration 3D HEX8 and on 3D HEX20 only"
-    if mesh.cohesive_block is not None or any(
-        card.Cohesive is not None for card in config.materials
-    ):
+    if has_cohesive_interface(mesh) or any(card.Cohesive is not None for card in config.materials):
         return "cohesive interfaces are not available on the grouped route"
     if len(domain_mgr.conn_per_type) != 1:
         return "the grouped route binds one element type"
@@ -507,7 +503,7 @@ def _supports_grouped_powerlaw_gp_state(config: SimConfig, domain_mgr: Any) -> b
         or mesh.element_type != "hex8"
         or mesh.dim != 3
         or mesh.integration != "full"
-        or mesh.cohesive_block is not None
+        or has_cohesive_interface(mesh)
         or mesh.hourglass_control != "none"
         or getattr(physics.thermal, "enabled", False)
         or getattr(physics.damage, "enabled", False)
@@ -572,9 +568,7 @@ def grouped_explicit_rate_form_limitation(config: SimConfig, domain_mgr: Any) ->
         for card in config.materials
     ):
         return "on HEX20 the route is verified for Elastic, PowerLaw and Johnson–Cook cards only"
-    if mesh.cohesive_block is not None or any(
-        card.Cohesive is not None for card in config.materials
-    ):
+    if has_cohesive_interface(mesh) or any(card.Cohesive is not None for card in config.materials):
         return "the grouped operator does not assemble cohesive interface forces"
     if getattr(physics.thermal, "enabled", False):
         return "the thermal PDE is not coupled to grouped explicit mechanics"
@@ -630,6 +624,24 @@ def _supports_compact_gp_state(config: SimConfig, domain_mgr: Any) -> bool:
         and config.solver.time.cutback.enabled
         and _supports_grouped_powerlaw_gp_state(config, domain_mgr)
     )
+
+
+def allocated_field_names(config: SimConfig) -> tuple[set[str], dict[str, str]]:
+    """The registry fields ``FieldAllocator.allocate`` allocates, and its in-place aliases.
+
+    ``aliases`` maps each in-place archive the route drops to the current field it names
+    (``FieldSet.aliases``). The material flags are those every archive and rollback set uses
+    (``field_registry.config_old_state_pairs``).
+    """
+    thermal_hyperbolic = (
+        config.solver.thermal is not None and config.solver.thermal.type == "implicit_mcv"
+    )
+    physics_flags = {**field_registry_flags(config), "thermal_hyperbolic": thermal_hyperbolic}
+    required = compute_required_fields(
+        config.physics, route=allocation_route(config), **physics_flags
+    )
+    aliases = in_place_aliases(compute_required_fields(config.physics, **physics_flags), required)
+    return required, aliases
 
 
 def _place_gp_fields(fields, descriptors, nelm, ngp, ti_type):
@@ -700,22 +712,7 @@ class FieldAllocator:
                 "Per-type allocation requires global fields and validated element types"
             )
 
-        thermal_hyperbolic = (
-            config.solver.thermal is not None and config.solver.thermal.type == "implicit_mcv"
-        )
-        physics_flags = {
-            "has_plasticity": has_plasticity(config),
-            "has_finite_strain_plasticity": has_finite_strain_plasticity(config),
-            "thermal_hyperbolic": thermal_hyperbolic,
-            "pf_drive_fields": pf_drive_field_names(config),
-            "eigenstrain_rotation": uses_rate_form_eigenstrain_rotation(config),
-        }
-        required = compute_required_fields(
-            config.physics, route=allocation_route(config), **physics_flags
-        )
-        aliases = in_place_aliases(
-            compute_required_fields(config.physics, **physics_flags), required
-        )
+        required, aliases = allocated_field_names(config)
 
         thermal_support = (
             ThermalSupport.from_domains(config, domain_mgr, ti_type)

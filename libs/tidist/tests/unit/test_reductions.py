@@ -56,7 +56,7 @@ def test_one_row_is_returned_unchanged_and_bad_input_is_rejected():
 
 def test_one_rank_is_the_identity_without_communication():
     red = CommReductions(SerialTransport())
-    assert red.world_size() == 1
+    assert (red.rank(), red.world_size()) == (0, 1)
     assert red.sum_floats((1.0, 2)) == (1.0, 2.0)
     assert red.max_floats(()) == ()
     nan = red.min_floats((math.nan,))
@@ -70,7 +70,7 @@ def test_one_rank_is_the_identity_without_communication():
 def test_floats_go_through_one_gather_and_the_rank_order_fold():
     world = FakeWorld(1, [[[1.0], [0.0], [-1e16]], [[7.0], [0.0], [3.0]]])
     red = CommReductions(world)
-    assert red.world_size() == 3
+    assert (red.rank(), red.world_size()) == (1, 3)
     assert red.sum_floats((1e16,)) == ((1.0 + 1e16) + -1e16,)
     assert red.max_floats((5.0,)) == (7.0,)
     assert world.gathers == 2

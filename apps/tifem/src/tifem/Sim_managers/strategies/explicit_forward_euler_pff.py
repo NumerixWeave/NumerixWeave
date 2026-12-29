@@ -26,7 +26,6 @@ from tifem.Sim_managers.strategies._pf_helper import SHEAR, SPALL, FieldTriplet
 from tifem.Sim_managers.strategies._prescribed_phase import prescribed_phase_of
 from tifem.Sim_managers.strategies.base import StepResult
 from tifem.Sim_managers.strategies.explicit_dynamic import (
-    _CFL_COURANT_MAX,
     _CFL_REFRESH_INTERVAL,
     ExplicitDynamicStrategy,
     _damage_cfl_constant,
@@ -217,6 +216,10 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
                             self._pf_viscosity_asb,
                         )
 
+        if self.parallel_run is not None:
+            self.parallel_run.assemble(self._sim.Mass_phi)
+            if self._coupled_pf:
+                self.parallel_run.assemble(self._sim.Mass_phi_shear)
         self._setup_reaction_limit()
         if self._subcycling is not None:
             self._check_subcycling_route()
@@ -355,7 +358,7 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             logger.info(
                 "ExplicitForwardEulerPFFStrategy: the damage reaction limit governs from step %d "
                 "(dt=%.6e < %.6e)",
-                self._step_count + 1,
+                self._step_number(),
                 dt,
                 dt_cap,
             )
@@ -455,6 +458,12 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             lam += 2.0 * self._cfl_factor / driver.dt_diff
         return 0.5 * dt * lam
 
+    def _read_global_k2(self, driver):
+        value = driver.read_k2()
+        if self.parallel_run is not None:
+            value = driver.k2[0] = self.parallel_run.reduce("max", value)
+        return value
+
     def _damage_substeps(self, field_tag: FieldTriplet) -> int:
         """Sweeps this step's damage update of ``field_tag`` needs, from the tangent ``PF_R`` just reduced.
 
@@ -466,7 +475,7 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
         """
         for driver in self._reaction_drivers:
             if driver.tag is field_tag:
-                r = self._stability_number(driver, float(self._dt), driver.read_k2())
+                r = self._stability_number(driver, float(self._dt), self._read_global_k2(driver))
                 if r > 1.0:
                     return math.ceil(r / self._cfl_factor)
                 return 1
@@ -503,17 +512,13 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             self._forward_euler_damage(SPALL)
         return result
 
-    def _restore_accepted_step_count(self, checkpoint_step: int) -> None:
-        if self._erosion is not None and self._erosion.grouped:
-            self._step_count = checkpoint_step + 1
-        else:
-            super()._restore_accepted_step_count(checkpoint_step)
-
     def _checkpoint_controls(self) -> dict[str, int | float | None]:
-        """The base controls plus, with damage subcycling, its cap and the driver tangents.
+        """The base controls plus the reaction tangent of each driver and, with damage
+        subcycling, the damage-increment cap.
 
-        The next subcycled step is sized from them, so a restart that dropped them would step
-        differently from the uninterrupted run.
+        The next step is sized from them, so a restart that dropped them would step differently
+        from the uninterrupted run. The grouped route saves its tangent as a state field
+        (``OwnedForwardEulerPhaseOperator.checkpoint_state_fields``).
         """
         controls = super()._checkpoint_controls()
         if self._subcycling is not None:
@@ -521,18 +526,54 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             controls["_subcycle_k2_spall"] = self._subcycle_k2_spall
             if self._coupled_pf and self._pf_op_shear is not None:
                 controls["_subcycle_k2_shear"] = self._subcycle_k2_shear
+        elif self._owned_pf_op is None:
+            for driver in self._reaction_drivers:
+                controls[self._reaction_control(driver)] = driver.k2[0]
         return controls
+
+    @staticmethod
+    def _reaction_control(driver: _ReactionDriver) -> str:
+        return "_reaction_k2_shear" if driver.tag is SHEAR else "_reaction_k2_spall"
 
     def _checkpoint_load(self) -> tuple[int, float, float] | None:
         result = super()._checkpoint_load()
-        if result is not None and self._owned_pf_op is not None:
+        if result is None:
+            return None
+        if self._owned_pf_op is not None:
             self._reaction_drivers[0].read_k2()
-        if result is not None and self._subcycling is not None:
+        elif self._subcycling is not None:
             for driver in self._reaction_drivers:
                 driver.k2[0] = (
                     self._subcycle_k2_shear if driver.tag is SHEAR else self._subcycle_k2_spall
                 )
+        else:
+            self._restore_reaction_tangents(self._checkpoint_mgr.restored_controls)
         return result
+
+    def _restore_reaction_tangents(self, controls: dict[str, int | float | None]) -> None:
+        """Take each driver's tangent from the restored ``controls``.
+
+        A checkpoint of an earlier version lacks them. The tangent of the restored state replaces
+        them: the last sweep of the earlier run measured it before it advanced the damage, so
+        the two differ where the damage grew in that sweep, and a warning says so.
+        """
+        missing = []
+        for driver in self._reaction_drivers:
+            driver.k2[0] = controls.get(self._reaction_control(driver))
+            if driver.k2[0] is None:
+                missing.append(driver)
+        for driver in missing:
+            op = self._pf_op_shear if driver.tag is SHEAR else self._pf_op
+            driver.reaction_max.fill(0.0)
+            op.assemble_residual(x=None, state=None, out_r=None)
+            self._read_global_k2(driver)
+        if missing:
+            logger.warning(
+                "The checkpoint does not hold the damage reaction tangent that limits the next "
+                "step; it is taken from the restored state (K2 = %s). While the damage grows the "
+                "first step may differ from that of the uninterrupted run",
+                ", ".join(f"{driver.last_k2():.6e}" for driver in missing),
+            )
 
     def _finalize_explicit_trial(self, result: StepResult) -> None:
         """Accept erosion and publish its ledger row together. See lesson L20261112-gz35."""
@@ -600,6 +641,7 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             # idempotent and keeps the implicit path's side effects.
             self._enforce_irreversibility(SPALL)
             self._apply_damage_dirichlet(SPALL)
+            self._debug_refresh("Phi")
 
             # Shear sweep after spall: PF_R for shear reads the updated spall Phi.
             if self._coupled_pf and self._pf_op_shear is not None:
@@ -607,7 +649,8 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
                 self._enforce_irreversibility(SHEAR)
                 self._apply_damage_dirichlet(SHEAR)
 
-        self._erosion_pass(step, t)
+        self._raise_on_nonfinite_damage_input(t)
+        self._erosion_pass(t)
 
         self._swap_state()
 
@@ -651,9 +694,10 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
 
         Built from host scalars only (the last deformed-mesh check, the last
         ``_reaction_limited_dt`` and the K2 values it used), so it never reads the device. The
-        printed P-wave bound already carries ``cfl_factor``; the closing Courant field states the
-        step taken against the bare stability length, ``cfl_factor * dt / bound``, which the
-        deformed-mesh check lets rise to ``_CFL_COURANT_MAX`` before it cuts dt.
+        printed P-wave bound already carries the Courant number ``_mech_courant``; the closing
+        Courant field states the step taken against the bare stability length,
+        ``_mech_courant * dt / bound``, which the deformed-mesh check lets rise to
+        ``_courant_max`` before it cuts dt.
         """
         dt_mech0 = getattr(self, "_cfl_dt_mech0", None)
         limits = getattr(self, "_cfl_last", None)
@@ -700,14 +744,15 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
     def _courant_part(self, dt: float, mech_bound: float | None) -> str:
         """The Courant number of the step taken on the smallest element, with the rescale rule.
 
-        ``cfl_factor * dt / mech_bound`` is ``dt c / h`` at the last deformed-mesh check (or on the
-        reference mesh before the first one). The check runs every ``_CFL_REFRESH_INTERVAL``
-        steps and cuts dt back to ``cfl_factor`` only once this number exceeds
-        ``_CFL_COURANT_MAX``, so values between ``cfl_factor`` and that trigger are expected.
+        ``_mech_courant * dt / mech_bound`` is ``dt c / h`` at the last deformed-mesh check (or on
+        the reference mesh before the first one). The check runs every ``_CFL_REFRESH_INTERVAL``
+        steps and cuts dt back to ``_mech_courant`` only once this number exceeds
+        ``_courant_max``, so values between the two are expected. ``limit`` is the largest stable
+        value of the mesh as last measured, 1 where it is larger or not measured.
         """
         if mech_bound is None or not mech_bound > 0.0:
             return "Courant number n/a"
-        courant = self._cfl_factor * dt / mech_bound
+        courant = self._mech_courant * dt / mech_bound
         if getattr(self, "_cfl_last", None) is not None:
             where = "at the last deformed-mesh check"
         else:
@@ -716,10 +761,19 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             rule = "no deformed-mesh rescale on this route"
         else:
             rule = (
-                f"dt rescaled to cfl_factor {self._cfl_factor:g} when above "
-                f"{_CFL_COURANT_MAX:g} at a check every {_CFL_REFRESH_INTERVAL} steps"
+                f"dt rescaled to {self._rescale_target()} when above "
+                f"{self._courant_max:.3g} at a check every {_CFL_REFRESH_INTERVAL} steps"
             )
-        return f"Courant number {courant:.3f} on the smallest element {where} (limit 1; {rule})"
+        limit = min(1.0, self._stable_courant)
+        return (
+            f"Courant number {courant:.3f} on the smallest element {where} "
+            f"(limit {limit:.3g}; {rule})"
+        )
+
+    def _rescale_target(self) -> str:
+        if self._mech_courant < self._cfl_factor:
+            return f"{self._mech_courant:.3g} (cfl_factor {self._cfl_factor:g} is unstable here)"
+        return f"cfl_factor {self._cfl_factor:g}"
 
     def _subcycle_bounds_parts(self, dt: float, bounds: Any) -> list[str]:
         """The subcycled tail of the progress line: damage bounds, N, what set the step."""
@@ -793,6 +847,9 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
         if phi_field is None or phi0_field is None or force_field is None or mass_field is None:
             return
 
+        if self.parallel_run is not None:
+            self.parallel_run.expect_assembly(force_field)
+
         # PF_R assembles at Phi + dPhi; zero dPhi so it assembles at Phi. On this route dPhi is
         # normally not allocated (allocation_route) and PF_R reads Phi alone.
         dphi_field = getattr(sim, field_tag.dphi, None)
@@ -825,6 +882,8 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
         # phi0_field is phi_field itself when the archive is in place (allocation_route): the
         # kernel reads each node's old value before it writes it, and Phi is unchanged between
         # the last swap and this sweep.
+        if self.parallel_run is not None:
+            self.parallel_run.assemble(force_field)
         n_sub = self._damage_substeps(field_tag) if self._reaction_drivers else 1
         dt_sub = float(self._dt) / n_sub
         trial_failure = self._owned_pf_op.trial_failure if self._owned_pf_op is not None else None
@@ -843,11 +902,12 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
         if prescribed is not None:
             prescribed.refresh(phi_field)
             prescribed.pin(phi_field)
+        self._debug_refresh(field_tag.phi)
         if n_sub > 1:
             logger.info(
                 "ExplicitForwardEulerPFFStrategy: step %d, %s damage sweep split into %d "
                 "sub-sweeps (the reaction tangent grew past the step's bound)",
-                self._step_count + 1,
+                self._step_number(),
                 field_tag.phi,
                 n_sub,
             )
@@ -855,6 +915,8 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
                 if reaction_max is not None:
                     reaction_max.fill(0.0)
                 op.assemble_residual(x=None, state=None, out_r=None)
+                if self.parallel_run is not None:
+                    self.parallel_run.assemble(force_field)
                 forward_euler_damage_kernel(
                     phi_field,
                     phi0_field,
@@ -867,7 +929,10 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
                 if prescribed is not None:
                     prescribed.refresh(phi_field)
                     prescribed.pin(phi_field)
-            # The next step is sized with the tangent after the last sub-sweep.
+                self._debug_refresh(field_tag.phi)
+            # The next step is sized with the tangent after the last sub-sweep. On ranks this
+            # is the tangent of the rank's own elements, which ``ParallelRun.finish_step``
+            # replaces by the largest of all ranks at the end of the step.
             if reaction_max is not None:
                 reaction_max.fill(0.0)
                 op.assemble_residual(x=None, state=None, out_r=None)
@@ -988,7 +1053,7 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             redos += 1
             if redos > _MAX_SUBCYCLE_REDOS:
                 raise RuntimeError(
-                    f"{type(self).__name__}: step {self._step_count + 1}: the damage sub-sweeps "
+                    f"{type(self).__name__}: step {self._step_number()}: the damage sub-sweeps "
                     f"stayed unstable after {_MAX_SUBCYCLE_REDOS} redos (stability number "
                     f"{ratio:.3g} at {n_sub} sub-sweeps of {dt_sub:.3e} s)"
                 )
@@ -999,7 +1064,7 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
                 "ExplicitForwardEulerPFFStrategy: step %d, damage sub-sweeps redone with %d "
                 "instead of %d (the reaction tangent grew inside the step: stability number "
                 "%.3g)",
-                self._step_count + 1,
+                self._step_number(),
                 n_sub,
                 n_prev,
                 ratio,
@@ -1051,7 +1116,7 @@ class ExplicitForwardEulerPFFStrategy(ExplicitDynamicPFFStrategy):
             log(
                 "ExplicitForwardEulerPFFStrategy: step %d raised the damage by %.3g > "
                 "max_damage_increment %.3g; next step capped at %.4e s",
-                self._step_count + 1,
+                self._step_number(),
                 increase,
                 limit,
                 cap,

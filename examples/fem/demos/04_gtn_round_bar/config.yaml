@@ -94,7 +94,9 @@ solver:
 
 output:
   directory: results/gtn_bar
-  frequency: 20
+  # The run takes about 276,000 steps (stable step 3.62 ns), so this writes 94 dumps,
+  # about 13 MB each. Every 20 steps would write about 185 GB.
+  frequency: 3000
   # volfrc = GTN void volume fraction f (porosity); triaxiality = sigma_m / sigma_eq
   # of the Cauchy stress, per Gauss point.
   fields: [displacement, stress, peeq, volfrc, triaxiality]

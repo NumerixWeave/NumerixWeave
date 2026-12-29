@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,46 +33,96 @@ from tisolvers.utils.snode_trees import snode_tree_budget
 logger = logging.getLogger(__name__)
 
 
-@ti.data_oriented
-def _refuse_unwired_decomposition(config: SimConfig) -> None:
-    """Refuse a ``parallel.decomposition`` the manager does not act on, before any allocation.
-
-    The ``parallel`` block validates (``centroid_slab`` with ``allow_experimental: true``) and
-    the host-side ``tifem.parallel`` modules exist, but no tifem manager or launcher sets up a
-    distributed run from it yet. Without this check such a config would run serially on every
-    rank, each over the whole mesh.
-    """
-    parallel = getattr(config, "parallel", None)
-    decomposition = getattr(parallel, "decomposition", "none")
-    if decomposition != "none":
-        raise NotImplementedError(
-            f"parallel.decomposition={decomposition!r} is not wired in tifem yet: the config "
-            "validates, but UnifiedSimManager does not set up a distributed run from it, so the "
-            "run would be serial. Remove the parallel block (or set decomposition: none) to run "
-            "serially. Distributed runs are wired in tipf (parallel.decomposition: x_slab, "
-            "python -m tipf.parallel)."
-        )
+@contextmanager
+def _active_context(ctx, *, owned):
+    uninstall = ctx.status.install_abort_handler()
+    try:
+        yield ctx
+    except (KeyboardInterrupt, SystemExit):
+        # SystemExit bypasses sys.excepthook, and cleanup restores the previous hook.
+        if ctx.size > 1:
+            ctx.transport.abort()
+        raise
+    finally:
+        uninstall()
+        if owned:
+            ctx.close()
 
 
 class UnifiedSimManager(SimManagerBase):
     """Build a simulation from a ``SimConfig``: allocate fields, assemble components, pick the strategy."""
 
-    @snode_tree_budget("tifem UnifiedSimManager")
     def __init__(
         self,
         config_path: str | Path | None = None,
         *,
         config: SimConfig | None = None,
+        context: Any = None,
     ) -> None:
         """Pass either ``config_path`` (YAML) or ``config`` (a built ``SimConfig``), not both.
 
+        A supplied tidist context provides the transport and stays open for its caller.
+        Otherwise a decomposed run opens the configured transport and closes it after the run.
+
         Raises:
             UnsupportedBackendError: Taichi was initialised on Metal (not supported).
-            NotImplementedError: ``parallel.decomposition`` is not ``none``; the option
-                validates but is not wired in tifem yet.
             SNodeTreeLimitError: the Taichi program has no room for this manager's
                 SNode trees (managers built earlier in the process still hold theirs).
         """
+        import tidist
+
+        self.parallel_run = None
+        with ExitStack() as resources:
+            ctx = context
+
+            if ctx is None and tidist.rank_from_environment().size > 1:
+                # Agree on config errors before selecting the configured transport.
+                ctx = tidist.init()
+            if ctx is None:
+                self._load_config(config_path, config)
+            else:
+                resources.enter_context(_active_context(ctx, owned=context is None))
+                status = ctx.status.step_status()
+                try:
+                    self._load_config(config_path, config)
+                    if ctx.size > 1 and self.config.parallel.decomposition == "none":
+                        raise ValueError("a multi-rank context requires parallel.decomposition")
+                except Exception as exc:
+                    status.fail(exc)
+                status.check()
+
+            if self.config.parallel.decomposition != "none":
+                from tifem.parallel.runtime import ParallelFailure, ParallelRun
+
+                transport = self.config.parallel.transport
+                if context is None and ctx is not None:
+                    if len(set(ctx.transport.allgather_object(transport))) != 1:
+                        raise ParallelFailure("ranks have different configured transports")
+                    if transport not in ("auto", ctx.transport_name) and not (
+                        transport == "host" and ctx.transport_name in ("gloo", "mpi")
+                    ):
+                        ctx = None
+                if ctx is None:
+                    ctx = tidist.init(transport)
+                    resources.enter_context(_active_context(ctx, owned=True))
+                run = self.parallel_run = ParallelRun(ctx, self.config)
+                self.config = run.config
+                self.global_node_ids = run.local.node_ids
+                self.global_element_ids = run.local.element_ids
+                with run.collective():
+                    self._build()
+                    op = self.components.fe_operators["mechanical"]
+                    if (
+                        getattr(op, "explicit_failure_flags", ())
+                        or getattr(self.strategy, "_owned_pf_op", None) is not None
+                    ):
+                        raise ValueError("grouped explicit trials are not supported on a partition")
+                    self.strategy.attach_run(run)
+                self._parallel_resources = resources.pop_all()
+            else:
+                self._build()
+
+    def _load_config(self, config_path, config) -> None:
         # Before any allocation: on Metal the first f64 upload aborts the process.
         ensure_supported_backend()
         if config_path is not None and config is not None:
@@ -85,34 +136,31 @@ class UnifiedSimManager(SimManagerBase):
             logger.info("Config provided programmatically")
         else:
             raise ValueError("Must provide either config_path or config")
-        _refuse_unwired_decomposition(self.config)
 
+    @snode_tree_budget("tifem UnifiedSimManager")
+    def _build(self) -> None:
         ti_type_str = self.config.optimization.ti_type
         ti_type = ti.f32 if ti_type_str == "f32" else ti.f64
 
         from tifem.Sim_managers.factories.mesh_factory import MeshFactory
 
-        mesh = MeshFactory.create(self.config)
+        if self.parallel_run is None:
+            mesh = MeshFactory.create(self.config)
+        else:
+            from tifem.parallel.local_mesh import mesh_order_problem
+
+            mesh = MeshFactory.create(self.config, piece=self.parallel_run.local)
+            mesh.pressure_quads = self.parallel_run.pressure_quads
+            problem = mesh_order_problem(
+                mesh, self.parallel_run.local, scale_factor=self.config.mesh.scale_factor
+            )
+            if problem:
+                raise ValueError(problem)
         nelm = mesh.NELM
         nnodes = mesh.Nnodes
 
-        from tifem.Sim_managers.factories.element_factory import (
-            ElementFactory,
-        )
-
-        elements_by_type = None
-        if self.config.mesh.element_type == "mesh":
-            elements_by_type = ElementFactory.create_for_mesh(
-                self.config.mesh, self.config.physics, mesh, ti_type
-            )
-            self.elements_by_type = elements_by_type
-            ngp, nverts = 0, 0
-        else:
-            self.element = ElementFactory.create(self.config.mesh, self.config.physics, ti_type)
-            ngp = getattr(self.element, "nGP", 8)
-            nverts = self.nverts = getattr(self.element, "nverts", 8)
-
-        # DomainManager must exist before FieldAllocator, which consumes it.
+        # DomainManager must exist before FieldAllocator, which consumes it. It comes first, so
+        # that a wrong region in a material card is refused before any kernel compiles.
         try:
             from tifem.Sim_managers.allocation.mat_phys_id_builder import (
                 build as build_mat_phys_ids,
@@ -128,6 +176,22 @@ class UnifiedSimManager(SimManagerBase):
             self.domain_manager = mesh.domain_manager
         except Exception as exc:
             raise RuntimeError(f"DomainManager build failed: {exc}") from exc
+
+        from tifem.Sim_managers.factories.element_factory import (
+            ElementFactory,
+        )
+
+        elements_by_type = None
+        if self.config.mesh.element_type == "mesh":
+            elements_by_type = ElementFactory.create_for_mesh(
+                self.config.mesh, self.config.physics, mesh, ti_type
+            )
+            self.elements_by_type = elements_by_type
+            ngp, nverts = 0, 0
+        else:
+            self.element = ElementFactory.for_config(self.config, ti_type)
+            ngp = getattr(self.element, "nGP", 8)
+            nverts = self.nverts = getattr(self.element, "nverts", 8)
 
         from tifem.Sim_managers.config.material_traits import validate_domain_material_routes
 
@@ -210,22 +274,14 @@ class UnifiedSimManager(SimManagerBase):
         )
 
     def _populate_element_blocks(self, mesh: Any) -> None:
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
+        from tifem.Sim_managers.allocation.field_registry import config_old_state_pairs
         from tifem.Sim_managers.config.material_traits import initial_thermal_temperature
-        from tifem.Sim_managers.config.predicates import (
-            has_plasticity,
-            uses_rate_form_eigenstrain_rotation,
-        )
+        from tifem.Sim_managers.config.predicates import has_plasticity
         from tifem.Sim_managers.factories.element_factory import MESH_ELEMENT_TYPES
         from tifem.Sim_managers.mixed_element import ElementBlock
 
         plastic = has_plasticity(self.config)
-        pairs = get_old_state_pairs(
-            self.config.physics,
-            has_plasticity=plastic,
-            eigenstrain_rotation=uses_rate_form_eigenstrain_rotation(self.config),
-        )
-        state_names = tuple(name for pair in pairs for name in pair)
+        state_names = tuple(name for pair in config_old_state_pairs(self.config) for name in pair)
         if plastic:
             self.dt = 1.0
             temperature = initial_thermal_temperature(
@@ -376,26 +432,106 @@ class UnifiedSimManager(SimManagerBase):
             return fields.get(name)
         raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
-    @snode_tree_budget("tifem UnifiedSimManager", phase="run")
     def run(self) -> None:
-        """Run the strategy; ``strategy.execute()`` performs its own ``initialize()`` first."""
-        self._record_experimental_options()
+        """Initialize the strategy and run until its configured stopping condition."""
+        run = getattr(self, "parallel_run", None)
+        if run is None:
+            self._execute()
+            return
+        with self._parallel_resources:
+            with run.collective():
+                self._execute()
+            if self.strategy.restart_requested and not self.strategy.resumed:
+                return  # no step was left, so the records in the directory are the earlier run's
+            with run.collective():
+                run.record()
+
+    @snode_tree_budget("tifem UnifiedSimManager", phase="run")
+    def _execute(self) -> None:
+        restart = getattr(self.strategy, "restart_requested", False) is True
+        if restart:
+            # The record in the directory may be that of the run this one continues.
+            run = getattr(self, "parallel_run", None)
+            self.strategy.on_resume = (
+                self._record_experimental_options if run is None else run.publish
+            )
+        else:
+            self._record_experimental_options()
         logger.info("Starting simulation: %s", self.config.name)
-        self.strategy.execute()
+        try:
+            self.strategy.execute()
+        except BaseException as error:
+            if restart and not self.strategy.resumed:
+                raise  # a refused restart leaves the earlier run's record as it is
+            # The record says what a failed run did. Neither writing it nor the text of the error,
+            # which the error itself may fail to give, must hide the error.
+            try:
+                step = int(getattr(self.strategy, "_step_count", 0) or 0)
+                self._record_run_end({"step": step, "error": f"{type(error).__name__}: {error}"})
+            except Exception:
+                logger.exception("The record of the failed run was not written")
+            raise
+        if not restart or self.strategy.resumed:
+            self._record_run_end()
         logger.info("Simulation complete: %s", self.config.name)
+
+    # Whether this run wrote ``run_metadata.json`` at its start. Class-level so that managers
+    # built without __init__ have it.
+    _wrote_run_metadata = False
+
+    def _record_run_end(self, failure: dict[str, Any] | None = None) -> None:
+        """Add the strategy's run counters, and how the run failed, to ``run_metadata.json``.
+
+        ``failure`` holds the number of the step in which the run stopped (the first one is 1; 0
+        is before it) and the error. A run without counters that wrote no such file at its start
+        writes none here either. Counters that cannot be read do not keep the failure out.
+        """
+        from tifem.parallel.output import manager_writes_run_metadata
+
+        if not manager_writes_run_metadata(self.config):
+            return
+        try:
+            counters = getattr(self.strategy, "run_counters", lambda: {})()
+        except Exception:
+            if failure is None:
+                raise
+            logger.exception("The counters of the failed run could not be read")
+            counters = {}
+        if not counters and not (failure is not None and self._wrote_run_metadata):
+            return
+        path = Path(self.config.output.directory) / "run_metadata.json"
+        metadata = json.loads(path.read_text()) if path.exists() else {"app": "tifem"}
+        metadata.pop("failure", None)  # of an earlier run in the same directory
+        metadata.update(counters)
+        if failure is not None:
+            metadata["failure"] = failure
+        self._write_run_metadata(path, metadata)
+
+    @staticmethod
+    def _write_run_metadata(path: Path, metadata: dict[str, Any]) -> None:
+        """Replace ``path`` in one step: a write that fails leaves the old file as it was."""
+        from tifem.parallel.local_mesh import atomic_write
+
+        text = json.dumps(metadata, indent=2, default=str)
+        atomic_write(path, lambda stream: stream.write(text.encode("utf-8")))
 
     def _record_experimental_options(self) -> None:
         """Warn once and write ``run_metadata.json`` when the config uses experimental options.
 
-        ``allow_pfczm_nonconvex_onset: true`` is recorded in the same file. Runs with neither
-        write no metadata file.
+        ``allow_pfczm_nonconvex_onset: true`` is recorded in the same file, and so is the law
+        of each Law card with its provenance, whether or not an experimental option is in use,
+        and the table element of ``mesh.table_element`` with its provenance and hashes. Runs
+        with none of these write no metadata file.
         """
+        from tifem.parallel.output import manager_writes_run_metadata
+
+        if not manager_writes_run_metadata(self.config):
+            return
         labels = warn_experimental_options(experimental_options_in_use(self.config), app="tifem")
         pfczm_override = self.config.allow_pfczm_nonconvex_onset
-        if not labels and not pfczm_override:
+        laws = self._user_law_metadata()
+        if not labels and not pfczm_override and not laws:
             return
-        directory = Path(self.config.output.directory)
-        directory.mkdir(parents=True, exist_ok=True)
         metadata = {
             "app": "tifem",
             "config_name": self.config.name,
@@ -403,7 +539,31 @@ class UnifiedSimManager(SimManagerBase):
         }
         if pfczm_override:
             metadata["allow_pfczm_nonconvex_onset"] = True
-        (directory / "run_metadata.json").write_text(json.dumps(metadata, indent=2))
+        if laws:
+            metadata["laws"] = laws
+        table = getattr(getattr(self, "element", None), "table", None)
+        if table is not None:
+            metadata["table_element"] = table.identity()
+        path = Path(self.config.output.directory) / "run_metadata.json"
+        self._write_run_metadata(path, metadata)
+        self._wrote_run_metadata = True
+        # VTU output clears a previous run's dump from the directory at its first write; the
+        # file just written belongs to this run.
+        output = getattr(getattr(self, "strategy", None), "output_manager", None)
+        if output is not None:
+            output.keep_on_reuse(path)
+
+    def _user_law_metadata(self) -> list[dict[str, Any]]:
+        """The record of each Law card's built law (see ``user_law_record``)."""
+        from tifem.Sim_managers.factories.material_factory import user_law_record
+
+        materials = getattr(getattr(self, "components", None), "materials", None) or {}
+        return [
+            user_law_record(material_id, law.resolved)
+            for material_id, law in materials.items()
+            if getattr(law, "contract", None) is not None
+            and getattr(law, "resolved", None) is not None
+        ]
 
     def solve_static(self, *, warm_start: bool = False, t: float | None = None) -> Any:
         """Re-solve static equilibrium with the current material state (no rebuild, no re-JIT).

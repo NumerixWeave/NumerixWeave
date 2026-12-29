@@ -72,6 +72,26 @@ class TestMechanical:
         assert bundle.solver.z is not None
         assert bundle.solve_kwargs["maxiter"] == 321
 
+    def test_newton_on_ranks_gets_a_description_of_its_inner_solver(self) -> None:
+        cfg = MechanicalSolverConfig(
+            type="newton_krylov", linear_solver="fgmres", krylov_restart=37, rtol=1e-7, atol=1e-9
+        )
+        space = object()
+        bundle = SolverFactory.describe_newton_inner(cfg, space)
+        assert bundle.solver is None
+        # The cycle and the ceiling that build_mechanical gives the serial solver.
+        assert bundle.newton_inner == {
+            "method": "fgmres",
+            "krylov_restart": 37,
+            "krylov_restart_max": 74,
+            "space": space,
+        }
+        assert bundle.solve_kwargs == {"rtol": 1e-7, "atol": 1e-9, "maxiter": cfg.krylov_maxiter}
+        with pytest.raises(ValueError, match="linear_solver='minres'"):
+            SolverFactory.describe_newton_inner(
+                MechanicalSolverConfig(linear_solver="minres"), space
+            )
+
     @pytest.mark.parametrize(
         ("linear_solver", "restart", "cls", "expected_restart", "ceiling"),
         [

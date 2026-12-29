@@ -76,6 +76,15 @@ def clear_frozen_constraints(mask: ti.template(), frozen: ti.template()):
 
 
 @ti.kernel
+def constrained_value_kernel(v: ti.template(), mask: ti.template(), x: ti.template()):
+    """``v[mask] = x`` (the prescribed velocity at one end of the step)."""
+    for i in v:
+        for c in ti.static(range(v.n)):
+            if mask[i][c] != 0:
+                v[i][c] = x[i][c]
+
+
+@ti.kernel
 def constrained_rate_kernel(
     a: ti.template(),
     mask: ti.template(),
@@ -176,6 +185,31 @@ def reduce_explicit_nodal_status(
 
 
 @ti.kernel
+def ungrouped_step_status(
+    displacement: ti.template(),
+    velocity: ti.template(),
+    acceleration: ti.template(),
+    force: ti.template(),
+    failed_returns: ti.template(),
+    status: ti.template(),
+):
+    """Set ``status`` nonzero if a nodal component is nonfinite or an entry of a field of the
+    tuple ``failed_returns`` is nonzero; else set it to 0."""
+    status[None] = 0
+    for flags in ti.static(failed_returns):
+        for entry in ti.static(range(flags.shape[0])):
+            status[None] |= flags[entry]
+    for node in displacement:
+        if (
+            _nonfinite_vector(displacement[node])
+            or _nonfinite_vector(velocity[node])
+            or _nonfinite_vector(acceleration[node])
+            or _nonfinite_vector(force[node])
+        ):
+            ti.atomic_or(status[None], INVALID_NODAL_STATE)
+
+
+@ti.kernel
 def reduce_explicit_gp_status(
     stress: ti.template(),
     strain: ti.template(),
@@ -192,3 +226,46 @@ def reduce_explicit_gp_status(
             value = field[gp]
             if ti.math.isnan(value) or ti.math.isinf(value):
                 ti.atomic_or(status[None], INVALID_GP_STATE)
+
+
+# Bits of ``explicit_phase_nonfinite_kernel``; residual ``k`` sets ``NONFINITE_PHASE_RESIDUAL << k``.
+NONFINITE_FORCE = 1 << 0
+NONFINITE_DRIVE = 1 << 1
+NONFINITE_PHASE_RESIDUAL = 1 << 2
+
+
+@ti.kernel
+def explicit_phase_nonfinite_kernel(
+    forces: ti.template(),
+    residuals: ti.template(),
+    drives: ti.template(),
+    eroded: ti.template(),
+    has_eroded: ti.template(),
+) -> ti.i32:
+    """Which of the inputs of an explicit phase-field step hold a NaN or an infinity, as bits.
+
+    ``forces`` (nodal vectors), ``residuals`` (nodal scalars) and ``drives`` (element and
+    Gauss-point scalars) are static tuples, possibly empty. Eroded elements are skipped in
+    ``drives``. The damage update itself cannot tell: ``ti.max`` returns its finite operand.
+    ``ti.math.isnan`` / ``isinf`` read the bits, which fast math cannot fold away (see lesson
+    L392).
+    """
+    status = ti.i32(0)
+    for force in ti.static(forces):
+        for node in ti.grouped(force):
+            if _nonfinite_vector(force[node]):
+                ti.atomic_or(status, NONFINITE_FORCE)
+    for k, residual in ti.static(enumerate(residuals)):
+        for node in ti.grouped(residual):
+            value = residual[node]
+            if ti.math.isnan(value) or ti.math.isinf(value):
+                ti.atomic_or(status, NONFINITE_PHASE_RESIDUAL << k)
+    for drive in ti.static(drives):
+        for gp in ti.grouped(drive):
+            if ti.static(has_eroded):
+                if eroded[gp[0]] != 0:
+                    continue
+            value = drive[gp]
+            if ti.math.isnan(value) or ti.math.isinf(value):
+                ti.atomic_or(status, NONFINITE_DRIVE)
+    return status

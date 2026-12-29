@@ -11,14 +11,16 @@ is accepted; only the caller's fresh true-residual verdict is success.
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Protocol
 
 import numpy as np
 import taichi as ti
 
 from ..utils import transfer_guard
-from ..utils.backend import resolve_reduce_dtype
+from ..utils.backend import coefficient_kernel, resolve_reduce_dtype
+from ..utils.collective import CollectiveSpace, admit_space
+from ..utils.layout import Layout
 from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
 from .anderson import (
@@ -27,8 +29,10 @@ from .anderson import (
     _WINDOW_REASONS,
     AndersonProposal,
     _DeviceReport,
+    _field_misfit,
     _small_solve_backend,
     _solve_device_window,
+    _WindowOverRanks,
     _zero_window_relative_sq,
     check_anderson_window,
     default_anderson_rank_tol,
@@ -46,13 +50,24 @@ __all__ = [
 
 
 @ti.data_oriented
-class TensorAndersonMixer:
+class TensorAndersonMixer(_WindowOverRanks):
     """Unbounded Type-II Anderson on one ``mat_dim x mat_dim`` field, Frobenius weight ``W = 1/n``.
 
     Same window decision as :class:`~tisolvers.nonlinear.anderson.AndersonMixer`.
     The newest slot and active depth index a device-resident ring (lesson L340).
     With the device small solve, only proposal status is returned to the safeguard.
+
+    With a ``space`` (a :class:`~tisolvers.utils.collective.CollectiveSpace` of the ``mat_dim x
+    mat_dim`` layout) the window decision covers the owned entries of all ranks once and ``n`` is
+    the number of grid points they own. :meth:`observe` and :meth:`reset` are local.
+    :meth:`propose_into` is a collective in which the ranks first compare their options and the
+    length of their window. A wrong field on one rank, also of :meth:`observe`, fails there on
+    every rank until :meth:`reset`. :meth:`proposal_reason` makes no such check: it is for a
+    driver whose ranks agreed at the start of its solve.
     """
+
+    #: See :class:`~tisolvers.damage.base.ConstrainedDamageBase`.
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -67,17 +82,47 @@ class TensorAndersonMixer:
         reduce_rank_window: bool = True,
         name: str = "TensorAA",
         small_solve_backend: str = "auto",
+        space: CollectiveSpace | None = None,
     ):
+        self.dims = tuple(int(v) for v in dims)
+        self.nd = len(self.dims)
+        self.mat_dim = int(mat_dim)
+        layout = Layout(ndim=self.nd, dims=self.dims, kind="matrix", mat_dim=self.mat_dim)
+        problem = self._open_window((layout,), dtype, space)
+        if problem is None:
+            try:
+                self._configure(
+                    dtype,
+                    depth,
+                    beta,
+                    rank_tol,
+                    regularizer,
+                    reduce_rank_window,
+                    name,
+                    small_solve_backend,
+                )
+            except Exception as exc:  # the peers must hear of whatever it is
+                problem = exc
+        self._defer(problem)
+
+    def _configure(
+        self,
+        dtype,
+        depth,
+        beta,
+        rank_tol,
+        regularizer,
+        reduce_rank_window,
+        name,
+        small_solve_backend,
+    ) -> None:
+        """Check the options and allocate the window."""
         if int(depth) < 1:
             raise ValueError(f"depth must be >= 1, got {depth}")
         if not (0.0 < float(beta) <= 1.0):
             raise ValueError(f"beta must satisfy 0 < beta <= 1, got {beta}")
         if float(regularizer) < 0.0:
             raise ValueError(f"regularizer must be >= 0, got {regularizer}")
-        self.dims = tuple(int(v) for v in dims)
-        self.nd = len(self.dims)
-        self.mat_dim = int(mat_dim)
-        self.dtype = dtype
         self.depth = int(depth)
         self.small_solve_backend = _small_solve_backend(small_solve_backend, self.depth)
         self.beta = float(beta)
@@ -107,7 +152,7 @@ class TensorAndersonMixer:
             shape=(self._n_slots, *self.dims),
             name=f"{name}_r",
         )
-        pack_n = (self.depth + 1) ** 2
+        pack_n = (self.depth + 1) ** 2 + self._distributed
         self._pack = ti.field(dtype=self._reduce_dtype, shape=(pack_n,), name=f"{name}_pack")
         self._newest = ti.field(ti.i32, shape=())
         self._active_depth = ti.field(ti.i32, shape=())
@@ -116,20 +161,53 @@ class TensorAndersonMixer:
             self._zero_relative_sq = _zero_window_relative_sq(dtype)
         self._gamma = ti.field(dtype=ti.f64, shape=(self.depth,), name=f"{name}_gamma")
         self._bad = ti.field(dtype=ti.i32, shape=(), name=f"{name}_bad")
-        self._count = 0
+
+    def _weigh(self, sizes: tuple[int, ...]) -> None:
+        """Take ``n`` from the grid points that all ranks own."""
+        self.weight = 1.0 / float(sizes[0] // self.mat_dim**2)
 
     def observe(self, x_mat, fx_mat) -> None:
         """Record the pair ``(x_k, F(x_k))``; ``r_k = F(x_k) - x_k``."""
+        if self._deferred_error is not None:
+            return
+        problem = self._misfit(x_mat, "x_mat") or self._misfit(fx_mat, "fx_mat")
+        if problem is not None:
+            if not self._distributed:
+                raise problem
+            self._call_error = problem
+            return
         self._store(x_mat, fx_mat, self._count == 0)
         self._count = min(self._count + 1, self._n_slots)
 
+    def _misfit(self, value, label: str) -> Exception | None:
+        return _field_misfit(value, label, self.dims, self.mat_dim, dtype=self._space_dtype)
+
     def propose_into(self, out_mat) -> AndersonProposal:
         """Unbounded Type-II proposal; written into ``out_mat`` only if usable."""
+        options = {}
+        if self._deferred_error is None and self.space is not None:
+            options = {
+                "depth": self.depth,
+                "beta": self.beta,
+                "rank_tol": self.rank_tol,
+                "regularizer": self.regularizer,
+                "reduce_rank_window": self.reduce_rank_window,
+                "small_solve_backend": self.small_solve_backend,
+                "number of retained pairs": self._count,
+            }
+        self._admit(
+            self._misfit(out_mat, "out_mat"),
+            options,
+            what=f"{type(self).__name__}.propose_into",
+        )
         if self._count < 2:
             return _unusable_proposal("empty_window", self.regularizer)
         m_start = min(self.depth, self._count - 1)
         if self.small_solve_backend == "device":
-            report = self._device_proposal(out_mat)
+            if self._distributed:
+                report = self._proposal_over_ranks(out_mat)
+            else:
+                report = self._device_proposal(out_mat)
             if report.state != _SOLVED:
                 return _unusable_proposal(
                     _WINDOW_REASONS[report.state],
@@ -157,6 +235,7 @@ class TensorAndersonMixer:
         m, check = m_start, None
         for m in depths:
             self._assemble_host(self._count, m)
+            self._sum_over_ranks((self.depth + 1) ** 2)
             if int(self._bad[None]):
                 return _unusable_proposal("nonfinite", self.regularizer, depth_used=m)
             buf = np.array(self._pack.to_numpy(), dtype=np.float64, copy=True)
@@ -177,6 +256,7 @@ class TensorAndersonMixer:
         self._gamma.from_numpy(g)
         self._bad[None] = 0
         self._write_host(out_mat, self._count, m)
+        self._sum_over_ranks(0)
         if int(self._bad[None]) > 0:
             return _unusable_proposal(
                 "nonfinite", self.regularizer, depth_used=m, rank=check["rank"]
@@ -199,6 +279,7 @@ class TensorAndersonMixer:
 
     def reset(self) -> None:
         self._count = 0
+        self._call_error = None
 
     @property
     def history_count(self) -> int:
@@ -213,8 +294,30 @@ class TensorAndersonMixer:
         if self._count < 2:
             return "empty_window"
         if self.small_solve_backend == "device":
+            if self._distributed:
+                return _WINDOW_REASONS[self._proposal_over_ranks(out_mat).state]
             return _WINDOW_REASONS[self._device_state(out_mat)]
         return self._host_proposal(out_mat, self._count - 1).reason
+
+    def _proposal_over_ranks(self, out_mat):
+        """:meth:`_device_proposal` with a reduction after the assembly and after the write."""
+        count = self._count
+        self._assemble_host(count, count - 1)
+        self._sum_over_ranks((self.depth + 1) ** 2)
+        self._solve_and_write(out_mat, count, count - 1)
+        self._sum_over_ranks(0)
+        return self._close_report()
+
+    @ti.kernel
+    def _solve_and_write(self, out: ti.template(), count: int, m: int):
+        _solve_device_window(self, m)
+        self._write(out, count, self._report[None].depth)
+
+    @ti.kernel
+    def _close_report(self) -> _DeviceReport:
+        if self._bad[None]:
+            self._report[None].state = _NONFINITE
+        return self._report[None]
 
     @ti.func
     def _ordered_slot(self, count, chron):
@@ -257,6 +360,8 @@ class TensorAndersonMixer:
         for k in self._pack:
             self._pack[k] = 0.0
         for I in ti.grouped(ti.ndrange(*self.dims)):
+            if self._skips(0, I):
+                continue
             newest = self._ordered_slot(count, count - 1)
             for j in range(count):
                 slot = self._ordered_slot(count, j)
@@ -302,7 +407,7 @@ class TensorAndersonMixer:
                     age = m - 1 - p
                     cand -= self._gamma[age] * (dx + beta * dr)
                 for i, j in ti.static(ti.ndrange(self.mat_dim, self.mat_dim)):
-                    if not finite_as(cand[i, j], self.dtype):
+                    if not self._skips(0, I) and not finite_as(cand[i, j], self.dtype):
                         ti.atomic_add(self._bad[None], 1)
                 out[I] = cand
 
@@ -350,7 +455,13 @@ class FixedPointEvaluation:
 
 
 class FixedPointOps(Protocol):
-    """Physics hooks: ``evaluate()`` at the current ``x``; ``increment(out, omega)`` writes ``-omega P R(x)``."""
+    """Physics hooks: ``evaluate()`` at the current ``x``; ``increment(out, omega)`` writes ``-omega P R(x)``.
+
+    On several ranks both are called by every rank and refresh the entries of ``x`` that the rank
+    does not own before they read them. ``evaluate`` returns the residual norm of the whole
+    problem. A rank whose own part fails returns a verdict that is not admissible; it does not
+    raise.
+    """
 
     x: Any
 
@@ -462,7 +573,18 @@ class SafeguardedAndersonResult:
 
 @ti.data_oriented
 class SafeguardedAndersonFixedPoint:
-    """Safeguarded Type-II Anderson on ``F(x) = x - omega P R(x)`` (module docstring)."""
+    """Safeguarded Type-II Anderson on ``F(x) = x - omega P R(x)`` (module docstring).
+
+    Distributed use: with a ``space`` (see :class:`TensorAndersonMixer`) :meth:`solve` starts
+    with an agreement on the configuration, and every trial is judged by one verdict: it is
+    admissible, or converged, only if every rank says so, a residual norm that is not finite on
+    one rank rejects the trial on all, and finite norms that differ raise ``CollectiveFailure`` on
+    every rank, because they are not those of the whole problem. The norm of a state that some
+    rank does not admit is reported as NaN, in the result and to ``trial_hook``.
+    """
+
+    #: See :class:`~tisolvers.damage.base.ConstrainedDamageBase`.
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -472,11 +594,17 @@ class SafeguardedAndersonFixedPoint:
         dtype=ti.f64,
         config: SafeguardedAndersonConfig | None = None,
         name: str = "SAA",
+        space: CollectiveSpace | None = None,
     ):
         self.config = config or SafeguardedAndersonConfig()
         self.dims = tuple(int(v) for v in dims)
         self.mat_dim = int(mat_dim)
         self.dtype = dtype
+        self.space = space
+        layout = Layout(len(self.dims), self.dims, "matrix", mat_dim=self.mat_dim)
+        reductions, _ = admit_space(self, layout, dtype, None, space)
+        self._distributed = reductions.world_size() > 1
+        # Keeps the refusal of a wrong argument until the first solve on several ranks.
         self.mixer = TensorAndersonMixer(
             self.dims,
             self.mat_dim,
@@ -488,6 +616,7 @@ class SafeguardedAndersonFixedPoint:
             reduce_rank_window=self.config.reduce_rank_window,
             small_solve_backend=self.config.small_solve_backend,
             name=f"{name}_mix",
+            space=space,
         )
         builder = ti.FieldsBuilder()
         self.x_k = ti.Matrix.field(self.mat_dim, self.mat_dim, dtype=dtype, name=f"{name}_xk")
@@ -502,7 +631,10 @@ class SafeguardedAndersonFixedPoint:
         self.trial_hook: Callable | None = None
 
     def notify_map_changed(self) -> None:
-        """The map (``P`` or ``omega``) changed: samples from before are another map's."""
+        """The map (``P`` or ``omega``) changed: samples from before are another map's.
+
+        On several ranks one rank that says so is enough.
+        """
         self._map_changed = True
 
     def memory_bytes(self) -> int:
@@ -516,11 +648,17 @@ class SafeguardedAndersonFixedPoint:
         cfg = self.config
         omega = float(cfg.omega)
         out = SafeguardedAndersonResult(converged=False, status="running")
+        x = getattr(ops, "x", None)
+        self.mixer._admit(
+            self.mixer._misfit(x, "ops.x"),
+            asdict(cfg),
+            what=f"{type(self).__name__}.solve",
+            solver=type(self).__name__,
+        )
         self.mixer.reset()
         self._map_changed = False
-        x = ops.x
 
-        ev = ops.evaluate()
+        ev = self._evaluate(ops)
         out.evaluations += 1
         out.residual_history.append(float(ev.residual_norm))
         if not ev.admissible or not math.isfinite(ev.residual_norm):
@@ -541,6 +679,8 @@ class SafeguardedAndersonFixedPoint:
         for _k in range(int(cfg.max_iterations)):
             if transfer_guard.iteration_started:
                 transfer_guard.iteration_started()
+            if self._distributed:
+                _, (self._map_changed,) = self.space.agree_values((), (self._map_changed,))
             if self._map_changed:
                 self.mixer.reset()
                 out.map_changes += 1
@@ -572,7 +712,7 @@ class SafeguardedAndersonFixedPoint:
                     return out
                 if kind != "anderson":
                     self._add(x, self.x_k, self.g_k, theta)
-                trial = ops.evaluate()
+                trial = self._evaluate(ops)
                 out.evaluations += 1
                 if kind == "damped":
                     out.damped_evaluations += 1
@@ -621,6 +761,21 @@ class SafeguardedAndersonFixedPoint:
         out.final = self._final(ev)
         return out
 
+    def _evaluate(self, ops) -> FixedPointEvaluation:
+        """The caller's verdict; on several ranks the one that all of them hold."""
+        ev = ops.evaluate()
+        if not self._distributed:
+            return ev
+        # The norm of a rank that refuses the state itself need not be that of the others.
+        norm = ev.residual_norm if ev.admissible else math.nan
+        (norm,), (open_, inadmissible) = self.space.agree_values(
+            (norm,),
+            (not ev.converged, not ev.admissible),
+            names=("residual_norm",),
+            what=f"{type(self).__name__}.solve",
+        )
+        return replace(ev, residual_norm=norm, converged=not open_, admissible=not inadmissible)
+
     def _restore(self, ops, out) -> None:
         """Put the last ACCEPTED iterate back and refresh the caller's caches there."""
         self._copy(ops.x, self.x_k)
@@ -642,7 +797,7 @@ class SafeguardedAndersonFixedPoint:
         for I in ti.grouped(dst):
             dst[I] = src[I]
 
-    @ti.kernel
+    @coefficient_kernel
     def _add(self, out: ti.template(), a: ti.template(), b: ti.template(), theta: float):
         for I in ti.grouped(out):
             out[I] = a[I] + theta * b[I]

@@ -59,6 +59,9 @@ nav:
   - Home: index.md
   - Transport contract: transport.md
   - Exchange schedules: schedules.md
+  - Redistribution: redistribution.md
   - Reductions and step status: collectives.md
+  - Lane allreduce: allreduce.md
+  - Sharded checkpoints: checkpoint.md
   - Testing multi-rank code: testing.md
   - Stability: stability.md

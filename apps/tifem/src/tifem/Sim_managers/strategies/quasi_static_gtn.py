@@ -10,6 +10,7 @@ import numpy as np
 
 from tifem.Sim_managers.strategies._gtn_output import (
     add_gtn_output_fields,
+    add_gtn_strength,
     gtn_history_output_names,
 )
 from tifem.Sim_managers.strategies.quasi_static import QuasiStaticStrategy
@@ -30,9 +31,10 @@ class QuasiStaticGTNStrategy(QuasiStaticStrategy):
             )
 
     def _get_output_fields(self) -> dict[str, np.ndarray]:
-        """Add ``volfrc``, ``hydro``, ``fstar`` and the stress ``triaxiality``."""
+        """Add ``volfrc``, ``hydro``, ``fstar``, ``triaxiality`` and ``gtn_strength``."""
         fields = super()._get_output_fields()
         add_gtn_output_fields(
             self._sim, fields, gtn_history_output_names(self.config, ("VolFrc", "Hydro", "Fstar"))
         )
+        add_gtn_strength(self._sim, self.config, fields)
         return fields

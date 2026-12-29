@@ -193,7 +193,9 @@ class _ThrowawayPK1Integrator(TLAssemblerMixin):
         dN = ti.Matrix.zero(ti.f64, NVERTS, 3)
         for a, j in ti.static(ti.ndrange(NVERTS, 3)):
             dN[a, j] = dN_dX[a, j]
-        self._tl_accumulate_pk1(0, Av, dN, vol0)
+        K = ti.Matrix.zero(ti.f64, NDOF, NDOF)
+        self._tl_accumulate_pk1(K, Av, dN, vol0)
+        self._store_tangent(0, K)
 
 
 # ---------------------------------------------------------------------------

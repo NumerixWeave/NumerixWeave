@@ -1,0 +1,32 @@
+{
+  "id": "L20261228-mx5k",
+  "date_found": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "_populate_orientation_fields",
+    "line_hint": "several_owners"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "two identical Hill cards of which only the first has an orientation"
+  },
+  "symptom": "In a deck with two cards of one log_strain_hill, anisotropic log_strain_associative or hgo law, the regions of the card without an orientation ran with the material axes of the other card, without a message.",
+  "root_cause": "All palettes are merged into one and an element without an assignment got index 0. Index 0 was assumed to be the identity, which was checked only for palettes with more than one entry. The check of owners and the insertion of the identity existed, but only for the two law families they were written for.",
+  "fix": "With several cards that own elements, every element gets its index from its own card: the assigned entry, entry 0 of that card's palette, or the identity. An assignment into another card's elements is refused, for every law.",
+  "prevention": "A default index into a merged table must be set per owner. Tie a check to the condition that makes it necessary (several owners), not to a list of law families, which new laws will not join.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261228-c4rd"
+  ]
+}

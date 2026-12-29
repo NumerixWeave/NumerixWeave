@@ -6,15 +6,24 @@ Newton steps solve ``K du = -r`` using Taichi fields.
 
 import logging
 import time
+from contextlib import nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import taichi as ti
 
 from tifem.Sim_managers.strategies._inner_solve_report import record_inner_cap_hits
-from tifem.Sim_managers.strategies._material_trial import grouped_failure_flags
+from tifem.Sim_managers.strategies._material_trial import (
+    ACCEPTED_RETURN_FAILURE,
+    accepted_return_failed,
+    grouped_failure_flags,
+    rank_failure_flags,
+    reset_failure_flags,
+)
 from tifem.Sim_managers.strategies.base import copy_state_pairs, newton_converged
 from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
+from tisolvers.utils.partials import InvalidResidual
 
 if TYPE_CHECKING:
     from tifem.Sim_managers.config.schema import SimConfig
@@ -161,6 +170,15 @@ def _scaled_mass_delta_norm(
 
 
 @ti.kernel
+def _scaled_mass_delta(
+    out: ti.template(), alpha: ti.f64, m: ti.template(), u_a: ti.template(), u_b: ti.template()
+):
+    """``out = alpha * M * (u_a - u_b)`` (diagonal M)."""
+    for i in m:
+        out[i] = alpha * m[i] * (u_a[i] - u_b[i])
+
+
+@ti.kernel
 def _copy_vec_into(dst: ti.template(), src: ti.template()):
     """Copy ``src`` into ``dst`` (same shape)."""
     for i in dst:
@@ -168,22 +186,13 @@ def _copy_vec_into(dst: ti.template(), src: ti.template()):
 
 
 def _mechanical_swap_pairs(config: "SimConfig") -> list[tuple[str, str]]:
-    """Return old-state pairs relevant to mechanics from the field registry."""
-    from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
-    from tifem.Sim_managers.config.predicates import (
-        has_finite_strain_plasticity,
-        has_plasticity,
-        pf_drive_field_names,
-        uses_rate_form_eigenstrain_rotation,
-    )
+    """The old-state pairs the mechanical update writes (``ARCHIVE_OWNERS`` "mechanics").
 
-    return get_old_state_pairs(
-        config.physics,
-        has_plasticity=has_plasticity(config),
-        has_finite_strain_plasticity=has_finite_strain_plasticity(config),
-        pf_drive_fields=pf_drive_field_names(config),
-        eigenstrain_rotation=uses_rate_form_eigenstrain_rotation(config),
-    )
+    The temperature and phase-field pairs are left to the solves that write them.
+    """
+    from tifem.Sim_managers.allocation.field_registry import config_old_state_pairs
+
+    return config_old_state_pairs(config, owner="mechanics")
 
 
 def _require_residual_solver(nonlinear: Any) -> None:
@@ -210,6 +219,9 @@ class MechanicalSubSolver:
     element erosion (:attr:`advances_phase_field`).
     """
 
+    # The ``ParallelRun`` of a run on several ranks: masses, norms and start values are global.
+    _run: Any = None
+
     def __init__(
         self,
         operator: Any,
@@ -218,7 +230,10 @@ class MechanicalSubSolver:
         sim: Any,
         *,
         components: Any = None,
+        parallel_run: Any = None,
     ) -> None:
+        if parallel_run is not None and parallel_run.ctx.size > 1:
+            self._run = parallel_run
         self._operator = operator
         self._solver_set = solver_set
         self._config = config
@@ -234,12 +249,18 @@ class MechanicalSubSolver:
         mech = config.physics.mechanics
         self._analysis_type = mech.analysis_type
         self._formulation = mech.formulation
-        self._material_flags = (
-            grouped_failure_flags(operator) if self._analysis_type == "implicit_dynamic" else ()
-        )
+        # Whether a flagged state only rules out itself (see ``rank_failure_flags``).
+        self._probes_flagged_states = False
+        self._material_flags = ()
+        if self._analysis_type == "implicit_dynamic":
+            if self._run is None:
+                self._material_flags = grouped_failure_flags(operator)
+            else:
+                self._material_flags, self._probes_flagged_states = rank_failure_flags(operator)
         set_flags = getattr(solver_set.nonlinear, "set_residual_failure_flags", None)
         if self._material_flags and callable(set_flags):
-            set_flags(self._material_flags)
+            retry = {"retry_flagged_trials": True} if self._probes_flagged_states else {}
+            set_flags(self._material_flags, **retry)
 
         mech_solver = config.solver.mechanical
         self._rtol = mech_solver.rtol
@@ -399,12 +420,14 @@ class MechanicalSubSolver:
     def _refresh_implicit_tangent(self) -> None:
         """Reassemble the tangent for the next implicit iterate (once if constant).
 
-        See lesson L011.
+        A stiffness field may be refilled between solves, so an operator that has one is always
+        asked: it keeps its tangent unless the field changed. See lesson L011.
         """
         op = self._operator
         if not hasattr(op, "update_operator"):
             return
-        if self._constant_tangent and self._tangent_assembled:
+        refillable = isinstance(getattr(op, "stiffness_revision", None), int)
+        if self._constant_tangent and self._tangent_assembled and not refillable:
             return
 
         policy = self._tangent_policy
@@ -553,7 +576,8 @@ class MechanicalSubSolver:
 
     def _initialize_implicit(self) -> None:
         """Fetch the operator lumped mass and sync its Taichi mirror once."""
-        self._lumped_mass = self._require_operator_lumped_mass("implicit dynamics")
+        with nullcontext() if self._run is None else self._run.collective():
+            self._lumped_mass = self._require_operator_lumped_mass("implicit dynamics")
 
         self._lumped_mass_ti_dirty = True
         self._sync_lumped_mass_field()
@@ -608,6 +632,8 @@ class MechanicalSubSolver:
         residual = sim.Force.to_numpy()
         mass = np.asarray(self._lumped_mass, dtype=np.float64).reshape(residual.shape)
         acceleration = -residual.astype(np.float64) / mass
+        if self._run is not None:
+            self._run.refresh_host(acceleration)
 
         prescribed_start_acceleration(acceleration, self._get_constraints("displacement"), time_bcs)
         prescribed_start_acceleration(acceleration, velocity_constraints, time_bcs, velocity=True)
@@ -697,27 +723,15 @@ class MechanicalSubSolver:
         return result
 
     def swap_state(self) -> None:
-        """Copy the mechanics fields to their old-state pairs and commit element history."""
+        """Copy the mechanics fields to their old-state pairs and commit element history.
+
+        The pairs are the registry's mechanics-owned ones (``_mechanical_swap_pairs``), so the
+        finite-strain ``be_t`` / ``ep_t`` and any history added to a mechanics category are
+        archived with the rest; the temperature and phase-field pairs are left to their solves.
+        The copy stays on the device for distinct Taichi pairs (lesson L20261111-t1ah).
+        """
         sim = self._sim
-        # The owning strategy archives other physics. See lesson L20261111-t1ah.
-        _MECH_FIELDS = {
-            "Displacement",
-            "Velocity",
-            "Stress",
-            "Strain",
-            "PEEQ",
-            "EPrate",
-            "El_Temp",
-            "EigTemp",
-            "EigRot",
-            "Stress_eff",
-            "W_p_dev",
-            "W_p_vol_tensile",
-            "psi_vol_eos_full",
-            "E_int_eos",
-        }
-        pairs = [pair for pair in _mechanical_swap_pairs(self._config) if pair[0] in _MECH_FIELDS]
-        copy_state_pairs(sim, pairs)
+        copy_state_pairs(sim, _mechanical_swap_pairs(self._config))
 
         # Commit trial-only element history (cohesive max_delta/damage).
         commit_step = getattr(self._operator, "commit_step", None)
@@ -781,8 +795,8 @@ class MechanicalSubSolver:
         (``converged``): an unconverged phase-field stagger is resolved by its
         ``on_stagger_failure`` policy inside the step. When the step does not
         start where the last one ended (the first step after a restart), the BCs are first
-        evaluated at the step start. An ungrouped step that leaves a nonfinite nodal state
-        raises (the grouped trial checks its own state).
+        evaluated at the step start. An ungrouped step that leaves a nonfinite nodal state or
+        a failed local GTN return raises (the grouped trial checks its own state).
 
         see lesson L20261114-9kdh
         """
@@ -802,7 +816,7 @@ class MechanicalSubSolver:
         stepper._time = result.time
         self._explicit_t_end = result.time
         if stepper._grouped_step_snapshot is None:
-            self._raise_on_nonfinite_nodal_state(int(step), result)
+            self._raise_on_invalid_step(int(step), result)
         field_change = float(np.linalg.norm(self._sim.Displacement.to_numpy() - u_start))
 
         # An explicit phase-field stepper reports its stagger passes and residual.
@@ -831,14 +845,15 @@ class MechanicalSubSolver:
             metadata=metadata,
         )
 
-    def _raise_on_nonfinite_nodal_state(self, step: int, result: Any) -> None:
-        """Raise when the displacement, velocity, acceleration or force of the step is nonfinite.
+    def _raise_on_invalid_step(self, step: int, result: Any) -> None:
+        """Raise when a local GTN return of the step failed, or when its displacement, velocity,
+        acceleration or force is nonfinite.
 
-        One device reduction (``reduce_explicit_nodal_status``) and one scalar read per step.
+        One device reduction (``ungrouped_step_status``) and one scalar read per step.
         An explicit update that has gone unstable spreads NaN through every later step, so
         the run stops at the first one instead of completing on a nonfinite state.
         """
-        from tifem.Sim_managers.strategies._explicit_kernels import reduce_explicit_nodal_status
+        from tifem.Sim_managers.strategies._explicit_kernels import ungrouped_step_status
         from tifem.Sim_managers.strategies.base import is_device_field
 
         sim = self._sim
@@ -849,9 +864,11 @@ class MechanicalSubSolver:
         if not all(is_device_field(field) for field in fields):
             return
         status = self._explicit_status
-        status[None] = 0
-        reduce_explicit_nodal_status(*fields, status)
-        if int(status[None]) != 0:
+        ungrouped_step_status(*fields, self._explicit._failed_return_flags(), status)
+        if int(status[None]) == 0:
+            self._explicit._mark_steps_checked()
+        else:
+            self._explicit._check_steps()
             raise RuntimeError(
                 f"Explicit step {step} ending at t={result.time:.6g} (dt={result.dt:.6g}) "
                 "left a nonfinite nodal displacement, velocity, acceleration or force; the "
@@ -969,6 +986,12 @@ class MechanicalSubSolver:
             a_for_v = a_field if a_field is not None else self._work_v
             _newmark_corrector_v(v_field, self._v_pred_field, a_for_v, float(coeff_v_corr))
 
+        # Every exit of the solve ends with a residual at its final displacement, so the flag of
+        # the last assembly belongs to the state that would be accepted.
+        kept = result.converged or result.metadata.get("status") == "stagnated"
+        if kept and accepted_return_failed(self._operator):
+            status = {"status": "material_failure", "reason": ACCEPTED_RETURN_FAILURE}
+            result = replace(result, converged=False, metadata={**result.metadata, **status})
         return result
 
     def _with_velocity_constraints(
@@ -1054,9 +1077,12 @@ class MechanicalSubSolver:
         if self._u_start_field is None:
             return None
         sim = self._sim
-        shift_norm = _scaled_mass_delta_norm(
-            float(inv_beta_dt2), mass, self._u_pred_field, self._u_start_field
-        )
+        shift = (float(inv_beta_dt2), mass, self._u_pred_field, self._u_start_field)
+        if self._run is None:
+            shift_norm = _scaled_mass_delta_norm(*shift)
+        else:
+            _scaled_mass_delta(self._work_du, *shift)
+            shift_norm = self._solver_norm(self._work_du, norm_solver)
         if shift_norm == 0.0 or not r_pred_norm > shift_norm:
             return None
 
@@ -1069,7 +1095,15 @@ class MechanicalSubSolver:
             )
             return self._implicit_residual_norm(norm_solver)
 
-        r_prev_norm = evaluate_at(self._u_start_field)
+        try:
+            r_prev_norm = evaluate_at(self._u_start_field)
+        except InvalidResidual:
+            # The new Dirichlet values can invert elements of the old interior. On ranks, which
+            # check a stateless card for that, ``u_n`` then loses against the predictor.
+            if not self._probes_flagged_states:
+                raise
+            reset_failure_flags(self._material_flags)
+            r_prev_norm = float("inf")
         if r_prev_norm < r_pred_norm:
             assemble_tangent()
             return evaluate_at(self._u_start_field)
@@ -1111,10 +1145,26 @@ class MechanicalSubSolver:
             )
 
         norm_solver = nonlinear if hasattr(nonlinear, "norm2") else linear
+        preconditioner = getattr(self._solver_set, "preconditioner", None)
+        # The coarse correction of a decomposed run keeps its block Jacobi as ``base``.
+        blocks = getattr(preconditioner, "base", preconditioner)
+        if hasattr(blocks, "newmark_a1"):
+            # Its blocks are factored anew at the first iterate of every solve.
+            blocks.newmark_a1 = float(inv_beta_dt2)
 
         assemble_tangent()
         eval_residual()
-        r0_norm = self._implicit_residual_norm(norm_solver)
+        invalid = None
+        try:
+            r0_norm = self._implicit_residual_norm(norm_solver)
+        except InvalidResidual as error:
+            # Ranks check a stateless card for inverted points that a serial run does not check.
+            # The predictor of an unresolved stiff mode can hold such points; it then loses
+            # against the last displacement, as its large residual does in a serial run.
+            if not self._probes_flagged_states:
+                raise
+            reset_failure_flags(self._material_flags)
+            invalid, r0_norm = error, float("inf")
         start_norm = self._start_from_previous_displacement(
             r_pred_norm=r0_norm,
             inv_beta_dt2=inv_beta_dt2,
@@ -1125,6 +1175,8 @@ class MechanicalSubSolver:
         )
         if start_norm is not None:
             r0_norm = start_norm
+        elif invalid is not None:
+            raise invalid
         if r0_norm < self._atol:
             history_rows.append(
                 {

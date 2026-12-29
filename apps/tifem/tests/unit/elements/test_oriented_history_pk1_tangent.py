@@ -129,22 +129,24 @@ class _MockTransactionalHistoryLaw(_MockHistoryLaw):
     """Adds the diagnostics and certificate entries that make the integrator stage a transaction."""
 
     @ti.func
-    def eval_pk2_stress_diagnostics(self, F, F_t, be_t, ep_t):
-        return self._response(F), be_t, ep_t, ti.cast(1, ti.i32), ti.cast(0, ti.i32)
-
-    @ti.func
-    def eval_pk2_diagnostics(self, F, F_t, be_t, ep_t):
+    def eval_pk2_stress_diagnostics(self, F, F_t, be_t, ep_t, with_trial):
         one, zero = ti.cast(1, ti.i32), ti.cast(0, ti.i32)
-        return self._response(F), ti.Matrix(_C6_TABLE, ti.f64), be_t, ep_t, one, zero
+        return self._response(F), be_t, ep_t, one, zero, ti.Vector.zero(ti.f64, 13)
 
     @ti.func
-    def eval_pk1_diagnostics(self, F, F_t, be_t, ep_t):
+    def eval_pk2_diagnostics(self, F, F_t, be_t, ep_t, with_trial):
+        one, zero = ti.cast(1, ti.i32), ti.cast(0, ti.i32)
+        trial = ti.Vector.zero(ti.f64, 13)
+        return self._response(F), ti.Matrix(_C6_TABLE, ti.f64), be_t, ep_t, one, zero, trial
+
+    @ti.func
+    def eval_pk1_diagnostics(self, F, F_t, be_t, ep_t, with_trial):
         one, zero = ti.cast(1, ti.i32), ti.cast(0, ti.i32)
         _P, A, be, ep = self.eval_pk1(F, F_t, be_t, ep_t)
-        return self._response(F), A, be, ep, one, zero
+        return self._response(F), A, be, ep, one, zero, ti.Vector.zero(ti.f64, 13)
 
     @ti.func
-    def certify_pk2_stress_diagnostics(self, F, F_t, be_t, ep_t, S, be, ep):
+    def certify_returned_pk2_stress(self, F, F_t, be_t, ep_t, trial, S, be, ep):
         one, zero = ti.cast(1, ti.i32), ti.cast(0, ti.i32)
         return one, zero, zero, ti.Vector.zero(ti.f64, 8)
 

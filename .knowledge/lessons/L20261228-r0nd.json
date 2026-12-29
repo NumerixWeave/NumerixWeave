@@ -1,0 +1,30 @@
+{
+  "id": "L20261228-r0nd",
+  "date_found": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.bricks.hencky_anisotropic",
+    "file": "libs/ticonstit/src/ticonstit/bricks/hencky_anisotropic.py",
+    "symbol": "HenckyAssociativePlasticityBlock._certify",
+    "line_hint": "_CERT_ROUND_OFF, _CERT_TRIAL_ROUND_OFF"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "runs stopped at single points with a certified residual of 2.0002e-12 to 2.04e-12 against 2e-12"
+  },
+  "symptom": "A converged return map of LogStrainHill or LogStrainJ2 was refused at random points, and the run stopped.",
+  "root_cause": "The certificate evaluated the trial state and the residual again and compared the result with the tolerance the solver stops at. The logarithmic trial strain has a rounding of a few eps, which the elastic moduli turn into a stress error of up to about 4 eps K_row / yield stress (4e-13 in f64 and 4e-4 in f32 for steel); a second evaluation, even in the same kernel, differs by that much. A residual just below the tolerance could so come out above it.",
+  "fix": "The return map hands its trial state and plastic increment to the certificate, so both use the same numbers. What remains is the rounding of recovering the stress; the allowance for it is 32 eps times the condition of F and a factor for the turn of the flow normal, twice the largest value measured, and never above 1e-3.",
+  "prevention": "Reuse the operands of the first evaluation instead of widening the tolerance. Measure the remaining rounding in units of eps times the operands before choosing a margin; a worst-case estimate was hundreds of times too wide in f32. Test both sides: states placed at the solver tolerance are accepted, and states just outside the allowance are refused, in both precisions.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

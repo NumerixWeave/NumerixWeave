@@ -119,13 +119,17 @@ def transport_suite(ctx, store, fence, trials):
     except TransportError as exc:
         out["mismatch"] = str(exc)
 
-    # A receive nobody sends times out under either fence on CPU.
+    # A receive nobody sends times out under either fence on CPU. Gloo closes the connection of
+    # the first rank whose time runs out, so a rank a little behind it may see that instead.
+    ctx.transport.barrier()
     started = time.monotonic()
     try:
         t.exchange([], [Message(left, 42, t.allocate_buffer(1, "float64"))], timeout=0.5)
         out["timeout"] = "none"
     except TransportTimeout as exc:
         out["timeout"] = type(exc).__name__
+    except TransportError as exc:
+        out["timeout"] = "closed by peer" if "closed by peer" in str(exc) else str(exc)
     out["timeout_seconds"] = time.monotonic() - started
     t.close()
     return out

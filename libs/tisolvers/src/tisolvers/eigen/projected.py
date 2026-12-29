@@ -22,6 +22,10 @@ class ProjectedJacobi:
     when off-diagonal, orthogonality and residual checks pass, else 2. The serial
     pivot order avoids two-sided update races. ``asymmetry`` keeps the running
     maximum until :meth:`reset_asymmetry`.
+
+    Runs on one rank only: it takes no reduction provider and decomposes the
+    projected matrix held on its own rank; on a problem split between ranks that
+    matrix is rank-local and the eigenpairs are wrong.
     """
 
     def __init__(
@@ -62,7 +66,7 @@ class ProjectedJacobi:
     def rotation(self, apq, app, aqq):
         """Jacobi rotation annihilating ``apq``: returns ``(c, s, t)``."""
         delta = (aqq - app) * 0.5
-        t = 1.0
+        t = ti.cast(1.0, ti.f64)
         if delta != 0.0:
             # hypot in bounded normalized coordinates avoids tau overflow.
             t = apq / (delta + ti.math.sign(delta) * ti.sqrt(delta * delta + apq * apq))
@@ -111,7 +115,7 @@ class ProjectedJacobi:
 
     @ti.func
     def _decompose_local(self, n, scale, bad):
-        symmetry = 0.0
+        symmetry = ti.cast(0.0, ti.f64)
         work = ti.Matrix.zero(ti.f64, self.capacity, self.capacity)
         vectors = ti.Matrix.zero(ti.f64, self.capacity, self.capacity)
         for i in range(self.capacity):
@@ -167,18 +171,18 @@ class ProjectedJacobi:
                     v = vectors[k, i]
                     vectors[k, i] = vectors[k, best]
                     vectors[k, best] = v
-            defect = 0.0
-            orthogonality = 0.0
-            offdiag = 0.0
+            defect = ti.cast(0.0, ti.f64)
+            orthogonality = ti.cast(0.0, ti.f64)
+            offdiag = ti.cast(0.0, ti.f64)
             for i in range(n):
                 for j in range(n):
                     if i != j:
                         offdiag = ti.max(offdiag, ti.abs(work[i, j]))
-                    dot = 0.0
+                    dot = ti.cast(0.0, ti.f64)
                     for k in range(n):
                         dot += vectors[k, i] * vectors[k, j]
                     orthogonality = ti.max(orthogonality, ti.abs(dot - ti.cast(i == j, ti.f64)))
-                    value = 0.0
+                    value = ti.cast(0.0, ti.f64)
                     for k in range(n):
                         if scale > 0.0:
                             symmetric = 0.5 * (
@@ -210,7 +214,7 @@ class ProjectedJacobi:
 
     @ti.func
     def _decompose_fields(self, n, scale, bad):
-        symmetry = 0.0
+        symmetry = ti.cast(0.0, ti.f64)
         for i in range(self.capacity):
             for j in range(self.capacity):
                 self.vectors[i, j] = ti.cast(i == j, ti.f64)
@@ -265,18 +269,18 @@ class ProjectedJacobi:
                     v = self.vectors[k, i]
                     self.vectors[k, i] = self.vectors[k, best]
                     self.vectors[k, best] = v
-            defect = 0.0
-            orthogonality = 0.0
-            offdiag = 0.0
+            defect = ti.cast(0.0, ti.f64)
+            orthogonality = ti.cast(0.0, ti.f64)
+            offdiag = ti.cast(0.0, ti.f64)
             for i in range(n):
                 for j in range(n):
                     if i != j:
                         offdiag = ti.max(offdiag, ti.abs(self.work[i, j]))
-                    dot = 0.0
+                    dot = ti.cast(0.0, ti.f64)
                     for k in range(n):
                         dot += self.vectors[k, i] * self.vectors[k, j]
                     orthogonality = ti.max(orthogonality, ti.abs(dot - ti.cast(i == j, ti.f64)))
-                    value = 0.0
+                    value = ti.cast(0.0, ti.f64)
                     for k in range(n):
                         if scale > 0.0:
                             symmetric = 0.5 * (

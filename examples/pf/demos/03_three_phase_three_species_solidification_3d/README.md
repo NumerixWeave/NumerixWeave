@@ -50,7 +50,9 @@ Open `config.yaml` and replace all `# TODO` values:
 - [ ] `grid.n_cells_interface` — interface resolution (typically 10–20 voxels).
 - [ ] `physics.initial_condition` — pick a KKS `CASE_*` initial condition once a
       registered model supports the three-species arity.
-- [ ] Set `physics_complete: true` at the top of `config.yaml`.
+- [ ] Set `physics_complete: true` at the top of `config.yaml` to run `run.py`; a missing key keeps
+      the guard closed. The key is not part of the schema: `run.py` removes it before validation.
+      To validate or submit the document without `run.py`, delete the line instead.
 
 ## Expected output (to be filled in after the first run)
 

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -34,9 +37,20 @@ from nw_capabilities.contracts import (
     escape_token,
     format_pointer,
 )
+from nw_capabilities.field_titles import apply_field_titles
+from nw_capabilities.input_files import named_input_files
+from nw_capabilities.provider import DocumentRefusedError
+from nw_capabilities.strict_yaml import (
+    DuplicateKeyError,
+    load_json,
+    load_yaml,
+    non_finite_pointer,
+)
 from tipf.Models.registry import capabilities_of
 from tipf.Sim_managers.config.loader import ConfigError, ConfigLoader
-from tipf.Sim_managers.config.schema import SimConfig
+from tipf.Sim_managers.config.schema import SimConfig, cubic_interface_too_wide
+
+from .field_titles import FIELD_TITLES
 
 APP_ID = "tipf"
 PROVIDER_ID = "tipf-capability-provider"
@@ -45,6 +59,10 @@ SCHEMA_ID = "https://numerixweave.invalid/schemas/tipf/sim-config"
 LEGACY_SCHEMA_ID = "https://numerixweave.invalid/schemas/tipf/legacy-flat-case"
 DOCUMENT_VERSION = SemanticVersion(major=2, minor=0, patch=0)
 LEGACY_VERSION = SemanticVersion(major=1, minor=0, patch=0)
+#: Every field that names a file or folder the run reads.
+INPUT_FILE_FIELDS = ("/restart/restart_from",)
+#: Those of them that name a folder.
+INPUT_FOLDER_FIELDS = frozenset({"/restart/restart_from"})
 
 _V2_SIGNATURE = frozenset({"version", "grid", "bc", "materials", "time"})
 _LEGACY_SIGNATURE = frozenset(
@@ -62,6 +80,71 @@ _BOUNDARY_MESSAGE = re.compile(
 )
 
 
+@dataclass(frozen=True)
+class ResourcePathResolution:
+    """Where an authored input path leads; the document keeps the path as authored."""
+
+    authored: str
+    resolved: Path
+    strategy: str
+    exists: bool
+    candidates: tuple[Path, ...]
+
+    def as_json(self, pointer: str) -> dict[str, Any]:
+        return {
+            "pointer": pointer,
+            "authored": self.authored,
+            "resolved": str(self.resolved),
+            "strategy": self.strategy,
+            "exists": self.exists,
+            "candidates": [str(candidate) for candidate in self.candidates],
+        }
+
+
+def resolve_resource_path(
+    authored: str | Path,
+    *,
+    source: DocumentSource | None,
+    repository_root: str | Path,
+    folder: bool = False,
+) -> ResourcePathResolution:
+    """Look for an input in the folder of the case first, then in ``repository_root``.
+
+    With ``folder`` the input is a folder, else a file.
+    """
+    exists = os.path.isdir if folder else os.path.isfile
+    path = Path(os.path.expanduser(authored))
+    root = Path(repository_root).expanduser().resolve()
+    if path.is_absolute():
+        candidates = {path.resolve(): "absolute"}
+    else:
+        candidates = {}
+        if source is not None and source.path:
+            case = (root / Path(source.path).expanduser()).resolve()
+            candidates[(case.parent / path).resolve()] = "config_directory"
+        candidates.setdefault((root / path).resolve(), "repository_root")
+    found = next((candidate for candidate in candidates if exists(candidate)), None)
+    resolved = found or next(iter(candidates))
+    return ResourcePathResolution(
+        str(authored), resolved, candidates[resolved], found is not None, tuple(candidates)
+    )
+
+
+def resource_path_evidence(
+    authored: Any, *, source: DocumentSource | None, repository_root: str | Path
+) -> tuple[dict[str, Any], ...]:
+    """Resolve every input the document names, without changing the authored values."""
+    return tuple(
+        resolve_resource_path(
+            path,
+            source=source,
+            repository_root=repository_root,
+            folder=pointer in INPUT_FOLDER_FIELDS,
+        ).as_json(pointer)
+        for pointer, path in named_input_files(authored, INPUT_FILE_FIELDS)
+    )
+
+
 def _revision(root: dict[str, Any]) -> str:
     encoded = json.dumps(root, sort_keys=True, separators=(",", ":")).encode()
     return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
@@ -70,6 +153,7 @@ def _revision(root: dict[str, Any]) -> str:
 def schema_bundle() -> SchemaBundle:
     """Generate the authoritative self-contained SimConfig schema-v2 bundle."""
     root = SimConfig.model_json_schema(mode="validation")
+    apply_field_titles(root, FIELD_TITLES, root_name=SimConfig.__name__)
     root["$schema"] = JSON_SCHEMA_2020_12
     root["$id"] = SCHEMA_ID
     root["x-numerixweave-app-id"] = APP_ID
@@ -109,9 +193,7 @@ def legacy_schema_bundle() -> SchemaBundle:
 
 def _decode(content: bytes, source_format: SourceFormat) -> Any:
     text = content.decode("utf-8")
-    if source_format is SourceFormat.JSON:
-        return json.loads(text)
-    return yaml.safe_load(text)
+    return load_json(text) if source_format is SourceFormat.JSON else load_yaml(text)
 
 
 def _guess_format(content: bytes, source: DocumentSource | None) -> SourceFormat:
@@ -126,7 +208,12 @@ def recognize_document(
 ) -> RecognitionCandidate:
     """Recognize current, legacy, and scaffold TiPF content with explicit evidence."""
     try:
-        parsed = _decode(content, _guess_format(content, source))
+        # Lenient on purpose: a repeated key does not change whose document it is, and
+        # parsing it then names the key.
+        text = content.decode("utf-8")
+        is_json = _guess_format(content, source) is SourceFormat.JSON
+        read = load_json if is_json else load_yaml
+        parsed = read(text, allow_repeated_keys=True)
     except (UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError) as exception:
         return RecognitionCandidate(
             app_id=APP_ID,
@@ -207,11 +294,13 @@ def _parse_diagnostic(exception: Exception, source_format: SourceFormat) -> Diag
             end_line=line,
             end_column=column,
         )
+    repeated = isinstance(exception, DuplicateKeyError)
     return Diagnostic(
-        code=f"tipf.{source_format.value}.parse",
+        code=f"tipf.{source_format.value}.{'duplicate_key' if repeated else 'parse'}",
         severity=Severity.ERROR,
         message=str(exception),
         source=DiagnosticSource.PROVIDER,
+        pointer=exception.pointer if repeated else "",
         span=span,
         details={"exception_type": type(exception).__name__},
     )
@@ -231,6 +320,20 @@ def parse_document(content: bytes, source: DocumentSource) -> ParseResult:
                     severity=Severity.ERROR,
                     message="TiPF configuration must contain a mapping at the top level",
                     source=DiagnosticSource.SCHEMA,
+                ),
+            ),
+        )
+    non_finite = non_finite_pointer(authored)
+    if non_finite is not None:
+        return ParseResult(
+            ok=False,
+            diagnostics=(
+                Diagnostic(
+                    code=f"tipf.{source.format.value}.non_finite",
+                    severity=Severity.ERROR,
+                    message=f"The value at {non_finite} is NaN or infinite",
+                    source=DiagnosticSource.PROVIDER,
+                    pointer=non_finite,
                 ),
             ),
         )
@@ -268,13 +371,18 @@ def _semantic_pointer(message: str, location: tuple[Any, ...]) -> str:
         if boundary.group("face"):
             tokens += (boundary.group("face"),)
         return format_pointer(tokens)
+    # The first text found decides, and several messages also name physics.model.
     for text, pointer in (
+        ("needs a model with a concentration field", "/solver/implicit/concentration_update"),
         ("materials.n_phases", "/materials/n_phases"),
         ("materials.n_species", "/materials/n_species"),
+        ("restart.checkpoint_directory", "/restart/checkpoint_directory"),
+        ("restart.restart_from", "/restart/restart_from"),
         ("physics.initial_condition", "/physics/initial_condition"),
         ("physics.temperature", "/physics/temperature"),
         ("physics.anisotropy.kind", "/physics/anisotropy/kind"),
         ("physics.model", "/physics/model"),
+        ("Unknown phase-field model", "/physics/model"),
     ):
         if text in message:
             return pointer
@@ -363,6 +471,27 @@ def _active_faces(authored: dict[str, Any]) -> tuple[str, ...]:
     return (*faces, "z_min", "z_max") if dims == 3 else faces
 
 
+def _anisotropy_refusal(authored: dict[str, Any], requirements: dict[str, Any]) -> str | None:
+    """Why the authored document cannot run cubic anisotropy, or ``None`` when it can."""
+    if not requirements["supports_anisotropy"]:
+        return "The selected model declares no anisotropy support."
+    grid = authored.get("grid")
+    if isinstance(grid, dict) and grid.get("dims") == 3:
+        return "Cubic anisotropy runs on 2-D grids only."
+    if isinstance(grid, dict):
+        cells, step = grid.get("n_cells_interface"), grid.get("space_step")
+        numbers = all(isinstance(value, int | float) for value in (cells, step))
+        if numbers and cubic_interface_too_wide(cells, step):
+            return "Cubic anisotropy needs an interface no wider than 1 um."
+    solver = authored.get("solver")
+    if isinstance(solver, dict) and solver.get("kind", "explicit_fd") != "explicit_fd":
+        return "Cubic anisotropy runs with solver.kind explicit_fd only."
+    coupling = authored["physics"].get("mechanical_coupling")
+    if isinstance(coupling, dict) and coupling.get("enabled"):
+        return "Cubic anisotropy does not run with a mechanical driving force."
+    return None
+
+
 def _model_ui_state(
     authored: dict[str, Any],
     requirements: dict[str, Any] | None,
@@ -415,17 +544,26 @@ def _model_ui_state(
         )
     anisotropy = physics.get("anisotropy") if isinstance(physics, dict) else None
     requested = anisotropy.get("kind") if isinstance(anisotropy, dict) else "isotropic"
-    if requested != "isotropic":
-        reason = (
-            "The selected model declares no anisotropy support."
-            if not requirements["supports_anisotropy"]
-            else "Config-driven non-isotropic construction is not wired in this release."
+    reason = _anisotropy_refusal(authored, requirements)
+    if requested == "cubic" and reason is None:
+        states.append(
+            UiStateRef(
+                pointer="/physics/anisotropy/kind",
+                state=SupportState.EXPERIMENTAL,
+                reason=(
+                    "Cubic anisotropy is experimental: set allow_experimental, zeta and angle_deg."
+                ),
+                enabled=True,
+                requested_value=requested,
+                supported_value=requested,
+            )
         )
+    elif requested != "isotropic":
         states.append(
             UiStateRef(
                 pointer="/physics/anisotropy/kind",
                 state=SupportState.UNSUPPORTED,
-                reason=reason,
+                reason=reason or "Unknown anisotropy kind.",
                 enabled=True,
                 requested_value=requested,
                 supported_value="isotropic",
@@ -504,13 +642,16 @@ def _model_suggested_fixes(
     physics = authored.get("physics")
     anisotropy = physics.get("anisotropy") if isinstance(physics, dict) else None
     requested = anisotropy.get("kind") if isinstance(anisotropy, dict) else None
-    if requested is not None and requested != "isotropic":
+    if requested not in (None, "isotropic") and (
+        requested != "cubic" or _anisotropy_refusal(authored, requirements) is not None
+    ):
+        # The whole block: 'isotropic' refuses the parameters of the cubic kind.
         fixes.append(
             _replace_fix(
                 title="Use supported isotropic construction",
-                pointer="/physics/anisotropy/kind",
-                current=requested,
-                value="isotropic",
+                pointer="/physics/anisotropy",
+                current=anisotropy,
+                value={"kind": "isotropic"},
                 safe=True,
             )
         )
@@ -649,6 +790,26 @@ def evaluate_document(document: DocumentEnvelope) -> EvaluationResult:
             model_requirements=requirements,
             runnable=False,
         )
+    except Exception as exception:
+        # A value inside the schema's limits can still break a cross-field check, such as an
+        # extent of 1e308 divided by the spacing. The document is wrong, not the provider.
+        return EvaluationResult(
+            valid=False,
+            document=document,
+            diagnostics=(
+                Diagnostic(
+                    code="tipf.validation.cross_field",
+                    severity=Severity.ERROR,
+                    message=str(exception),
+                    source=DiagnosticSource.PROVIDER,
+                    details={"exception_type": type(exception).__name__},
+                ),
+            ),
+            suggested_fixes=suggested_fixes,
+            ui_state=ui_state,
+            model_requirements=requirements,
+            runnable=False,
+        )
     return EvaluationResult(
         valid=True,
         document=document,
@@ -658,17 +819,22 @@ def evaluate_document(document: DocumentEnvelope) -> EvaluationResult:
     )
 
 
-def normalize_document(document: DocumentEnvelope) -> DocumentEnvelope:
-    if not isinstance(document.authored, dict):
-        raise ValueError("TiPF configuration must be a mapping before normalization")
-    config = ConfigLoader.from_dict(
-        document.authored,
-        source=document.source.path if document.source else "<document>",
-    )
+def normalize_document(
+    document: DocumentEnvelope, *, repository_root: str | Path = "."
+) -> DocumentEnvelope:
+    evaluation = evaluate_document(document)
+    if not evaluation.valid:
+        raise DocumentRefusedError(
+            "TiPF configuration is not valid", evaluation.blocking_diagnostics
+        )
+    config = ConfigLoader.from_dict(document.authored)
     return document.model_copy(
         update={
             "normalized": config.model_dump(mode="json"),
             "provider_revision": PROVIDER_REVISION,
+            "resource_resolutions": resource_path_evidence(
+                document.authored, source=document.source, repository_root=repository_root
+            ),
         }
     )
 
@@ -699,16 +865,21 @@ def render_document(
 __all__ = [
     "APP_ID",
     "DOCUMENT_VERSION",
+    "INPUT_FILE_FIELDS",
+    "INPUT_FOLDER_FIELDS",
     "LEGACY_SCHEMA_ID",
     "LEGACY_VERSION",
     "PROVIDER_ID",
     "PROVIDER_REVISION",
     "SCHEMA_ID",
+    "ResourcePathResolution",
     "evaluate_document",
     "legacy_schema_bundle",
     "normalize_document",
     "parse_document",
     "recognize_document",
     "render_document",
+    "resolve_resource_path",
+    "resource_path_evidence",
     "schema_bundle",
 ]

@@ -21,6 +21,7 @@ from nw_capabilities.contracts import (
     Template,
     VersionDomain,
 )
+from nw_capabilities.strict_yaml import about_case
 
 from .authoring import (
     coerce_schema_value,
@@ -337,20 +338,10 @@ def build_catalogs(
     )
 
 
-def _portable_path(path: str, repository_root: Path) -> str:
-    candidate = Path(path).expanduser()
-    try:
-        return candidate.resolve().relative_to(repository_root.resolve()).as_posix()
-    except ValueError:
-        return candidate.as_posix()
-
-
 def build_templates() -> tuple[Template, ...]:
     """Discover demo recipes and classify every full-document template."""
-    from tifem.capabilities.authoring_data.source_inventory import find_repo_root
     from tifem.capabilities.support import recipes as recipe_authority
 
-    repository_root = find_repo_root()
     templates: list[Template] = []
     for recipe in recipe_authority.load_recipe_catalogue():
         status = str(recipe.get("status", "scaffolded"))
@@ -363,12 +354,13 @@ def build_templates() -> tuple[Template, ...]:
         diagnostics = tuple(str(item) for item in recipe.get("errors", ()))
         if validation_status != "valid" and not diagnostics:
             diagnostics = (f"Recipe authority classified this template as {status!r}.",)
-        path = _portable_path(str(recipe.get("path", recipe["id"])), repository_root)
+        source_file = Path(str(recipe.get("path", recipe["id"])))
+        path = str(recipe.get("logical_path") or source_file.as_posix())
         templates.append(
             Template(
                 id=str(recipe["id"]),
                 title=str(recipe.get("label", recipe["id"])),
-                description=f"Discovered TiFEM demo template from {path}.",
+                description=about_case(source_file) or f"Demonstration case {path}.",
                 applies_to=_compatibility(),
                 body=DocumentBody(document=recipe.get("config", {})),
                 evidence=(
@@ -383,6 +375,7 @@ def build_templates() -> tuple[Template, ...]:
                 runnable=validation_status == "valid",
                 source="demo discovery",
                 source_path=path,
+                source_file=str(source_file),
                 demo=recipe.get("demo", ""),
             )
         )

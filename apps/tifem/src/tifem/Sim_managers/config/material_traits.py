@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from tifem.Sim_managers.config.predicates import (
     _FINITE_STRAIN_PLASTIC_MODELS,
     ROOM_TEMPERATURE_K,
+    has_cohesive_interface,
     material_requires_specific_heat,
     uses_partial_explicit_spall,
     uses_partial_spall_history,
@@ -167,7 +168,7 @@ def supports_checked_grouped_fourier_config(config: SimConfig) -> bool:
         or config.mesh.integration != "full"
         or config.mesh.volumetric != "standard"
         or config.mesh.hourglass_control != "none"
-        or config.mesh.cohesive_block is not None
+        or has_cohesive_interface(config.mesh)
         or getattr(config.output.element_dump, "enabled", False)
         or opt.ti_type != "f64"
         or boundary.loads
@@ -290,7 +291,7 @@ def supports_standalone_fourier(
         and mesh.element_type == "hex8"
         and mesh.dim == 3
         and mesh.integration == "full"
-        and mesh.cohesive_block is None
+        and not has_cohesive_interface(mesh)
         and not getattr(config.output.element_dump, "enabled", False)
         and temperature_boundary
         and loads_allowed
@@ -380,7 +381,7 @@ def _supports_partial_spall_history(config: SimConfig, cards: list[MaterialConfi
         and mesh.integration == "full"
         and mesh.volumetric == "standard"
         and mesh.hourglass_control == "none"
-        and mesh.cohesive_block is None
+        and not has_cohesive_interface(mesh)
         and not getattr(config.output.element_dump, "enabled", False)
         and options.ti_type == "f64"
         and options.field_allocation in {"global", "adaptive"}
@@ -448,6 +449,7 @@ def validate_domain_material_routes(config: SimConfig, domains: Iterable[DomainI
     requested_pf = getattr(damage, "pf_type", None)
     thermal = getattr(physics, "thermal", None)
     expected_pf = _PF_CHANNELS.get(requested_pf)
+    domains = list(domains)
     first_pf: tuple[PFChannel, ...] | None = None
     owners = [
         (
@@ -457,6 +459,13 @@ def validate_domain_material_routes(config: SimConfig, domains: Iterable[DomainI
         )
         for domain in domains
     ]
+    if any(getattr(card, "HyperElastic", None) is not None for _, card, _ in owners):
+        from tifem.Sim_managers.config.predicates import log_strain_card_problems
+
+        cards = [config.materials[index] for index in sorted({domain.mat for domain in domains})]
+        problems = log_strain_card_problems(config, cards)
+        if problems:
+            raise NotImplementedError("; ".join(problems))
     thermal_solver = getattr(getattr(config, "solver", None), "thermal", None)
     if getattr(thermal_solver, "type", None) == "implicit_mcv":
         relaxation_by_owner = {

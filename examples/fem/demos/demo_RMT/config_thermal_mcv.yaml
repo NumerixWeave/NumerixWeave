@@ -23,8 +23,8 @@
 # c_T·t ≈ 3.7 mm) — a strongly non-Fourier, near-adiabatic-but-leaky regime.
 # A faster (physically "metal at impact") wave would need τ ~ ps, which the
 # ns-scale staggered step cannot resolve; that is a monolithic / sub-cycled
-# thermal follow-up, not this staggered demo. (Note: the c_T ≈ 6.5 km/s figure
-# in plan §1 used τ = 1 ns but is a unit slip — 1 ns actually gives ≈ 206 m/s.)
+# thermal follow-up, not this staggered demo. (Note: τ = 1 ns
+# would give c_T ≈ 206 m/s.)
 #
 # The Newmark integrator is average-acceleration (β=1/4, γ=1/2):
 # unconditionally stable, no algorithmic damping. The MCV solve self-builds a

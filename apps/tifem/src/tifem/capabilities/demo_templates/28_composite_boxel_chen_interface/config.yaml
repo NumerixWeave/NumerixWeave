@@ -1,0 +1,79 @@
+# Demo 28: composite boxels with a Chen (2021) cohesive interface (experimental).
+# run.py writes meshes/specimen.inp and meshes/geometry.npz from a label image (tiprpo) on its
+# first run. Regions: 0 and 1 are the pure phases; 4 holds the elements the (0, 1) plane cuts,
+# which the composite_boxel route runs with the surface-jump laminate.
+
+name: sim28_composite_boxel_chen_interface
+allow_experimental: true
+
+mesh:
+  file: meshes/specimen.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0          # the generated mesh is in metres
+  integration: full
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    regions: [0]
+    type: Elastic
+    Elastic: {E: 100.0e9, nu: 0.3, rho: 2000.0}
+  - id: 1
+    regions: [1]
+    type: Elastic
+    Elastic: {E: 40.0e9, nu: 0.25, rho: 1500.0}
+
+composite_boxel:
+  geometry: meshes/geometry.npz
+  interface:                 # tifft's composite_boxel.interface card
+    model: chen2021
+    t0n: 30.0e6              # Pa
+    t0t: 40.0e6              # Pa
+    GIc: 100.0               # J/m^2
+    GIIc: 150.0              # J/m^2
+    eta_shape: 0.99
+
+boundary_conditions:
+  dirichlet:
+    - {field: displacement, region: left, components: [x], value: 0.0}
+    - {field: displacement, region: front, components: [y], value: 0.0}
+    - {field: displacement, region: bottom, components: [z], value: 0.0}
+    - field: displacement
+      region: right
+      components: [x]
+      value:                 # end displacement (m): load past the peak, unload, reload
+        type: tabular
+        table: [[0.0, 0.0], [0.5, 8.0e-6], [0.75, 3.0e-6], [1.0, 1.2e-5]]
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 16
+    dt: 0.0625
+    cutback: {enabled: true, factor: 0.5, max_cuts: 6}
+  mechanical:
+    type: newton_krylov
+    linear_solver: gmres     # the softening tangent is unsymmetric
+    preconditioner: diagonal
+    rtol: 1.0e-10
+    atol: 1.0e-30
+    maxiter: 25
+    line_search: none
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-12
+    nk_krylov_maxiter: 2000
+
+output:
+  directory: results/sim28_composite_boxel_chen_interface
+  frequency: 1
+  format: npz
+  fields: [displacement, stress, interface_z, interface_s, interface_traction]
+
+optimization:
+  ti_type: f64

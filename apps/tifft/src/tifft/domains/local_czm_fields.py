@@ -137,15 +137,92 @@ class LocalCZMDomainData:
         )
 
 
+def _card_raw(card: Any) -> dict:
+    return card.model_dump() if hasattr(card, "model_dump") else dict(card)
+
+
+def _common_setting(interface_cfg: Any, name: str, default: str) -> str:
+    """``name`` of a single card, or the one value every card of a per-pair list shares."""
+    if isinstance(interface_cfg, (list, tuple)):
+        values = {str(_card_raw(card).get(name, default)) for card in interface_cfg}
+        if len(values) != 1:
+            raise ValueError(
+                f"composite_boxel.interface cards set {name} to {sorted(values)}; every card of "
+                f"the list must use the same {name}"
+            )
+        return values.pop()
+    return str(_card_raw(interface_cfg).get(name, default))
+
+
+def _pair_key(card: Any) -> tuple[int, int] | None:
+    """Sorted phase pair of a ``pair`` card; ``None`` for the default and for a body card."""
+    pair = _card_raw(card).get("pair")
+    if pair is None or pair == "default":
+        return None
+    return tuple(sorted(int(p) for p in pair))
+
+
+def _is_default(card: Any) -> bool:
+    return _card_raw(card).get("pair") == "default"
+
+
+def _body_key(card: Any) -> tuple[int, int] | None:
+    bodies = _card_raw(card).get("bodies")
+    return None if bodies is None else tuple(sorted(int(b) for b in bodies))
+
+
+def refuse_body_cards(interface_cfg: Any) -> None:
+    """tifft's pairwise bundle has no body labels yet: a ``bodies`` card is refused by name."""
+    if not isinstance(interface_cfg, (list, tuple)):
+        return
+    listed = sorted(key for key in map(_body_key, interface_cfg) if key is not None)
+    if listed:
+        raise ValueError(
+            f"composite_boxel.interface lists body pair(s) {[list(k) for k in listed]}, but "
+            "tifft's pairwise bundle has no body labels yet (its assembler and pair HDF5 files "
+            "take phase labels 0-3); key the cards by pair, or run the body-labelled geometry "
+            "on tifem"
+        )
+
+
+def interface_card_for_pair(interface_cfg: Any, phase_a: int, phase_b: int) -> Any:
+    """The interface card of the unordered phase pair: the single card, or its list entry.
+
+    A list gives the pair's own card or its ``default`` card; ``ValueError`` names the pair when
+    it has neither. ``Chen2021HostParams`` and single cards govern every pair.
+    """
+    if not isinstance(interface_cfg, (list, tuple)):
+        return interface_cfg
+    key = tuple(sorted((int(phase_a), int(phase_b))))
+    default = None
+    for card in interface_cfg:
+        if _pair_key(card) == key:
+            return card
+        if _is_default(card):
+            default = card
+    if default is None:
+        raise ValueError(
+            f"composite_boxel.interface has no card for phase pair {list(key)} and no "
+            "'default' card; add a card with pair: "
+            f"{list(key)} or one with pair: default"
+        )
+    return default
+
+
+def unused_interface_pairs(interface_cfg: Any, present_pairs) -> list[tuple[int, int]]:
+    """Sorted pairs a per-pair list names that are not among ``present_pairs`` (any order)."""
+    if not isinstance(interface_cfg, (list, tuple)):
+        return []
+    present = {tuple(sorted((int(a), int(b)))) for a, b in present_pairs}
+    keys = (_pair_key(card) for card in interface_cfg)
+    return sorted(key for key in keys if key is not None and key not in present)
+
+
 def resolve_interface_residual_mode(interface_cfg: Any) -> str:
     """Return the deck's ``composite_boxel.interface.residual`` selector."""
     if isinstance(interface_cfg, Chen2021HostParams):
         return "nonlinear"
-    if hasattr(interface_cfg, "model_dump"):
-        raw = interface_cfg.model_dump()
-    else:
-        raw = dict(interface_cfg)
-    mode = str(raw.get("residual", "nonlinear"))
+    mode = _common_setting(interface_cfg, "residual", "nonlinear")
     if mode not in ("nonlinear", "condensed_linear"):
         raise ValueError(
             "composite_boxel.interface.residual must be 'nonlinear' or "
@@ -162,11 +239,7 @@ def resolve_interface_bulk_coupling(interface_cfg: Any) -> str:
     """
     if isinstance(interface_cfg, Chen2021HostParams):
         return "none"
-    if hasattr(interface_cfg, "model_dump"):
-        raw = interface_cfg.model_dump()
-    else:
-        raw = dict(interface_cfg)
-    mode = str(raw.get("bulk_coupling", "none"))
+    mode = _common_setting(interface_cfg, "bulk_coupling", "none")
     if mode not in ("none", "constituent_degradation"):
         raise ValueError(
             "composite_boxel.interface.bulk_coupling must be 'none' or "
@@ -176,9 +249,17 @@ def resolve_interface_bulk_coupling(interface_cfg: Any) -> str:
 
 
 def resolve_interface_law(interface_cfg: Any) -> Chen2021HostParams:
-    """Resolve constituent-independent Chen-2021 parameters from the deck block."""
+    """Resolve constituent-independent Chen-2021 parameters from one interface card.
+
+    A per-pair list has no single law: pick the pair's card with :func:`interface_card_for_pair`.
+    """
     if isinstance(interface_cfg, Chen2021HostParams):
         return interface_cfg
+    if isinstance(interface_cfg, (list, tuple)):
+        raise ValueError(
+            "a per-pair composite_boxel.interface list has one law per phase pair; resolve the "
+            "pair's card with interface_card_for_pair"
+        )
     if hasattr(interface_cfg, "model_dump"):
         raw = interface_cfg.model_dump()
     else:
@@ -558,12 +639,44 @@ def attach_local_czm_fields(
             )
     from tiprpo.pre.microstructure.interface_area import plane_box_cut
 
-    params = resolve_interface_law(interface_cfg)
     residual_mode = resolve_interface_residual_mode(interface_cfg)
     bulk_coupling = resolve_interface_bulk_coupling(interface_cfg)
     h = tuple(float(v) for v in spacing_xyz)
     vox_vol = float(h[0] * h[1] * h[2])
     shape = tuple(int(s) for s in domain_manager._shape)
+    # Each pair's law, resolved before any record is built so a missing or unused card is
+    # reported first.
+    refuse_body_cards(interface_cfg)
+    pair_params = {}
+    for domain in domain_manager.domains:
+        if domain.constitutive_kind != "composite_pair":
+            continue
+        desc = pair_descriptors.get(domain.mat_id)
+        if desc is None:
+            raise ValueError(f"local CZM pair domain mat_id={domain.mat_id} has no descriptor")
+        pair = (int(desc.phase_plus_id), int(desc.phase_minus_id))
+        card = interface_card_for_pair(interface_cfg, *pair)
+        pair_params[domain.mat_id] = resolve_interface_law(card)
+    present = [
+        (int(desc.phase_plus_id), int(desc.phase_minus_id))
+        for mat_id, desc in pair_descriptors.items()
+        if mat_id in pair_params
+    ]
+    unused = unused_interface_pairs(interface_cfg, present)
+    if unused:
+        beyond = [list(p) for p in unused if p[0] == p[1] or max(p) >= 4]
+        note = (
+            f"; {beyond} cannot occur in tifft yet: the pairwise bundle holds phases 0-3 and no "
+            "same-phase pairs (those need body labels)"
+            if beyond
+            else ""
+        )
+        raise ValueError(
+            "composite_boxel.interface lists phase pair(s) "
+            f"{[list(pair) for pair in unused]} that no pair boxel joins (pairs present: "
+            f"{sorted(sorted(pair) for pair in present)}); remove the card(s) or fix the pair"
+            f"{note}"
+        )
     new_domains = []
     n_attached = 0
     for domain in domain_manager.domains:
@@ -619,7 +732,7 @@ def attach_local_czm_fields(
             sheets,
             c_y,
             c_m,
-            params,
+            pair_params[domain.mat_id],
             ti_type=ti_type,
             yarn_phase_id=slot_yarn,
             matrix_phase_id=slot_matrix,

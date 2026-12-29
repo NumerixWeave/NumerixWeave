@@ -79,8 +79,10 @@ class MacroDeformationGradientStrategy(SolveStrategyBase):
             )
 
         barF_prev = np.eye(3, dtype=np.float64)
+        if self.first_step > 0:
+            barF_prev = np.asarray(self.loading_fn(self.first_step - 1), dtype=np.float64)
 
-        for step_idx in range(self.n_steps):
+        for step_idx in range(self.first_step, self.n_steps):
             barF_target = np.asarray(self.loading_fn(step_idx), dtype=np.float64)
             if barF_target.shape != (3, 3):
                 raise ValueError(

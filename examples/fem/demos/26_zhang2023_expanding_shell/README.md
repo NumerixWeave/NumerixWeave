@@ -57,6 +57,29 @@ that run; F-bar on this model needs `damage.erosion.min_jacobian`, and
 `config_3d_no_eos.yaml` is `config_3d.yaml` without the Mie-Grüneisen EOS: the pressure is the
 elastic `K_el ln J` (`K_el = ρ0 C0²`), and the spall drive is the tensile elastic volumetric energy.
 
+### On several GPUs (experimental)
+
+`config_3d_ranks.yaml` is `config_3d.yaml` cut along x into one piece of equal element count per
+GPU. Build the mesh first and start one process per GPU, both from this folder:
+
+```bash
+uv run python gen_mesh.py --h 10e-6 --height 1e-3 --out meshes/shell_3d_h10um.inp
+TI_BACKEND=cuda NW_TIDIST_TRANSPORT=nccl TI_FAST_MATH=0 \
+  uv run torchrun --standalone --nproc-per-node=4 -m tifem.parallel config_3d_ranks.yaml
+```
+
+This needs `nw-tidist[torch]`. Without a GPU, `uv run python -m tidist.loopback -n 2
+tifem.parallel config_3d_ranks.yaml` runs the same command on two CPU ranks; point `mesh.file` at a coarse
+mesh first (`gen_mesh.py --h 125e-6 --height 1e-3`), since this one needs about 39 GB of host
+memory. Slurm and native NCCL are in `docs/apps/tifem/workflows/entrypoints.md`. `TI_FAST_MATH=0`
+is the setting of `run.py`; leave it out when the two need not be compared.
+
+Each rank writes the frames of its own piece to
+`results/demo26_zhang2023_shell_3d_ranks/rank<k>/`, and `shards_index.json` maps the pieces to
+the whole mesh; nothing joins them into one VTU. The probe CSV and `summary.json` of `run.py` are
+not written, and `postprocess.py` does not read the pieces. Element erosion runs on several GPUs
+in both modes; this config uses `mode: delete`.
+
 ## Paper → config mapping
 
 | Paper (symbol, eq.) | Value | Source | Config key |

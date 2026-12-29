@@ -44,7 +44,7 @@ plastic-strain increments ``(dEp, dEq)`` with flow ``dEp = dlam dPhi/dp`` and
     R1 = dEp dPhi/dq + dEq dPhi/dp = 0     (proportionality / normality)
     R2 = Phi(q, p, sigbar, fstar)   = 0     (consistency)
     with  p = p_tr + K dEp ,  q = q_tr - 3 mu dEq
-          d_eps_M = (p dEp + q dEq) / ((1 - f) sigbar)   (plastic-work equiv.)
+          (1 - f) d_eps_M sigbar(eps_M0 + d_eps_M) = p dEp + q dEq   (plastic-work equiv.)
           d_f     = (1 - f) dEp + A d_eps_M + B max(u - chi_eff, 0)   (growth + nucleation)
 
 **Semantic correction enforced everywhere:** ``peeq`` / ``eps_M`` denotes the
@@ -295,6 +295,20 @@ def matrix_flow_stress(eps_M: float, prm: GTNParams) -> tuple[float, float]:
     return prm.sig_y0 + prm.H * eps_M, prm.H
 
 
+def matrix_increment(work: float, eps_M0: float, f0: float, prm: GTNParams):
+    """``(x, sigbar, h)`` with ``(1 - f0) x sigbar(eps_M0 + x) = work``, for the linear law.
+
+    The quadratic ``x (s0 + H x) = work/(1 - f0)`` in closed form (the root that vanishes with
+    the work). Negative work keeps the flow stress ``s0`` of the start, with slope 0.
+    """
+    s0, h = matrix_flow_stress(eps_M0, prm)
+    w = work / (1.0 - f0)
+    if w < 0.0:
+        return w / s0, s0, 0.0
+    x = 2.0 * w / (s0 + math.sqrt(s0 * s0 + 4.0 * h * w))
+    return x, s0 + h * x, h
+
+
 @dataclass
 class AravasState:
     """Trial / fixed state for one Aravas residual evaluation.
@@ -322,7 +336,7 @@ def _state_from_increments(dEp: float, dEq: float, st: AravasState) -> dict:
     Closure (plan lines 223-225) in the **physically consistent sign
     convention** — see the module note on the Aravas convention below:
       p = p_tr - K dEp ,  q = q_tr - 3 mu dEq        (trial stress RELAXED)
-      d_eps_M = (p dEp + q dEq) / ((1 - f0) sigbar)
+      (1 - f0) d_eps_M sigbar(eps_M) = p dEp + q dEq
       eps_M   = eps_M0 + d_eps_M
       f       = f0 + (1 - f0) dEp + A d_eps_M + B(u) max(u - chi_eff, 0)
       u       = sigbar(eps_M) + p   (end-of-step stress-nucleation driver)
@@ -339,32 +353,31 @@ def _state_from_increments(dEp: float, dEq: float, st: AravasState) -> dict:
     grows faster at high triaxiality). The (R1, R2) *structure* is preserved
     exactly; only the labelling sign of the closure is corrected.
 
-    Matrix flow stress sigbar is evaluated at eps_M0 here so the closure is
-    explicit (lagged hardening), matching the Aravas operator-split used by the
-    integrator. This keeps R1/R2 a clean 2x2 system in (dEp, dEq).
+    Matrix flow stress sigbar is that of the end of the step, sigbar(eps_M), so
+    d_eps_M solves its work balance (``matrix_increment``, closed form for the
+    linear law). R1/R2 stay a 2x2 system in (dEp, dEq). The nucleation intensity
+    A is taken at eps_M0.
     """
     prm = st.prm
     p = st.p_tr - prm.K * dEp
     q = st.q_tr - 3.0 * prm.mu * dEq
-    sigbar, _ = matrix_flow_stress(st.eps_M0, prm)
     one_m_f = 1.0 - st.f0
-    d_eps_M = (p * dEp + q * dEq) / (one_m_f * sigbar)
+    d_eps_M, sigbar, h = matrix_increment(p * dEp + q * dEq, st.eps_M0, st.f0, prm)
     eps_M = st.eps_M0 + d_eps_M
     A_val = A(st.eps_M0, prm.fN, prm.sN, prm.eN)
     B_val = 0.0
     bd = 0.0
     d_nuc = 0.0
-    sigbar_end, h_end = matrix_flow_stress(eps_M, prm)
     chi_eff = st.chi_n
     if prm.stress_nuc:
         if st.p_n is not None:
-            chi_eff = max(st.chi_n, sigbar + st.p_n)
-        u = sigbar_end + p
-        B_val = B(sigbar_end, p, prm.fN_stress, prm.sN_stress, prm.sigN, st.isnuc)
+            chi_eff = max(st.chi_n, matrix_flow_stress(st.eps_M0, prm)[0] + st.p_n)
+        u = sigbar + p
+        B_val = B(sigbar, p, prm.fN_stress, prm.sN_stress, prm.sigN, st.isnuc)
         d_load = u - chi_eff
         if d_load > 0.0:
             d_nuc = B_val * d_load
-            bd = dB_dp(sigbar_end, p, prm.fN_stress, prm.sN_stress, prm.sigN, st.isnuc) * d_load
+            bd = dB_dp(sigbar, p, prm.fN_stress, prm.sN_stress, prm.sigN, st.isnuc) * d_load
             bd += B_val
     d_f = one_m_f * dEp + A_val * d_eps_M + d_nuc
     f = st.f0 + d_f
@@ -381,8 +394,7 @@ def _state_from_increments(dEp: float, dEq: float, st: AravasState) -> dict:
         "B": B_val,
         "bd": bd,
         "d_nuc": d_nuc,
-        "sigbar_end": sigbar_end,
-        "h_end": h_end,
+        "h": h,
         "chi_eff": chi_eff,
         "d_f": d_f,
     }
@@ -420,10 +432,9 @@ def jacobian(dEp: float, dEq: float, st: AravasState) -> np.ndarray:
     """Analytic 2x2 Jacobian d(R1, R2)/d(dEp, dEq).
 
     Differentiated by hand and FD-verified by the test. Chain rule through
-    p(dEp) = p_tr - K dEp and q(dEq) = q_tr - 3 mu dEq; f* held at the value
-    implied by the current (dEp, dEq) state (the porosity coupling enters R1/R2
-    only through f*(f(dEp, dEq)), so its contribution is included via the chain
-    rule below).
+    p(dEp) = p_tr - K dEp and q(dEq) = q_tr - 3 mu dEq, through the porosity
+    f*(f(dEp, dEq)) and through the end-of-step flow stress sigbar(eps_M), whose
+    slope in the increments is h d(d_eps_M).
 
     Symbols (all evaluated at the current state s):
       dpdq = dPhi/dq,  dpdp = dPhi/dp,
@@ -431,6 +442,7 @@ def jacobian(dEp: float, dEq: float, st: AravasState) -> np.ndarray:
       a_qp = d^2Phi/dq dp = 0,
       a_pp = d^2Phi/dp^2,
       a_pf = d^2Phi/dp dfstar,  a_qf = d^2Phi/dq dfstar (= 0),
+      a_qs = d^2Phi/dq dsigbar, a_ps = d^2Phi/dp dsigbar,
       f*' wrt the increments via df*/df * df/d(dEp|dEq).
 
     Returns J with rows (R1, R2) and columns (dEp, dEq).
@@ -453,7 +465,11 @@ def jacobian(dEp: float, dEq: float, st: AravasState) -> np.ndarray:
     a_pp = 2.0 * q1 * fst * math.cosh(arg) * (1.5 * q2 / sb) ** 2  # d2Phi/dp2
     a_pf = 2.0 * q1 * math.sinh(arg) * (1.5 * q2 / sb)  # d2Phi/dp dfstar
     a_qf = 0.0  # d2Phi/dq dfstar
+    a_qs = -4.0 * q / sb**3  # d2Phi/dq dsigbar
+    # d2Phi/dp dsigbar
+    a_ps = -2.0 * q1 * fst * (1.5 * q2 / sb**2) * (math.sinh(arg) + arg * math.cosh(arg))
     dPhi_dfst = dPhi_dfstar(q, p, sb, fst, q1, q2)  # dPhi/dfstar
+    dpds = dPhi_dsigbar(q, p, sb, fst, q1, q2)
 
     # Porosity coupling: how f* moves with the two increments.
     # f = f0 + (1-f0) dEp + A d_eps_M + B(u) max(u - chi_eff, 0), u = sigbar(eps_M) + p;
@@ -461,15 +477,17 @@ def jacobian(dEp: float, dEq: float, st: AravasState) -> np.ndarray:
     one_m_f = 1.0 - st.f0
     A_val = s["A"]
     bd = s["bd"]
-    h_end = s["h_end"]
-    # d(d_eps_M)/d(dEp), d(d_eps_M)/d(dEq) with sigbar frozen at eps_M0
-    denom = one_m_f * sb
-    # d_eps_M = (p dEp + q dEq)/denom ; p depends on dEp, q on dEq
+    h = s["h"]
+    # (1 - f0) x sigbar(eps_M0 + x) = p dEp + q dEq, differentiated: the left side has the
+    # slope (1 - f0)(sigbar + h x) in x = d_eps_M; p depends on dEp, q on dEq.
+    denom = one_m_f * (sb + h * s["d_eps_M"])
     ddeM_dEp = (p + dEp * dp_dEp) / denom
     ddeM_dEq = (q + dEq * dq_dEq) / denom
-    # du/d(dEp) = h d(d_eps_M)/d(dEp) + dp/d(dEp), du/d(dEq) = h d(d_eps_M)/d(dEq)
-    df_dEp = one_m_f + A_val * ddeM_dEp + bd * (h_end * ddeM_dEp + dp_dEp)
-    df_dEq = A_val * ddeM_dEq + bd * (h_end * ddeM_dEq)
+    dsb_dEp = h * ddeM_dEp
+    dsb_dEq = h * ddeM_dEq
+    # du = dsigbar + dp, dp/d(dEq) = 0
+    df_dEp = one_m_f + A_val * ddeM_dEp + bd * (dsb_dEp + dp_dEp)
+    df_dEq = A_val * ddeM_dEq + bd * dsb_dEq
     dfst_df = dfstar_df(s["f"], prm.fc, prm.ff, prm.q1)
     dfst_dEp = dfst_df * df_dEp
     dfst_dEq = dfst_df * df_dEq
@@ -477,27 +495,27 @@ def jacobian(dEp: float, dEq: float, st: AravasState) -> np.ndarray:
     # ---- R1 = dEp dpdq - dEq dpdp ----
     # dR1/d(dEp):
     #   dpdq + dEp d(dpdq) - dEq d(dpdp)
-    #   d(dpdq) = a_qq dq/dEp + a_qp dp/dEp + a_qf dfst/dEp ; dq/dEp = 0
-    #           = a_qf dfst_dEp  (a_qp = 0)
-    #   d(dpdp) = a_pq dq/dEp + a_pp dp/dEp + a_pf dfst/dEp
-    #           = a_pp dp_dEp + a_pf dfst_dEp
-    d_dpdq_dEp = a_qf * dfst_dEp
-    d_dpdp_dEp = a_pp * dp_dEp + a_pf * dfst_dEp
+    #   d(dpdq) = a_qq dq/dEp + a_qp dp/dEp + a_qf dfst/dEp + a_qs dsb/dEp ; dq/dEp = 0
+    #           = a_qf dfst_dEp + a_qs dsb_dEp  (a_qp = 0)
+    #   d(dpdp) = a_pq dq/dEp + a_pp dp/dEp + a_pf dfst/dEp + a_ps dsb/dEp
+    #           = a_pp dp_dEp + a_pf dfst_dEp + a_ps dsb_dEp
+    d_dpdq_dEp = a_qf * dfst_dEp + a_qs * dsb_dEp
+    d_dpdp_dEp = a_pp * dp_dEp + a_pf * dfst_dEp + a_ps * dsb_dEp
     dR1_dEp = dpdq + dEp * d_dpdq_dEp - dEq * d_dpdp_dEp
 
     # dR1/d(dEq):
     #   -dpdp + dEp d(dpdq) - dEq d(dpdp)
-    #   d(dpdq) = a_qq dq/dEq + a_qf dfst/dEq  (dp/dEq = 0)
-    #   d(dpdp) = a_pp dp/dEq + a_pf dfst/dEq ; dp/dEq = 0 -> a_pf dfst_dEq
-    d_dpdq_dEq = a_qq * dq_dEq + a_qf * dfst_dEq
-    d_dpdp_dEq = a_pf * dfst_dEq
+    #   d(dpdq) = a_qq dq/dEq + a_qf dfst/dEq + a_qs dsb/dEq  (dp/dEq = 0)
+    #   d(dpdp) = a_pp dp/dEq + a_pf dfst/dEq + a_ps dsb/dEq ; dp/dEq = 0
+    d_dpdq_dEq = a_qq * dq_dEq + a_qf * dfst_dEq + a_qs * dsb_dEq
+    d_dpdp_dEq = a_pf * dfst_dEq + a_ps * dsb_dEq
     dR1_dEq = -dpdp + dEp * d_dpdq_dEq - dEq * d_dpdp_dEq
 
     # ---- R2 = Phi ----
-    # dR2/d(dEp) = dPhi/dp dp/dEp + dPhi/dfstar dfst/dEp
-    dR2_dEp = dpdp * dp_dEp + dPhi_dfst * dfst_dEp
-    # dR2/d(dEq) = dPhi/dq dq/dEq + dPhi/dfstar dfst/dEq
-    dR2_dEq = dpdq * dq_dEq + dPhi_dfst * dfst_dEq
+    # dR2/d(dEp) = dPhi/dp dp/dEp + dPhi/dfstar dfst/dEp + dPhi/dsigbar dsb/dEp
+    dR2_dEp = dpdp * dp_dEp + dPhi_dfst * dfst_dEp + dpds * dsb_dEp
+    # dR2/d(dEq) = dPhi/dq dq/dEq + dPhi/dfstar dfst/dEq + dPhi/dsigbar dsb/dEq
+    dR2_dEq = dpdq * dq_dEq + dPhi_dfst * dfst_dEq + dpds * dsb_dEq
 
     return np.array([[dR1_dEp, dR1_dEq], [dR2_dEp, dR2_dEq]], dtype=float)
 

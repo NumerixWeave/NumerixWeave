@@ -7,7 +7,7 @@ import pytest
 from _helpers.parallel_programs import box_mesh
 
 from tidist.partition import NodePartition
-from tifem.Mesh.partition import hex8_exterior_faces, partition_hex8_mesh
+from tifem.Mesh.partition import exterior_faces, partition_hex8_mesh
 
 
 def test_pieces_are_the_tidist_pieces_of_the_same_labels():
@@ -47,7 +47,7 @@ def test_exterior_faces_are_the_boundary_of_the_global_mesh():
     from tifem.bc_loads.pressure import hex8_region_faces
 
     points, conn = box_mesh(3, 2, 2)
-    exterior = hex8_exterior_faces(conn)
+    exterior = exterior_faces(conn)
     # 2 * (3*2 + 3*2 + 2*2) boundary quads of a 3 x 2 x 2 block.
     assert exterior.sum() == 2 * (6 + 6 + 4)
     _, owners, boundary = hex8_region_faces(conn, len(points), np.arange(len(points)))
@@ -57,7 +57,8 @@ def test_exterior_faces_are_the_boundary_of_the_global_mesh():
 
 def test_exterior_faces_are_numbered_by_the_pressure_loads_face_table():
     from tifem.bc_loads.pressure import HEX8_FACES
-    from tifem.Mesh.partition import hex8_face_table
+    from tifem.Mesh.partition import element_faces, hex8_face_table
 
     assert hex8_face_table() is HEX8_FACES
+    assert np.array_equal(element_faces(8), HEX8_FACES)
     assert not HEX8_FACES.flags.writeable

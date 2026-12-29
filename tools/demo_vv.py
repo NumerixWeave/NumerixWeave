@@ -11,10 +11,14 @@ does the three parts with one demo list, so both hosts run exactly the same thin
              a job environment where there is no ``uv``. After each demo it
              digests every file the demo wrote and appends the entry to
              ``<out>/digest.json`` (written after every demo, so a wall-time kill keeps
-             the finished ones).
+             the finished ones). Each entry records the start and end time of the demo
+             process and its wall time (``wall_s``, process start-up included). With
+             ``--native`` every run is followed by its ``@native`` twin (see below).
 ``compare``  diffs two sets of digests (CUDA x64 vs arm64 CPU) with per-demo tolerance
              classes and re-evaluates every per-demo check; exit 1 on any FAIL.
 ``list``     prints the lanes, the runs per host and the estimated wall time.
+``summary``  prints the status and wall time of every run in each digest and, for an
+             ``@native`` run, its wall time over that of the shipped run in the same digest.
 ``stage-meshes`` packs the FEM meshes the lanes need (``--all-demo-meshes``: every
              demo mesh, for the pytest suites) into
              ``dev/demo_vv/stage/fem_meshes.tar.gz`` under the workspace root (the folder
@@ -37,6 +41,20 @@ BC ramps carry absolute ``t_end``, so a shorter ``solver.time.total`` is a prefi
 full run). Both hosts run the window; the full run is CUDA-only and is judged by its
 checks. Derived configs are written next to the original (``_vv_<tag>_<name>.yaml``, so
 relative mesh paths resolve) and deleted after the run.
+
+Native paths (``run --native``): a library that adapts an NW_Engine native operation ships
+a ``_nw_engine`` module whose ``set_path_override("native")`` makes every adapted operation
+of that library take the native path when its kernel compiles (``native_adapters`` finds
+them, so a new adapter needs no change here). The ``@native`` twin of a run starts the same
+``run.py`` with the same arguments after forcing every adapter to native, so it differs from
+the shipped run only in the path of the adapted operations; its outputs are digested like any
+other run. A native operation the engine lacks raises when its kernel compiles, so the twin
+fails instead of falling back. The override lives in the demo's own process: a demo that
+starts further Python processes runs them on the qualified-set rule. ``--native`` needs
+NW_Engine (``taichi.nw``); upstream Taichi provides no native operation. The twin runs right
+after the shipped run and loads from the offline kernel cache every kernel the override does
+not change, so a native/shipped ratio compares like with like only when the shipped run also
+started warm (run the lane twice, or on a warm cache slot).
 
     python tools/demo_vv.py list
     python tools/demo_vv.py run --lane vv_s --host arm64 --out results/demo_vv_arm64/vv_s
@@ -65,7 +83,8 @@ import tarfile
 import time
 import warnings
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -113,7 +132,7 @@ TOLERANCES: dict[str, dict[str, float]] = {
 # NumPy class is bitwise (no backend in the loop, no tie can break differently). tipf
 # labels sit on mirror-symmetric interfaces where a whole grid line can tie: 1e-2 is one
 # line of a 100-cell grid, and pf/01a flips 9 of 1891 cells (4.8e-3). Elsewhere labels
-# are generated microstructure (seeded, bitwise on both hosts in 294092) or a threshold of
+# are generated microstructure (seeded, bitwise on both hosts) or a threshold of
 # a solved field; 1e-3 lets a few tie cells through and still fails a moved phase region.
 # implicit_newton: a nonlinear Newton-Krylov solve that stops on a relative residual
 # (``||R|| < rtol ||R0||``) leaves a state error of up to cond(K) x rtol, and where the
@@ -199,7 +218,11 @@ class VVRun:
     output: dict[str, Any] | None = None  # output-block overrides for the derived config
     timeout_s: float = 3 * 3600
     est_cuda_min: float = 5.0  # estimated wall on an A100 (cold cache)
-    est_arm64_min: float = 5.0  # estimated wall on the owner's M2 Ultra (CPU f64)
+    est_arm64_min: float = 5.0  # estimated wall on an M2 Ultra (CPU f64)
+    native: tuple[str, ...] = ()  # adapter modules forced to the native path ("@native")
+    cpu_threads: int | None = None
+    requires: tuple[str, ...] = ()  # REQUIREMENTS keys, checked before the run on their hosts
+    checks_only: str = ""  # why the hosts are not compared: each is judged by its checks
 
     @property
     def run_id(self) -> str:
@@ -237,8 +260,157 @@ def _full(demo_id: str, tol: str, config: str | None = None, output: dict | None
     return VVRun(demo_id, tol, hosts=("cuda",), config=config, output=output, **kw)
 
 
+@dataclass(frozen=True)
+class HostSupport:
+    """The hosts a demo runs on when they are fewer than ``HOSTS``, and why. A demo without
+    an entry in ``HOST_SUPPORT`` must be compared on every host; one with an entry must have
+    a run on exactly its hosts and none elsewhere (``host_support_problems``)."""
+
+    hosts: tuple[str, ...]
+    reason: str
+
+
+HOST_SUPPORT: dict[str, HostSupport] = {}
+
+
+def supported_hosts(demo_id: str, support: dict[str, HostSupport] | None = None) -> tuple:
+    entry = (HOST_SUPPORT if support is None else support).get(demo_id)
+    return HOSTS if entry is None else entry.hosts
+
+
+def host_support_problems(
+    runs: list[VVRun] | None = None,
+    support: dict[str, HostSupport] | None = None,
+    demos: list[str] | None = None,
+) -> list[str]:
+    """Every way the lanes and the host declarations disagree; empty when they agree.
+
+    A declaration needs a reason and a non-empty proper subset of ``HOSTS``. Every demo
+    needs one run on all of its supported hosts (all of ``HOSTS`` when it declares none),
+    and no run on a host it does not support. A demo whose runs cover fewer hosts without a
+    declaration is reported with the hosts it lacks."""
+    runs = [r for _, r in all_runs()] if runs is None else runs
+    support = HOST_SUPPORT if support is None else support
+    demos = sorted({r.demo_id for r in runs}) if demos is None else demos
+    out = []
+    for demo_id, entry in sorted(support.items()):
+        if not entry.reason.strip():
+            out.append(f"{demo_id}: declares hosts {list(entry.hosts)} without a reason")
+        if not entry.hosts or not set(entry.hosts) < set(HOSTS):
+            out.append(
+                f"{demo_id}: declared hosts {list(entry.hosts)} are not a proper subset of "
+                f"{list(HOSTS)}"
+            )
+    for demo_id in demos:
+        hosts = set(supported_hosts(demo_id, support))
+        own = [r for r in runs if r.demo_id == demo_id]
+        for r in own:
+            extra = set(r.hosts) - hosts
+            if extra:
+                out.append(f"{r.run_id}: runs on {sorted(extra)}, which the demo does not support")
+        if not any(set(r.hosts) == hosts for r in own):
+            seen = set().union(*(set(r.hosts) for r in own)) if own else set()
+            what = "declared hosts" if demo_id in support else "hosts (no declaration)"
+            out.append(
+                f"{demo_id}: no run on all of its {what} {sorted(hosts)}"
+                + (f"; runs cover {sorted(seen)}" if own else "")
+            )
+    return out
+
+
+# ------------------------------------------------------------------------- run requirements
+# solver.mechanical.linear_solver: direct on CUDA is the tisolvers EngineDirectBackend:
+# NW_Engine's sparse.direct_solver (ti.nw.sparse.DirectSolver, cuDSS, f64). Without it tifem
+# refuses the config. From capability version 49 the solve passes b and x to cuDSS as fields
+# (older engines copy them), and with sparse.assemble_csr_values_into the tangent values are
+# built on the device (otherwise on the host, logged); neither is required.
+CUDA_DIRECT_OPERATION = "sparse.direct_solver"
+CUDA_FIELD_OPERANDS_VERSION = 49
+CUDA_DEVICE_ASSEMBLY_OPERATION = "sparse.assemble_csr_values_into"
+CUDSS_ENV = "TI_CUDSS_LIBRARY"
+
+
+def cuda_direct_solver_requirements() -> dict[str, Any]:
+    """What this interpreter's engine offers the CUDA direct solve. ``problem`` is None when
+    the solve can run, else the reason it cannot."""
+    info: dict[str, Any] = {
+        "operation": CUDA_DIRECT_OPERATION,
+        "capabilities_version": None,
+        "field_operands": False,
+        "device_assembly": False,
+        CUDSS_ENV: os.environ.get(CUDSS_ENV),
+        "problem": None,
+    }
+    try:
+        import taichi as ti
+    except ImportError as exc:
+        info["problem"] = f"cannot import taichi: {exc}"
+        return info
+    nw = getattr(ti, "nw", None)
+    version = getattr(nw, "CAPABILITIES_VERSION", 0) if nw is not None else 0
+    version = version if isinstance(version, int) else 0
+    info["capabilities_version"] = version or None
+
+    def supports(operation: str) -> bool:
+        try:
+            return bool(nw.supports(operation, dtype="f64", arch="cuda"))
+        except Exception:
+            return False
+
+    if nw is None or version < 1:
+        info["problem"] = (
+            "this Taichi is not NW_Engine (no taichi.nw): linear_solver direct on CUDA needs "
+            f"NW_Engine's {CUDA_DIRECT_OPERATION} (ti.nw.sparse.DirectSolver, cuDSS)"
+        )
+        return info
+    info["field_operands"] = version >= CUDA_FIELD_OPERANDS_VERSION
+    info["device_assembly"] = supports(CUDA_DEVICE_ASSEMBLY_OPERATION)
+    library = info[CUDSS_ENV]
+    if not supports(CUDA_DIRECT_OPERATION):
+        info["problem"] = (
+            f"NW_Engine (capabilities version {version}) does not provide "
+            f"{CUDA_DIRECT_OPERATION} for f64 on cuda"
+        )
+    elif getattr(getattr(nw, "sparse", None), "DirectSolver", None) is None:
+        info["problem"] = (
+            f"NW_Engine (capabilities version {version}) has no ti.nw.sparse.DirectSolver"
+        )
+    elif not library:
+        info["problem"] = f"{CUDSS_ENV} is not set: the engine's cuDSS solver needs libcudss.so.1"
+    elif not Path(library).is_file():
+        info["problem"] = f"{CUDSS_ENV}={library} is not a file"
+    return info
+
+
+#: requirement -> (hosts it applies on, probe returning a dict with ``problem``)
+REQUIREMENTS = {"cuda_direct_solver": (("cuda",), cuda_direct_solver_requirements)}
+
+
+def blocked_entry(run: VVRun, reasons: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The digest entry of a run that did not start because a requirement is missing."""
+    problems = [f"{name}: {reasons[name]['problem']}" for name in run.requires]
+    return {
+        "demo_id": run.demo_id,
+        "tol": run.tol,
+        "status": "blocked",
+        "returncode": None,
+        "reason": "; ".join(problems),
+        "requirements": {name: reasons[name] for name in run.requires},
+        "checks": [],
+    }
+
+
 A24 = "fem/24_anisotropic_plasticity"
 RMT = "fem/demo_RMT"
+# The roller path demos solve with linear_solver: direct (sparse LU on a CPU, cuDSS on CUDA).
+# Their arc-length paths change contact sets and cut back where round-off decides, so the
+# pre-cracked run is judged on each host by its checks (157 accepted states on arm64, 160
+# on a GPU with cuDSS; plateau 136.97 N against 137.04 N).
+_DIRECT = ("cuda_direct_solver",)
+_PRECRACK_PATH = (
+    "the pre-cracked arc-length path takes a different number of states on each host "
+    "(contact switches and cut-backs follow round-off); both are held to the plateau band"
+)
 LANES: dict[str, list[VVRun]] = {
     # S class (< 5 min CPU each): JIT-dominated on CUDA.
     "vv_s": [
@@ -271,11 +443,41 @@ LANES: dict[str, list[VVRun]] = {
         VVRun("fem/26_zhang2023_expanding_shell", "explicit", est_cuda_min=4, est_arm64_min=4),
         VVRun("fem/27_composite_boxel_perfect_bond", "linear", est_cuda_min=2, est_arm64_min=1),
         VVRun("fem/28_composite_boxel_chen_interface", "implicit", est_cuda_min=3, est_arm64_min=2),
+        VVRun("fem/31_chaboche_cyclic_cube", "explicit", est_cuda_min=2, est_arm64_min=1),
         VVRun("fft/03_linear_elasticity_homogenization", "linear", est_cuda_min=3, est_arm64_min=2),
         VVRun("fft/04_linear_elasticity_spheres", "linear", est_cuda_min=3, est_arm64_min=2),
         VVRun("fft/05_hyperelasticity_homogenization", "implicit", est_cuda_min=3, est_arm64_min=2),
         VVRun("fft/06_woven_fibre_orientation", "implicit", est_cuda_min=3, est_arm64_min=2),
         VVRun("fft/07_seeded_damage_npz", "explicit", est_cuda_min=2, est_arm64_min=1),
+    ],
+    # The roller path demos on the direct solver; on CUDA they need the engine's cuDSS solve.
+    "vv_direct": [
+        VVRun(
+            "fem/29_ilss_short_beam",
+            "implicit",
+            requires=_DIRECT,
+            est_cuda_min=10,
+            est_arm64_min=2,
+        ),
+        VVRun(
+            "fem/30_curved_beam_four_point",
+            "implicit",
+            requires=_DIRECT,
+            est_cuda_min=10,
+            est_arm64_min=4,
+            cpu_threads=1,
+        ),
+        VVRun(
+            "fem/30_curved_beam_four_point",
+            "implicit",
+            tag="[precrack]",
+            args=("config_precrack.yaml",),
+            requires=_DIRECT,
+            checks_only=_PRECRACK_PATH,
+            est_cuda_min=20,
+            est_arm64_min=26,
+            cpu_threads=2,
+        ),
     ],
     # M class and the compile-bound probes.
     "vv_m": [
@@ -350,7 +552,7 @@ LANES: dict[str, list[VVRun]] = {
             for variant in ("initial_velocity", "dissipative", "initial_velocity_dissipative")
         ),
         VVRun(RMT, "explicit", timeout_s=2 * 3600, est_cuda_min=30, est_arm64_min=25),
-        # 4000 implicit steps to t = 10 s: 61 min on an A100 (job 333135), about 4 s per step
+        # 4000 implicit steps to t = 10 s: 61 min on an A100, about 4 s per step
         # on the M2 Ultra (CPU f64), so the Mac runs the first second only.
         _w(
             "fem/05_quench_block",
@@ -405,8 +607,7 @@ LANES: dict[str, list[VVRun]] = {
             est_cuda_min=10,
             est_arm64_min=40,
         ),
-        # 136k steps at frequency 20 would write ~6,800 frames (tens of GB under full
-        # integration); every 2,000 steps keeps ~68.
+        # About 276k steps: every 2,000 steps keeps ~140 frames (~1.9 GB).
         _full(
             "fem/04_gtn_round_bar",
             "explicit",
@@ -582,6 +783,63 @@ def active_demos() -> dict[str, run_all_demos.Demo]:
     }
 
 
+# --------------------------------------------------------------------------- native paths
+def native_adapters() -> list[str]:
+    """Module names (``<package>._nw_engine``) of the NW_Engine path adapters installed.
+
+    Finds every top-level package on this interpreter's path whose ``_nw_engine.py`` defines
+    ``set_path_override``, without importing it.
+    """
+    import pkgutil
+
+    found = set()
+    for mod in pkgutil.iter_modules():
+        root = getattr(mod.module_finder, "path", None)
+        if not mod.ispkg or root is None:
+            continue
+        src = Path(root) / mod.name / "_nw_engine.py"
+        if src.is_file() and "def set_path_override(" in src.read_text(errors="replace"):
+            found.add(f"{mod.name}._nw_engine")
+    return sorted(found)
+
+
+def native_engine_problem(adapters: list[str]) -> str | None:
+    """Why ``--native`` cannot run here, or None when it can."""
+    import importlib
+
+    if not adapters:
+        return "no NW_Engine path adapter (<package>._nw_engine) is installed"
+    try:
+        nw = importlib.import_module(adapters[0]).engine()
+    except ImportError as exc:
+        return f"cannot import {adapters[0]}: {exc}"
+    if nw is None:
+        return "this Taichi is not NW_Engine (no usable taichi.nw), so it has no native path"
+    return None
+
+
+def with_native(runs: list[VVRun], adapters: list[str]) -> list[VVRun]:
+    """Each run followed by its ``@native`` twin, which forces ``adapters`` to native."""
+    result = []
+    for run in runs:
+        result.append(run)
+        if adapters:
+            result.append(replace(run, tag=run.tag + "@native", native=tuple(adapters)))
+    return result
+
+
+# Run as ``python -c NATIVE_BOOTSTRAP <adapter>... -- run.py <args>`` in the demo directory:
+# force every named adapter to native, then run ``run.py`` as ``__main__`` with its usual argv.
+NATIVE_BOOTSTRAP = """\
+import importlib, runpy, sys
+sep = sys.argv.index("--")
+for name in sys.argv[1:sep]:
+    importlib.import_module(name).set_path_override("native")
+sys.argv = sys.argv[sep + 1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 # --------------------------------------------------------------------------- derived configs
 def derive_config(run: VVRun, demo_dir: Path) -> Path:
     """Write the window / output-override config of a tifem demo next to its original."""
@@ -735,6 +993,50 @@ def _csv_scalars(path: Path, rel: str, out: dict[str, float]) -> None:
         out[f"{key}.min"] = float(np.nanmin(v))
         out[f"{key}.max"] = float(np.nanmax(v))
         out[f"{key}.n"] = float(v.size)
+
+
+#: Fractions of the peak load at which ``load_drop_scalars`` reads a softening path.
+LOAD_DROP_FRACTIONS = (0.9, 0.8)
+LOAD_DROP_COLUMNS = ("lam", "work_total", "dissipation_total")
+
+
+def load_drop_scalars(path: Path, rel: str, out: dict[str, float]) -> None:
+    """Path quantities of a roller history where the load has dropped to a fraction of its peak.
+
+    ``<rel>:lam.at_0.90_peak`` and the like: each column as a function of the load ``P``, by
+    the cubic through the four accepted states after the peak that lie around the first
+    crossing. Two runs that step the same path differently then agree although no accepted
+    state coincides; a straight line between two states is off by 4e-4 on demo 30. A fraction
+    that the run does not reach, or a load that does not fall over the four states, gives no
+    value.
+    """
+    import csv
+
+    with path.open(newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    try:
+        load, *columns = (
+            np.array([float(row[name]) for row in rows]) for name in ("P", *LOAD_DROP_COLUMNS)
+        )
+    except (KeyError, TypeError, ValueError):
+        return
+    if load.size == 0 or not np.all(np.isfinite(load)):
+        return
+    top = int(np.argmax(load))
+    after = load[top + 1 :]
+    for fraction in LOAD_DROP_FRACTIONS:
+        target = fraction * load[top]
+        below = np.flatnonzero(after < target)
+        if after.size < 4 or below.size == 0 or below[0] == 0:
+            continue
+        first = min(max(int(below[0]) - 2, 0), after.size - 4)
+        x = after[first : first + 4]
+        if not np.all(np.diff(x) < 0.0):
+            continue
+        weights = [np.prod([(target - b) / (a - b) for b in x if b != a]) for a in x]
+        for name, values in zip(LOAD_DROP_COLUMNS, columns, strict=True):
+            y = values[top + 1 + first : top + 5 + first]
+            out[f"{rel}:{name}.at_{fraction:.2f}_peak"] = float(np.dot(weights, y))
 
 
 def _vti_arrays(path: Path) -> dict[str, np.ndarray]:
@@ -917,6 +1219,8 @@ def digest_outputs(demo_dir: Path, files: list[Path]) -> dict[str, Any]:
         try:
             if p.suffix == ".csv":
                 _csv_scalars(p, rel, scalars)
+                if p.name == "roller_history.csv":
+                    load_drop_scalars(p, rel, scalars)
             elif p.suffix == ".json" and p.name != "meta.json":
                 _flatten_json(json.loads(p.read_text()), rel, scalars)
         except (OSError, ValueError):
@@ -955,9 +1259,9 @@ STAGGER_SUMMARY = re.compile(
     r"PF stagger: (\d+) of (\d+) steps hit max_stagger=\d+ \(accept_best\)"
 )
 # Largest share of steps whose stagger may end on an accepted best iterate. fem/12, the
-# demo that opts in, accepts it on 98 of 2002 steps (4.9 %, its README, arm64 CPU), 60 of
-# 2836 (2.1 %) on CUDA and 1 of 408 in its window; 10 % is twice the worst of those. A
-# larger share means the stagger, not the physics, is deciding the damage.
+# demo that opts in, accepted it on 98 of 2002 steps (4.9 %, 2026-11-06, arm64 CPU), 60 of
+# 2836 (2.1 %) on CUDA, and 53 of 12256 (0.4 %, 2026-12-25, arm64 CPU); 10 % is twice the
+# worst of those. A larger share means the stagger, not the physics, is deciding the damage.
 STAGGER_ACCEPT_SHARE_MAX = 0.10
 
 
@@ -1017,6 +1321,137 @@ def _scalar(entry: dict, suffix: str) -> float | None:
     return hits[-1] if hits else None
 
 
+#: The reference of a path whose accepted states repeat (its config.yaml, the shipped
+#: solver.arc_length.line_search off), from runs made for this table on an M2 Ultra (arm64,
+#: CPU f64) on 2026-12-20 at tisolvers ae1e50c3f; a repeat with line_search
+#: armijo_on_cycle gave the same values. Same-host repeats differ by ~1e-13 relative in the
+#: load factor (parallel reductions), so the values are held to PATH_DEMO_RTOL and the
+#: accepted-step count exactly. A Linux arm64 host gave the same values.
+PATH_DEMO_REFERENCES: dict[str, dict[str, float]] = {
+    "fem/29_ilss_short_beam": {
+        "steps": 52,
+        "P.max": 3027.116576,
+        "work_total.final": 0.3006778532,
+        "dissipation_total.final": 0.06089929983,
+    },
+}
+#: Demo 30 intact follows one path with 52 or 53 accepted states. Its energy steps converge to
+#: ``tol_constraint = 1e-12`` of the dissipated energy, and the rounding of that sum is of the
+#: same size: at step 49 the fourth iterate passes with 0.94 of the tolerance in one run and a
+#: fifth is needed in another. Fewer than ``target_iters = 5`` iterations grow the next energy
+#: step by 1.5, so the later states and the totals at the last one differ by up to 4 %.
+#: The states before step 49 agree to 1e-10.
+#:
+#: The path is therefore held at fixed loads, not at fixed states: (value, relative tolerance)
+#: per scalar of ``roller_history.csv``. Between the recorded 52- and 53-state runs the
+#: values at 0.80 of the peak differ by 1e-8 (lam), 4e-6 (work) and 1.1e-5 (dissipation), at
+#: 0.90 by 1e-11; leaving out every second state after the peak moves none by more than 1e-5.
+PATH_DROP_REFERENCES: dict[str, dict[str, tuple[float, float]]] = {
+    "fem/30_curved_beam_four_point": {
+        "P.max": (295.6988293, 1.0e-6),
+        "lam.at_0.90_peak": (0.1800738481, 1.0e-6),
+        "work_total.at_0.90_peak": (0.1076590389, 5.0e-5),
+        "dissipation_total.at_0.90_peak": (0.001390714298, 5.0e-5),
+        "lam.at_0.80_peak": (0.1612889443, 1.0e-6),
+        "work_total.at_0.80_peak": (0.08403744886, 5.0e-5),
+        "dissipation_total.at_0.80_peak": (0.002537182818, 5.0e-5),
+    },
+}
+#: ``stop_load_drop`` of those decks, and the accepted-state counts (52 and 53 recorded) that a
+#: few steps grown one step earlier or later can give.
+PATH_DROP_STOP = 0.8
+PATH_DROP_STEPS = (48, 56)
+PRECRACK_DEMO = "fem/30_curved_beam_four_point[precrack]"
+# Route regression at 0.25 mm support pitch and eta_E = 10.67 microjoules.
+PRECRACK_PLATEAU_N = 136.993
+PRECRACK_LIMITS = {
+    "front_failed_by_stop": (0.0, 0.0),
+    "max_energy_travel_mm": (0.0, 0.01),
+    "plateau_N": (0.97 * PRECRACK_PLATEAU_N, 1.03 * PRECRACK_PLATEAU_N),
+    "max_relative_error": (0.0, 0.005),
+    "support_pitch_mm": (0.249999, 0.250001),
+    "track_ok": (1.0, 1.0),
+}
+PATH_DEMO_RTOL = 1.0e-6
+
+
+def _postprocess_check(entry: dict) -> dict[str, Any]:
+    scalars = entry["scalars"]
+    verdicts = {k: v for k, v in scalars.items() if "checks.json[" in k and k.endswith(".passed")}
+    failed = sorted(k for k, v in verdicts.items() if v == 0.0)
+    return _check(
+        "postprocess_checks",
+        bool(verdicts) and not failed,
+        f"{len(verdicts)} asserted, failed {failed[:5]}" if verdicts else "no checks.json",
+    )
+
+
+def path_drop_checks(entry: dict, ref: dict[str, tuple[float, float]]) -> list[dict[str, Any]]:
+    """Check completion, the stop at the load drop, and the path at the loads of ``ref``."""
+    done, steps = _scalar(entry, "run_info.json.completed"), _scalar(entry, "run_info.json.steps")
+    peak = _scalar(entry, "roller_history.csv:P.max")
+    last = _scalar(entry, "roller_history.csv:P.final")
+    low, high = PATH_DROP_STEPS
+    dropped = peak is not None and last is not None and last < PATH_DROP_STOP * peak
+    out = [
+        _postprocess_check(entry),
+        _check(
+            "path_completed",
+            done == 1.0 and dropped and steps is not None and low <= steps <= high,
+            f"completed={done} last load {last} of peak {peak} (stop below {PATH_DROP_STOP:g}), "
+            f"steps={steps} in [{low}, {high}]",
+        ),
+    ]
+    for key, (value, rtol) in ref.items():
+        got = _scalar(entry, f"roller_history.csv:{key}")
+        ok = got is not None and math.isclose(got, value, rel_tol=rtol)
+        out.append(_check(f"reference:{key}", ok, f"{got} vs {value:.10g} (rtol {rtol:g})"))
+    return out
+
+
+def path_demo_checks(entry: dict, ref: dict[str, float] | None) -> list[dict[str, Any]]:
+    """Check completion and postprocessing, then the intact path or pre-crack plateau."""
+    out = [_postprocess_check(entry)]
+    done, steps = _scalar(entry, "run_info.json.completed"), _scalar(entry, "run_info.json.steps")
+    if ref is None:
+        lam = _scalar(entry, "roller_history.csv:lam.final")
+        out.append(
+            _check(
+                "path_completed",
+                done == 1.0 and bool(steps) and lam is not None and lam >= 0.13,
+                f"steps={steps}, final lambda={lam}, target 0.13",
+            )
+        )
+        for key, (low, high) in PRECRACK_LIMITS.items():
+            got = _scalar(entry, f"precrack.json.{key}")
+            out.append(
+                _check(
+                    f"reference:{key}",
+                    got is not None and low <= got <= high,
+                    f"{got} in [{low:g}, {high:g}]",
+                )
+            )
+        return out
+    out.append(
+        _check(
+            "path_completed",
+            done == 1.0 and steps == ref["steps"],
+            f"completed={done} steps={steps} (reference {ref['steps']:g})",
+        )
+    )
+    for key in ("P.max", "work_total.final", "dissipation_total.final"):
+        got = _scalar(entry, f"roller_history.csv:{key}")
+        ok = got is not None and math.isclose(got, ref[key], rel_tol=PATH_DEMO_RTOL)
+        out.append(
+            _check(
+                f"reference:{key}",
+                ok,
+                f"{got} vs {ref[key]:.10g} (rtol {PATH_DEMO_RTOL:g}, arm64 reference)",
+            )
+        )
+    return out
+
+
 def demo_checks(run_id: str, entry: dict) -> list[dict[str, Any]]:
     """Generic sanity on every run, plus the strongest output check the demo allows."""
     arrays = entry["arrays"]
@@ -1051,6 +1486,20 @@ def demo_checks(run_id: str, entry: dict) -> list[dict[str, Any]]:
         )
         ok = se is not None and fe is not None and se <= 1e-9 and fe <= 1e-9
         out.append(_check("oracle_stress_force", ok, f"stress {se}, force {fe} (<= 1e-9)"))
+    elif demo == "fem/31_chaboche_cyclic_cube":
+        errors = [
+            _scalar(entry, f"summary.json.{key}")
+            for key in (
+                "stress_error_inf",
+                "p_error_inf",
+                "backstress_error_inf",
+                "strain_error_inf",
+            )
+        ]
+        ok = all(e is not None and e <= 1e-9 for e in errors)
+        out.append(
+            _check("oracle_material_point", ok, f"stress, p, backstress, strain {errors} (<= 1e-9)")
+        )
     elif demo == "fft/07_anisotropic_plasticity":
         acc, fin = _scalar(entry, "summary.json.accepted"), _scalar(entry, "summary.json.finite")
         out.append(
@@ -1069,6 +1518,12 @@ def demo_checks(run_id: str, entry: dict) -> list[dict[str, Any]]:
             reuss = 1.0 / sum(f[i] / moduli[i] for i in f)
             ok = reuss * (1 - 1e-6) <= g <= voigt * (1 + 1e-6)
             out.append(_check("reuss_voigt", ok, f"{reuss:.6g} <= G_eff={g:.6g} <= {voigt:.6g}"))
+    elif run_id == PRECRACK_DEMO:
+        out.extend(path_demo_checks(entry, None))
+    elif demo in PATH_DEMO_REFERENCES:
+        out.extend(path_demo_checks(entry, PATH_DEMO_REFERENCES[demo]))
+    elif demo in PATH_DROP_REFERENCES:
+        out.extend(path_drop_checks(entry, PATH_DROP_REFERENCES[demo]))
     elif demo.startswith("damage_seeding/"):
         d = _final(arrays, r"\.vti::cell:damage$")
         if d is None:
@@ -1229,24 +1684,40 @@ def execute(run: VVRun, demo: run_all_demos.Demo, host: str, out: Path, prune_gb
     args = list(demo.args) + list(run.args)
     if derived is not None:
         args = [derived.name, *args]
-    cmd = [sys.executable, "run.py", *args]
+    shown = [sys.executable, "run.py", *args]
+    cmd = shown
+    if run.native:
+        cmd = [sys.executable, "-c", NATIVE_BOOTSTRAP, *run.native, "--", "run.py", *args]
+    env = None
+    if run.cpu_threads is not None:
+        # Parallel reductions can change the cut-back sequence near a contact switch.
+        env = dict(os.environ, TI_CPU_MAX_NUM_THREADS=str(run.cpu_threads))
     start = time.time()
     status, rc = "ok", None
     try:
         with log_path.open("w") as fh:
-            fh.write(f"# {run.run_id} cmd={' '.join(cmd)} cwd={demo_dir}\n")
+            native = f" native={','.join(run.native)}" if run.native else ""
+            fh.write(f"# {run.run_id} cmd={' '.join(shown)}{native} cwd={demo_dir}\n")
             fh.flush()
+            started = datetime.now(timezone.utc)
+            tick = time.monotonic()
             try:
                 proc = subprocess.run(
-                    cmd, cwd=demo_dir, stdout=fh, stderr=subprocess.STDOUT, timeout=run.timeout_s
+                    cmd,
+                    cwd=demo_dir,
+                    stdout=fh,
+                    stderr=subprocess.STDOUT,
+                    timeout=run.timeout_s,
+                    env=env,
                 )
                 rc = proc.returncode
             except subprocess.TimeoutExpired:
                 status = "timeout"
+            wall = time.monotonic() - tick
+            ended = datetime.now(timezone.utc)
     finally:
         if derived is not None:
             derived.unlink(missing_ok=True)
-    wall = time.time() - start
     text = log_path.read_text(errors="replace")
     if status == "ok":
         ok_code = rc in demo.expected_returncodes
@@ -1261,8 +1732,12 @@ def execute(run: VVRun, demo: run_all_demos.Demo, host: str, out: Path, prune_gb
         "status": status,
         "returncode": rc,
         "expected_returncodes": list(demo.expected_returncodes),
-        "wall_s": round(wall, 1),
+        "wall_s": round(wall, 3),
+        "started": started.isoformat(),
+        "ended": ended.isoformat(),
+        "native_paths": list(run.native),
         "taichi_arch": sorted(set(arch)),
+        "cpu_threads": run.cpu_threads,
         "log": log_path.relative_to(out).as_posix(),
         "window": run.window,
         "output_overrides": run.output,
@@ -1300,8 +1775,16 @@ def cmd_run(ns: argparse.Namespace) -> int:
     out = Path(ns.out).resolve()
     demos = active_demos()
     runs = lane_runs(ns.lane, ns.host)
+    if ns.native:
+        adapters = native_adapters()
+        problem = None if ns.dry else native_engine_problem(adapters)
+        if problem is not None:
+            print(f"--native: {problem}", file=sys.stderr)
+            return 2
+        runs = with_native(runs, adapters)
     if ns.only:
         runs = [r for r in runs if any(s in r.run_id for s in ns.only)]
+    needed = sorted({n for r in runs for n in r.requires if ns.host in REQUIREMENTS[n][0]})
     digest_path = out / "digest.json"
     digest = {
         "schema": SCHEMA,
@@ -1313,16 +1796,29 @@ def cmd_run(ns: argparse.Namespace) -> int:
     }
     if ns.dry:
         for r in runs:
+            req = [n for n in r.requires if n in needed]
             print(
                 f"{r.run_id}  tol={r.tol}  derived={r.derived}  timeout={r.timeout_s / 3600:.1f}h"
+                + (f"  requires={','.join(req)}" if req else "")
             )
         return 0
+    found = {name: REQUIREMENTS[name][1]() for name in needed}
+    if found:
+        digest["requirements"] = found
+    for name, info in found.items():
+        print(f"requirement {name}: {info['problem'] or 'met'}", flush=True)
     out.mkdir(parents=True, exist_ok=True)
     _write_json(digest_path, digest)
     rc = 0
     for r in runs:
+        unmet = [n for n in r.requires if n in found and found[n]["problem"]]
         if r.demo_id not in demos:
             digest["runs"][r.run_id] = {"demo_id": r.demo_id, "status": "missing"}
+            rc = 1
+        elif unmet:
+            entry = blocked_entry(replace(r, requires=tuple(unmet)), found)
+            digest["runs"][r.run_id] = entry
+            print(f"== {r.run_id}\n   blocked: {entry['reason']}", flush=True)
             rc = 1
         else:
             print(f"== {r.run_id}", flush=True)
@@ -1690,6 +2186,11 @@ def tol_class(run_id: str | None, entry: dict) -> str:
     return current.get(run_id or "", entry.get("tol", "implicit"))
 
 
+def checks_only_reason(run_id: str | None) -> str:
+    """Why the run's hosts are not compared (each judged by its checks), or ``""``."""
+    return next((r.checks_only for _, r in all_runs() if r.run_id == run_id), "")
+
+
 def compare_runs(a: dict, b: dict, run_id: str | None = None) -> dict[str, Any]:
     name = tol_class(run_id, a)
     tol = TOLERANCES[name]
@@ -1697,12 +2198,15 @@ def compare_runs(a: dict, b: dict, run_id: str | None = None) -> dict[str, Any]:
     for side, e in (("a", a), ("b", b)):
         if e.get("status") != "ok":
             res["problems"].append(f"{side}: status {e.get('status')} rc={e.get('returncode')}")
+            if e.get("reason"):
+                res["problems"].append(f"{side}: {e['reason']}")
         failed = [c["name"] for c in e.get("checks", []) if not c["passed"]]
         if failed:
             res["problems"].append(f"{side}: checks failed {failed}")
             for c in e.get("checks", []):
                 if not c["passed"] and c["name"] == "solver_converged":
                     res["problems"].append(f"{side}: {c['detail']}")
+    own_problems = len(res["problems"])
     aa, ba = a.get("arrays", {}), b.get("arrays", {})
     pairs, only, frame_notes = pair_arrays(a, b)
     if only:
@@ -1764,6 +2268,12 @@ def compare_runs(a: dict, b: dict, run_id: str | None = None) -> dict[str, Any]:
         if r > 1.0:
             res["problems"].append(f"scalar {k}: {x} vs {y} ({r:.3g} x tol)")
     res["diagnostics"] = diagnostics
+    reason = checks_only_reason(run_id)
+    if reason:
+        # Judged by each host's status and checks; the differences are reported only.
+        res["checks_only"] = reason
+        res["diagnostics"] = res["problems"][own_problems:] + diagnostics
+        res["problems"] = res["problems"][:own_problems]
     res.update(
         verdict="PASS" if not res["problems"] else "FAIL",
         worst=round(worst, 4),
@@ -1854,9 +2364,10 @@ def cmd_compare(ns: argparse.Namespace) -> int:
                 if not c["passed"]
             ]
             ok = e.get("status") == "ok" and not failed
+            status = f"status {e.get('status')}" + (f": {e['reason']}" if e.get("reason") else "")
             report["runs"][rid] = {
                 "verdict": f"{side.upper()}_ONLY_{'OK' if ok else 'FAIL'}",
-                "problems": [] if ok else [f"status {e.get('status')}", *failed],
+                "problems": [] if ok else [status, *failed],
             }
     n_fail = sum(
         1
@@ -1889,24 +2400,62 @@ def cmd_compare(ns: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- list / stage
+def cmd_summary(ns: argparse.Namespace) -> int:
+    print("run_id\thost\tstatus\twall_s\tnative/shipped")
+    for path in ns.digests:
+        digest = json.loads(Path(path).read_text())
+        runs = digest["runs"]
+        for run_id, entry in runs.items():
+            wall = entry.get("wall_s")
+            ratio = "-"
+            if run_id.endswith("@native"):
+                base = runs.get(run_id.removesuffix("@native"), {})
+                if (
+                    entry["status"] == base.get("status") == "ok"
+                    and wall is not None
+                    and (base.get("wall_s") or 0) > 0
+                ):
+                    ratio = f"{wall / base['wall_s']:.3f}"
+            print(
+                run_id,
+                digest["host"]["label"],
+                entry["status"],
+                wall if wall is not None else "-",
+                ratio,
+                sep="\t",
+            )
+    return 0
+
+
 def cmd_list(ns: argparse.Namespace) -> int:
     demos = active_demos()
     covered = {r.demo_id for _, r in all_runs()}
+    adapters = native_adapters() if ns.native else []
+    if ns.native:
+        print(f"native twins force: {', '.join(adapters) or 'none (no adapter installed)'}")
     for lane, runs in LANES.items():
+        runs = with_native(runs, adapters)
         for host in HOSTS:
             sel = [r for r in runs if host in r.hosts]
             est = sum(r.est_cuda_min if host == "cuda" else r.est_arm64_min for r in sel)
             print(f"{lane:<10} {host:<6} runs={len(sel):<3} est={est / 60:5.1f} h")
         if ns.verbose:
             for r in runs:
-                print(f"    {r.run_id:<58} {','.join(r.hosts):<11} tol={r.tol}")
+                extra = f" requires={','.join(r.requires)}" if r.requires else ""
+                extra += " checks-only" if r.checks_only else ""
+                print(f"    {r.run_id:<58} {','.join(r.hosts):<11} tol={r.tol}{extra}")
     missing = sorted(set(demos) - covered)
     extra = sorted(covered - set(demos))
     print(
         f"active demos {len(demos)}, covered {len(covered & set(demos))}, "
         f"uncovered {missing}, not active {extra}"
     )
-    return 1 if missing or extra else 0
+    for demo_id, entry in sorted(HOST_SUPPORT.items()):
+        print(f"  {demo_id}: hosts {','.join(entry.hosts)} only: {entry.reason}")
+    problems = host_support_problems(demos=sorted(covered & set(demos)))
+    for problem in problems:
+        print(f"  host support: {problem}")
+    return 1 if missing or extra or problems else 0
 
 
 # run.py builds these meshes itself (gitignored; 492cda249), byte-identical on any host.
@@ -1917,6 +2466,8 @@ MESH_BUILT_BY_RUN_PY = {
     "fem/26_zhang2023_expanding_shell",
     "fem/27_composite_boxel_perfect_bond",
     "fem/28_composite_boxel_chen_interface",
+    "fem/29_ilss_short_beam",  # gen_mesh.py, no gmsh
+    "fem/30_curved_beam_four_point",
 }
 
 
@@ -2120,11 +2671,19 @@ def main(argv: list[str] | None = None) -> int:
         "they total more than this many GB (0 = keep everything)",
     )
     r.add_argument("--dry", action="store_true", help="list the runs, run nothing")
+    r.add_argument(
+        "--native",
+        action="store_true",
+        help="follow every run by its @native twin, every NW_Engine path adapter forced native",
+    )
+    summary = sub.add_parser("summary", help="wall times and native/shipped ratios per digest")
+    summary.add_argument("digests", nargs="+")
     c = sub.add_parser("compare", help="compare two digest sets")
     c.add_argument("--a", nargs="+", required=True, help="digest.json files / globs (CUDA)")
     c.add_argument("--b", nargs="+", required=True, help="digest.json files / globs (arm64)")
     c.add_argument("--out")
     ls = sub.add_parser("list", help="lanes, hosts, estimates, demo coverage")
+    ls.add_argument("--native", action="store_true", help="count the @native twins as well")
     ls.add_argument("-v", "--verbose", action="store_true")
     s = sub.add_parser("stage-meshes", help="pack the FEM meshes for the cluster upload")
     s.add_argument("--out")
@@ -2138,6 +2697,7 @@ def main(argv: list[str] | None = None) -> int:
     return {
         "run": cmd_run,
         "compare": cmd_compare,
+        "summary": cmd_summary,
         "list": cmd_list,
         "stage-meshes": cmd_stage_meshes,
     }[ns.cmd](ns)

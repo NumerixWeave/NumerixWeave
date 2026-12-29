@@ -136,7 +136,7 @@ When to use which:
 > 37.71 K against 37.60 K for chi * integral(sigma d eps_p) / (rho c_p). The block is nearly
 > homogeneous; radiation (eps = 0.8 on 1.875e-3 m^2) takes off about 0.02 K at the surface.
 >
-> History (issue #944). Before D41 nothing wrote `Heat_Source`, so the nodal temperature stayed
+> History (issue #944). Earlier versions did not write `Heat_Source`, so the nodal temperature stayed
 > at 293.15 K, `El_Temp` started from 0 K, and `RadiationBC` entered the residual with the wrong
 > sign and a 1 m^2 default face area. With average acceleration and the linear ramp from rest,
 > Newton failed from step ~44 and the run cascaded. That was first put down to the power-law

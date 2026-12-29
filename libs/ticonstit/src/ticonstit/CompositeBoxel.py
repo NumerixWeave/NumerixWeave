@@ -16,6 +16,7 @@ import numpy as np
 import taichi as ti
 
 from .bricks.implicit_local import condensed_tangent, jacobian_is_singular
+from .utils import native_inverse3
 from .utils.elastic_tensor import (
     VOIGT_INDICES,
     _as_c4,
@@ -1525,7 +1526,11 @@ def finite_local_solve_ti(
     beta_lo = 0.0
     beta_hi = 0.0
     if done == 0:
-        q = F_bar.inverse().transpose() @ normal_unit
+        q = normal_unit * 0
+        if ti.static(native_inverse3.use_native(F_bar)):
+            q = native_inverse3.native_inverse3(F_bar).transpose() @ normal_unit
+        else:
+            q = F_bar.inverse().transpose() @ normal_unit
         eta = q.norm()
         m_beta = q / eta
         beta_lo = -c_p / eta

@@ -15,6 +15,13 @@ LOCAL_CAPACITY = 16
 
 @ti.data_oriented
 class BatchedProjectedJacobi:
+    """Batch of :class:`ProjectedJacobi` decompositions, one device thread per field.
+
+    Runs on one rank only: it takes no reduction provider and decomposes the
+    projected matrices held on its own rank; on a problem split between ranks
+    those matrices are rank-local and the eigenpairs are wrong.
+    """
+
     def __init__(
         self,
         batch_size,

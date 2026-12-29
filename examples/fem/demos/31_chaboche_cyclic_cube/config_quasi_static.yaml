@@ -1,0 +1,85 @@
+# Demo 31, second run: the same Chaboche card on the same cube, implicit quasi-statics.
+# Experimental: the Law block needs allow_experimental: true.
+#
+# Uniaxial stress along x, strain controlled: the faces x = 0, y = 0 and z = 0 are symmetry
+# planes, the face x = 1 mm follows the table, the faces y = 1 mm and z = 1 mm are free.
+# Newton solves the lateral contraction at every step with the law's consistent tangent.
+# The path is the explicit run's, e_xx instead of e_zz: two full cycles of +-0.5 %.
+# run.py compares stress, strain and state at every written step with the ticonstit
+# material-point driver under uniaxial stress on the same axial strain path.
+name: chaboche_cyclic_cube_quasi_static
+allow_experimental: true
+
+mesh:
+  file: cube.inp          # written by run.py next to the results
+  element_type: hex8
+  dim: 3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+
+materials:
+  - id: 0
+    regions: [0]
+    type: Law
+    Physical:
+      rho: 7850.0         # kg/m3 (not used by a quasi-static run, required by the card)
+    Elastic:
+      E: 200.0e9          # Pa
+      nu: 0.3
+    Law:
+      name: Chaboche
+      params:
+        sigma0: 200.0e6   # initial yield radius, Pa
+        Q: 100.0e6        # Voce saturation, Pa
+        b: 10.0           # Voce rate
+        backstress:       # Armstrong-Frederick terms
+          - {C: 60.0e9, gamma: 600.0}
+          - {C: 2.0e9, gamma: 10.0}
+
+boundary_conditions:
+  dirichlet:
+    - {field: displacement, region: x0, components: [x], value: 0.0}
+    - {field: displacement, region: y0, components: [y], value: 0.0}
+    - {field: displacement, region: bottom, components: [z], value: 0.0}
+    # u_x of the face x = 1 mm [m]: e_xx = u_x / 1 mm, +-0.5 % twice. Time is a load
+    # parameter here: 10 steps per quarter cycle.
+    - field: displacement
+      region: x1
+      components: [x]
+      value:
+        type: tabular
+        table:
+          - [0.0, 0.0]
+          - [1.0, 5.0e-6]
+          - [3.0, -5.0e-6]
+          - [5.0, 5.0e-6]
+          - [7.0, -5.0e-6]
+          - [8.0, 0.0]
+  loads: []
+
+solver:
+  time:
+    total: 8.0
+    dt: 0.1
+    n_steps: 80
+    cutback: {enabled: true}
+  mechanical:
+    type: newton_krylov
+    linear_solver: gmres  # the tangent is not symmetric; cg and minres are refused
+    preconditioner: diagonal
+    rtol: 1.0e-10
+    atol: 1.0e-8
+
+output:
+  directory: results/config_quasi_static   # run.py writes to results/<config name>/
+  format: npz
+  mode: time_interval         # every 2 steps, the final step included
+  time_interval: 0.2
+  fields: [displacement, stress, strain, p, X1, X2]
+
+optimization:
+  ti_type: f64

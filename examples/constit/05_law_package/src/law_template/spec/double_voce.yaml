@@ -1,0 +1,6 @@
+# The law as its author states it. A generator keeps its input here; this one is written by hand.
+kind: hardening/1
+name: DoubleVoce
+radius: sigma0 + Q1 (1 - exp(-b1 p)) + Q2 (1 - exp(-b2 p))
+derivative: Q1 b1 exp(-b1 p) + Q2 b2 exp(-b2 p)
+p_max: 10.0

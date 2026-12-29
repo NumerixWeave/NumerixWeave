@@ -13,6 +13,7 @@ from nw_capabilities.contracts import (
     AuthoringField,
     AuthoringPage,
     AuthoringProfile,
+    AuthoringQuestion,
     AuthoringView,
     CompletionHint,
     ExposureLevel,
@@ -23,6 +24,8 @@ from nw_capabilities.contracts import (
 from nw_capabilities.experimental import hide_experimental_fields
 
 from .documents import APP_ID, schema_bundle
+from .field_titles import FIELD_TITLES
+from .guided_setup import QUESTIONS, QUESTIONS_UNMATCHED
 from .operations import VOXEL_INSPECT_OPERATION_ID
 
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
@@ -68,6 +71,8 @@ def _page(
     fields: tuple[AuthoringField, ...],
     *,
     completion: tuple[CompletionHint, ...] = (),
+    questions: tuple[AuthoringQuestion, ...] = (),
+    questions_unmatched: str = "",
 ) -> AuthoringPage:
     return AuthoringPage(
         id=page_id,
@@ -81,6 +86,8 @@ def _page(
                 completion=completion,
             ),
         ),
+        questions=questions,
+        questions_unmatched=questions_unmatched,
     )
 
 
@@ -95,7 +102,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 _field("/name", "Simulation name", exposure=ExposureLevel.ESSENTIAL),
                 _field(
                     "/grid/dims",
-                    "Voxel dimensions",
+                    "Number of voxels",
                     description="Three positive voxel counts in x, y, and z.",
                     exposure=ExposureLevel.ESSENTIAL,
                     widget=_widget("vector", length=3, labels=("nx", "ny", "nz")),
@@ -149,7 +156,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/microstructure/params",
-                    "Generator parameters",
+                    "Microstructure parameters",
                     description="Schema-driven settings for generated or file-backed microstructures.",
                     widget=_widget("field-group"),
                 ),
@@ -232,7 +239,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/physics/damage/a1_latch",
-                    "Smeared-cohesive a1 latch",
+                    FIELD_TITLES["DamagePhysicsConfig.a1_latch"],
                     description=(
                         "'monotone' latches the un-initiated Wu coefficient; a different "
                         "constitutive response, recorded in the run manifest."
@@ -241,7 +248,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials",
-                    "Phase-indexed materials",
+                    "Materials",
                     description=(
                         "Material ids can be selected from the phase catalog returned by voxel inspection."
                     ),
@@ -270,7 +277,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/orientation/palette/0/R",
-                    "Material orientation matrix",
+                    "Rotation matrix R",
                     description="Optional 3×3 material-to-global orientation matrix.",
                     widget=_widget("tensor", rows=3, columns=3),
                     exposure=ExposureLevel.EXPERT,
@@ -278,7 +285,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/pf_type",
-                    "Phase-field crack drive",
+                    "Crack driving energy",
                     description=(
                         "Crack drive for this phase. 'modal_amor' is only accepted as a "
                         "matched pair with mechanical_degradation='modal_amor'."
@@ -288,14 +295,14 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/mechanical_degradation",
-                    "Mechanical degradation split",
+                    "Stress degradation split",
                     description=("Stress and tangent degradation for this phase's pure voxels."),
                     catalog_id="tifft.pf.mechanical-degradations",
                     visible_when={"op": "exists", "pointer": "/materials/0/PF_model"},
                 ),
                 _field(
                     "/materials/0/PF_model/allow_split_mismatch",
-                    "Allow split mismatch",
+                    FIELD_TITLES["PFModelParams.allow_split_mismatch"],
                     description=(
                         "EXPERIMENTAL escape hatch: run modal_amor on only one of "
                         "pf_type / mechanical_degradation. It breaks "
@@ -306,7 +313,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/combo_scalar_fallback",
-                    "Composite scalar fallback",
+                    FIELD_TITLES["PFModelParams.combo_scalar_fallback"],
                     description=(
                         "Disclosed opt-in for a modal_amor phase that also feeds a "
                         "composite boxel: those boxels fall back to the homogenized "
@@ -323,7 +330,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/params/dev_degradation_beta",
-                    "Deviatoric degradation exponent",
+                    "Deviatoric degradation exponent beta",
                     description=(
                         "Rate scaling of a second degradation function on the traceless "
                         "modal-Amor modes from the same damage variable: "
@@ -352,7 +359,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/params/yarn_cohesive/normal",
-                    "Yarn crack-plane normal",
+                    "Crack plane normal",
                     description=(
                         "Lattice-frame normal of the fiber-parallel plane the yarn "
                         "splits on: WARP fibers along x -> (0, 1, 0); WEFT fibers along "
@@ -367,7 +374,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/params/yarn_cohesive/sigma_n",
-                    "Yarn plane transverse strength",
+                    "Transverse tensile strength",
                     description=(
                         "Mode-I strength of the crack plane (MPa): the plane nucleates "
                         "at |t| = f_t(B). sigma_s, G_IIc, bk_eta and beta default to the "
@@ -426,7 +433,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/materials/0/PF_model/params/yarn_cohesive/crack_spacing",
-                    "Yarn smeared crack spacing",
+                    "Crack spacing",
                     description=(
                         "s_c (length): eta_Gamma = 1/s_c. Omit for one plane per voxel "
                         "across the voxel extent along the normal. A modeling parameter "
@@ -453,7 +460,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/composite_boxel/pf/sigma_n",
-                    "Interface mode-I strength",
+                    "Interface tensile strength",
                     description=(
                         "Interface strength (MPa) of the smeared_cohesive composite "
                         "family; sigma_s, G_IIc, bk_eta, beta default to the neutral "
@@ -472,6 +479,8 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                     pointer="/materials", message="Define material data for every phase in use."
                 ),
             ),
+            questions=QUESTIONS,
+            questions_unmatched=QUESTIONS_UNMATCHED,
         ),
         _page(
             "tifft-fft-solver",
@@ -548,7 +557,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/solver/mechanical/nk_armijo_c1",
-                    "Armijo sufficient-decrease c1",
+                    "Armijo decrease constant c1",
                     description="Strictly between 0 and 1; the TiFFT default is 1e-4.",
                     exposure=ExposureLevel.EXPERT,
                     visible_when={
@@ -559,7 +568,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/solver/mechanical/nk_armijo_rho",
-                    "Armijo backtracking factor",
+                    "Armijo backtracking factor rho",
                     description="Strictly between 0 and 1; the TiFFT default is 0.5.",
                     exposure=ExposureLevel.EXPERT,
                     visible_when={
@@ -570,7 +579,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/solver/mechanical/nk_eta_choice",
-                    "Newton-Krylov forcing term",
+                    "Krylov tolerance strategy",
                     description=(
                         "TiFFT defaults to 'constant' rather than the tisolvers library "
                         "default, because loose forcing stalls the plastic operator."
@@ -580,7 +589,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/solver/mechanical/nk_eta_constant",
-                    "Constant forcing value",
+                    "Constant Krylov tolerance",
                     description="Positive Krylov relative tolerance; the TiFFT default is 1e-8.",
                     exposure=ExposureLevel.EXPERT,
                     visible_when={
@@ -591,7 +600,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/solver/mechanical/nk_krylov_maxiter",
-                    "Krylov iteration budget",
+                    "Krylov limit per Newton step",
                     description=(
                         "Positive per-Newton-step Krylov iteration cap. Unset falls back "
                         "to solver.mechanical.krylov_maxiter."
@@ -614,7 +623,7 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                 ),
                 _field(
                     "/solver/mechanical/krylov_max_restart",
-                    "GMRES basis ceiling",
+                    "Largest GMRES restart length",
                     description=(
                         "Krylov basis allocation ceiling for gmres/fgmres (>= the restart "
                         "length, at most 100); unset uses min(2 * restart, 100)."
@@ -626,11 +635,11 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
                         "value": ["gmres", "fgmres"],
                     },
                 ),
-                _field("/solver/time", "Time controls", widget=_widget("field-group")),
+                _field("/solver/time", "Time stepping", widget=_widget("field-group")),
                 _field("/solver/damage", "Damage solver", widget=_widget("field-group")),
                 _field(
                     "/solver/damage/kkt_rms_tol",
-                    "KKT RMS gate",
+                    FIELD_TITLES["DamageSolverConfig.kkt_rms_tol"],
                     description=(
                         "Optional second KKT gate on the RMS of the natural map; requires kkt_tol."
                     ),
@@ -657,12 +666,12 @@ def _guided_pages() -> tuple[AuthoringPage, ...]:
             (
                 _field(
                     "/output/format",
-                    "Output format",
+                    "File format",
                     exposure=ExposureLevel.ESSENTIAL,
                     catalog_id="tifft.output.formats",
                 ),
                 _field("/output/fields", "Output fields", catalog_id="tifft.output.fields"),
-                _field("/output", "Output settings", widget=_widget("field-group")),
+                _field("/output", "Output", widget=_widget("field-group")),
                 _field("/optimization", "Precision and device", widget=_widget("field-group")),
                 _field(
                     "/optimization/stub_dead_staging_fields",
@@ -701,14 +710,16 @@ def _expert_view() -> AuthoringView:
                         ("/physics", "Physics"),
                         ("/materials", "Materials"),
                         ("/solver", "Solver"),
-                        ("/composite_boxel", "Composite boxel"),
+                        ("/composite_boxel", "Composite boxels"),
                         ("/output", "Output"),
-                        ("/optimization", "Optimization"),
+                        ("/optimization", FIELD_TITLES["SimConfig.optimization"]),
                         ("/debug", "Diagnostics"),
+                        ("/parallel", "Parallel run"),
+                        ("/restart", "Checkpoint and restart"),
                         ("/allow_experimental", "Allow experimental options"),
                         (
                             "/allow_pfczm_nonconvex_onset",
-                            "Allow phase-field laws non-convex at damage onset",
+                            "Allow non-convex damage onset",
                         ),
                     )
                 ),

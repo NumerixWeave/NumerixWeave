@@ -9,7 +9,14 @@ import math
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from nw_capabilities.experimental import (
     experimental_field,
@@ -26,7 +33,7 @@ from tipf.bcs.schema import (
     FieldBCConfig,
 )
 from tipf.Models.registry import ModelCapabilities
-from tipf.parallel.admission import refusal_message, x_slab_refusals
+from tipf.parallel.admission import SHARD_DIR, refusal_message, x_slab_refusals
 
 _FALLBACK_INITIAL_CONDITION: str = "CASE_2"
 """Legacy ``Initialization_case`` for models that declare no default (test doubles)."""
@@ -161,6 +168,20 @@ class MaterialsConfig(BaseModel):
         ),
     )
 
+    @field_validator("interactions", "phase_species")
+    @classmethod
+    def _one_key_per_entry(cls, value: dict, info: ValidationInfo) -> dict:
+        """Refuse two spellings of one entry, such as ``12`` and ``21`` or ``1_1`` and ``1_01``:
+        the model would read one of them only."""
+        seen: dict[tuple[str, ...], str] = {}
+        for key in value:
+            pair = info.field_name == "interactions"
+            entry = tuple(sorted(key) if pair else (p.lstrip("0") for p in key.split("_")))
+            if entry in seen:
+                raise ValueError(f"keys {seen[entry]!r} and {key!r} are the same entry; keep one.")
+            seen[entry] = key
+        return value
+
 
 class TimeConfig(BaseModel):
     """Time step (an upper bound the models may CFL-clamp) and step count shared by every strategy."""
@@ -249,6 +270,56 @@ class ConcentrationLinearOptions(BaseModel):
     maxiter: int = Field(default=500, ge=1, description="CG iteration cap per step.")
 
 
+class BlockFallbackConfig(BaseModel):
+    """What follows a coupled solve that failed: ``tisolvers.nonlinear.BlockFallback``.
+
+    ``tisolvers`` owns the defaults and the checks. The defaults are repeated here, and
+    ``tisolvers`` is imported only for a block that sets something: importing it loads Taichi,
+    which the schema and the capability provider must not need.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["none", "staggered"] = Field(
+        default="none",
+        description=(
+            "'staggered' solves for one field at a time from the state before the failed solve, "
+            "then goes on with the coupled solve, whose tolerances accept the step."
+        ),
+    )
+    max_passes: int = Field(default=500, description="Largest number of staggered passes.")
+    tol: float = Field(
+        default=1e-6,
+        description=(
+            "The passes have settled when one pass changes no value of a field by more than "
+            "this times the largest value of the field."
+        ),
+    )
+    order: list[str] | None = Field(
+        default=None,
+        description="Every field once, in the order of a pass (absent = the solver's order).",
+    )
+    resume: float = Field(
+        default=1e-2,
+        description=(
+            "Try the coupled solve once the scaled residual is at most this times its largest "
+            "value over the passes; 0 waits for 'tol'."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> "BlockFallbackConfig":
+        if self.model_fields_set:
+            self.settings()
+        return self
+
+    def settings(self):
+        """The ``BlockFallback`` of ``tisolvers`` with these values, which it checks."""
+        from tisolvers.block_fallback import BlockFallback
+
+        return BlockFallback(**self.model_dump())
+
+
 class ImplicitOptions(BaseModel):
     """Outer backward-Euler Newton-Krylov settings for the ``implicit_fd`` strategy."""
 
@@ -312,6 +383,22 @@ class ImplicitOptions(BaseModel):
         default=None,
         description="Options for concentration_update: linearly_implicit; rejected under another value.",
     )
+    fallback: BlockFallbackConfig = Field(
+        default_factory=BlockFallbackConfig,
+        description="What follows a failed coupled solve; only 'none' runs here.",
+        json_schema_extra=experimental_field(),
+    )
+
+    @field_validator("fallback")
+    @classmethod
+    def _no_fallback(cls, value: BlockFallbackConfig) -> BlockFallbackConfig:
+        if value.kind != "none":
+            raise ValueError(
+                "solver.implicit.fallback.kind='staggered' is not available: Newton solves for "
+                "the phase fields alone and the concentration follows after it, so the step is "
+                "staggered already and there is no coupled solve to take over from."
+            )
+        return value
 
     @model_validator(mode="after")
     def _validate_concentration_blocks(self) -> "ImplicitOptions":
@@ -391,18 +478,84 @@ class SolverConfig(BaseModel):
         return self
 
 
+_MAX_CUBIC_ZETA: float = 1.0 / 15.0
+"""The interface stiffness ``1 + 15 zeta cos(4 theta)`` is positive below this strength."""
+
+
+_MAX_CUBIC_INTERFACE_WIDTH: float = 1.0e-6
+"""Widest interface [m] of a cubic run.
+
+The law cuts off its orientation-dependent driving term where the phase gradients differ by less
+than ``4.6e-4`` per nm. Across an equilibrium profile of width ``w``, whose steepest difference is
+``pi / w``, that removes 0.7 % of the term at 1 um, 6 % at 3 um and 47 % at 7 um.
+"""
+
+
+def cubic_interface_too_wide(n_cells_interface: float, space_step: float) -> bool:
+    """Whether the interface [m] is too wide for ``cubic``; the limit itself passes."""
+    return n_cells_interface * space_step > _MAX_CUBIC_INTERFACE_WIDTH * (1.0 + 1.0e-9)
+
+
 class AnisotropyConfig(BaseModel):
-    """Gradient-energy anisotropy kernel; only ``isotropic`` is accepted from a config."""
+    """Interface-energy anisotropy: ``isotropic``, or ``cubic`` (experimental, 2-D ``explicit_fd``).
+
+    ``cubic`` scales the energy of every interface by ``a = 1 - zeta cos(4 (theta + angle_deg))``
+    and its mobility by ``2 - a``, where ``theta`` is the angle of the interface normal from x.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["isotropic", "cubic"] = Field(
         default="isotropic",
         description=(
-            "Anisotropy kernel selection. Only 'isotropic' is wired into "
-            "construction; 'cubic' is rejected at validation (not yet wired)."
+            "Interface-energy anisotropy: 'isotropic' or 'cubic' (fourfold in the plane; "
+            "multiphase_kks on a 2-D grid with solver.kind 'explicit_fd'; needs zeta and "
+            "angle_deg)."
+        ),
+        json_schema_extra=experimental_values("cubic"),
+    )
+    zeta: float | None = Field(
+        default=None,
+        ge=0,
+        lt=_MAX_CUBIC_ZETA,
+        allow_inf_nan=False,
+        description=(
+            "Strength of the cubic anisotropy, the same for every phase. Below 1/15, where the "
+            "interface stiffness turns negative and the flow becomes ill-posed. Required by "
+            "kind 'cubic' and refused with 'isotropic'."
         ),
     )
+    angle_deg: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description=(
+            "Crystal angle [degrees], the same for every phase; the normals of lowest interface "
+            "energy are at -angle_deg from the grid axes. Required by kind 'cubic' and refused "
+            "with 'isotropic'."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_cubic_parameters(self) -> "AnisotropyConfig":
+        """Require both parameters for ``cubic`` and refuse them, not ignore them, otherwise."""
+        given = {"zeta": self.zeta, "angle_deg": self.angle_deg}
+        if self.kind == "cubic":
+            missing = [name for name, value in given.items() if value is None]
+            if missing:
+                raise ValueError(
+                    "physics.anisotropy.kind='cubic' needs "
+                    + " and ".join(f"physics.anisotropy.{name}" for name in missing)
+                    + "."
+                )
+        else:
+            unused = [name for name, value in given.items() if value is not None]
+            if unused:
+                raise ValueError(
+                    " and ".join(f"physics.anisotropy.{name}" for name in unused)
+                    + f" would be ignored with physics.anisotropy.kind={self.kind!r}; remove "
+                    "them or set kind: cubic."
+                )
+        return self
 
 
 class MechanicalCouplingConfig(BaseModel):
@@ -534,8 +687,11 @@ class ParallelConfig(BaseModel):
         default="none",
         description=(
             "Domain decomposition: 'none' (one process) or 'x_slab' (the grid cut along x, "
-            "one slab per rank). x_slab runs binary_allen_cahn and isotropic multiphase_kks with "
-            "explicit_fd, and binary_allen_cahn with imex_fd and the MINRES linear solver."
+            "one slab per rank). x_slab runs binary_allen_cahn and multiphase_kks with explicit_fd "
+            "(multiphase_kks also with cubic anisotropy on a 2-D grid) and with implicit_fd (f64, "
+            "krylov gmres or fgmres; multiphase_kks isotropic, with phi_gate frozen and "
+            "lagged_prefactor true, any concentration_update), and binary_allen_cahn with imex_fd "
+            "(minres, gmres or fgmres)."
         ),
         json_schema_extra=experimental_field(),
     )
@@ -579,6 +735,53 @@ class ParallelConfig(BaseModel):
                     f"parallel.{', parallel.'.join(set_knobs)} apply only with "
                     "parallel.decomposition='x_slab'."
                 )
+        return self
+
+
+class RestartConfig(BaseModel):
+    """Checkpoints of a run and the restart from one, serial or on x slabs.
+
+    A restarted run gives the bits of the uninterrupted one on the same number of ranks.
+    Another number of ranks, or other grid, materials, physics, boundary, solver, precision or
+    ``time.dt`` settings, are refused; ``time.n_steps``, output and transport may change.
+    Experimental (``allow_experimental: true``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    checkpoint_frequency: int = Field(
+        default=0,
+        ge=0,
+        description="Write a checkpoint every N completed steps (0 = none).",
+        json_schema_extra=experimental_field(),
+    )
+    checkpoint_directory: Path | None = Field(
+        default=None,
+        description=(
+            "Folder of the checkpoint files, reachable by every rank. None: 'checkpoints' in "
+            "the output folder of the run."
+        ),
+    )
+    restart_from: Path | None = Field(
+        default=None,
+        description="Checkpoint folder to continue from. None starts from the initial state.",
+        json_schema_extra=experimental_field(),
+    )
+    restart_step: int | None = Field(
+        default=None,
+        ge=1,
+        description="Completed steps of the checkpoint to continue from (None = the latest).",
+    )
+    keep_last: int = Field(
+        default=3,
+        ge=1,
+        description="Number of recent checkpoints to keep; older ones are deleted.",
+    )
+
+    @model_validator(mode="after")
+    def _step_needs_a_folder(self) -> "RestartConfig":
+        if self.restart_step is not None and self.restart_from is None:
+            raise ValueError("restart.restart_step needs restart.restart_from.")
         return self
 
 
@@ -760,6 +963,7 @@ class SimConfig(BaseModel):
     output: OutputConfig = Field(default_factory=OutputConfig)
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
     parallel: ParallelConfig = Field(default_factory=ParallelConfig)
+    restart: RestartConfig = Field(default_factory=RestartConfig)
     allow_experimental: bool = Field(
         default=False,
         description=(
@@ -820,8 +1024,19 @@ class SimConfig(BaseModel):
                 f"{capabilities.n_species} species; materials.n_species="
                 f"{self.materials.n_species} does not match."
             )
+        implicit = self.solver.implicit
+        if (
+            implicit is not None
+            and implicit.concentration_update != "explicit"
+            and self.materials.n_species == 0
+        ):
+            raise ValueError(
+                f"solver.implicit.concentration_update={implicit.concentration_update!r} "
+                "needs a model with a concentration field; "
+                f"physics.model={self.physics.model!r} has no species. Use 'explicit' (the "
+                "default)."
+            )
         if self.physics.anisotropy.kind != "isotropic":
-            # Rejected as a capability mismatch, or because config-driven anisotropy is not wired.
             if not capabilities.supports_anisotropy:
                 raise ValueError(
                     f"physics.model={self.physics.model!r} does not support "
@@ -830,14 +1045,33 @@ class SimConfig(BaseModel):
                     "declared capabilities.supports_anisotropy=False. Set "
                     "physics.anisotropy.kind='isotropic'."
                 )
-            raise ValueError(
-                f"physics.anisotropy.kind={self.physics.anisotropy.kind!r} is "
-                "not yet wired into construction; only 'isotropic' is "
-                "supported from a config. The cubic-symmetry kernel "
-                "(ticonstit.Microstructure.anisotropy.CubicAnisotropy) can be "
-                "injected into KKSModel programmatically, but UnifiedSimManager "
-                "does not build it from YAML. Set physics.anisotropy.kind='isotropic'."
-            )
+            if self.grid.dims != 2:
+                raise ValueError(
+                    f"physics.anisotropy.kind={self.physics.anisotropy.kind!r} needs "
+                    f"grid.dims=2, got {self.grid.dims}: the law rotates the interface normal "
+                    "in the plane only."
+                )
+            if self.solver.kind != "explicit_fd":
+                raise ValueError(
+                    f"physics.anisotropy.kind={self.physics.anisotropy.kind!r} runs with "
+                    f"solver.kind='explicit_fd' only, got {self.solver.kind!r}: the interface "
+                    "normal jumps where the phase gradient vanishes, which an implicit residual "
+                    "cannot resolve."
+                )
+            if cubic_interface_too_wide(self.grid.n_cells_interface, self.grid.space_step):
+                width = self.grid.n_cells_interface * self.grid.space_step
+                raise ValueError(
+                    f"physics.anisotropy.kind={self.physics.anisotropy.kind!r} needs an interface "
+                    f"no wider than {_MAX_CUBIC_INTERFACE_WIDTH:g} m; grid.n_cells_interface * "
+                    f"grid.space_step is {width:g} m. In a wider one the law drops part of its "
+                    "orientation-dependent driving term, because the phase gradients fall below "
+                    "its fixed cut-off."
+                )
+            if self.physics.mechanical_coupling.enabled:
+                raise ValueError(
+                    f"physics.anisotropy.kind={self.physics.anisotropy.kind!r} together with "
+                    "physics.mechanical_coupling.enabled=true is not supported."
+                )
         self.bc = _validate_boundary_conditions(
             bc=self.bc,
             grid=self.grid,
@@ -856,6 +1090,28 @@ class SimConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _admit_restart(self) -> "SimConfig":
+        """Refuse checkpoints of a run whose driving force comes from outside TiPF, and a
+        checkpoint folder in the shard folder of the output, which an x-slab run clears."""
+        restart = self.restart
+        shards = (self.output.directory / self.name / SHARD_DIR).resolve()
+        for key in ("checkpoint_directory", "restart_from"):
+            folder = getattr(restart, key)
+            if folder is not None and folder.resolve().is_relative_to(shards):
+                raise ValueError(
+                    f"restart.{key}={str(folder)!r} is inside {str(shards)!r}, the folder of the "
+                    "output shards, whose files a run deletes. Set another folder."
+                )
+        if self.physics.mechanical_coupling.enabled and (
+            restart.checkpoint_frequency > 0 or restart.restart_from is not None
+        ):
+            raise ValueError(
+                "restart does not support physics.mechanical_coupling.enabled=true: the state of "
+                "the mechanical driving-force provider is not part of a TiPF checkpoint."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _require_experimental_opt_in(self) -> "SimConfig":
         """Refuse experimental options set without ``allow_experimental: true``, naming each path."""
         require_experimental_opt_in(self, allowed=self.allow_experimental)
@@ -867,6 +1123,7 @@ __all__ = [
     "AnisotropyConfig",
     "BCConfig",
     "BCKind",
+    "BlockFallbackConfig",
     "ConcentrationLinearOptions",
     "FaceBCConfig",
     "FaceName",
@@ -882,6 +1139,7 @@ __all__ = [
     "PhaseInteractionParams",
     "PhaseSpeciesParams",
     "PhysicsConfig",
+    "RestartConfig",
     "SimConfig",
     "SolverConfig",
     "SubcycleOptions",

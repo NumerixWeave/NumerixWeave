@@ -1,4 +1,9 @@
-"""``ElementFactory``: map (element_type, formulation) to a reference element wrapped in ``Element``."""
+"""``ElementFactory``: map (element_type, formulation) to a reference element wrapped in ``Element``.
+
+``ElementFactory.for_config`` is the one place that builds the bulk element of a run: the
+built-in element of ``mesh.element_type``, or the ``TableElement`` of an installed table
+chosen by ``mesh.table_element``, which it builds only for ``type: Law`` cards.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,7 @@ from tifem.Elements import Element
 from tifem.Ref_elements import Hex20, Hexahedron8R, Tet4, Tet10
 
 if TYPE_CHECKING:
-    from tifem.Sim_managers.config.schema import MeshConfig, PhysicsConfig
+    from tifem.Sim_managers.config.schema import MeshConfig, PhysicsConfig, SimConfig
 
 _REF_ELEMENT_REGISTRY: dict[str, type] = {
     "hex8": Hexahedron8R,
@@ -31,6 +36,36 @@ _SUPPORTED_FORMULATIONS = {"total_lagrangian", "updated_lagrangian", "small_stra
 
 class ElementFactory:
     """Creates element instances from configuration."""
+
+    @staticmethod
+    def for_config(config: SimConfig, ti_type: Any = ti.f64) -> Any:
+        """The bulk element of ``config``: built-in, or from the table of
+        ``mesh.table_element``.
+
+        A table element needs every material card to be a ``type: Law`` card: the other
+        integrators have no loop over a table. The validated configuration already refuses
+        anything else; this check also holds for a configuration that skipped validation.
+        Raises ``ValueError`` with every problem.
+        """
+        name = getattr(config.mesh, "table_element", None)
+        if not isinstance(name, str):
+            return ElementFactory.create(config.mesh, config.physics, ti_type)
+        from tifem.Elements.table_element import TableElement
+        from tifem.Sim_managers.config.table_elements import (
+            resolve_table_element,
+            table_element_problems,
+        )
+
+        problems = table_element_problems(config)
+        formulation = config.physics.mechanics.formulation
+        if formulation != "small_strain":
+            problems.append(
+                f"mesh.table_element={name!r} runs with formulation 'small_strain' only "
+                f"(got {formulation!r})"
+            )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return TableElement(resolve_table_element(name), ti_type)
 
     @staticmethod
     def create(

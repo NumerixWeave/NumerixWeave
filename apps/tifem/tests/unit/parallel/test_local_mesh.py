@@ -1,11 +1,22 @@
-"""Local meshes in piece order: set mapping, owned-only nodal loads, files, and the order check."""
+"""Local meshes in piece order: set mapping, owned-only nodal loads, the mesh built from a piece
+against the one read from a file of it, and the order check."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _helpers import wedge_mesh
+from _helpers.law_package import law_packages
+from _helpers.parallel_pieces import (
+    BLOCK_FAMILIES,
+    assert_same_mesh,
+    block_mesh,
+    decompose,
+    write_piece,
+)
 from _helpers.parallel_programs import global_mesh, scatter_program
 
 from tidist.testing import RankFailure, run_ranks
@@ -17,8 +28,8 @@ from tifem.parallel.local_mesh import (
     local_config,
     mesh_order_problem,
     nodal_load_regions,
-    pressure_faces,
     rank_directory,
+    surface_faces,
 )
 
 
@@ -89,9 +100,95 @@ def test_save_and_load_round_trip(tmp_path):
     assert loaded.piece.peers == (0, 2)
 
 
-def test_abaqus_file_reads_back_bitwise_and_passes_the_order_check(tmp_path):
+def _built(local, factor=None, table=None):
     from tifem.Mesh.Mesh_base import MeshClass_base
 
+    return MeshClass_base("global.inp", factor=factor, table=table, mesh=local.to_meshio())
+
+
+def _read(path, factor=None, table=None):
+    from tifem.Mesh.Mesh_base import MeshClass_base
+
+    return MeshClass_base(str(path), factor=factor, table=table)
+
+
+def _wedge_table(order):
+    """The example package's wedge with its nodes renumbered by ``order``."""
+    from ticonstit.user_law.element_table import ElementTable
+
+    path = law_packages.root_of(law_packages.ELEMENT_PROJECT) / "elements/wedge6.json"
+    document = wedge_mesh.relabelled_document(json.loads(path.read_text("utf-8")), order)
+    return ElementTable.from_bytes(json.dumps(document).encode(), name="wedge6")
+
+
+CASES = [(family, None) for family in BLOCK_FAMILIES if family != "wedge6"]
+CASES += [("wedge6", tuple(range(6))), ("wedge6", wedge_mesh.ROTATION)]
+
+
+@pytest.mark.parametrize(("family", "order"), CASES)
+def test_the_mesh_built_from_a_piece_is_the_mesh_read_from_its_file(tmp_path, family, order):
+    mesh = block_mesh(family)
+    table = None if order is None else _wedge_table(order)
+    for rank, piece in decompose(mesh, 3, "recursive_bisection").pieces.items():
+        local = build_local_mesh(mesh, piece, size=3, owned_only_sets=("loaded",))
+        kept = local.points.copy()
+        built = _built(local, 1e-3, table)
+        assert_same_mesh(built, _read(write_piece(tmp_path / f"{rank}.inp", local), 1e-3, table))
+        assert mesh_order_problem(built, local, scale_factor=1e-3) is None
+        # The scale factor is applied to a copy: the piece keeps the units of the file.
+        np.testing.assert_array_equal(local.points, kept)
+
+
+def test_the_wedge_faces_are_those_of_the_example_table():
+    from tifem.Mesh.partition import FACE_TYPES, element_faces
+
+    listed = [(face[0], tuple(face[1])) for face in _wedge_table(tuple(range(6))).faces]
+    assert sorted(listed) == sorted((FACE_TYPES[len(face)], face) for face in element_faces(6))
+
+
+def test_set_names_reach_the_mesh_as_themselves(tmp_path):
+    mesh = global_mesh()
+    top = mesh.point_sets["top"]
+    names = ["load,top", "Left Side", "Top", "TOP", "LeftSide2", "x-min.1"]
+    named = GlobalMesh(
+        points=mesh.points,
+        connectivity=mesh.connectivity,
+        element_sets=mesh.element_sets,
+        point_sets={name: top[k : k + 3] for k, name in enumerate(names)},
+    )
+    slab = centroid_slab(named.points, named.connectivity, 1, "x")
+    local = build_local_mesh(named, slab.pieces[0], size=1, owned_only_sets=())
+    built = _built(local)
+    assert list(built.point_sets) == names
+    for name in names:
+        assert np.array_equal(built.point_sets[name], local.point_sets[name]), name
+    assert_same_mesh(built, _read(write_piece(tmp_path / "mesh.inp", local)))
+
+
+def test_sets_reach_the_mesh_with_their_order_and_repeats(tmp_path):
+    mesh = global_mesh()
+    region, rows = next(iter(mesh.element_sets.items()))
+    top = mesh.point_sets["top"]
+    kept = GlobalMesh(
+        points=mesh.points,
+        connectivity=mesh.connectivity,
+        element_sets={region: np.r_[rows[1], rows[0], rows[1]], region + 50: np.sort(rows)},
+        point_sets={"pair": np.r_[top[1], top[2], top[1]], "back": top[1::-1], "up": top[:3]},
+    )
+    slab = centroid_slab(kept.points, kept.connectivity, 1, "x")
+    local = build_local_mesh(kept, slab.pieces[0], size=1, owned_only_sets=())
+    built = _built(local)
+    regions = built.El_dict["hexahedron"]["cell_sets"]
+    assert len(regions[region]) == 3 and len(built.point_sets["pair"]) == 3
+    assert regions.keys() == local.element_sets.keys()
+    for key in local.element_sets:
+        assert np.array_equal(regions[key], local.element_sets[key]), key
+    for name in local.point_sets:
+        assert np.array_equal(built.point_sets[name], local.point_sets[name]), name
+    assert_same_mesh(built, _read(write_piece(tmp_path / "mesh.inp", local)))
+
+
+def test_the_order_check_compares_rows_and_coordinates_to_the_bit():
     mesh = global_mesh()
     # Coordinates that need all 17 digits.
     scaled = GlobalMesh(
@@ -102,18 +199,9 @@ def test_abaqus_file_reads_back_bitwise_and_passes_the_order_check(tmp_path):
     )
     slab = centroid_slab(scaled.points, scaled.connectivity, 3, "x")
     local = build_local_mesh(scaled, slab.pieces[1], size=3, owned_only_sets=())
-    path = local.write_abaqus(tmp_path / "mesh.inp")
-
-    reread = GlobalMesh.read(path)
-    assert np.array_equal(reread.points, local.points)
-    assert np.array_equal(reread.connectivity, local.connectivity)
-    assert reread.element_sets.keys() == {r for r, v in local.element_sets.items() if len(v)}
-    for name, rows in local.point_sets.items():
-        if len(rows):
-            assert np.array_equal(reread.point_sets[name], rows), name
 
     factor = 1e-3
-    loaded = MeshClass_base(str(path), factor=factor, dim=3)
+    loaded = _built(local, factor)
     assert mesh_order_problem(loaded, local, scale_factor=factor) is None
     other = build_local_mesh(scaled, slab.pieces[2], size=3, owned_only_sets=())
     assert mesh_order_problem(loaded, other, scale_factor=factor) is not None
@@ -163,10 +251,8 @@ def test_local_config_drops_conditions_on_empty_sets(tmp_path):
     _, pieces = _locals()
     upper = pieces[2]  # touches no held node; owns no loaded node of the lower ranks
     assert len(upper.point_sets["held"]) == 0
-    cfg = local_config(
-        config, upper, mesh_file=tmp_path / "mesh.inp", output_directory=tmp_path / "rank0002"
-    )
-    assert cfg.mesh.file == tmp_path / "mesh.inp"
+    cfg = local_config(config, upper, output_directory=tmp_path / "rank0002")
+    assert cfg.mesh.file == config.mesh.file
     assert cfg.output.directory == tmp_path / "rank0002"
     assert [d.region for d in cfg.boundary_conditions.dirichlet] == ["missing"]
     assert [v.region for v in cfg.boundary_conditions.initial_velocity] == ["all"]
@@ -175,6 +261,63 @@ def test_local_config_drops_conditions_on_empty_sets(tmp_path):
     # The original is untouched.
     assert config.mesh.file.name == "global.inp"
     assert len(config.boundary_conditions.dirichlet) == 2
+
+
+def test_local_config_localizes_orientation_regions_and_the_debug_csvs(tmp_path):
+    from tifem.Sim_managers.config.schema import SimConfig
+
+    turn = {"input_form": "axis_angle", "axis": [0.0, 0.0, 1.0], "angle": 0.5}
+    identity = {"input_form": "axis_angle", "axis": [0.0, 0.0, 1.0], "angle": 0.0}
+    raw = {
+        "name": "local",
+        "mesh": {"file": "global.inp", "element_type": "hex8", "dim": 3},
+        "physics": {"mechanics": {"analysis_type": "explicit_dynamic"}},
+        "materials": [
+            {
+                "id": 0,
+                "regions": [0, 1],
+                "type": "Elastic",
+                "Elastic": {"E": 1.0e8, "nu": 0.3, "rho": 1000.0},
+                "orientation": {
+                    "palette": [identity, turn],
+                    "assignments": [
+                        {"orient_id": 1, "regions": [0]},
+                        {"orient_id": 0, "regions": [0, 1, 7]},
+                    ],
+                },
+            }
+        ],
+        "boundary_conditions": {},
+        "solver": {
+            "time": {"total": 1.0, "dt": 0.1},
+            "mechanical": {"type": "explicit_central_diff"},
+        },
+        "debug": {
+            "step_diagnostics_csv": "diagnostics/steps.csv",
+            "solver_iteration_csv": "diagnostics/iterations.csv",
+        },
+    }
+    config = SimConfig(**raw)
+    _, pieces = _locals()
+    lower, upper = pieces[0], pieces[2]
+    assert len(upper.element_sets[0]) == 0 and len(upper.element_sets[1])
+    assert len(lower.element_sets[0]) and len(lower.element_sets[1]) == 0
+
+    def assignments(piece, rank):
+        directory = rank_directory(tmp_path, rank)
+        cfg = local_config(config, piece, output_directory=directory)
+        assert cfg.debug.step_diagnostics_csv == directory / "steps.csv"
+        assert cfg.debug.solver_iteration_csv == directory / "iterations.csv"
+        return [(a.orient_id, a.regions) for a in cfg.materials[0].orientation.assignments]
+
+    # Region 7 is not in the global mesh, so it stays and is still reported as missing.
+    assert assignments(upper, 2) == [(0, [1, 7])]
+    assert assignments(lower, 0) == [(1, [0]), (0, [0, 7])]
+    # The original is untouched.
+    original = config.materials[0].orientation.assignments
+    assert [a.regions for a in original] == [[0], [0, 1, 7]]
+    assert str(config.debug.step_diagnostics_csv) == "diagnostics/steps.csv"
+    assert str(config.debug.solver_iteration_csv) == "diagnostics/iterations.csv"
 
 
 def test_rank_directories_are_zero_padded(tmp_path):
@@ -200,6 +343,31 @@ def test_a_failed_build_on_rank_0_raises_on_every_rank(tmp_path):
     assert report.count("rank 0: ValueError: the global mesh could not be read") >= 3
 
 
+def test_a_region_without_elements_is_known_on_every_rank(tmp_path):
+    from tifem.Sim_managers.allocation.mat_phys_id_builder import check_card_regions
+
+    path = tmp_path / "two.inp"
+    nodes = [(x, y, z) for x in (0, 1, 2) for y, z in ((0, 0), (1, 0), (1, 1), (0, 1))]
+    path.write_text(
+        "*NODE\n"
+        + "".join(f"{i}, {x}, {y}, {z}\n" for i, (x, y, z) in enumerate(nodes, 1))
+        + "*ELEMENT, TYPE=C3D8\n1, 1, 5, 6, 2, 4, 8, 7, 3\n2, 5, 9, 10, 6, 8, 12, 11, 7\n"
+        + "*ELSET, ELSET=region_1\n1\n*ELSET, ELSET=2\n2\n*ELSET, ELSET=region_9\n"
+    )
+    mesh = GlobalMesh.read(path)
+    assert mesh.region_names == {1: "region_1", 2: "2"} and mesh.empty_regions == {9: "region_9"}
+    slab = centroid_slab(mesh.points, mesh.connectivity, 2, "x")
+    first = build_local_mesh(mesh, slab.pieces[0], size=2, owned_only_sets=())
+    assert {k: len(v) for k, v in first.element_sets.items()} == {1: 1, 2: 0, 9: 0}
+
+    def card(*regions):
+        return SimpleNamespace(materials=[SimpleNamespace(id=0, regions=list(regions))])
+
+    check_card_regions(card(1, 2, 9), mesh.region_names, mesh.empty_regions)
+    with pytest.raises(ValueError, match="no region 3; the closest is 2"):
+        check_card_regions(card(1, 2, 3), mesh.region_names, mesh.empty_regions)
+
+
 def test_a_set_the_piece_does_not_touch_is_an_empty_array(tmp_path):
     _, pieces = _locals()
     upper = pieces[2]
@@ -207,8 +375,7 @@ def test_a_set_the_piece_does_not_touch_is_an_empty_array(tmp_path):
     assert held.dtype == np.int64 and held.shape == (0,)
     loaded = LocalMesh.load(upper.save(tmp_path / "piece.npz"))
     assert loaded.point_sets["held"].shape == (0,)
-    path = upper.write_abaqus(tmp_path / "mesh.inp")
-    assert "NSET=held" not in path.read_text()
+    assert "held" not in upper.to_meshio().point_sets
 
 
 def _global_faces(local, faces):
@@ -230,7 +397,7 @@ def test_pressure_faces_are_global_exterior_faces_each_on_one_rank(set_name):
     union: list[tuple[int, ...]] = []
     ordered: list[np.ndarray] = []
     for local in pieces:
-        faces = pressure_faces(local, local.point_sets[set_name])
+        faces = surface_faces(local, local.point_sets[set_name])["quad4"]
         union.extend(_global_faces(local, faces))
         ordered.extend(local.node_ids[faces])
     assert len(union) == len(set(union)) == len(serial)
@@ -250,4 +417,5 @@ def test_pressure_faces_are_global_exterior_faces_each_on_one_rank(set_name):
 def test_a_piece_without_a_matching_face_gets_none():
     _, pieces = _locals()
     upper = pieces[2]
-    assert pressure_faces(upper, upper.point_sets["held"]).shape == (0, 4)
+    faces = surface_faces(upper, upper.point_sets["held"])
+    assert list(faces) == ["quad4"] and faces["quad4"].shape == (0, 4)

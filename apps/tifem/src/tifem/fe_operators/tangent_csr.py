@@ -45,6 +45,7 @@ def assemble_global_tangent_csr(
     dim: int,
     *,
     dirichlet_mask: np.ndarray | None = None,
+    interface: tuple[np.ndarray, np.ndarray] | list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> sp.csr_matrix:
     """Assemble the global mechanical tangent as a scipy CSR over ``nnodes * dim`` DOFs.
 
@@ -55,6 +56,13 @@ def assemble_global_tangent_csr(
         domain_manager: a built ``DomainManager`` (``build_domains()`` called).
         dirichlet_mask: optional ``(nnodes, dim)`` or flat mask, 1 = constrained;
             constrained DOFs become identity rows and columns.
+        interface: optional ``(blocks, connectivity)`` of interface elements outside the
+            domains, ``(n_elem, nloc*dim, nloc*dim)`` and ``(n_elem, nloc)``, added to the
+            bulk; or a list of such pairs (cohesive elements, one-node roller blocks), each
+            with its own ``nloc``.
+
+    The pattern is the element stencil on the free DOFs plus the identity rows of the
+    constrained ones, with zero entries stored, so it does not depend on the values.
 
     Raises:
         MixedElementAssemblyError: the mesh mixes vertex counts.
@@ -113,16 +121,24 @@ def assemble_global_tangent_csr(
                 f"expected ({nelem}, {nd}, {nd}) for nverts={nverts}, dim={dim}."
             )
 
-        lv = np.arange(nd)
-        a_of = lv // dim
-        c_of = lv % dim
-        gdof = conn[:, a_of] * dim + c_of[None, :]
+        ri, ci = _block_dofs(conn, dim)
+        rows_chunks.append(ri)
+        cols_chunks.append(ci)
+        data_chunks.append(blocks.reshape(-1))
 
-        ri = np.broadcast_to(gdof[:, :, None], (nelem, nd, nd))
-        ci = np.broadcast_to(gdof[:, None, :], (nelem, nd, nd))
-
-        rows_chunks.append(ri.reshape(-1))
-        cols_chunks.append(ci.reshape(-1))
+    parts = [] if interface is None else interface if isinstance(interface, list) else [interface]
+    for part in parts:
+        blocks = np.asarray(part[0], dtype=np.float64)
+        conn = np.asarray(part[1])
+        nd = conn.shape[1] * dim
+        if blocks.shape != (conn.shape[0], nd, nd):
+            raise ValueError(
+                f"interface blocks have shape {blocks.shape}, expected "
+                f"({conn.shape[0]}, {nd}, {nd}) for connectivity {conn.shape}, dim={dim}."
+            )
+        ri, ci = _block_dofs(conn, dim)
+        rows_chunks.append(ri)
+        cols_chunks.append(ci)
         data_chunks.append(blocks.reshape(-1))
 
     if rows_chunks:
@@ -134,14 +150,32 @@ def assemble_global_tangent_csr(
         cols = np.empty(0, dtype=np.int64)
         data = np.empty(0, dtype=np.float64)
 
-    # COO sum over duplicate (row, col) pairs is the assembly accumulate.
+    if dirichlet_mask is not None:
+        # Constrained on the triplets, not with apply_dirichlet_identity_rows, which drops
+        # zero entries and so would make the pattern depend on the values.
+        flat = _flatten_mask(dirichlet_mask, dim)
+        if flat.shape[0] != ndof:
+            raise ValueError(f"dirichlet_mask has {flat.shape[0]} DOFs but A is {ndof}x{ndof}.")
+        from tisolvers.linear import constrain_coo
+
+        rows, cols, data = constrain_coo(rows, cols, data, flat)
+
+    # COO sum over duplicate (row, col) pairs is the assembly accumulate; zeros stay stored.
     A = sp.coo_matrix((data, (rows, cols)), shape=(ndof, ndof)).tocsr()
     A.sum_duplicates()
 
-    if dirichlet_mask is not None:
-        A = apply_dirichlet_identity_rows(A, dirichlet_mask, dim)
-
     return A
+
+
+def _block_dofs(conn: np.ndarray, dim: int) -> tuple[np.ndarray, np.ndarray]:
+    """Flat global ``(rows, cols)`` of the element blocks of ``conn``, in block-entry order."""
+    nelem, nverts = conn.shape
+    nd = nverts * dim
+    lv = np.arange(nd)
+    gdof = conn[:, lv // dim] * dim + (lv % dim)[None, :]
+    rows = np.broadcast_to(gdof[:, :, None], (nelem, nd, nd))
+    cols = np.broadcast_to(gdof[:, None, :], (nelem, nd, nd))
+    return rows.reshape(-1), cols.reshape(-1)
 
 
 def assemble_global_tangent_bsr(

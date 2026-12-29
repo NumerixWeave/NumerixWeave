@@ -3,9 +3,10 @@ import math
 import taichi as ti
 
 from ..utils import transfer_guard
+from ..utils.backend import as_local, coefficient_kernel
 from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
-from ._device_recurrence import DeviceRecurrenceMixin
+from ._device_recurrence import DeviceRecurrenceMixin, space_recurrence_request
 from .base import (
     IdentityPreconditioner,
     LayoutSpec,
@@ -29,7 +30,25 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
     Device Kahan reductions include the final compensation term, so host and device
     results can differ by rounding.
     Above 64 partial sums, device reductions in Kahan mode use a two-level compensated fold.
+
+    Distributed use: with a ``space`` (a ``CollectiveSpace``) each of ``r_hat.r``,
+    ``r_hat.v``, ``s.s``, ``t.t``, ``t.s`` and the post-update ``r.r`` is a global reduction
+    over owned entries, read before any division, stopping test or replacement uses it,
+    so every rank takes the same branch at the same iteration (one rank whose own share of
+    ``r_hat.v`` vanishes does not break down alone). The solve then runs the host recurrence
+    with the unfused kernels, which compute those dots one by one instead of the fused
+    passes that sum every stored entry rank-locally. ``recurrence_backend="auto"``
+    resolves to ``"host"`` and ``"device"`` raises ``DistributedReductionsUnsupported``.
+    The operator is the caller's to qualify: it must refresh the halo entries of ``x`` it
+    reads and complete ``A x`` on owned entries, on every call; the solver does not check
+    it. Where ownership matters (more than one rank, or a space that excludes entries) only
+    preconditioners that declare ``POINTWISE_APPLY`` are accepted, and on a space without
+    ghosts those that declare ``COLLECTIVE_APPLY``, with ghosts only those that also declare
+    ``EXCHANGES_GHOSTS``. Each solve starts with one agreement
+    collective on its controls and admission (``agree_solve``).
     """
+
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -40,9 +59,10 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         name="BiCGSTAB",
         *,
         reductions=None,
+        space=None,
         recurrence_backend: str = "auto",
     ):
-        self.recurrence_backend = recurrence_backend
+        self.recurrence_backend = space_recurrence_request(self, recurrence_backend, space)
         self.residual_replace_period = residual_replace_period
         # ``_fused`` (test seam only): co-issue the dots with the update passes; False
         # uses the split kernels for the fused-vs-unfused regression test.
@@ -53,6 +73,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
             reduction_mode=reduction_mode,
             name=name,
             reductions=reductions,
+            space=space,
         )
 
     def allocate_workspace(self):
@@ -77,7 +98,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
     # Scalar params are runtime ``float``, not ``ti.template()``: a template scalar
     # recompiles the kernel for every value.
 
-    @ti.kernel
+    @coefficient_kernel
     def _p_update(
         self,
         p: ti.template(),
@@ -89,12 +110,12 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         for I in ti.grouped(p):
             p[I] = r[I] + beta * (p[I] - omega * v[I])
 
-    @ti.kernel
+    @coefficient_kernel
     def _s_from_r_v(self, s: ti.template(), r: ti.template(), v: ti.template(), alpha: float):
         for I in ti.grouped(s):
             s[I] = r[I] - alpha * v[I]
 
-    @ti.kernel
+    @coefficient_kernel
     def _x_axpy2(
         self,
         x: ti.template(),
@@ -106,12 +127,12 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         for I in ti.grouped(x):
             x[I] += a * y[I] + b * z[I]
 
-    @ti.kernel
+    @coefficient_kernel
     def _r_from_s_t(self, r: ti.template(), s: ti.template(), t: ti.template(), omega: float):
         for I in ti.grouped(r):
             r[I] = s[I] - omega * t[I]
 
-    @ti.kernel
+    @coefficient_kernel
     def _update_p_and_dot_atomic(
         self,
         p: ti.template(),
@@ -126,7 +147,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         out[None] = 0.0
         for I in ti.grouped(p):
             p[I] = r[I] + beta * (p[I] - omega * v[I])
-            s = 0.0
+            s = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 s = r[I] * r_hat[I]
             elif ti.static(self._kind == "vector"):
@@ -138,7 +159,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
                         s += r[I][r_idx, q_idx] * r_hat[I][r_idx, q_idx]
             ti.atomic_add(out[None], s)
 
-    @ti.kernel
+    @coefficient_kernel
     def _update_p_and_dot_partials(
         self,
         p: ti.template(),
@@ -154,7 +175,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
 
         for I in ti.grouped(p):
             p[I] = r[I] + beta * (p[I] - omega * v[I])
-            s = 0.0
+            s = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 s = r[I] * r_hat[I]
             elif ti.static(self._kind == "vector"):
@@ -174,7 +195,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
             self._update_p_and_dot_partials(p, r, beta, omega, v, r_hat)
             self._reduce_lane(out, self.dot_comp, 0)
 
-    @ti.kernel
+    @coefficient_kernel
     def _r_from_s_t_and_dot_atomic(
         self,
         r: ti.template(),
@@ -191,8 +212,8 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         out_r2[None] = 0.0
         for I in ti.grouped(r):
             r[I] = s[I] - omega * t[I]
-            inner_rho = 0.0
-            inner_r2 = 0.0
+            inner_rho = as_local(0.0, self.dtype)
+            inner_r2 = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 inner_rho = r[I] * r_hat[I]
                 inner_r2 = r[I] * r[I]
@@ -208,7 +229,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
             ti.atomic_add(out_rho[None], inner_rho)
             ti.atomic_add(out_r2[None], inner_r2)
 
-    @ti.kernel
+    @coefficient_kernel
     def _r_from_s_t_and_dot_partials(
         self,
         r: ti.template(),
@@ -224,8 +245,8 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
 
         for I in ti.grouped(r):
             r[I] = s[I] - omega * t[I]
-            inner_rho = 0.0
-            inner_r2 = 0.0
+            inner_rho = as_local(0.0, self.dtype)
+            inner_r2 = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 inner_rho = r[I] * r_hat[I]
                 inner_r2 = r[I] * r[I]
@@ -263,8 +284,8 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         num_out[None] = 0.0
         den_out[None] = 0.0
         for I in ti.grouped(t):
-            ts = 0.0
-            tt = 0.0
+            ts = as_local(0.0, self.dtype)
+            tt = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 ts = t[I] * s[I]
                 tt = t[I] * t[I]
@@ -288,8 +309,8 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
             self.acc_partials[1, c * ti.static(self._partial_stride)] = 0.0
 
         for I in ti.grouped(t):
-            ts = 0.0
-            tt = 0.0
+            ts = as_local(0.0, self.dtype)
+            tt = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 ts = t[I] * s[I]
                 tt = t[I] * t[I]
@@ -469,6 +490,16 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         maxiter: int = 500,
         precond: PreconditionerBase | None = None,
     ):
+        """Solve ``A x = b`` from the given ``x``; see the class docstring for ``info``.
+
+        Raises:
+            DistributedReductionsUnsupported: with a space, ``precond`` is refused by
+                :meth:`refuse_unqualified_preconditioner` on some rank (on every rank).
+            CollectiveFailure: with a space on more than one rank, the ranks disagree on
+                the solve's controls or one failed its admission (see :meth:`agree_solve`).
+        """
+        if self.space is not None:
+            self.agree_solve(precond, rtol, atol, maxiter, fields={"b": b, "x": x})
         if self._A_apply is None:
             return -1, 0, float("nan")
         self.finalize()
@@ -501,11 +532,13 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
         if self._fused and self.recurrence_backend == "device":
             self._init_bicgstab_device(self._device_threshold(r0, bnorm, rtol, atol), r2, rho_new)
             return self._solve_device(b, x, maxiter, rho_new)
+        # The fused passes sum every stored entry; a space needs its own dots.
+        fused = self._fused and self.space is None
 
         while it < maxiter:
             if transfer_guard.iteration_started:
                 transfer_guard.iteration_started()
-            if not self._fused:
+            if not fused:
                 rho_new = self.dot(self.r_hat, self.r)
 
             if any(not math.isfinite(q) or q == 0.0 for q in (rho_new, rho, omega)):
@@ -518,7 +551,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
                 info = 2
                 break
 
-            if self._fused:
+            if fused:
                 # dot_acc now holds (r . r_hat) == rho_new; the next rho comes from
                 # _r_from_s_t_and_dot below.
                 self._update_p_and_dot(
@@ -556,7 +589,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
             self.apply_precond(self.z, self.s)
             self.apply_A(self.t, self.z)
 
-            if self._fused:
+            if fused:
                 self._compute_omega(self.t, self.s, self.dot_acc, self.tt_acc)
                 ts = float(self.dot_acc[None])
                 tt = float(self.tt_acc[None])
@@ -573,7 +606,7 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
 
             self._x_axpy2(x, alpha, self.y, omega, self.z)
 
-            if self._fused:
+            if fused:
                 self._r_from_s_t_and_dot(
                     self.r,
                     self.s,
@@ -596,14 +629,14 @@ class BiCGSTABSolver(DeviceRecurrenceMixin, LinearSolverBase):
                 break
 
             rho = rho_new
-            if self._fused:
+            if fused:
                 rho_new = rho_new_next
 
             # Residual replacement controls drift.
             if self.residual_replace_period > 0 and (it % self.residual_replace_period == 0):
                 self.recompute_residual(self.r, b, x)
                 r2 = self.dot(self.r, self.r)
-                if self._fused:
+                if fused:
                     # The replaced r changes rho_new.
                     rho_new = self.dot(self.r_hat, self.r)
                 # r_hat stays the initial shadow residual.

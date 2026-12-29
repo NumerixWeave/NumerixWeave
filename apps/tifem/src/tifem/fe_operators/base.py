@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import taichi as ti
 
 from .layouts import LayoutSpec
@@ -122,6 +123,88 @@ class FEOperatorBase(ABC):
             self.bc_context.apply_Kext(v, state, out_y, add=add)
         elif not add:
             out_y.fill(0.0)
+
+    def _tangent_loads(self) -> list:
+        """External loads of ``bc_context`` that contribute a tangent (for example rollers)."""
+        loads = getattr(getattr(self, "bc_context", None), "loads", None) or ()
+        return [load for load in loads if load.contributes_tangent()]
+
+    def _refresh_load_tangents(self, state, global_diag) -> None:
+        """Refresh each tangent load and add ``-K_ext``'s diagonal to the Jacobi diagonal.
+
+        Call after the bulk diagonal is assembled, so the load terms are added once per update.
+        """
+        for load in self._tangent_loads():
+            load.update_tangent(state)
+            if global_diag is not None:
+                load.add_Kext_diagonal(global_diag, -1.0)
+
+    def load_tangent_node_blocks(
+        self, positive_only: bool | None = None
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Host ``(blocks, connectivity)`` of the tangent loads' part of :meth:`apply_A`.
+
+        One row per (load, node) block: ``(n, 3, 3)`` blocks and ``(n, 1)`` connectivity, the
+        shape of a one-node interface element, as of the last :meth:`update_operator`.
+        ``None`` without tangent loads. ``positive_only`` (default: ``preconditioner_matrix
+        == "secant"``) gives only the positive part of each block.
+
+        Raises:
+            NotImplementedError: a tangent load gives no nodal blocks; leaving it out would
+                give a preconditioner without that term.
+        """
+        loads = self._tangent_loads()
+        if not loads:
+            return None
+        if positive_only is None:
+            positive_only = self._positive_preconditioner
+        blocks, nodes = [], []
+        for load in loads:
+            part = load.tangent_node_blocks(positive_only=bool(positive_only))
+            if part is None:
+                raise NotImplementedError(
+                    f"load {getattr(load, 'name', load)!r} gives no nodal tangent blocks for "
+                    "an assembled preconditioner"
+                )
+            blocks.append(np.asarray(part[0], dtype=np.float64))
+            nodes.append(np.asarray(part[1]).reshape(-1))
+        return np.concatenate(blocks), np.concatenate(nodes).reshape(-1, 1)
+
+    def tangent_interface_parts(self) -> list:
+        """Interface parts of the consistent :meth:`apply_A` tangent, as ``(blocks, conn)``.
+
+        The cohesive element tangents and the full tangent-load node blocks, each when
+        present, as of the last :meth:`update_operator`, whatever ``preconditioner_matrix``
+        says: with the bulk element tangents and Dirichlet identity rows they assemble the
+        matrix of :meth:`apply_A` (the sparse direct solve's matrix).
+        """
+        parts = []
+        cohesive = getattr(self, "cohesive_element_tangents", None)
+        coh = cohesive() if callable(cohesive) else None
+        if coh is not None:
+            parts.append(coh)
+        loads = self.load_tangent_node_blocks(positive_only=False)
+        if loads is not None:
+            parts.append(loads)
+        return parts
+
+    def _add_load_tangent_blocks(self, out_blocks) -> None:
+        """``out_blocks[node] += -K_ext`` block over the tangent loads (block Jacobi)."""
+        for load in self._tangent_loads():
+            load.add_Kext_blocks(out_blocks, -1.0, positive_only=self._positive_preconditioner)
+
+    @property
+    def _positive_preconditioner(self) -> bool:
+        return getattr(self, "preconditioner_matrix", "consistent") == "secant"
+
+    def _subtract_load_tangent(self, v, state, out_y, work) -> None:
+        """``out_y -= K_ext v`` over the tangent loads; ``work`` is a scratch field like ``out_y``."""
+        if not self._tangent_loads():
+            return
+        from tifem.bc_loads.utils import subtract_fields
+
+        self.apply_external_tangent(v, state, work, add=False)
+        subtract_fields(out_y, work, out_y)
 
     def update_operator(self, state, policy: dict[str, Any] | None = None) -> None:
         """Refresh the tangent per ``policy`` (``"force"``, ``"every_k"``); default only counts the update."""

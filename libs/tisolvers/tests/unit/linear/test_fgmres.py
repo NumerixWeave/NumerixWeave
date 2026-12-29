@@ -454,6 +454,27 @@ def test_restarted_nonsymmetric_scaled_system_matches_dense_reference(scale):
     assert residual == pytest.approx(true_residual, rel=1e-4, abs=1e-14 * scale)
 
 
+@pytest.mark.parametrize("scale", [1e-80, 1e80])
+def test_f64_fields_under_an_f32_default_keep_the_small_qr_in_f64(taichi_suite_init, scale):
+    # The Givens denominator and the pivot row maximum were default-float locals: under
+    # default_fp=ti.f32 a Hessenberg entry of 1e80 overflowed (info 2) and one of 1e-80
+    # flushed to zero (wrong rotations, maxiter).
+    taichi_suite_init(default_fp=ti.f32)
+    n = 9
+    matrix = scale * (
+        np.diag(np.linspace(2.0, 4.0, n))
+        + np.diag(np.full(n - 1, 0.6), 1)
+        + np.diag(np.full(n - 2, -0.15), -2)
+    )
+    solver, _operator, b, x = problem(matrix, restart=3)
+    exact = np.linspace(-1.0, 2.0, n)
+    b.from_numpy(matrix @ exact)
+    info, _iterations, residual = solver.solve(b, x, rtol=1e-10, atol=0.0, maxiter=39)
+    assert info == 0
+    np.testing.assert_allclose(x.to_numpy(), exact, rtol=1e-9, atol=1e-9)
+    assert residual <= 1e-10 * np.linalg.norm(b.to_numpy())
+
+
 def test_f32_default_fp_with_matrix_entries():
     # f64 default_fp can hide incorrectly typed local accumulators on CPU.
     gc.collect()
@@ -520,3 +541,56 @@ def test_fgmres_nonfinite_rhs_fails_in_both_modes(fast_math, bad, host_stop_chec
     assert info == 2
     assert iterations == 0
     assert solver.last_solve_diagnostics["info"] == 2
+
+
+BAD_TOLERANCES = {
+    "nan_atol": {"rtol": 0.0, "atol": float("nan")},
+    "nan_rtol": {"rtol": float("nan"), "atol": 0.0},
+    "inf_atol": {"rtol": 0.0, "atol": float("inf")},
+    "inf_rtol": {"rtol": float("inf"), "atol": 0.0},
+}
+
+
+@pytest.mark.parametrize("name", sorted(BAD_TOLERANCES))
+@pytest.mark.parametrize("host_stop_check", [True, False])
+def test_a_nonfinite_tolerance_is_a_failed_solve(fast_math, name, host_stop_check):
+    solver = FGMRESSolver(LayoutSpec.scalar(1, (N,)), restart=3, host_stop_check=host_stop_check)
+    solver.set_operator(_double)
+    x = ti.field(ti.f64, shape=N)
+    x.fill(0.25)
+    # b - A x = 0.5 in each of the 8 entries.
+    info, iterations, residual = solver.solve(_rhs(1.0), x, maxiter=6, **BAD_TOLERANCES[name])
+    assert (info, iterations) == (2, 0)
+    assert residual == pytest.approx(0.5 * math.sqrt(N), rel=1e-12)
+    np.testing.assert_array_equal(x.to_numpy(), 0.25)
+    diagnostics = solver.last_solve_diagnostics
+    assert diagnostics["info"] == 2
+    assert diagnostics["restart_blocks"] == 0
+    assert diagnostics["scheduled_operator_calls"] == diagnostics["useful_operator_calls"] == 1
+    assert math.isnan(diagnostics["acceptance_threshold"])
+
+    # The failure leaves nothing behind: the next solve converges.
+    info, _iterations, _residual = solver.solve(_rhs(1.0), x, rtol=1e-12, atol=0.0, maxiter=6)
+    assert info == 0
+    np.testing.assert_allclose(x.to_numpy(), 0.5, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "tolerances",
+    [
+        {"rtol": -1e-8, "atol": 0.0},
+        {"rtol": 0.0, "atol": -1e-8},
+        {"rtol": float("-inf"), "atol": 0.0},
+        {"rtol": float("nan"), "atol": -1.0},
+    ],
+    ids=["rtol", "atol", "minus_inf", "beside_a_nan"],
+)
+def test_a_negative_tolerance_is_refused_before_any_product(fast_math, tolerances):
+    solver = FGMRESSolver(LayoutSpec.scalar(1, (N,)), restart=3)
+
+    def unused(out, inp):
+        raise AssertionError("the operator was applied")
+
+    solver.set_operator(unused)
+    with pytest.raises(ValueError, match="nonnegative"):
+        solver.solve(_rhs(1.0), ti.field(ti.f64, shape=N), maxiter=6, **tolerances)

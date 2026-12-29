@@ -1,6 +1,6 @@
 """Implicit GTN return with a rate-dependent matrix at explicit time steps.
 
-The matrix flow stress ``sigma_bar = R(eps_M0) H(d eps_M / dt)`` makes the return's closure
+The matrix flow stress ``sigma_bar = R(eps_M0 + d eps_M) H(d eps_M / dt)`` makes the closure
 ``(1 - f0) d eps_M sigma_bar = p dEp + q dEq`` stiff in ``d eps_M`` over a layer of width
 ``edot0 dt``: ``d sigma_bar / d(d eps_M)`` reaches ``R H'(0) / dt``. The return solves that
 closure at every iterate and uses its exact Jacobian, so it converges at any step size, and
@@ -68,13 +68,15 @@ _OVERSTRESS = (1e-4, 1e-2, 0.2, 1.0)
 _PRM = o.GTNParams()
 
 
-def _R_H(card, edot):
+def _R_H(card, edot, x=0.0):
+    """Hardening after the matrix strain increment ``x``, and the rate factor."""
     name, c = _CARDS[card]
+    eps_M = _EPS_M0 + x
     if name == "JohnsonCook":
-        return c["A"] + c["B"] * (_EPS_M0 + 1e-12) ** c["n"], 1.0 + c["C"] * np.log1p(
+        return c["A"] + c["B"] * (eps_M + 1e-12) ** c["n"], 1.0 + c["C"] * np.log1p(
             edot / c["edot0"]
         )
-    return c["sigma0"] * (1.0 + _EPS_M0 / c["eps0"]) ** c["n"], (1.0 + edot / c["edot0"]) ** c["m"]
+    return c["sigma0"] * (1.0 + eps_M / c["eps0"]) ** c["n"], (1.0 + edot / c["edot0"]) ** c["m"]
 
 
 def _shear_reference_q(card, q_tr, dt, mu):
@@ -83,11 +85,17 @@ def _shear_reference_q(card, q_tr, dt, mu):
     k = 1.0 - _PRM.q1 * _F0
 
     def sigma_bar(dEq):
+        # sigma_bar falls with the trial value ``mid`` through x = w / mid: one crossing.
         w = (q_tr - 3.0 * mu * dEq) * dEq / (1.0 - _F0)
-        lo, hi = R, R * _R_H(card, w / (R * dt))[1]
+
+        def at(stress):
+            r, h = _R_H(card, w / (stress * dt), w / stress)
+            return r * h
+
+        lo, hi = R, at(R)
         for _ in range(200):
             mid = 0.5 * (lo + hi)
-            if mid - R * _R_H(card, w / (mid * dt))[1] > 0.0:
+            if mid - at(mid) > 0.0:
                 hi = mid
             else:
                 lo = mid

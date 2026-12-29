@@ -9,6 +9,7 @@ No ``from __future__ import annotations`` here: Taichi reads kernel annotations 
 
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -273,6 +274,13 @@ def gloo_suite(ctx, store_path: str) -> dict:
         timeout_name = "none"
     except TransportTimeout as exc:
         timeout_name = type(exc).__name__
+    # The ranks reach their timeout at different moments. One that closed first would end the wait
+    # of the others with "connection closed" instead of a timeout.
+    Path(f"{store_path}.timed_out.{me}").touch()
+    deadline = time.monotonic() + 20.0
+    while not all(Path(f"{store_path}.timed_out.{r}").exists() for r in range(size)):
+        assert time.monotonic() < deadline, "a rank did not reach its timeout"
+        time.sleep(0.01)
     name = t.name()
     t.close()
     return {
@@ -283,6 +291,69 @@ def gloo_suite(ctx, store_path: str) -> dict:
         "timeout": timeout_name,
         "name": name,
     }
+
+
+def reduction_rows(size: int) -> np.ndarray:
+    """One row of float64 values per rank whose sum depends on the order, with special values."""
+    rows = np.stack(
+        [np.random.default_rng(r).standard_normal(8) * 10.0 ** (6 * r) for r in range(size)]
+    )
+    rows[:, 0] = -0.0
+    rows[:, 1] = 2.5e-308  # small, but not subnormal: those may be flushed to zero
+    rows[size - 1, 2] = np.inf
+    rows[0, 3] = np.nan
+    return rows
+
+
+def gloo_small_and_large_objects(ctx, store_path: str) -> dict:
+    """Objects around the inline limit, the gathers each one takes, and reductions of floats."""
+    from tidist.reductions import CommReductions
+    from tidist.transport import GlooTransport
+    from tidist.transport.base import dumps
+    from tidist.transport.torchdist import INLINE_BYTES
+
+    t = GlooTransport(rank=ctx.rank, size=ctx.size, init_method="file://" + store_path, timeout=30)
+    gathers = []
+    original = t._gather_bytes
+
+    def counting(block, deadline, what):
+        gathers.append(what)
+        return original(block, deadline, what)
+
+    t._gather_bytes = counting
+
+    def taken(call):
+        before = len(gathers)
+        return call(), len(gathers) - before
+
+    limit = INLINE_BYTES - (len(dumps(bytes(INLINE_BYTES))) - INLINE_BYTES)
+    last = ctx.size - 1
+    # Bytes of the object of each rank.
+    sizes = {
+        "small": [3 + r for r in range(ctx.size)],
+        "at_limit": [limit] * ctx.size,
+        "one_rank_above": [limit + (r == last) for r in range(ctx.size)],
+        "one_rank_large": [100_000 if r == 0 else 1 for r in range(ctx.size)],
+    }
+    objects = {}
+    for name, counts in sizes.items():
+        want = [bytes([65 + r]) * n for r, n in enumerate(counts)]
+        got, used = taken(lambda own=want[ctx.rank]: t.allgather_object(own))
+        objects[name] = (got == want, used)
+    rows = reduction_rows(ctx.size)
+    gathered, used = taken(lambda: t.allgather_array(rows[ctx.rank]))
+    reductions = CommReductions(t)
+    own = tuple(rows[ctx.rank].tolist())
+    out = {
+        "limit_is_exact": len(dumps(bytes(limit))) == INLINE_BYTES,
+        "objects": objects,
+        "rows": (gathered.tobytes() == rows.tobytes(), used),
+        "sum": np.array(reductions.sum_floats(own)).tobytes(),
+        "max": np.array(reductions.max_floats(own)).tobytes(),
+        "min": np.array(reductions.min_floats(own)).tobytes(),
+    }
+    t.close()
+    return out
 
 
 def init_host_gloo(ctx, store_path: str) -> tuple[str, int, int]:

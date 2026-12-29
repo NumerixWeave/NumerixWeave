@@ -1,0 +1,37 @@
+{
+  "id": "L20261215-vq38",
+  "date_found": "2026-12-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Cohesive",
+    "file": "libs/ticonstit/src/ticonstit/Cohesive.py",
+    "symbol": "CohesiveLaw.update / CohesiveLaw._check_params",
+    "line_hint": "d_trial = rho (1 - 1/x_r) with x_r = delta_m/delta_m0 and rho = r_f/(r_f - 1), r_f = delta_mf/delta_m0; d_trial = 1 for every x_r > 1 with x_r >= r_f (brittle where r_f <= 1); d = max(damage_in, d_trial) and the one loading comparison; _check_params warns, softening_ratio; damage committed by tifem CohesiveInterface._force_pass1 / _promote_history"
+  },
+  "found_by": {
+    "type": "verification run and review",
+    "trigger": "A mode-I DCB verification case (Spark arm64 CPU, f64, K 1e14 Pa/m, 400 increments) stopped at increment 242 with about 1030 of 1280 cohesive points at zero normal opening. The fix then went through five rounds and four reviews, each review finding edge cases in what the previous round had added."
+  },
+  "symptom": "Cohesive points that had never reached onset carried damage (0.508 for sigma_s/K_s = 2 sigma_n/K_n) as soon as they opened in mode I, and damage could fall when the mixity changed. After damage became the history variable, the remaining review findings were all about a constructor admissibility check (delta_mf(B) > delta_m0(B) at every mixity): a sampled grid missed narrow minima, a conservative margin refused ordinary interfaces (K 1e14/1e15 Pa/m, 100/20 MPa, 1000/10000 J/m^2), and the verified interval bound that followed took 90 lines; further guards covered scales such as strengths of 1e-16 or softening ratios of 2^126.",
+  "root_cause": "The irreversible state was a scalar opening history floored by the onset opening of the current mixity; read at another mixity it lay past onset. The repeated rounds had a second cause: the update was left undefined where delta_mf(B) <= delta_m0(B), so its correctness rested on a constructor check that had to be exact over all mixities in floating point, and hardening for parameter scales outside any stated domain rode along with the defect fix (a BK exponent range in law and schema, clamps, refusals of representable but absurd values).",
+  "fix": "Damage is the history variable: d = max(damage_in, d_trial) with d_trial the bilinear damage of the current opening at the current mixity, and the single comparison d_trial > damage_in selects traction and tangent; delta_max is a post-processing output. The update is total: where delta_mf(B) <= delta_m0(B) the law is brittle (elastic up to onset, fully damaged past it), which is the limit of the bilinear law as delta_mf/delta_m0 -> 1+. The constructor refuses only non-positive or non-finite parameters, and warns when one of 101 sampled mixities is brittle or when the softening ratio exceeds 1e-3/eps of the dtype. bk_eta and tifem's schema are as before the fix. The class docstring states the parameter domain, the precision limit (R up to about 1e4 in f32, 1e12 in f64) and the tangent at each switch; nothing outside that domain is guarded.",
+  "prevention": "Make a constitutive update total instead of guarding its domain in the constructor: a guard that must be exact in floating point over a continuous parameter becomes the defect. State the parameter domain in the docstring and do not guard beyond it. Keep hardening out of a defect fix, and do not refuse parameters that constructed before unless the update cannot be defined for them. Regression tests: libs/ticonstit/tests/unit/cohesive/test_cohesive_history_mixity.py (irreversibility under changing mixity, tangent by differences including K_n != K_s, proportional-path energy, unit-system invariance, brittle mixity, warnings).",
+  "references": {
+    "commit": "feb56f1d2",
+    "issue": "1418",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261215-k9pb",
+    "L20261215-1zrp",
+    "L20261215-63r5",
+    "L20261215-y2yj",
+    "L20261215-bnvp"
+  ],
+  "notes": "Supersedes L20261215-bnvp (ea19d328f), whose verified softening bound, G_c clamp and bk_eta range [1, 10] were removed. At a committed state the law returns the secant; before the fix it returned the loading tangent. tifem symmetrizes the local tangent, so in mixed-mode softening its element tangent is an approximation. The Duvaut-Lions branch (eta_visc > 0) weights the target by eta/(eta + dt) instead of dt/(eta + dt); the quasi-static operator passes dt = 0, which makes it inert there. That is a separate defect."
+}

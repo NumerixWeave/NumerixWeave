@@ -1014,10 +1014,15 @@ class TestQuasiStaticCoupled:
         with caplog.at_level(logging.WARNING), patch(_HELPER_PATCH, return_value=0.5):
             assert strategy._step().converged is False
         assert "max|dphi| = 5.000e-01" in caplog.text
+        # The number of the other step messages: the first step is step 1.
+        assert "Step 1: PF stagger did not converge" in caplog.text
 
         strategy_r, sim_r, _ = _build_coupled_strategy(max_stagger=2, stagger_tol=1e-3)
         strategy_r.config.solver.damage.on_stagger_failure = "raise"
-        with patch(_HELPER_PATCH, return_value=0.5), pytest.raises(RuntimeError, match="raise"):
+        with (
+            patch(_HELPER_PATCH, return_value=0.5),
+            pytest.raises(RuntimeError, match=r"^Step 1: PF stagger .*'raise'$"),
+        ):
             strategy_r._step()
         sim_r.Swap.assert_not_called()
 
@@ -1121,6 +1126,24 @@ class TestQuasiStaticCoupled:
         assert result.converged is False
         sim.Swap.assert_not_called()
 
+    def test_unconverged_step_the_material_trial_restores_is_not_archived(self):
+        """Without cut-back, _run_material_trial restores an unconverged mixed-element step
+        (here an exhausted stagger), so the kept-step archive does not commit it."""
+        strategy, sim, comp = _build_coupled_strategy(max_stagger=2, stagger_tol=1e-3)
+        sim.element_blocks = {8: object()}
+        comp.solvers.nonlinear.solve.return_value = {
+            "F_norm": 0.0,
+            "iters": 1,
+            "status": "converged",
+            "total_krylov_iters": 0,
+        }
+        sim.Force.to_numpy.return_value = np.ones((8, 3))
+        with patch(_HELPER_PATCH, return_value=0.5):
+            result = strategy._step()
+        assert result.converged is False
+        assert result.solver_failed is False
+        sim.Swap.assert_not_called()
+
     def test_coupled_output_emits_phi_spall_phi_shear(self):
         """``_get_output_fields`` (coupled) returns ``phi_spall`` + ``phi_shear``."""
         strategy, _sim, _comp = _build_coupled_strategy()
@@ -1141,6 +1164,27 @@ class TestQuasiStaticCoupled:
         assert "max_stagger=4" in text
         # tol formatted scientific: 2.50e-04
         assert "stagger_tol=2.50e-04" in text
+
+
+@pytest.mark.parametrize(
+    ("solver_failed", "cutback", "mixed", "converged", "kept"),
+    [
+        (True, False, False, False, False),  # a failed solve is never archived
+        (True, True, True, True, False),
+        (False, False, False, False, True),  # stagnated or exhausted stagger: kept
+        (False, True, True, False, True),  # with cut-back on, no material-trial restore
+        (False, False, True, False, False),  # restored by _run_material_trial
+        (False, False, True, True, True),
+    ],
+)
+def test_keeps_step_is_the_owner_of_the_step_predicate(
+    solver_failed, cutback, mixed, converged, kept
+):
+    strategy, sim, _comp = _build_single_strategy(has_pf=False)
+    if cutback:
+        strategy.config.solver.time.cutback = SimpleNamespace(enabled=True)
+    sim.element_blocks = {8: object()} if mixed else {}
+    assert strategy._keeps_step(solver_failed=solver_failed, converged=converged) is kept
 
 
 class TestQuasiStaticSingleModeRegression:

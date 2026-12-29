@@ -129,3 +129,61 @@ def test_output_builds_a_domain_manager():
     dm.validate_all()
 
     assert len(dm.domains) == 2
+
+
+def _named(names, empty=None, **kinds):
+    """A two-element mesh with regions 1 and 12, their set names and its empty regions."""
+    mesh = _make_mesh({"hexahedron": {1: [0], 12: [1]}})
+    return SimpleNamespace(**vars(mesh), region_names=names, empty_regions=empty or {}, **kinds)
+
+
+def _cohesive(mat_id, regions):
+    return SimpleNamespace(**vars(_make_mat(mat_id, regions)), Cohesive=SimpleNamespace())
+
+
+@pytest.mark.parametrize(("wrong", "closest"), [(13, 1), (112, 12), (40, 12), (0, 1)])
+def test_an_unknown_region_is_refused_with_the_regions_of_the_mesh(wrong, closest):
+    mesh = _named({1: "1", 12: "volume_12"})
+    config = _config(_make_mat(7, [1, 12]), _make_mat(8, [wrong]))
+    with pytest.raises(ConfigError) as error:
+        build(config, mesh)
+    text = str(error.value)
+    assert f"materials[1] (id=8).regions: the mesh has no region {wrong};" in text
+    assert f"the closest is {closest}" in text
+    assert "The regions (element sets) of the mesh are: 1, 12 ('volume_12')." in text
+
+
+def test_every_wrong_card_is_named_and_a_known_region_beside_a_wrong_one_does_not_help():
+    config = _config(_make_mat(7, [1, 5]), _make_mat(8, [12]), _make_mat(9, [6]))
+    with pytest.raises(ConfigError, match=r"id=7.*no region 5.*id=9.*no region 6"):
+        build(config, _named({1: "1", 12: "12"}))
+
+
+def test_a_mesh_without_regions_says_so():
+    mesh = SimpleNamespace(
+        NELM=1, el_type_names=["hexahedron"], El_dict={"hexahedron": {"global_offset": 0}}
+    )
+    with pytest.raises(ConfigError, match=r"no region 1\. The regions .* are: none"):
+        build(_config(_make_mat(0, [1])), mesh)
+
+
+def test_a_region_without_elements_is_no_wrong_name(caplog):
+    mesh = _named({1: "1", 12: "12"}, {3: "region_3"})
+    mat_id, _ = build(_config(_make_mat(7, [3]), _make_mat(8, [1, 3, 12])), mesh)
+    np.testing.assert_array_equal(mat_id, 1)
+    (record,) = caplog.records
+    assert "id=7" in record.getMessage() and "hold no elements" in record.getMessage()
+
+
+def test_a_cohesive_card_names_a_region_of_its_own():
+    mesh = _named({1: "1", 12: "12"})
+    mat_id, _ = build(_config(_make_mat(7, [1, 12]), _cohesive(8, [100])), mesh)
+    np.testing.assert_array_equal(mat_id, 0)
+    with pytest.raises(ConfigError, match=r"id=8.*cannot have the elements of region\(s\) \[12\]"):
+        build(_config(_make_mat(7, [1]), _cohesive(8, [12])), mesh)
+
+
+def test_a_rank_without_elements_of_a_region_is_not_checked_again():
+    piece = _named({1: "1", 12: "12"}, is_piece=True)
+    mat_id, _ = build(_config(_make_mat(7, [1, 12, 5])), piece)
+    np.testing.assert_array_equal(mat_id, 0)

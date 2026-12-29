@@ -1,0 +1,123 @@
+# =============================================================================
+# demo_RMT — implicit-dynamic adiabatic variant (7500 /s, 80 us)
+# -----------------------------------------------------------------------------
+# config_adiabatic.yaml with the mechanical step driven by implicit Newmark
+# average acceleration (beta = 1/4, gamma = 1/2: unconditionally stable, no
+# algorithmic damping) and Newton-Krylov (CG + 3x3 block Jacobi) instead of
+# explicit central difference. dt = 100 ns is about 28 explicit CFL steps.
+#
+# Physics, loading, start temperature and seeded mesh are those of
+# config_adiabatic.yaml: locally adiabatic JC (Taylor-Quinney beta = 0.9 in
+# the return map), no heat equation, +/- 45 m/s end velocities (7500 /s),
+# 298 K start, width seed at midspan. run.py writes the start ramp
+# v_x(x) = epsdot * (x - L/2) with epsdot from the end velocities below.
+#
+# The run follows config_adiabatic.yaml through the neck and the band
+# (README). Cost: 800 steps of 100 ns, 4-6 Newton iterations each (5 for
+# most); 16 min on a 12-thread CPU.
+# =============================================================================
+
+name: demo_RMT_adiabatic_implicit
+
+mesh:
+  file: meshes/bar_12x4x0p05.inp        # width-seeded at midspan (_gen_mesh.py)
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3                  # mm -> m
+  integration: full                     # 2x2x2 = 8 GP
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: implicit_dynamic
+    geometric_stiffness: true           # large-deformation tangent for Newton
+  thermal:
+    enabled: false                      # no heat equation: local adiabatic heating
+    initial_temperature: 298.0          # start temperature [K] = JC T_ref
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 320.0e9
+      nu: 0.29
+      rho: 14250.0
+    Plastic:
+      A: 670.0e6
+      B: 1129.0e6
+      n: 0.427
+      C: 0.0167
+      m: 0.85
+      edot0: 550.0
+      T_ref: 298.0
+      T_melt: 1700.0
+    Thermal:
+      thermal_expansion: 5.0e-6
+      specific_heat: 285.0
+      QT_factor: 0.9                    # Taylor-Quinney beta (local heating)
+      conductivity: 173.0               # read but not used (no heat PDE)
+
+boundary_conditions:
+  # initial_velocity is not set: run.py writes the linear ramp node-wise.
+  dirichlet:
+    - field: velocity
+      region: end_x_neg
+      components: [x]
+      value: -45.0
+    - field: velocity
+      region: end_x_pos
+      components: [x]
+      value: 45.0
+    - field: velocity
+      region: thickness_low
+      components: [z]
+      value: 0.0
+    - field: velocity
+      region: thickness_high
+      components: [z]
+      value: 0.0
+
+solver:
+  time:
+    total: 80.0e-6
+    dt: 1.0e-7                          # 100 ns; implicit dynamics needs a numeric dt
+    integrator:
+      type: newmark_average_accel       # unconditionally stable (beta=1/4, gamma=1/2)
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: block_jacobi        # 3x3 nodal blocks
+    tangent_update_freq: per_newton
+    rtol: 1.0e-7
+    atol: 1.0e-9
+    maxiter: 200
+    line_search: armijo
+    nk_eta_choice: eisenstat_walker
+    nk_krylov_maxiter: 200
+    nk_krylov_restart: 50
+  newmark:
+    beta: 0.25
+    gamma: 0.5
+
+output:
+  directory: results/adiabatic_implicit
+  mode: time_interval
+  time_interval: 5.0e-7                 # 0.5 us cadence (same as explicit)
+  frequency: 5                          # ignored in time_interval mode
+  format: vtu
+  fields: [displacement, velocity, stress, strain, peeq, temperature]
+  # Element-level F + PK2 + C_PK2 every 20 steps = every 2 us (40 dumps).
+  element_dump:
+    enabled: true
+    tangent_kind: algorithmic           # the Newton-assembled tangent (natural here)
+    quantities: [F, PK2, C_PK2]
+    directory: element_dumps
+    every: 20
+
+debug:
+  step_diagnostics_csv: results/adiabatic_implicit/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

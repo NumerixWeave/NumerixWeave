@@ -1,0 +1,31 @@
+{
+  "id": "L20261223-8xh3",
+  "date_found": "2026-12-22",
+  "date_fixed": "2026-12-23",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py",
+    "symbol": "ExplicitDynamicStrategy._resolve_old_state_pairs",
+    "line_hint": "the old-state pairs copied at step acceptance; MechanicalSubSolver.swap_state for implicit dynamics"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "A review of which history fields each route archives, followed by a two-element run compared with the law integrated on its own."
+  },
+  "symptom": "With log_strain_j2, log_strain_hill or log_strain_associative on implicit or explicit dynamics every step reported converged, but the plastic strain stayed zero and the stress answered only the step's own strain increment: von Mises 16 MPa instead of 251 MPa at 0.6 % strain (explicit) and 156 MPa instead of 253 MPa at 1.0 % (implicit).",
+  "root_cause": "The allocator derived the history fields from one set of material flags, while each route built its own list of pairs to archive. The two dynamic lists left out has_finite_strain_plasticity, so be_t0 and ep_t0 were allocated, read by the return map and never updated.",
+  "fix": "The allocator, every step archive and every rollback set take their pairs from field_registry.config_old_state_pairs, which uses the allocator's flags; the mechanical sub-solver selects its pairs by ARCHIVE_OWNERS.",
+  "prevention": "Derive what is saved from what is allocated, never from a second list. Test each history law on each route through several accepted steps against the law integrated separately; a one-step test cannot see a lost history. Regression tests: apps/tifem/tests/integration/time_integration/test_finite_strain_history_archive.py and apps/tifem/tests/unit/manager/test_archive_coverage.py.",
+  "references": {
+    "commit": "4827e32f6",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "Quasi-static runs and runs with the thermal PDE archived the pair and were not affected."
+}

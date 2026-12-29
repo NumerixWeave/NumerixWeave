@@ -2,6 +2,8 @@
 
 import taichi as ti
 
+from ..utils.backend import as_local, local_dtype
+from ..utils.collective import CollectiveSpace, DistributedReductionsUnsupported
 from ..utils.reductions import kahan_fold_into
 
 
@@ -49,14 +51,45 @@ def fold_lane_native(
     kahan_fold_into(out, None, bank, lane, count, stride, 0, False, rd, native=True)
 
 
+def space_recurrence_request(solver, request: str, space) -> str:
+    """Check a solver's recurrence request before it allocates; return the one to place.
+
+    An unknown name raises ``ValueError``. With a space (any world size) ``"auto"``
+    becomes ``"host"`` and ``"device"`` is refused: the device recurrence sums every
+    stored entry and consumes the sums on the device, so neither the space's ownership
+    nor the cross-rank reduction can reach its decisions. On one rank the refusal is
+    raised here; on more than one it is kept on ``solver._deferred_error`` and raised on
+    every rank at the next solve's agreement, and ``"host"`` is placed meanwhile.
+
+    Raises:
+        ValueError: ``request`` is not ``"auto"``, ``"host"`` or ``"device"``.
+        DistributedReductionsUnsupported: ``"device"`` with a one-rank space.
+    """
+    if request not in ("auto", "host", "device"):
+        raise ValueError("recurrence_backend must be auto, host or device")
+    if not isinstance(space, CollectiveSpace) or request == "host":
+        return request  # no space, or a wrong argument the solver base refuses
+    if request == "device":
+        refusal = DistributedReductionsUnsupported(
+            f"{type(solver).__name__}: the device recurrence reduces rank-local entries on "
+            "the device and cannot use a CollectiveSpace; use recurrence_backend='auto' or "
+            "'host' (host collectives)"
+        )
+        if space.provider.world_size() == 1:
+            raise refusal
+        solver._deferred_error = refusal
+    return "host"
+
+
 class DeviceRecurrenceMixin:
     def _place_recurrence(self, *names):
         self.recurrence_backend = resolve_recurrence_backend(
             self.recurrence_backend, self._reduce_dtype
         )
         if self.recurrence_backend == "device":
-            # Host update kernels declare their scalar arguments as float.
-            self._update_dtype = ti.lang.impl.current_cfg().default_fp
+            # The dtype the host update kernels give their coefficients (see
+            # ``coefficient_kernel``), so both recurrences round them alike.
+            self._update_dtype = local_dtype(self.dtype)
             for name in ("thresh", "r2", "alpha", "beta", "rho", *names):
                 field = ti.field(self._reduce_dtype)
                 setattr(self, f"_{name}_dev", field)
@@ -81,7 +114,7 @@ class DeviceRecurrenceMixin:
 
     @ti.func
     def _accumulate_product(self, out: ti.template(), lane: ti.template(), I, x, y):
-        value = 0.0
+        value = as_local(0.0, self.dtype)
         if ti.static(self._kind == "scalar"):
             value = x * y
         elif ti.static(self._kind == "vector"):

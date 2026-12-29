@@ -27,6 +27,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class ThermalSolveError(RuntimeError):
+    """A thermal trial did not return a usable temperature increment."""
+
+
 class ThermalSubSolver:
     """Advance the temperature one step; the owning strategy keeps time."""
 
@@ -144,7 +148,9 @@ class ThermalSubSolver:
                 constraints.project_free(rhs, rhs)
             residual_norm = self._checked_residual_norm(rhs, t)
             if not math.isfinite(residual_norm):
-                raise RuntimeError(f"Nonfinite {self._trial_support} thermal residual at t={t:.6g}")
+                raise ThermalSolveError(
+                    f"Nonfinite {self._trial_support} thermal residual at t={t:.6g}"
+                )
 
             if constraints is None:
                 solver.set_operator(lambda out, v: op.apply_A(v, sim, out))
@@ -169,7 +175,7 @@ class ThermalSubSolver:
             finally:
                 negate_field(rhs)
             if info != 0 or not math.isfinite(residual):
-                raise RuntimeError(
+                raise ThermalSolveError(
                     f"{self._trial_support.capitalize()} thermal backward-Euler CG failed "
                     f"at t={t:.6g}, dt={dt:.6g} "
                     f"(info={info}, iterations={iterations}, residual={residual:.6g})"
@@ -181,7 +187,7 @@ class ThermalSubSolver:
                     reason = "Invalid radiation temperature in"
                 elif constraints is not None:
                     reason = "Invalid held-temperature"
-                raise RuntimeError(
+                raise ThermalSolveError(
                     f"{reason} {self._trial_support} thermal trial at t={t:.6g}, dt={dt:.6g}"
                 )
         except Exception:
@@ -201,7 +207,7 @@ class ThermalSubSolver:
         try:
             return self._solver_set.thermal.norm2_checked(rhs, integ.residual_failure_flags)
         except InvalidResidual as exc:
-            raise RuntimeError(
+            raise ThermalSolveError(
                 f"Nonfinite {self._trial_support} thermal residual at t={t:.6g}"
             ) from exc
 
@@ -307,13 +313,9 @@ class ThermalSubSolver:
 
     def _implicit_preconditioner(self) -> Any | None:
         """The configured preconditioner; ``diagonal`` is the operator's Jacobi on diag(C/dt + K)."""
-        if self._preconditioner is not None:
-            return self._preconditioner
-        solver_cfg = self._config.solver.thermal
-        if getattr(solver_cfg, "preconditioner", None) != "diagonal":
-            return None
-        get_diag = getattr(self._operator, "diagonal_preconditioner", None)
-        return get_diag() if callable(get_diag) else None
+        return implicit_preconditioner(
+            self._config.solver.thermal, self._preconditioner, self._operator
+        )
 
     def _mcv_step(self, t: float, dt: float) -> SubSolveResult:
         """One Newmark step of the MCV damped-wave temperature equation.
@@ -490,7 +492,7 @@ class ThermalSubSolver:
             if dT_sq < 0.0 or not math.isfinite(dT_sq):
                 integ.trial_increment.fill(0.0)
                 sim.Residual_T.fill(0.0)
-                raise RuntimeError(
+                raise ThermalSolveError(
                     f"Nonfinite {self._trial_support} thermal trial at t={t:.6g} with dt={dt:.6g}"
                 )
             integ.accept_temperature_increment()
@@ -529,6 +531,32 @@ class ThermalSubSolver:
             return solver.solve(b, x)
 
 
+def implicit_preconditioner(solver_cfg: Any, configured: Any | None, operator: Any) -> Any | None:
+    """``configured`` if given; for ``diagonal`` the operator's Jacobi on diag(C/dt + K)."""
+    if configured is not None:
+        return configured
+    if getattr(solver_cfg, "preconditioner", None) != "diagonal":
+        return None
+    get_diag = getattr(operator, "diagonal_preconditioner", None)
+    return get_diag() if callable(get_diag) else None
+
+
+def implicit_solve_kwargs(solver_cfg: Any, configured: Any | None, operator: Any) -> dict[str, Any]:
+    """``solver.thermal`` ``rtol``, ``maxiter`` and preconditioner as keywords of a Krylov solve.
+
+    Call after ``update_operator``: the preconditioner is refreshed here.
+    """
+    kwargs: dict[str, Any] = {
+        name: getattr(solver_cfg, name) for name in ("rtol", "maxiter") if hasattr(solver_cfg, name)
+    }
+    precond = implicit_preconditioner(solver_cfg, configured, operator)
+    if precond is not None:
+        if hasattr(precond, "assemble"):
+            precond.assemble()
+        kwargs["precond"] = precond
+    return kwargs
+
+
 def linear_solve_failed(outcome: Any) -> bool:
     """Whether a linear solve outcome reports failure.
 
@@ -545,7 +573,7 @@ def linear_solve_failed(outcome: Any) -> bool:
 
 
 def raise_on_failed_linear_solve(outcome: Any, scheme: str, t: float, dt: float) -> None:
-    """Raise when a thermal linear solve reports failure (:func:`linear_solve_failed`).
+    """Raise :class:`ThermalSolveError` when a linear solve failed (:func:`linear_solve_failed`).
 
     A failed solve leaves the temperature increment unconverged, and the step must not be
     accepted as if it were.
@@ -553,10 +581,10 @@ def raise_on_failed_linear_solve(outcome: Any, scheme: str, t: float, dt: float)
     if not linear_solve_failed(outcome):
         return
     info, iterations, residual = outcome[:3]
-    raise RuntimeError(
+    raise ThermalSolveError(
         f"Thermal {scheme} linear solve failed at t={t:.6g}, dt={dt:.6g} "
         f"(info={int(info)}, iterations={iterations}, residual={float(residual):.6g}); "
-        "raise solver.thermal.maxiter or loosen solver.thermal.rtol / atol."
+        "raise solver.thermal.maxiter or loosen solver.thermal.rtol."
     )
 
 

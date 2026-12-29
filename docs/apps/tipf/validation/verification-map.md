@@ -42,6 +42,8 @@ taxonomy is in `docs/testing_strategy.md`.
 |---|---|
 | `UnifiedSimManager`, factory, precision and boundary-plan wiring | `apps/tipf/tests/integration/manager` |
 | Binary Allen-Cahn analytic checks and IMEX split | `apps/tipf/tests/integration/models` |
+| Cubic anisotropy of KKS: pair fields and phase rates against a NumPy form of the law, zero strength against isotropic, a symmetric domain against its half on every wall | `apps/tipf/tests/integration/models/test_kks_cubic_anisotropy.py` |
+| Cubic anisotropy on x-slabs against the serial run, with stale-exchange negatives | `apps/tipf/tests/integration/parallel/test_kks_cubic_x_slab_vs_serial.py` |
 | IMEX splitting of the stiff interfacial term | `apps/tipf/tests/integration/integrators` |
 | `ImplicitFDStrategy` (backward Euler via tisolvers Newton-Krylov) | `apps/tipf/tests/integration/strategies` |
 | Handoff channels | `apps/tipf/tests/integration/handoff` |

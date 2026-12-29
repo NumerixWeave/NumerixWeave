@@ -21,6 +21,7 @@ generated_scope:
   - libs/ticonstit/src/ticonstit/README.md
 authored_scope:
   - docs/libs/ticonstit/anisotropic-plasticity.md
+  - docs/libs/ticonstit/user_laws.md
 source_methods:
   - Python AST signature inventory
   - direct source reads

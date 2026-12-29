@@ -44,6 +44,13 @@ an entry the tool compares the digest and reports a mismatch, because demo resul
 and regression tests are pinned on those exact meshes. A mismatch exits with 1;
 the file is kept so it can be inspected.
 
+``"processor_dependent": true`` (optional) marks a mesh with an unstructured,
+recombined cross-section. gmsh builds it by floating-point decisions, so another
+processor, even of the same platform, can give other nodes and elements. The
+``sha256`` of such an entry is that of the reference mesh, built on arm64, from which
+the results in the demo's README come. On arm64 a mismatch fails as above. On any
+other processor the mesh counts as generated, and the tool prints a note.
+
 Exit codes: 0 done, 1 a generator failed or a digest differs, 2 gmsh is needed but
 not installed, or the arguments are wrong.
 
@@ -60,6 +67,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
@@ -83,6 +91,9 @@ GMSH_MISSING = (
 # Set to 1 to turn a missing gmsh from a skip into a failure in the mesh tests.
 REQUIRE_GMSH_ENV = "NW_REQUIRE_GMSH"
 
+# ``platform.machine()`` where a ``processor_dependent`` mesh must be the reference mesh.
+REFERENCE_MACHINES = ("arm64", "aarch64")
+
 
 class ManifestError(ValueError):
     """The manifest is malformed: a missing field, an unknown kind or a bad reference."""
@@ -105,9 +116,15 @@ class MeshEntry:
     sha256: str | None = None
     used_by: tuple[str, ...] = field(default_factory=tuple)
     description: str = ""
+    processor_dependent: bool = False
 
     def target(self, repo_root: Path = REPO_ROOT) -> Path:
         return repo_root / self.path
+
+    @property
+    def digest_must_match(self) -> bool:
+        """Whether a generated file with another digest than ``sha256`` is a failure here."""
+        return not self.processor_dependent or platform.machine() in REFERENCE_MACHINES
 
 
 @dataclass
@@ -151,6 +168,11 @@ def parse_manifest(data: dict[str, Any]) -> list[MeshEntry]:
         if not isinstance(gen, dict) or gen.get("kind") not in KINDS:
             raise ManifestError(f"{where}: generator.kind must be one of {KINDS}")
         _check_generator(where, gen)
+        processor_dependent = raw.get("processor_dependent", False)
+        if not isinstance(processor_dependent, bool):
+            raise ManifestError(f"{where}: 'processor_dependent' must be true or false")
+        if processor_dependent and raw.get("sha256") is None:
+            raise ManifestError(f"{where}: 'processor_dependent' needs the reference 'sha256'")
         seen_names.add(name)
         seen_paths.add(path)
         entries.append(
@@ -164,6 +186,7 @@ def parse_manifest(data: dict[str, Any]) -> list[MeshEntry]:
                 sha256=raw.get("sha256"),
                 used_by=tuple(raw.get("used_by", ())),
                 description=raw.get("description", ""),
+                processor_dependent=processor_dependent,
             )
         )
     by_name = {e.name: e for e in entries}
@@ -374,18 +397,29 @@ def generate(
                 log(f"[!] {e.name}: FAILED {type(exc).__name__}: {exc}")
                 continue
             detail = f"{out.stat().st_size / 1e6:.2f} MB"
+            note = ""
             if e.sha256 is not None:
                 actual = sha256_of(out)
-                if actual != e.sha256:
+                if actual == e.sha256:
+                    detail += ", sha256 matches"
+                elif e.digest_must_match:
                     results.append(Result(e, "failed", f"sha256 {actual} differs from {e.sha256}"))
                     log(
                         f"[!] {e.name}: {e.path} written but its sha256 differs from the "
-                        "manifest; pinned demo and test results may move with it"
+                        "manifest's; pinned demo and test results may move with it"
                     )
                     continue
-                detail += ", sha256 matches"
+                else:
+                    detail += ", not the reference mesh"
+                    note = (
+                        "    Note: gmsh builds this mesh differently on different processors. The "
+                        "results in the demo's README come from the reference mesh; expect small "
+                        "differences."
+                    )
             results.append(Result(e, "generated", detail))
             log(f"[+] {e.name}: {e.path} ({detail})")
+            if note:
+                log(note)
     finally:
         _finalize_gmsh()
     return results

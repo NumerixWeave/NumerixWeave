@@ -46,6 +46,8 @@ from .anisotropic_plasticity import (
     _coupled_return,
     _criterion_value,
     _criterion_value_grad,
+    _max_abs6,
+    _numpy_float_dtype,
     _require_hardening_derivatives,
     _require_piecewise_peeq_surface,
     _scaled_residual_norm,
@@ -92,6 +94,17 @@ _MAX_ABS_ENTRY = 1.0e15
 _MAX_ABS_OUTPUT = 1.0e30
 
 
+# Round-off that the certificate allows on top of the solver tolerance, in units of eps times the
+# condition numbers named in ``_certify``. Measured over elastic and plastic states with steps of up
+# to 10 %, stretches of up to 30 and J2 and Hill criteria: at most 18 for the residuals and the
+# elastic strain, and at most 4.4 for a trial state that is evaluated a second time.
+_CERT_ROUND_OFF = 32.0
+_CERT_TRIAL_ROUND_OFF = 6.0
+# No state is accepted with an allowance above this share of its stress scale, however
+# ill-conditioned F is.
+_MAX_CERT_ROUND_OFF = 1.0e-3
+
+
 # Reason bits (OR-mask) of ``certify_pk1_stress_state``, a pure algebraic check of a candidate
 # (no Newton iteration); callers print them in rejection messages.
 CERT_OK = 0
@@ -121,6 +134,13 @@ CERT_METRIC_NAMES = (
     "be_determinant",
     "gate_margin",
 )
+
+
+@ti.func
+def _condition_squared(F, Finv):
+    """``(|F| |F^-1| / 3)^2`` in the Frobenius norm: 1 for a rotation, about the rounding of ``F S F^T``."""
+
+    return F.norm_sqr() * Finv.norm_sqr() / 9.0
 
 
 # GooseFFT 4-tensor contractions on the flat R4 layout. Free indices stay dynamic ndrange
@@ -165,10 +185,10 @@ def _ddot44(A, B):
     return C
 
 
-# Opt-in PK1 tangent chain on the NW_Engine inline tensor helpers (``ti.nw.tensors``).
+# PK1 tangent chain on the NW_Engine inline tensor helpers (``ti.nw.tensors``).
 #
-# Experimental and off by default. It replaces only the 4th-order algebra of
-# ``_tangent_from_converged`` (from the converged 6x6 operator to ``dP/dF``); the local
+# The default on the engine in f64 on x64, arm64 and CUDA. It replaces only the 4th-order
+# algebra of ``_tangent_from_converged`` (from the converged 6x6 operator to ``dP/dF``); the local
 # solve, the trial log derivative and the spectral switch above are untouched, so the two
 # switches combine freely. Same tangent to rounding: the helpers sum in a different order.
 # Measured on one GB10 in f64 only: faster warm and a slightly shorter first launch on CUDA
@@ -181,8 +201,13 @@ HENCKY_TANGENT_CHAIN_OPERATIONS = (
     "tensors.tensor4_mode",
 )
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-HENCKY_TANGENT_CHAIN_QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f64 (the ``R4``
+# layout of the chain) on x64, arm64 and CUDA.
+HENCKY_TANGENT_CHAIN_QUALIFIED = frozenset(
+    (operation, "f64", arch)
+    for operation in HENCKY_TANGENT_CHAIN_OPERATIONS
+    for arch in ("x64", "arm64", "cuda")
+)
 
 # Capabilities version the chain is written against (the inline helpers and mixed layouts).
 HENCKY_TANGENT_CHAIN_MIN_CAPABILITIES_VERSION = 19
@@ -208,7 +233,8 @@ def tangent_chain_selected_path(dtype=ti.f64) -> str:
 
 
 def use_native_tangent_chain() -> bool:
-    """Compile-time switch of the Hencky PK1 tangent chain; ``False`` by default."""
+    """Compile-time switch of the Hencky PK1 tangent chain (see
+    :func:`tangent_chain_selected_path`)."""
     return tangent_chain_selected_path(ti.f64) == _nw_engine.NATIVE
 
 
@@ -296,13 +322,13 @@ class HenckyAssociativePlasticityBlock:
     default / ``pk2``), optional Newton controls; other keys are ignored (the whole
     ``HyperElastic`` block is forwarded), except the retired ``runtime_constants`` and
     ``runtime_hardening`` switches, which raise. ``ti_type`` governs the local algebra only; the
-    spectral path is always f64. Its functions (``ln be``, ``exp``, ``d ln be``) are the
-    ``tensor_spectral`` reference by default; ``tensor_spectral.spectral_selected_path``
-    can switch a compiled kernel to the NW_Engine adapters, which in the tangent entries take
-    ``ln be^tr`` and its derivative from one decomposition. Independently,
-    :func:`tangent_chain_selected_path` (experimental, off by default; NW_Engine capabilities
-    19 or later) can compute the 4th-order chain from the converged operator to ``dP/dF`` on
-    the inline ``ti.nw.tensors`` helpers instead of the R4 contractions.
+    spectral path is always f64. Its functions (``ln be``, ``exp``, ``d ln be``) come from
+    the path ``tensor_spectral.spectral_selected_path`` picks when the kernel is compiled: the
+    NW_Engine adapters by default on the engine, which in the tangent entries take
+    ``ln be^tr`` and its derivative from one decomposition, else the ``tensor_spectral``
+    reference. Independently, :func:`tangent_chain_selected_path` (NW_Engine capabilities 19
+    or later) computes the 4th-order chain from the converged operator to ``dP/dF`` on the
+    inline ``ti.nw.tensors`` helpers by default on the engine, else on the R4 contractions.
 
     Parameter values are read at run time, so a new card reuses the compiled kernels: the
     elastic operators ``C``/``Cbar`` live in 0-D fields (:meth:`set_elastic_constants`), the
@@ -437,6 +463,7 @@ class HenckyAssociativePlasticityBlock:
         ):
             raise ValueError("rel_tol and abs_tol must be finite positive numbers.")
         self._tol_floor = convergence_tolerance_floor(ti_type)
+        self._eps = float(np.finfo(_numpy_float_dtype(ti_type)).eps)
         self.rel_tol = max(rel_tol_value, self._tol_floor)
         self.abs_tol = abs_tol_value
 
@@ -579,7 +606,8 @@ class HenckyAssociativePlasticityBlock:
         return T
 
     # Spectral path, fixed when the kernel is compiled (``use_native_spectral``): the
-    # ``tensor_spectral`` reference by default, else the NW_Engine adapters.
+    # NW_Engine adapters where ``SPECTRAL_QUALIFIED`` selects them, else the
+    # ``tensor_spectral`` reference.
     @ti.func
     def _spd_log(self, A):
         if ti.static(use_native_spectral()):
@@ -836,7 +864,7 @@ class HenckyAssociativePlasticityBlock:
         """Return map and objective state evolution; no tangent is assembled.
 
         ``ln be = ln be^tr - 2 dgamma n``, ``be = exp(ln be)`` (SPD), ``ep = ep_t + dgamma``,
-        ``P = tau F^-T``; returns everything ``_tangent_from_converged`` needs (a tangent entry
+        ``P = tau F^-T``; returns everything ``_tangent_from_converged`` and the certificate need (a tangent entry
         passes ``want_dlog=True``, see :meth:`_trial_state`). Inadmissible
         kinematics give a finite placeholder (``P = 0``, elastic tangent, ``converged = 0``) with the
         incoming finite ``be``/``ep`` passed through unchanged, because the tifem TL force pass
@@ -901,7 +929,20 @@ class HenckyAssociativePlasticityBlock:
             be_s,
             Finv,
             dlnbe4_s,
+            self._pack_trial(lnbe_s, tau_trial, dgamma),
         )
+
+    @ti.func
+    def _pack_trial(self, lnbe_trial, tau_trial, dgamma):
+        """``(ln be^tr, tau^tr, dgamma)`` in one 13-vector: what the certificate reuses of a return."""
+
+        ln_v = self._t2v(lnbe_trial)
+        trial = ti.Vector.zero(self.float_ti, 13)
+        for i in ti.static(range(6)):
+            trial[i] = ln_v[i]
+            trial[6 + i] = tau_trial[i]
+        trial[12] = dgamma
+        return trial
 
     @ti.func
     def _tangent_from_converged(
@@ -978,6 +1019,7 @@ class HenckyAssociativePlasticityBlock:
             be_s,
             Finv,
             dlnbe4_s,
+            _trial,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -1014,6 +1056,7 @@ class HenckyAssociativePlasticityBlock:
             be_s,
             Finv,
             dlnbe4_s,
+            _trial,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -1051,6 +1094,7 @@ class HenckyAssociativePlasticityBlock:
             _be_s,
             _Finv,
             _dlnbe4_s,
+            _trial,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -1065,11 +1109,14 @@ class HenckyAssociativePlasticityBlock:
         return P, be_new, ep_new
 
     @ti.func
-    def eval_pk1_state_diagnostics(self, state: ti.template(), params):
+    def eval_pk1_state_diagnostics(
+        self, state: ti.template(), params, with_trial: ti.template() = False
+    ):
         """``eval_pk1_state`` plus ``(tau, dgamma, iterations, converged, plastic)``.
 
         ``converged == 1`` guarantees admissible kinematics, a converged local return, and finite
         ``P``, ``be``, ``ep`` and ``dP/dF`` (an explicit postcondition, since the band is no proof).
+        ``with_trial`` appends the trial vector that :meth:`certify_returned_pk1_stress_state` takes.
         """
 
         (
@@ -1088,6 +1135,7 @@ class HenckyAssociativePlasticityBlock:
             be_s,
             Finv,
             dlnbe4_s,
+            trial,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -1112,24 +1160,20 @@ class HenckyAssociativePlasticityBlock:
             reported = ti.cast(0, ti.i32)
         if self._finite_r4(dPdF) == 0:
             reported = ti.cast(0, ti.i32)
-        return (
-            P,
-            dPdF,
-            be_new,
-            ep_new,
-            tau,
-            dgamma,
-            iterations,
-            reported,
-            plastic,
-        )
+        if ti.static(with_trial):
+            return P, dPdF, be_new, ep_new, tau, dgamma, iterations, reported, plastic, trial
+        else:
+            return P, dPdF, be_new, ep_new, tau, dgamma, iterations, reported, plastic
 
     @ti.func
-    def eval_pk1_stress_state_diagnostics(self, state: ti.template(), params):
+    def eval_pk1_stress_state_diagnostics(
+        self, state: ti.template(), params, with_trial: ti.template() = False
+    ):
         """Tangent-free ``eval_pk1_state_diagnostics``: ``(P, be, ep, tau, dgamma, iterations, converged, plastic)``.
 
         For explicit residual assembly: no modulus, no push-forward. ``converged == 1`` certifies
-        admissibility, convergence and finite ``P``, ``be``, ``ep``.
+        admissibility, convergence and finite ``P``, ``be``, ``ep``. ``with_trial`` as in
+        :meth:`eval_pk1_state_diagnostics`.
         """
 
         (
@@ -1148,6 +1192,7 @@ class HenckyAssociativePlasticityBlock:
             _be_s,
             _Finv,
             _dlnbe4_s,
+            trial,
         ) = self._converged_state(
             state.F,
             state.F_t,
@@ -1166,12 +1211,43 @@ class HenckyAssociativePlasticityBlock:
             reported = ti.cast(0, ti.i32)
         if self._finite_output_scalar(ep_new) == 0:
             reported = ti.cast(0, ti.i32)
-        return P, be_new, ep_new, tau, dgamma, iterations, reported, plastic
+        if ti.static(with_trial):
+            return P, be_new, ep_new, tau, dgamma, iterations, reported, plastic, trial
+        else:
+            return P, be_new, ep_new, tau, dgamma, iterations, reported, plastic
 
     @ti.func
     def certify_pk1_stress_state(
+        self, state: ti.template(), P_candidate, be_candidate, ep_candidate, params
+    ):
+        """Certificate of any candidate, see :meth:`_certify`; evaluates the trial state itself.
+
+        For a state that a return map of this block has just produced, prefer
+        :meth:`certify_returned_pk1_stress_state`: a second evaluation of the trial state rounds
+        differently, by up to about ``4 eps |Cbar|``. For steel in f32 that is ``5e-4`` of the yield
+        stress, and has to be allowed here.
+        """
+
+        _be_trial, lnbe_trial, tau_trial, _Finv = self.trial_kirchhoff(
+            state.F, state.F_t, state.be_t
+        )
+        trial = self._pack_trial(lnbe_trial, tau_trial, ep_candidate - state.ep_t)
+        return self._certify(state, trial, True, P_candidate, be_candidate, ep_candidate, params)
+
+    @ti.func
+    def certify_returned_pk1_stress_state(
+        self, state: ti.template(), trial, P_candidate, be_candidate, ep_candidate, params
+    ):
+        """Certificate of a state returned with its ``trial`` vector (``with_trial``), see :meth:`_certify`."""
+
+        return self._certify(state, trial, False, P_candidate, be_candidate, ep_candidate, params)
+
+    @ti.func
+    def _certify(
         self,
         state: ti.template(),
+        trial,
+        own_trial: ti.template(),
         P_candidate,
         be_candidate,
         ep_candidate,
@@ -1179,10 +1255,24 @@ class HenckyAssociativePlasticityBlock:
     ):
         """Algebraic certificate of a candidate: ``(accepted, plastic, reason, metrics)``; no iteration.
 
-        Branch from the candidate (``dgamma = ep_c - ep_t``): plastic needs ``R_tau``, ``R_f`` within
-        the block's own tolerance and ``be = exp(ln be^tr - 2 dgamma n)``; elastic needs
-        ``tau = tau^tr``, ``be = be^tr`` and a trial state inside the surface, which catches a
-        reverted non-converged return committed as elastic. ``metrics`` follow ``CERT_METRIC_NAMES``.
+        Branch from ``dgamma``: plastic needs ``R_tau``, ``R_f`` within the block's own tolerance
+        and ``be = exp(ln be^tr - 2 dgamma n)``; elastic needs ``tau = tau^tr``, ``be = be^tr`` and a
+        trial state inside the surface, which catches a reverted non-converged return committed as
+        elastic. ``metrics`` follow ``CERT_METRIC_NAMES``.
+
+        The solver stops at ``tol``, so its accepted residual may equal ``tol``, and evaluating it
+        again rounds differently. Each comparison allows ``tol`` plus that rounding, relative to
+        the scale ``s`` of the residual. With ``k = |F| |F^-1| / 3``:
+
+        - ``tau`` comes back from the stress through ``F``, with the error ``eps k^2 |tau|``;
+        - it turns the normal ``n``, which changes ``dgamma C n`` by ``dgamma |C n| / q`` times that
+          error. Large steps and high pressures make this the largest part.
+
+        With ``own_trial`` the trial state and ``dgamma`` were not those of the solver:
+
+        - ``ln be^tr`` has the error ``eps k^2`` (``k`` of ``F`` or ``F_t``), ``tau^tr`` this
+          times ``|Cbar|``;
+        - ``dgamma = ep_c - ep_t`` has the rounding ``eps ep_c`` of the stored strain.
         """
 
         row = self._criterion_params(params)
@@ -1204,9 +1294,25 @@ class HenckyAssociativePlasticityBlock:
             accepted = ti.cast(0, ti.i32)
             reason = reason | ti.cast(CERT_NONFINITE, ti.i32)
 
-        _be_trial, lnbe_trial, tau_trial, _Finv = self.trial_kirchhoff(
-            state.F, state.F_t, state.be_t
-        )
+        lnbe_trial = self._v2t(ti.Vector([trial[i] for i in range(6)], float_ti))
+        tau_trial = ti.Vector([trial[6 + i] for i in range(6)], float_ti)
+        dgamma = trial[12]
+        eps = ti.cast(self._eps, float_ti)
+        unit = ti.cast(_CERT_ROUND_OFF, float_ti) * eps
+        max_round_off = ti.cast(_MAX_CERT_ROUND_OFF, float_ti)
+        cond2 = ti.cast(1.0, float_ti)
+        cond2_be = ti.cast(1.0, float_ti)
+        if reason == 0:  # the inverses are finite only then
+            cond2 = _condition_squared(state.F, state.F.inverse())
+            cond2_be = cond2
+            if ti.static(own_trial):
+                cond2_be = ti.max(cond2, _condition_squared(state.F_t, state.F_t.inverse()))
+        # Stress error of a trial state that is not the solver's; Cbar_norm is the row-sum norm, 3K/2.
+        Cbar = self._Cbar_op()
+        Cbar_norm = Cbar[0, 0] + Cbar[0, 1] + Cbar[0, 2]
+        trial_error = zero
+        if ti.static(own_trial):
+            trial_error = ti.cast(_CERT_TRIAL_ROUND_OFF, float_ti) * eps * cond2_be * Cbar_norm
         tau_candidate = P_candidate @ state.F.transpose()
         tau_v = self._t2v(tau_candidate)
         active, has_ceiling = self.segment_ceiling(state.ep_t)
@@ -1226,12 +1332,15 @@ class HenckyAssociativePlasticityBlock:
         trial_scale = ti.max(ti.abs(q_trial), ti.abs(flow_trial))
         trial_scale = ti.max(trial_scale, self.criterion.sigma_ref)
         gate_margin = (q_trial - flow_trial) / trial_scale
+        gate_tol = tol_eff + ti.min(unit + trial_error / trial_scale, max_round_off)
+        struct_tol = tol_eff + ti.min(unit * cond2, max_round_off)
 
-        dgamma = ep_candidate - state.ep_t
         plastic = ti.cast(0, ti.i32)
         if dgamma > zero:
             plastic = ti.cast(1, ti.i32)
-        if dgamma < zero:
+        # The stored strain must be the start value plus the increment that the residual uses.
+        ep_error = ti.abs(ep_candidate - (state.ep_t + dgamma))
+        if (dgamma < zero) or not (ep_error <= unit * ti.max(ep_candidate, dgamma)):
             accepted = ti.cast(0, ti.i32)
             reason = reason | ti.cast(CERT_HISTORY, ti.i32)
         if ti.static(self.frozen_segment_criterion):
@@ -1247,10 +1356,10 @@ class HenckyAssociativePlasticityBlock:
         for i, j in ti.static(ti.ndrange(3, 3)):
             tau_scale = ti.max(tau_scale, ti.abs(tau_candidate[i, j]))
         for i, j in ti.static(ti.ndrange(3, 3)):
-            if ti.abs(be_candidate[i, j] - be_candidate[j, i]) > tol_eff * struct_scale:
+            if ti.abs(be_candidate[i, j] - be_candidate[j, i]) > struct_tol * struct_scale:
                 accepted = ti.cast(0, ti.i32)
                 reason = reason | ti.cast(CERT_STRUCTURE, ti.i32)
-            if ti.abs(tau_candidate[i, j] - tau_candidate[j, i]) > tol_eff * tau_scale:
+            if ti.abs(tau_candidate[i, j] - tau_candidate[j, i]) > struct_tol * tau_scale:
                 accepted = ti.cast(0, ti.i32)
                 reason = reason | ti.cast(CERT_STRUCTURE, ti.i32)
         leading2 = be_candidate[0, 0] * be_candidate[1, 1] - be_candidate[0, 1] * be_candidate[1, 0]
@@ -1264,6 +1373,7 @@ class HenckyAssociativePlasticityBlock:
         r_f_norm = zero
         be_error_norm = zero
         expected_lnbe = lnbe_trial
+        history_tol = tol_eff + ti.min(unit * cond2_be, max_round_off)
         if reason == 0:
             if plastic == 1:
                 R_tau, R_f, q_c, flow_c = _assemble_local_residual(
@@ -1284,15 +1394,6 @@ class HenckyAssociativePlasticityBlock:
                 _rnorm, stress_scale = _scaled_residual_norm(
                     R_tau, R_f, tau_trial, q_c, flow_c, self.criterion.sigma_ref
                 )
-                for i in ti.static(range(6)):
-                    r_tau_norm = ti.max(r_tau_norm, ti.abs(R_tau[i]) / stress_scale)
-                r_f_norm = ti.abs(R_f) / stress_scale
-                if not (r_tau_norm <= tol_eff):
-                    accepted = ti.cast(0, ti.i32)
-                    reason = reason | ti.cast(CERT_STRESS_RESIDUAL, ti.i32)
-                if not (r_f_norm <= tol_eff):
-                    accepted = ti.cast(0, ti.i32)
-                    reason = reason | ti.cast(CERT_YIELD_RESIDUAL, ti.i32)
                 _q, normal, _q_p = _criterion_value_grad(
                     self.criterion,
                     self.frozen_segment_criterion,
@@ -1301,10 +1402,33 @@ class HenckyAssociativePlasticityBlock:
                     active,
                     row,
                 )
+                Cn = _max_abs6(self._C_op() @ normal)
+                # The larger of the two keeps the quotient finite for a candidate without stress.
+                turn = dgamma * _max_abs6(tau_v) / ti.max(ti.abs(q_c), ti.abs(flow_c))
+                if ti.static(own_trial):
+                    trial_error += (
+                        ti.cast(_CERT_TRIAL_ROUND_OFF, float_ti) * eps * ep_candidate * Cn
+                    )
+                stress_tol = tol_eff + ti.min(
+                    unit * cond2 * (1.0 + turn * Cn / stress_scale) + trial_error / stress_scale,
+                    max_round_off,
+                )
+                history_tol = tol_eff + ti.min(
+                    unit * cond2_be * (1.0 + turn * _max_abs6(normal)), max_round_off
+                )
+                for i in ti.static(range(6)):
+                    r_tau_norm = ti.max(r_tau_norm, ti.abs(R_tau[i]) / stress_scale)
+                r_f_norm = ti.abs(R_f) / stress_scale
+                if not (r_tau_norm <= stress_tol):
+                    accepted = ti.cast(0, ti.i32)
+                    reason = reason | ti.cast(CERT_STRESS_RESIDUAL, ti.i32)
+                if not (r_f_norm <= stress_tol):
+                    accepted = ti.cast(0, ti.i32)
+                    reason = reason | ti.cast(CERT_YIELD_RESIDUAL, ti.i32)
                 expected_lnbe = lnbe_trial - 2.0 * dgamma * self._v2t(normal)
             else:
                 stress_error = tau_v - tau_trial
-                elastic_norm, _es = _scaled_residual_norm(
+                elastic_norm, elastic_scale = _scaled_residual_norm(
                     stress_error,
                     zero,
                     tau_trial,
@@ -1313,12 +1437,15 @@ class HenckyAssociativePlasticityBlock:
                     self.criterion.sigma_ref,
                 )
                 r_tau_norm = elastic_norm
-                if not (elastic_norm <= tol_eff):
+                elastic_tol = tol_eff + ti.min(
+                    unit * cond2 + trial_error / elastic_scale, max_round_off
+                )
+                if not (elastic_norm <= elastic_tol):
                     accepted = ti.cast(0, ti.i32)
                     reason = reason | ti.cast(CERT_ELASTIC_MISMATCH, ti.i32)
                 # The trial state must be inside the surface (refuses a reverted failed return).
                 r_f_norm = gate_margin
-                if not (gate_margin <= tol_eff):
+                if not (gate_margin <= gate_tol):
                     accepted = ti.cast(0, ti.i32)
                     reason = reason | ti.cast(CERT_YIELD_RESIDUAL, ti.i32)
 
@@ -1331,7 +1458,7 @@ class HenckyAssociativePlasticityBlock:
             for i, j in ti.static(ti.ndrange(3, 3)):
                 be_error = ti.max(be_error, ti.abs(be_candidate[i, j] - expected_be[i, j]))
             be_error_norm = be_error / be_scale
-            if not (be_error_norm <= tol_eff):
+            if not (be_error_norm <= history_tol):
                 accepted = ti.cast(0, ti.i32)
                 reason = reason | ti.cast(CERT_FLOW_HISTORY, ti.i32)
 
@@ -1392,11 +1519,13 @@ class HenckyAssociativePlasticityBlock:
         return self.eval_pk1_stress_state(self._default_state(F, F_t, be_t, ep_t), params)
 
     @ti.func
-    def eval_pk1_stress_diagnostics(self, F, F_t, be_t, ep_t, params=0.0):
+    def eval_pk1_stress_diagnostics(
+        self, F, F_t, be_t, ep_t, params=0.0, with_trial: ti.template() = False
+    ):
         """Four-argument ``eval_pk1_stress_state_diagnostics``."""
 
         return self.eval_pk1_stress_state_diagnostics(
-            self._default_state(F, F_t, be_t, ep_t), params
+            self._default_state(F, F_t, be_t, ep_t), params, with_trial
         )
 
     @ti.func
@@ -1415,6 +1544,21 @@ class HenckyAssociativePlasticityBlock:
 
         return self.certify_pk1_stress_state(
             self._default_state(F, F_t, be_t, ep_t),
+            P_candidate,
+            be_candidate,
+            ep_candidate,
+            params,
+        )
+
+    @ti.func
+    def certify_returned_pk1_stress(
+        self, F, F_t, be_t, ep_t, trial, P_candidate, be_candidate, ep_candidate, params=0.0
+    ):
+        """Four-argument shape of :meth:`certify_returned_pk1_stress_state`."""
+
+        return self.certify_returned_pk1_stress_state(
+            self._default_state(F, F_t, be_t, ep_t),
+            trial,
             P_candidate,
             be_candidate,
             ep_candidate,

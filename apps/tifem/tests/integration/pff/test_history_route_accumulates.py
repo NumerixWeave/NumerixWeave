@@ -19,7 +19,7 @@ _TI_CACHE = {} if os.environ.get("TI_OFFLINE_CACHE") else {"offline_cache": Fals
 
 _REPO_ROOT = Path(__file__).resolve().parents[5]
 _DEMO17 = _REPO_ROOT / "examples" / "fem" / "demos" / "17_expdyn_jc_pff_seeded_penny"
-_STEPS = 10
+_STEPS = 30  # the reflected wave first pulls the bar at step 20
 
 
 def test_history_is_the_running_max_of_the_pf_drive(tmp_path, monkeypatch):
@@ -63,5 +63,5 @@ def test_history_is_the_running_max_of_the_pf_drive(tmp_path, monkeypatch):
         assert np.all(d <= sim.History.to_numpy() * (1.0 + 1e-12))
 
     history = sim.History.to_numpy()
-    assert history.max() > 0.0  # the bar is loaded in tension somewhere
+    assert history.max() > 1e5  # Pa; a drive from round-off would be far below
     np.testing.assert_allclose(history, running_max, rtol=1e-10, atol=0.0)

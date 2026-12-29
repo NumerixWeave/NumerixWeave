@@ -82,6 +82,7 @@ def _explicit_gtn(sim):
     from tifem.Sim_managers.strategies.explicit_dynamic_gtn import ExplicitDynamicGTNStrategy
 
     strategy = object.__new__(ExplicitDynamicGTNStrategy)
+    strategy._mech_op = None
     strategy._config = _config()
     strategy._sim = sim
     return strategy

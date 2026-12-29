@@ -113,6 +113,30 @@ loops are checked in review. `INV-LY-5` forbids vendored solver and law
 directories in `tifft`; `INV-IMP-4` forbids that logic anywhere in application
 source.
 
+## Numerical precision (`INV-NUM`)
+
+| Tag | Rule | Enforced by |
+|---|---|---|
+| `INV-NUM-1` | A floating-point constant in a `@ti.kernel` or `@ti.func` is always `f64`, written `ti.f64(C)`, whether it is a literal or a module-level name. It never takes its type from `default_fp`. An `f32` calculation converts it explicitly: `ti.cast(ti.f64(C), dtype)`. The only exception is code for a backend without `f64` (Metal), which writes `ti.f32(C)`. The rule covers new and changed code; older code follows when it is edited. | review |
+
+Why: Taichi gives a bare Python float in kernel scope the type `default_fp`.
+Under `default_fp=ti.f32` the constant is rounded to single precision before it
+is used, so an `f64` calculation silently keeps only about eight correct digits
+(`2.0943951023931953` is off by 3e-8 relative), and a value such as `1e-300`
+becomes zero. A variable first assigned a bare `0.0` becomes an `f32` variable.
+
+These forms look typed and are not; each rounds the constant to `default_fp`
+first:
+
+- `ti.cast(C, ti.f64)`;
+- `x: ti.f64 = C`;
+- `ti.Vector([C, ...], dt=ti.f64)`;
+- passing a bare `C` to a `ti.func` argument annotated `ti.f64`;
+- `ti.math.pi`.
+
+Only the constructor form `ti.f64(C)` keeps every digit. A test of `f64` code
+that has such constants also runs it under `default_fp=ti.f32`.
+
 ## Layout (`INV-LY`)
 
 | Tag | Rule | Enforced by |

@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://numerixweave.github.io/schemas/numerixweave-target-1/element_table.schema.json",
+  "title": "Element table of element/1, numerixweave-target/1, revision 1",
+  "type": "object",
+  "required": ["cell", "node_coords", "basis", "rules", "faces", "edges", "vtk", "abaqus"],
+  "additionalProperties": false,
+  "properties": {
+    "cell": {"enum": ["hex", "tet", "wedge"]},
+    "node_coords": {
+      "type": "array",
+      "minItems": 4,
+      "items": {"$ref": "#/$defs/point"}
+    },
+    "basis": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "items": {"type": "integer", "minimum": 0, "maximum": 9}
+      }
+    },
+    "rules": {
+      "type": "object",
+      "required": ["stiffness", "mass"],
+      "additionalProperties": false,
+      "properties": {
+        "stiffness": {"$ref": "#/$defs/rule"},
+        "mass": {"$ref": "#/$defs/rule"}
+      }
+    },
+    "faces": {
+      "type": "array",
+      "minItems": 4,
+      "items": {"$ref": "#/$defs/face"}
+    },
+    "edges": {
+      "type": "array",
+      "minItems": 6,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 3,
+        "items": {"$ref": "#/$defs/node"}
+      }
+    },
+    "vtk": {
+      "type": "object",
+      "required": ["cell_type", "permutation"],
+      "additionalProperties": false,
+      "properties": {
+        "cell_type": {"type": "integer", "minimum": 1},
+        "permutation": {"$ref": "#/$defs/permutation"}
+      }
+    },
+    "abaqus": {
+      "type": ["object", "null"],
+      "required": ["cell_type", "permutation"],
+      "additionalProperties": false,
+      "properties": {
+        "cell_type": {"type": "string", "description": "an Abaqus element name such as C3D8", "pattern": "^[A-Z0-9]+$(?!\\n)"},
+        "permutation": {"$ref": "#/$defs/permutation"}
+      }
+    }
+  },
+  "$defs": {
+    "point": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {"type": "number"}
+    },
+    "node": {"type": "integer", "minimum": 0},
+    "permutation": {
+      "type": "array",
+      "minItems": 4,
+      "items": {"$ref": "#/$defs/node"}
+    },
+    "rule": {
+      "type": "object",
+      "required": ["points", "weights", "N", "dN", "exact_degree"],
+      "additionalProperties": false,
+      "properties": {
+        "points": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/point"}},
+        "weights": {"type": "array", "minItems": 1, "items": {"type": "number"}},
+        "N": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "array", "minItems": 4, "items": {"type": "number"}}
+        },
+        "dN": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "array", "minItems": 4, "items": {"$ref": "#/$defs/point"}}
+        },
+        "exact_degree": {"type": "integer", "minimum": 0, "maximum": 30}
+      }
+    },
+    "face": {
+      "type": "object",
+      "required": ["type", "nodes"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["tri3", "tri6", "quad4", "quad8"]},
+        "nodes": {"type": "array", "items": {"$ref": "#/$defs/node"}}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "tri3"}}},
+          "then": {"properties": {"nodes": {"minItems": 3, "maxItems": 3}}}
+        },
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "tri6"}}},
+          "then": {"properties": {"nodes": {"minItems": 6, "maxItems": 6}}}
+        },
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "quad4"}}},
+          "then": {"properties": {"nodes": {"minItems": 4, "maxItems": 4}}}
+        },
+        {
+          "if": {"required": ["type"], "properties": {"type": {"const": "quad8"}}},
+          "then": {"properties": {"nodes": {"minItems": 8, "maxItems": 8}}}
+        }
+      ]
+    }
+  }
+}

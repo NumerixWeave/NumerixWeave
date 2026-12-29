@@ -63,7 +63,8 @@ def entry(monkeypatch, tmp_path) -> dict[str, Any]:
     }
     calls = state["calls"]
 
-    def init_taichi_from_env(requested=None):
+    def init_taichi_from_env(requested=None, *, enable_fallback=True):
+        assert not enable_fallback, "a rank must not fall back to the CPU"
         calls.append(("taichi", requested))
         return "cpu", requested
 
@@ -225,6 +226,7 @@ def test_a_run_on_nccl_records_the_experimental_transport(
     manager.cfg = SimConfig.model_validate(raw)
     manager._context = SimpleNamespace(rank=0, size=2, transport_name=running)
     manager._output_dir = tmp_path / "out"
+    manager._output = SimpleNamespace(collective=lambda action, root_only: action())
     with pytest.warns(ExperimentalOptionWarning) as caught:
         manager._record_experimental_options()
     assert len(caught) == 1

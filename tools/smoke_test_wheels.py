@@ -22,7 +22,8 @@ Four stages, each one stopping the run when it fails:
 
 1. **Artifact checks** (pure standard library). Every ``*.whl`` and ``*.tar.gz``
    in the build directory is opened and checked: no tests, ``__pycache__``,
-   byte code, private top-level folders, meshes, result arrays or logs; no file
+   byte code, private top-level folders, meshes, result arrays or logs (``.inp`` and
+   ``.npz`` input data of the packaged demo templates is allowed); no file
    over 1 MB; the license file is present; ``METADATA`` / ``PKG-INFO`` has the
    expected ``Requires-Python``, ``License-Expression: LGPL-3.0-only``, project URLs on the
    public repository and docs site, and ``Requires-Dist`` entries that are plain
@@ -68,6 +69,7 @@ from __future__ import annotations
 
 import argparse
 import email.parser
+import itertools
 import os
 import re
 import shutil
@@ -133,6 +135,9 @@ FORBIDDEN_SUFFIXES = frozenset(
         ".stl",
     }
 )
+# The demo templates that the capability service offers bring their small input data along.
+TEMPLATE_FOLDER = ("capabilities", "demo_templates")
+TEMPLATE_SUFFIXES = frozenset({".inp", ".npz"})
 _TEST_FILE = re.compile(r"^(test_.*|.*_test|conftest)\.py$")
 _DIRECT_REFERENCE = re.compile(r"\s@\s|(^|\s)(file|git\+\w+|https?):")
 _LOCAL_VERSION = re.compile(r"[<>=!~]=?\s*[0-9][^,;\s]*\+")
@@ -177,7 +182,9 @@ def _forbidden_member(rel: PurePosixPath) -> str | None:
             return f"forbidden directory {part!r}"
     if rel.name in FORBIDDEN_DIRS and not rel.suffix:
         return f"forbidden directory {rel.name!r}"
-    if rel.suffix.lower() in FORBIDDEN_SUFFIXES:
+    suffix = rel.suffix.lower()
+    in_template = TEMPLATE_FOLDER in itertools.pairwise(parts)
+    if suffix in FORBIDDEN_SUFFIXES and not (in_template and suffix in TEMPLATE_SUFFIXES):
         return f"forbidden file type {rel.suffix!r}"
     if _TEST_FILE.match(rel.name):
         return "test module"

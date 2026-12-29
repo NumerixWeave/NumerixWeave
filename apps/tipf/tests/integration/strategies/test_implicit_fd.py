@@ -430,12 +430,13 @@ class TestImplicitFDStrategy:
         tolerance = 3.0e-6 if dtype == ti.f32 else 2.0e-14
         np.testing.assert_allclose(strategy._F.to_numpy(), expected, rtol=tolerance, atol=tolerance)
 
-    def test_repeated_residual_and_jvp_evaluations_restore_step_start_state(
+    def test_the_residual_is_a_function_of_x_whatever_state_the_last_call_left(
         self, taichi_initialized
     ) -> None:
-        """Repeated residual/JVP calls restore phis, c_i, and T, including on errors."""
+        """The stages change c_i and T: an evaluation gives the same F after another one, after
+        a Jacobian product and after any other value of the model state."""
         model = _bound_projected_model(ti.f64)
-        phis_old, c_i_old, T_old = _seed_step_state(model)
+        phis_old, _, _ = _seed_step_state(model)
         strategy = ImplicitFDStrategy(model)
         strategy._copy(strategy._phi_old, model.phis)
         strategy._copy(strategy._c_i_old, model.c_i)
@@ -456,20 +457,43 @@ class TestImplicitFDStrategy:
         direction.from_numpy(rng.standard_normal(phis_old.shape))
         strategy._solver._jacobian_vector_product(output, direction)
         assert np.all(np.isfinite(output.to_numpy()))
+        np.testing.assert_array_equal(strategy._F.to_numpy(), first)
 
-        for actual, expected in (
-            (model.phis.to_numpy(), phis_old),
-            (model.c_i.to_numpy(), c_i_old),
-            (model.T.to_numpy(), T_old),
-        ):
-            np.testing.assert_array_equal(actual, expected)
+        for field in (model.phis, model.c_i, model.T):
+            field.fill(-7.0)
+        strategy._eval_residual()
+        np.testing.assert_array_equal(strategy._F.to_numpy(), first)
 
-        model.fail_pre_advance = True
+    @pytest.mark.parametrize("failing_call", [1, 2, 4])
+    def test_a_solve_that_raises_leaves_the_step_start_state(
+        self, taichi_initialized, failing_call: int
+    ) -> None:
+        """A stage that raises after its kernel ran, in the base evaluation, in the first
+        product or later, leaves phis, c_i and T at the step start."""
+        model = _bound_projected_model(ti.f64)
+        start = _seed_step_state(model)
+        strategy = ImplicitFDStrategy(model)
+        evaluate, calls = strategy._eval_residual, [0]
+
+        def failing() -> None:
+            calls[0] += 1
+            model.fail_pre_advance = calls[0] == failing_call
+            evaluate()
+
+        strategy._solver.set_residual(failing)
         with pytest.raises(RuntimeError, match="injected pre-advance failure"):
-            strategy._eval_residual()
-        np.testing.assert_array_equal(model.phis.to_numpy(), phis_old)
-        np.testing.assert_array_equal(model.c_i.to_numpy(), c_i_old)
-        np.testing.assert_array_equal(model.T.to_numpy(), T_old)
+            strategy.step(0)
+        assert calls[0] == failing_call
+        for field, expected in zip((model.phis, model.c_i, model.T), start, strict=True):
+            np.testing.assert_array_equal(field.to_numpy(), expected)
+
+    def test_an_unconverged_solve_leaves_the_step_start_state(self, taichi_initialized) -> None:
+        model = _bound_projected_model(ti.f64)
+        start = _seed_step_state(model)
+        with pytest.raises(RuntimeError, match="did not converge"):
+            ImplicitFDStrategy(model, newton_max_iter=1, newton_tol=1.0e-300).step(0)
+        for field, expected in zip((model.phis, model.c_i, model.T), start, strict=True):
+            np.testing.assert_array_equal(field.to_numpy(), expected)
 
     def test_newton_recovery_reapplies_each_fields_exact_boundaries(
         self, taichi_initialized

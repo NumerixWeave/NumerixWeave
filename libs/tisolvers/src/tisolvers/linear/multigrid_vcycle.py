@@ -10,6 +10,7 @@ Internals are flat scalar; a vector fine layout is scattered node-major x dim
 
 import functools
 import gc
+import time
 
 import numpy as np
 import taichi as ti
@@ -375,8 +376,8 @@ def block_chebyshev_smoother_factory(bsr_fine: BSR3Operator, degree: int = 3):
     """Smoother factory: block Chebyshev-Jacobi on the fine vector level, point on coarse levels.
 
     The fine level (``level.ndof == bsr_fine.ndof``) uses the per-node block
-    diagonal of ``bsr_fine`` and the block Gershgorin ``beta``; coarse levels are
-    not a multiple of the block size and keep the point smoother.
+    diagonal of ``bsr_fine`` and the block Gershgorin ``beta``; coarse levels have
+    another block size and no BSR view, and keep the point smoother.
     """
     B = int(bsr_fine.block_size)
     fine_ndof = int(bsr_fine.ndof)
@@ -469,18 +470,45 @@ class _TransferOp:
         self._spmv(out, x, self._indptr, self._indices, self._data, self.n_out)
 
 
+# Largest coarsest level that gets a dense inverse. At 4000 unknowns the inverse takes
+# 128 MB in f64; its cost grows with the cube of the size and is paid at every refresh.
+MAX_DENSE_COARSE_NDOF = 4000
+
+
+def _check_dense_coarse_size(level_ndofs) -> None:
+    """Raise ``ValueError`` if the last of ``level_ndofs`` is too large for a dense inverse."""
+    n = int(level_ndofs[-1])
+    if n <= MAX_DENSE_COARSE_NDOF:
+        return
+    raise ValueError(
+        f"the coarsest multigrid level has {n} unknowns, above the limit of "
+        f"{MAX_DENSE_COARSE_NDOF} for a dense coarse solve; level sizes: "
+        f"{' -> '.join(str(int(m)) for m in level_ndofs)}. The coarsening stalled, or "
+        "max_coarse is too large or the level cap too small for this operator."
+    )
+
+
 @ti.data_oriented
 class _CoarseDirectSolve:
-    """Coarsest-level solve: dense inverse factored once, symmetrised, applied on device."""
+    """Coarsest-level solve: dense inverse factored once, symmetrised, applied on device.
+
+    Refuses more than :data:`MAX_DENSE_COARSE_NDOF` unknowns.
+    """
 
     def __init__(self, A_csr, dtype=ti.f64):
         self.dtype = dtype
         self.ndof = int(A_csr.shape[0])
+        _check_dense_coarse_size([self.ndof])
         self.factor_count = 0
         self._owned = OwnedFields()
         self._Ainv = self._owned.scalar(self.dtype, (self.ndof, self.ndof))
         self._owned.finalize()
-        self.refresh(A_csr)
+        try:
+            self.refresh(A_csr)
+        except BaseException:
+            # A singular coarsest operator must not leave the inverse field allocated.
+            self.release()
+            raise
 
     def refresh(self, A_csr) -> None:
         """Re-factor a same-size coarsest operator into the existing inverse field."""
@@ -556,7 +584,15 @@ class MultigridVCyclePreconditioner(PreconditionerBase):
                 "num_pre must equal num_post for a symmetric V-cycle (M^{-1} SPD); "
                 f"got num_pre={num_pre}, num_post={num_post}."
             )
+        coarse_factory = (
+            _CoarseDirectSolve if coarse_solver_factory is None else coarse_solver_factory
+        )
+        # Checked before any field is allocated, and here because only the cycle knows
+        # every level size.
+        if isinstance(coarse_factory, type) and issubclass(coarse_factory, _CoarseDirectSolve):
+            _check_dense_coarse_size([lvl.ndof for lvl in levels])
         self.levels = levels
+        self.last_refresh_timings: dict = {}
         self.num_pre = int(num_pre)
         self.num_post = int(num_post)
         self.selection = selection
@@ -621,42 +657,46 @@ class MultigridVCyclePreconditioner(PreconditionerBase):
         self._t: list = [owned.scalar(self.dtype, lvl.ndof) for lvl in levels]
         self._owned = owned.finalize()
 
-        smoother_selection = selection
-        if flat_selection is not None:
-            flat_selection.from_numpy(
-                np.ascontiguousarray(selection.to_numpy(), dtype=np.float64).reshape(-1)
-            )
-            smoother_selection = flat_selection
-
+        # From here on a failure releases what was built so far, so a refused cycle
+        # leaves no field tree behind; release() skips the parts still unset.
         self.smoothers: list = [None] * nlev
-        for li in range(nlev - 1):
-            lvl = levels[li]
-            self._diag_fields[li].from_numpy(
-                np.ascontiguousarray(lvl.A_csr.diagonal(), dtype=np.float64)
-            )
-            diag = self._diag_fields[li]
-            sel = smoother_selection if li == 0 else None
-            # The fine smoother applies the fine operator through BSR when ``bsr_fine`` is set.
-            sm_lvl = lvl
-            if li == 0 and bsr_fine is not None:
-                sm_lvl = _FineBSRLevelView(lvl, self._fine_matvec)
-            self.smoothers[li] = smoother_factory(sm_lvl, diag, sel)
-
-        # P_l: (ndof_l, ndof_{l+1}); R_l = P_l^T: (ndof_{l+1}, ndof_l).
         self._prolong: list = [None] * nlev
         self._restrict: list = [None] * nlev
-        for li in range(nlev - 1):
-            lvl = levels[li]
-            self._prolong[li] = _TransferOp(lvl.P_csr, dtype=self.dtype)
-            self._restrict[li] = _TransferOp(lvl.R_csr, dtype=self.dtype)
+        self.coarse_solver = None
+        try:
+            smoother_selection = selection
+            if flat_selection is not None:
+                flat_selection.from_numpy(
+                    np.ascontiguousarray(selection.to_numpy(), dtype=np.float64).reshape(-1)
+                )
+                smoother_selection = flat_selection
 
-        coarse_factory = (
-            _CoarseDirectSolve if coarse_solver_factory is None else coarse_solver_factory
-        )
-        self.coarse_solver = coarse_factory(levels[-1].A_csr, dtype=self.dtype)
-        self.direct_factor_count = self.coarse_solver.factor_count
+            for li in range(nlev - 1):
+                lvl = levels[li]
+                self._diag_fields[li].from_numpy(
+                    np.ascontiguousarray(lvl.A_csr.diagonal(), dtype=np.float64)
+                )
+                diag = self._diag_fields[li]
+                sel = smoother_selection if li == 0 else None
+                # The fine smoother applies the fine operator through BSR when ``bsr_fine`` is set.
+                sm_lvl = lvl
+                if li == 0 and bsr_fine is not None:
+                    sm_lvl = _FineBSRLevelView(lvl, self._fine_matvec)
+                self.smoothers[li] = smoother_factory(sm_lvl, diag, sel)
 
-        self._nnodes = fine_ndof // self._vec_dim if self._is_vector else fine_ndof
+            # P_l: (ndof_l, ndof_{l+1}); R_l = P_l^T: (ndof_{l+1}, ndof_l).
+            for li in range(nlev - 1):
+                lvl = levels[li]
+                self._prolong[li] = _TransferOp(lvl.P_csr, dtype=self.dtype)
+                self._restrict[li] = _TransferOp(lvl.R_csr, dtype=self.dtype)
+
+            self.coarse_solver = coarse_factory(levels[-1].A_csr, dtype=self.dtype)
+            self.direct_factor_count = self.coarse_solver.factor_count
+
+            self._nnodes = fine_ndof // self._vec_dim if self._is_vector else fine_ndof
+        except BaseException:
+            self.release()
+            raise
 
     def can_refresh_numeric(self) -> bool:
         """True iff every smoother and the coarse solver can be refreshed in place."""
@@ -665,30 +705,65 @@ class MultigridVCyclePreconditioner(PreconditionerBase):
         )
         return smoothers_ok and hasattr(self.coarse_solver, "refresh")
 
-    def refresh_numeric(self) -> None:
+    def refresh_numeric(self, fine_block_data=None, fine_bsr_current: bool = False) -> None:
         """Re-read the numbers of ``self.levels`` (updated in place, same patterns) into this cycle.
 
         Reuses every field and compiled kernel: diagonals, the BSR fine data, smoother
         scaling and spectrum bound, and the coarsest inverse. The transfers are unchanged
         (fixed ``P_l``). Check :meth:`can_refresh_numeric` first.
+
+        Args:
+            fine_block_data: optional device ndarray ``(n_blocks, B, B)`` holding the fine
+                BSR values in ``bsr_fine``'s block pattern (the caller checked it). The BSR
+                data and the fine diagonal are then copied on the device instead of being
+                converted from ``levels[0].A_csr`` on the host. Needs ``bsr_fine``.
+            fine_bsr_current: ``bsr_fine`` already holds the new fine values (a caller
+                wrote them in place); only the fine diagonal is taken from it, on the device.
         """
         if not self.can_refresh_numeric():
             raise RuntimeError(
                 "this V-cycle has a smoother or coarse solver without a refresh hook"
             )
+        t0 = time.perf_counter()
         levels = self.levels
-        if self.bsr_fine is not None:
+        first_host_diag = 0
+        if fine_block_data is not None or fine_bsr_current:
+            if self.bsr_fine is None:
+                raise ValueError("a device fine refresh needs a V-cycle with a BSR fine operator")
+            if not fine_bsr_current:
+                self.bsr_fine.adopt_block_data(fine_block_data)
+            if self.coarsest_index > 0:
+                self.bsr_fine.extract_scalar_diagonal(self._diag_fields[0])
+                first_host_diag = 1
+        elif self.bsr_fine is not None:
             self.bsr_fine.update_values(levels[0].A_csr)
+        ti.sync()
+        t1 = time.perf_counter()
         for li in range(self.coarsest_index):
-            self._diag_fields[li].from_numpy(
-                np.ascontiguousarray(levels[li].A_csr.diagonal(), dtype=np.float64)
-            )
+            if li >= first_host_diag:
+                self._diag_fields[li].from_numpy(
+                    np.ascontiguousarray(levels[li].A_csr.diagonal(), dtype=np.float64)
+                )
+        ti.sync()
+        t2 = time.perf_counter()
+        for li in range(self.coarsest_index):
             sm_lvl = levels[li]
             if li == 0 and self.bsr_fine is not None:
                 sm_lvl = _FineBSRLevelView(levels[li], self._fine_matvec)
             self.smoothers[li].refresh_from_level(sm_lvl)
+        ti.sync()
+        t3 = time.perf_counter()
         self.coarse_solver.refresh(levels[-1].A_csr)
         self.direct_factor_count = self.coarse_solver.factor_count
+        ti.sync()
+        # Seconds, each after a device sync: fine BSR values, level diagonals, smoother
+        # scaling and spectrum bounds, coarsest solve refactor.
+        self.last_refresh_timings = {
+            "bsr_s": t1 - t0,
+            "diagonals_s": t2 - t1,
+            "smoothers_s": t3 - t2,
+            "coarse_solve_s": time.perf_counter() - t3,
+        }
 
     def release(self) -> None:
         """Destroy the fields this cycle allocated (idempotent); ``levels`` and ``bsr_fine`` stay.
