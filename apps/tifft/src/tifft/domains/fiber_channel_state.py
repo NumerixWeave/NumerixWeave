@@ -3,6 +3,10 @@
 Entry points: ``FiberFamilyState``, ``fiber_channel_name``. The channel lives on the
 union of pure-yarn voxels and pair boxels carrying that yarn, indexed by channel
 dof ``d`` (sorted flat order); each participant maps its record slot via ``dof[k]``.
+
+On x slabs a rank holds the dofs of its own voxels. Every rank has every family, also one without a
+voxel on its slab (``n_dof == 0``; its fields then hold one unused entry), because the operator and
+the solver of the channel are collectives.
 """
 
 # No ``from __future__ import annotations``: Taichi resolves annotations at runtime.
@@ -74,50 +78,103 @@ class FiberFamilyState:
         formulation: str = "cohesive_plane",
         a1_latch: str = "live",
         cohesive_phase_mass: str = "reduced",
+        slab: Any = None,
     ) -> None:
+        self.slab = slab
         self.mat_id = int(mat_id)
         self.name = fiber_channel_name(mat_id)
-        if str(formulation) not in ("cohesive_plane", "wu_nguyen_axial"):
-            raise ValueError(f"fiber family {self.name}: unknown formulation {formulation!r}")
-        self.formulation = str(formulation)
-        self.is_axial_pf = self.formulation == "wu_nguyen_axial"
-        a = np.asarray(axis_unit, dtype=np.float64).reshape(3)
-        self.axis_unit = a
-        self.eta_F = float(eta_F)
-        self.beta = float(beta)
-        self.K_n_ref = float(K_n_ref)
-        self.K_s_ref = float(K_s_ref)
-        self.acoustic_ref = np.asarray(acoustic_ref, dtype=np.float64)
-        self.kappa_Gamma = float(kappa_Gamma)
-        self.X_t = float(X_t)
-        self.G_Ic = float(G_Ic)
-        self.ell = float(ell)
-        self.c_alpha = float(c_alpha)
-        self.sigma_s_gate = float(self.SIGMA_S_GATE)
-        if str(drive_envelope) not in ("live", "step"):
-            raise ValueError(
-                f"fiber family {self.name}: drive_envelope must be 'live' or 'step', "
-                f"got {drive_envelope!r}"
+
+        def checked() -> np.ndarray:
+            """Validate and store the arguments; returns the voxel mask of this process."""
+            if str(formulation) not in ("cohesive_plane", "wu_nguyen_axial"):
+                raise ValueError(f"fiber family {self.name}: unknown formulation {formulation!r}")
+            self.formulation = str(formulation)
+            self.is_axial_pf = self.formulation == "wu_nguyen_axial"
+            a = np.asarray(axis_unit, dtype=np.float64).reshape(3)
+            self.axis_unit = a
+            self.eta_F = float(eta_F)
+            self.beta = float(beta)
+            self.K_n_ref = float(K_n_ref)
+            self.K_s_ref = float(K_s_ref)
+            self.acoustic_ref = np.asarray(acoustic_ref, dtype=np.float64)
+            self.kappa_Gamma = float(kappa_Gamma)
+            self.X_t = float(X_t)
+            self.G_Ic = float(G_Ic)
+            self.ell = float(ell)
+            self.c_alpha = float(c_alpha)
+            self.sigma_s_gate = float(self.SIGMA_S_GATE)
+            if str(drive_envelope) not in ("live", "step"):
+                raise ValueError(
+                    f"fiber family {self.name}: drive_envelope must be 'live' or 'step', "
+                    f"got {drive_envelope!r}"
+                )
+            # ``ti.static`` at first launch; ``step`` only fills the diagnostic carrier.
+            self.drive_envelope = str(drive_envelope)
+            self.drive_envelope_step = self.drive_envelope == "step"
+            # Un-initiated branch of ``latched_cohesive_a1`` (``A1_LATCH_*``); ``ti.static``.
+            self.a1_latch = str(a1_latch)
+            self.a1_latch_mode = a1_latch_mode_code(a1_latch)
+            self.phase_mass_reduced = str(cohesive_phase_mass) == "reduced"
+            self.pf = pf
+            self.params = dict(params)
+            self.E_axial = float(self.params.get("E_axial", 0.0))
+            self.shape = tuple(int(s) for s in shape)
+            flat = np.asarray(active_flat, dtype=np.int64).reshape(-1)
+            if flat.size == 0 and slab is None:
+                raise ValueError(f"fiber family {self.name}: empty voxel union")
+            if not np.array_equal(flat, np.unique(flat)):
+                raise ValueError(
+                    f"fiber family {self.name}: active voxels must be sorted and unique"
+                )
+            self.active_flat = flat
+            self.n_dof = int(flat.shape[0])
+            # Mode-I (B = 0) seed of the coefficients.
+            if self.is_axial_pf:
+                a1_0 = float(self.pf.Params.a1)
+                gc_0 = 1.0
+            else:
+                a1_0 = float(cohesive_a1(self.K_n_ref, self.G_Ic, self.X_t))
+                gc_0 = float(gc_scale_of(self.eta_F, self.ell, self.c_alpha, self.G_Ic, self.G_Ic))
+            self.a1_seed = a1_0
+            self.gc_scale_seed = gc_0
+            self.spacing = tuple(float(v) for v in spacing)
+            mask = np.zeros(int(np.prod(self.shape)), dtype=bool)
+            mask[flat] = True
+            return mask.reshape(self.shape)
+
+        # The operator below is a collective on slabs, so whatever is refused on one rank has to be
+        # refused on every rank before it. Of the arguments, those of the config have to agree.
+        same = (self.mat_id, formulation, X_t, G_Ic, ell, c_alpha, drive_envelope, a1_latch)
+        what = f"the arguments of fiber family {self.name}"
+        mask = checked() if slab is None else slab.build(what, checked, same=same)
+        # Compact FD gradient restricted to the union; dof order == active_flat.
+        self.grad = build_compact_fd_neumann(
+            mask,
+            spacing=self.spacing,
+            periodic=(True, True, True),
+            q=self.gc_scale_seed * (2.0 * self.G_Ic * self.ell / self.c_alpha),
+            isolated_voxels=str(isolated_voxels),
+            dtype=ti_type,
+            slab=slab,
+        )
+        self.coverage: dict[str, Any] = self.grad.coverage.as_dict()
+        self.participants: list[Any] = []
+        if slab is None:
+            self._place_fields(ti_type)
+        else:
+            slab.build(
+                f"the state of fiber family {self.name}", lambda: self._place_fields(ti_type)
             )
-        # ``ti.static`` at first launch; ``step`` only fills the diagnostic carrier.
-        self.drive_envelope = str(drive_envelope)
-        self.drive_envelope_step = self.drive_envelope == "step"
-        # Un-initiated branch of ``latched_cohesive_a1`` (``A1_LATCH_*``); ``ti.static``.
-        self.a1_latch = str(a1_latch)
-        self.a1_latch_mode = a1_latch_mode_code(a1_latch)
-        self.phase_mass_reduced = str(cohesive_phase_mass) == "reduced"
-        self.pf = pf
-        self.params = dict(params)
-        self.E_axial = float(self.params.get("E_axial", 0.0))
-        self.shape = tuple(int(s) for s in shape)
-        flat = np.asarray(active_flat, dtype=np.int64).reshape(-1)
-        if flat.size == 0:
-            raise ValueError(f"fiber family {self.name}: empty voxel union")
-        if not np.array_equal(flat, np.unique(flat)):
-            raise ValueError(f"fiber family {self.name}: active voxels must be sorted and unique")
-        self.active_flat = flat
-        self.n_dof = int(flat.shape[0])
-        n = self.n_dof
+
+    def _place_fields(self, ti_type: Any) -> None:
+        """Allocate and seed the fields of this process."""
+        n = max(self.n_dof, 1)
+        if not np.array_equal(
+            self.grad.dof_to_flat.to_numpy()[: self.n_dof].astype(np.int64), self.active_flat
+        ):
+            raise RuntimeError(
+                f"fiber family {self.name}: compact operator dof order differs from the union order"
+            )
         scalars = {
             name: ti.field(ti_type)
             for name in (
@@ -140,7 +197,6 @@ class FiberFamilyState:
         }
         self.ell_axes = None
         self._ell_enabled = False
-        self.spacing = tuple(float(v) for v in spacing)
         self._ell_structure = ti.Vector.field(3, ti_type)
         self._ell_norm_max = ti.field(ti_type)
         contact_state = ti.field(ti.i32)
@@ -177,41 +233,12 @@ class FiberFamilyState:
             axial_builder = ti.FieldsBuilder()
             axial_builder.dense(ti.i, n).place(self.axial_active, self.axial_active_accepted)
             axial_builder.finalize()
-        # Mode-I (B = 0) seed of the coefficients.
-        from ticonstit.CompositeCohesive import cohesive_a1, gc_scale
-
-        if self.is_axial_pf:
-            a1_0 = float(self.pf.Params.a1)
-            gc_0 = 1.0
-        else:
-            a1_0 = float(cohesive_a1(self.K_n_ref, self.G_Ic, self.X_t))
-            gc_0 = float(gc_scale(self.eta_F, self.ell, self.c_alpha, self.G_Ic, self.G_Ic))
-        self.a1.from_numpy(np.full(n, a1_0, dtype=np.float32 if ti_type == ti.f32 else np.float64))
+        width = np.float32 if ti_type == ti.f32 else np.float64
+        self.a1.from_numpy(np.full(n, self.a1_seed, dtype=width))
         self.a1_accepted.copy_from(self.a1)
-        self.gc_scale.from_numpy(
-            np.full(n, gc_0, dtype=np.float32 if ti_type == ti.f32 else np.float64)
-        )
+        self.gc_scale.from_numpy(np.full(n, self.gc_scale_seed, dtype=width))
+        a = self.axis_unit
         self._axis_const = ti.Vector([float(a[0]), float(a[1]), float(a[2])], ti_type)
-        self.a1_seed = a1_0
-        self.gc_scale_seed = gc_0
-        # Compact FD gradient restricted to the union; dof order == active_flat.
-        mask = np.zeros(int(np.prod(self.shape)), dtype=bool)
-        mask[flat] = True
-        k0_0 = gc_0 * (2.0 * self.G_Ic * self.ell / self.c_alpha)
-        self.grad = build_compact_fd_neumann(
-            mask.reshape(self.shape),
-            spacing=tuple(float(v) for v in spacing),
-            periodic=(True, True, True),
-            q=k0_0,
-            isolated_voxels=str(isolated_voxels),
-            dtype=ti_type,
-        )
-        if not np.array_equal(self.grad.dof_to_flat.to_numpy().astype(np.int64), flat):
-            raise RuntimeError(
-                f"fiber family {self.name}: compact operator dof order differs from the union order"
-            )
-        self.coverage: dict[str, Any] = self.grad.coverage.as_dict()
-        self.participants: list[Any] = []
 
     @property
     def n_voxels(self) -> int:
@@ -442,6 +469,8 @@ class FiberFamilyState:
     def refresh_ell_ratio(self):
         """Freeze this channel's own band-normal closure before building its operator."""
         if self.ell_axes is not None:
+            if self.slab is not None:
+                raise NotImplementedError("the direction of ell_F is not available on x slabs")
             self._ell_enabled = True
             self._ell_gradient_structure()
             self._ell_close()

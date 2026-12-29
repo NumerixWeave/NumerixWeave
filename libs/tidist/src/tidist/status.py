@@ -30,6 +30,9 @@ The record
     ``message``    uint8[m]     the first failure's message, UTF-8, cut to m bytes
     ============== ============ =========================================================
 
+    A layout built with ``promises=True`` adds ``promised`` (uint8, 1 while the record is
+    the check of a promise) and ``promise`` (uint8[16], the promise key).
+
     All fields are little-endian and packed (no padding).
 
 The fold
@@ -41,6 +44,31 @@ The fold
     failed too. Every rank builds the same exception from the same gathered bytes. The
     exception carries ``failing_ranks`` (a tuple) as an attribute; on the rank whose own
     exception was recorded, it is raised ``from`` that exception.
+
+Promised exchanges
+    Local work that can fail often sits between the decision to run an exchange and the
+    exchange itself, for example scattering element forces before their reverse sum. A peer
+    that has already entered the exchange waits there for this rank's messages, where no
+    status check reaches it. The rule:
+
+    1. Before the work, :meth:`StepStatus.promise` runs a :meth:`~StepStatus.check` whose
+       records carry a key naming the exchange. A failure recorded earlier on any rank is
+       raised on every rank, and so is a disagreement between the ranks' keys, or a rank
+       that runs a plain check while its peers promise; in both cases nothing is promised.
+       Then the promise is recorded. A layout that carries keys is built with
+       ``promises=True``; every rank must build the same layout (the gather checks its
+       size), so a status without promises refuses :meth:`~StepStatus.promise` on every
+       rank alike, before anything is gathered. While a promise is open, :meth:`~StepStatus.check`
+       refuses to run: the peers may be waiting inside the exchange. The check of a promise
+       also clears the scalars contributed so far, like any check, so contribute the step's
+       scalars after the last promise.
+    2. Entering the exchange clears the promise (:meth:`~StepStatus.enter`).
+    3. If the work fails before the exchange is entered, :meth:`~StepStatus.boundary`
+       records the failure, runs the promised exchange exactly once so the peers can finish
+       it (this rank has sent nothing yet, so its peers receive one complete message set),
+       and raises the common failure at the check. The caller discards the failed trial.
+    4. A failure inside an entered exchange is never retried, since contributions may
+       already have been added: :func:`abort_entered_exchange` ends the job.
 """
 
 from __future__ import annotations
@@ -48,9 +76,10 @@ from __future__ import annotations
 import math
 import sys
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import IO, Any
+from typing import IO, Any, NoReturn
 
 import numpy as np
 
@@ -66,6 +95,9 @@ MAX_FAILURE_KINDS = 63
 DEFAULT_MESSAGE_BYTES = 512
 """Default capacity of the message field, in UTF-8 bytes."""
 
+PROMISE_KEY_BYTES = 16
+"""Bytes of the key that identifies a promised exchange in a status record."""
+
 DEFAULT_FAILURES: Mapping[str, type[BaseException]] = {"error": RuntimeError}
 """The failure kinds of a layout that declares none."""
 
@@ -75,10 +107,12 @@ __all__ = [
     "DEFAULT_FAILURES",
     "DEFAULT_MESSAGE_BYTES",
     "MAX_FAILURE_KINDS",
+    "PROMISE_KEY_BYTES",
     "SCALAR_OPS",
     "StatusLayout",
     "StatusService",
     "StepStatus",
+    "abort_entered_exchange",
     "install_abort_handler",
 ]
 
@@ -94,11 +128,14 @@ class StatusLayout:
         failures: ``(name, exception type)`` per failure kind; kind k is bit k.
         scalars: ``(name, op)`` per scalar, op in :data:`SCALAR_OPS`.
         message_bytes: capacity of the message field in bytes (>= 1).
+        promises: the record carries a ``promise`` field of :data:`PROMISE_KEY_BYTES` bytes,
+            so the ranks can agree on a promised exchange (:meth:`StepStatus.promise`).
     """
 
     failures: tuple[tuple[str, type[BaseException]], ...]
     scalars: tuple[tuple[str, str], ...] = ()
     message_bytes: int = DEFAULT_MESSAGE_BYTES
+    promises: bool = False
 
     @classmethod
     def build(
@@ -106,6 +143,7 @@ class StatusLayout:
         failures: Mapping[str, type[BaseException]] | None = None,
         scalars: Mapping[str, str] | None = None,
         message_bytes: int = DEFAULT_MESSAGE_BYTES,
+        promises: bool = False,
     ) -> StatusLayout:
         """Build and validate a layout; ``failures=None`` uses :data:`DEFAULT_FAILURES`.
 
@@ -137,7 +175,7 @@ class StatusLayout:
             or message_bytes < 1
         ):
             raise ValueError(f"message_bytes must be a positive int, got {message_bytes!r}")
-        return cls(tuple(kinds.items()), tuple(ops.items()), message_bytes)
+        return cls(tuple(kinds.items()), tuple(ops.items()), message_bytes, bool(promises))
 
     def record_dtype(self) -> np.dtype:
         """The packed little-endian structured dtype of one rank's record."""
@@ -148,6 +186,11 @@ class StatusLayout:
                 ("length", "<i4"),
                 ("scalars", "<f8", (len(self.scalars),)),
                 ("message", "u1", (self.message_bytes,)),
+                *(
+                    (("promised", "u1"), ("promise", "u1", (PROMISE_KEY_BYTES,)))
+                    if self.promises
+                    else ()
+                ),
             ]
         )
 
@@ -186,19 +229,156 @@ class StepStatus:
         failures: Mapping[str, type[BaseException]] | None = None,
         scalars: Mapping[str, str] | None = None,
         message_bytes: int = DEFAULT_MESSAGE_BYTES,
+        promises: bool = False,
     ) -> None:
         self._transport = transport
-        self.layout = StatusLayout.build(failures, scalars, message_bytes)
+        self.layout = StatusLayout.build(failures, scalars, message_bytes, promises)
         self._dtype = self.layout.record_dtype()
+        self._promise: tuple[Any, Callable[[], None], Callable[[], None] | None] | None = None
+        self._promise_key = b""
         self.reset()
 
     def reset(self) -> None:
-        """Clear this rank's record (local)."""
+        """Clear this rank's record (local). A promised exchange stays promised."""
         self._failures = 0
         self._first_kind = -1
         self._message = ""
         self._cause: BaseException | None = None
         self._scalars = [_IDENTITY[op] for _, op in self.layout.scalars]
+
+    # -- promised exchanges ---------------------------------------------------------------------
+
+    @property
+    def promised(self) -> Any:
+        """The record of the exchange promised and not yet entered, or ``None`` (local)."""
+        return None if self._promise is None else self._promise[0]
+
+    def promise(
+        self,
+        record: Any,
+        replay: Callable[[], None],
+        *,
+        key: bytes,
+        release: Callable[[], None] | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        """Establish, collectively, that every rank enters the same exchange next; see
+        "Promised exchanges" in the module docstring.
+
+        Runs the status check with ``key`` in this rank's record, so a failure any rank
+        recorded before the promise is raised on every rank, and ranks that promise
+        different exchanges (different keys) all raise a failure of the first declared kind;
+        in both cases nothing is promised. Then remembers ``record``, ``replay`` (the call
+        that runs the exchange once if this rank fails before entering it) and ``release``
+        (the call that drops the caller's bookkeeping when the promise is dropped unplayed).
+
+        Args:
+            record: the object that stands for the exchange; :meth:`enter` takes it back.
+            replay: runs the promised exchange.
+            key: :data:`PROMISE_KEY_BYTES` bytes naming the exchange, the same on every rank
+                that promises it (a hash of the field's name, schedule, operation and
+                options, say).
+            release: undoes the caller's own bookkeeping of the promise.
+            timeout: timeout of the check.
+
+        Raises:
+            RuntimeError: an exchange is already promised (local; nothing is gathered).
+            ValueError: the layout was built without ``promises=True`` (local, and alike on
+                every rank, whose layouts are the same).
+            The common failure of the check, also when this rank's key is not
+                :data:`PROMISE_KEY_BYTES` bytes or is all zero: the key problem is recorded
+                as a failure of the first declared kind, so the peers leave the check too.
+        """
+        if self._promise is not None:
+            raise RuntimeError(
+                f"an exchange is already promised ({self._promise[0]!r}); enter it first"
+            )
+        if not self.layout.promises:
+            raise ValueError("this status was built without promises=True")
+        data, problem = _normalized_key(key)
+        if problem is not None:
+            self.fail(problem)
+            self.check(timeout)
+            raise AssertionError("unreachable: the check raises the failure recorded above")
+        self._promise_key = data
+        try:
+            self.check(timeout)
+        finally:
+            self._promise_key = b""
+        self._promise = (record, replay, release)
+
+    def enter(self, record: Any) -> None:
+        """Clear the promise of ``record`` as its exchange is entered (local).
+
+        From here on the exchange is never replayed: a failure inside it ends the job
+        (:func:`abort_entered_exchange`).
+
+        Raises:
+            RuntimeError: ``record`` is not the promised exchange.
+        """
+        if self._promise is None or self._promise[0] is not record:
+            raise RuntimeError(f"{record!r} is not the promised exchange")
+        self._promise = None
+
+    @contextmanager
+    def boundary(self, timeout: float | None = None) -> Iterator[None]:
+        """Run local work that may fail between collective points of a step.
+
+        On an exception raised inside, the rank records it, runs a promised exchange that it
+        has not entered yet exactly once (so the peers waiting in that exchange can finish),
+        and calls :meth:`check`, which raises the common failure on every rank; the caller
+        discards the failed trial. A failure that already is the common one (raised by a
+        check) passes through unchanged. Leaving the block normally with a promise not
+        entered is a failure of the same kind. A normal exit runs no collective.
+
+        A ``BaseException`` that is not an ``Exception`` (``KeyboardInterrupt``,
+        ``SystemExit``) is not reported: on several ranks the transport is aborted
+        (:func:`abort_entered_exchange`), whether or not a promise is open, since the peers
+        may be waiting inside a promised exchange or inside the gather of a promise this
+        rank never reached. On one rank the promise and the record are dropped and the
+        exception propagates.
+        """
+        try:
+            yield
+        except Exception as exc:
+            if getattr(exc, "failing_ranks", None) is not None and self._promise is None:
+                raise
+            self.fail(exc)
+            self._replay()
+            self.check(timeout)
+            raise  # unreachable: check raises for the failure recorded above
+        except BaseException:
+            if self._transport.size() > 1:
+                abort_entered_exchange(self._transport, "promised")
+            self._drop_promise()
+            self.reset()
+            raise
+        if self._promise is not None:
+            self.fail(f"the promised exchange {self._promise[0]!r} was never entered")
+            self._replay()
+            self.check(timeout)
+
+    def _replay(self) -> None:
+        """Run the open promise once. If the replay itself raises (on one rank, where an
+        exchange failure is raised rather than aborted), this rank's record is cleared so a
+        later check does not report the stale failure."""
+        if self._promise is None:
+            return
+        _, replay, _ = self._promise
+        self._promise = None
+        try:
+            replay()
+        except BaseException:
+            self.reset()
+            raise
+
+    def _drop_promise(self) -> None:
+        if self._promise is None:
+            return
+        _, _, release = self._promise
+        self._promise = None
+        if release is not None:
+            release()
 
     @property
     def failed(self) -> bool:
@@ -240,6 +420,9 @@ class StepStatus:
         record["length"] = len(payload)
         record["scalars"][0] = self._scalars
         record["message"][0, : len(payload)] = np.frombuffer(payload, dtype=np.uint8)
+        if self.layout.promises and self._promise_key:
+            record["promised"] = 1
+            record["promise"][0] = np.frombuffer(self._promise_key, dtype=np.uint8)
         return record.view(np.int8)
 
     def check(self, timeout: float | None = None) -> dict[str, float]:
@@ -250,7 +433,13 @@ class StepStatus:
 
         Raises:
             The exception type of the lowest failing rank's first failure kind, on every rank.
+            RuntimeError: an exchange is promised and not entered (local): the peers may be
+                waiting inside it, not in this check.
         """
+        if self._promise is not None:
+            raise RuntimeError(
+                f"{self._promise[0]!r} is promised; enter it before the next status check"
+            )
         own = self.encode()
         cause = self._cause
         self.reset()
@@ -270,6 +459,25 @@ class StepStatus:
         }
 
 
+def _normalized_key(key: Any) -> tuple[bytes, str | None]:
+    """``key`` as bytes, read once, and why it cannot name a promised exchange (or ``None``).
+
+    Reading it is part of the check: a released ``memoryview`` raises here and becomes a
+    reported problem, not a local exception before the gather.
+    """
+    if not isinstance(key, (bytes, bytearray, memoryview)):
+        return b"", f"a promise key must be bytes, got {type(key).__name__}"
+    try:
+        data = bytes(key)
+    except Exception as exc:
+        return b"", f"a promise key could not be read: {type(exc).__name__}: {exc}"
+    if len(data) != PROMISE_KEY_BYTES:
+        return b"", f"a promise key has {PROMISE_KEY_BYTES} bytes, got {len(data)}"
+    if not any(data):
+        return b"", "a promise key must not be all zero"
+    return data, None
+
+
 def _truncate_utf8(text: str, limit: int) -> bytes:
     """``text`` as UTF-8, cut to at most ``limit`` bytes without splitting a character."""
     data = text.encode("utf-8", errors="replace")
@@ -282,7 +490,7 @@ def _failure(layout: StatusLayout, records: np.ndarray) -> BaseException | None:
     """The exception every rank raises for the gathered ``records``, or ``None``."""
     failing = tuple(int(r) for r in np.flatnonzero(records["failures"] != 0))
     if not failing:
-        return None
+        return _promise_disagreement(layout, records)
     first = records[failing[0]]
     kind = int(first["first_kind"])
     if not 0 <= kind < len(layout.failures):
@@ -294,6 +502,25 @@ def _failure(layout: StatusLayout, records: np.ndarray) -> BaseException | None:
         text += f" (also failed: rank {', '.join(str(r) for r in failing[1:])})"
     error = layout.failures[kind][1](text)
     error.failing_ranks = failing  # type: ignore[attr-defined]
+    return error
+
+
+def _promise_disagreement(layout: StatusLayout, records: np.ndarray) -> BaseException | None:
+    """The failure every rank raises when ranks promised different exchanges, or ``None``."""
+    if not layout.promises:
+        return None
+    keys = [
+        bytes(row) if flag else None
+        for flag, row in zip(records["promised"], records["promise"], strict=True)
+    ]
+    differing = tuple(r for r, key in enumerate(keys) if key != keys[0])
+    if not differing:
+        return None
+    detail = ", ".join(
+        f"rank {r}: {'nothing' if key is None else key.hex()}" for r, key in enumerate(keys)
+    )
+    error = layout.failures[0][1](f"ranks promised different exchanges ({detail})")
+    error.failing_ranks = differing  # type: ignore[attr-defined]
     return error
 
 
@@ -313,10 +540,15 @@ class StatusService:
         failures: Mapping[str, type[BaseException]] | None = None,
         scalars: Mapping[str, str] | None = None,
         message_bytes: int = DEFAULT_MESSAGE_BYTES,
+        promises: bool = False,
     ) -> StepStatus:
         """A new :class:`StepStatus` with this layout on the context's transport."""
         return StepStatus(
-            self._transport, failures=failures, scalars=scalars, message_bytes=message_bytes
+            self._transport,
+            failures=failures,
+            scalars=scalars,
+            message_bytes=message_bytes,
+            promises=promises,
         )
 
     def install_abort_handler(
@@ -324,6 +556,34 @@ class StatusService:
     ) -> Callable[[], None]:
         """:func:`install_abort_handler` for the context's transport."""
         return install_abort_handler(self._transport, errorcode=errorcode, stream=stream)
+
+
+def abort_entered_exchange(
+    transport: Transport, what: str, *, errorcode: int = 1, stream: IO[str] | None = None
+) -> NoReturn:
+    """End the job after an exception inside an exchange this rank had entered.
+
+    Call it from the ``except`` block that caught the exception. Once a rank has entered an
+    exchange, its peers may be blocked waiting for its messages, where no status check
+    reaches them, and an assembly may already have added some contributions into owned
+    entries, so running it again could add them twice. The transport's abort ends the job
+    instead: under MPI every rank at once; otherwise this process, whose peers then fail
+    when they see the connection close, at the latest at their transport timeout. The
+    traceback goes to ``stream`` (default ``sys.stderr``) first. On one rank there is no peer
+    to free, and the exception is re-raised instead.
+    """
+    if transport.size() == 1:
+        raise  # re-raises the exception the calling except block caught
+    out = sys.stderr if stream is None else stream
+    try:
+        out.write(
+            f"tidist: rank {transport.rank()} of {transport.size()} failed inside the {what} "
+            "exchange; aborting the job\n"
+        )
+        traceback.print_exc(file=out)
+        out.flush()
+    finally:
+        transport.abort(errorcode)
 
 
 def install_abort_handler(

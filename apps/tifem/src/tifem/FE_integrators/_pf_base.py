@@ -1,4 +1,4 @@
-"""Shared phase-field kernels (residual, stiffness, matvec, preconditioner, damage lump): ``PFIntegratorBase``.
+"""Shared phase-field kernels (residual, energy change, stiffness, matvec, preconditioner, damage lump): ``PFIntegratorBase``.
 
 Per-driver model: each instance assembles a single driver into its bound Phi / Force / KPF
 fields; the coupled spall + shear case uses two integrator instances. The bindings and the
@@ -625,6 +625,162 @@ class PFIntegratorBase(FBarKinematicsMixin, EigenstrainKinematicsMixin):
                 # reaction tangent does not bound the sweep.
                 if PhiVec.min() < 1.0 - _REACTION_SATURATION_ROOM:
                     ti.atomic_max(self._f_reaction_max[0], k2_max)
+
+    def PF_dE(self, phi_new, phi_old, out):
+        """Add this driver's energy change ``E(phi_new) - E(phi_old)`` into ``out`` (f64).
+
+        The energy is the one whose gradient ``PF_R`` assembles (see ``_pf_r_range``), with the
+        drive frozen at ``phi_old``: the field the box solve assembled its model at. Neither
+        field reads ``dPhi``. ``out[0]`` receives the change, ``out[1]`` the sum of
+        ``|E_e(phi_new)| + |E_e(phi_old)|`` over the elements whose nodal values differ (the
+        scale of the change's round-off) and ``out[2]`` the number of elements with a
+        non-finite nodal value, which are skipped.
+        """
+        self._pf_de_range(self._owned_count, phi_new, phi_old, out)
+
+    @ti.func
+    def _density_f64(self, pf: ti.template(), d, d_comb, H):
+        """``Gc/(c_alpha ell) alpha(d) + (1 - kappa) omega(d_c) H`` with f64 arguments.
+
+        Its d-derivative is one family's ``a0 + s0`` of ``PF_R``, the ``(1 - d_o)`` factor of
+        combined coupling included (``d_c = 1 - (1 - d)(1 - d_o)``, ``d_c = d`` otherwise).
+        """
+        crack = ti.cast(pf.Params.Gc, ti.f64) / (
+            ti.cast(pf.Params.c_alpha, ti.f64) * ti.cast(pf.Params.ell, ti.f64)
+        )
+        one_minus_kappa = ti.f64(1.0) - ti.cast(pf.Params.kappa, ti.f64)
+        return crack * pf.alpha(d) + one_minus_kappa * H * pf.omega_a1(d_comb, pf.Params.a1)
+
+    @ti.kernel
+    def _pf_de_range(
+        self, stop: ti.i32, phi_new: ti.template(), phi_old: ti.template(), out: ti.template()
+    ):
+        """Per element, the energy at both fields evaluated in f64 from the stored values.
+
+        The nodal values, shape functions, drive and volumes are read in the field precision
+        and cast to f64 before the density is formed, so in an f32 run the difference keeps
+        the accuracy of f64 arithmetic instead of losing it to the cancellation of two f32
+        energies. Unchanged elements are skipped and add exactly zero.
+        """
+        for index in range(stop):
+            element = self._element_from_range(index)
+            phase_row = self._phase_element_row(element)
+            if ti.static(self._erosion):
+                if self._f_eroded[element] != 0:
+                    continue
+            Pn = self._gather_phase(element, phase_row, phi_new)
+            Po = self._gather_phase(element, phase_row, phi_old)
+            finite_nodes = True
+            moved = ti.f64(0.0)
+            for i in ti.static(range(self.nverts)):
+                if not (finite_as(Pn[i], self.float_ti) and finite_as(Po[i], self.float_ti)):
+                    finite_nodes = False
+                moved = ti.max(moved, ti.abs(ti.cast(Pn[i], ti.f64) - ti.cast(Po[i], ti.f64)))
+            if not finite_nodes:
+                ti.atomic_add(out[2], ti.f64(1.0))
+                continue
+            if moved == ti.f64(0.0):
+                continue
+            Pn64 = Pn.cast(ti.f64)
+            Po64 = Po.cast(ti.f64)
+            Pother64 = Pn64 * ti.f64(0.0)
+            if ti.static(self._pf_coupling_combined):
+                Pother64 = self._gather_phase(element, phase_row, self._f_phi_other).cast(ti.f64)
+            Nodes_xyz = self.Sim.get_el_pos(element)
+            e_new = ti.f64(0.0)
+            e_old = ti.f64(0.0)
+            de = ti.f64(0.0)
+            for GPi in ti.ndrange(self.Sim.element.nGP):
+                K_el = self.Sim.K_by_mat[self.Sim.mat_id_ti[element]]
+                mu_el = self.Sim.mu_by_mat[self.Sim.mat_id_ti[element]]
+                SF = self.Sim.element.SF_at_GP(GPi)
+                SF64 = SF.cast(ti.f64)
+                d_new = (SF64 * Pn64).sum()
+                d_old = (SF64 * Po64).sum()
+                d_other = (SF64 * Pother64).sum()
+                dc_new = d_new
+                dc_old = d_old
+                if ti.static(self._pf_coupling_combined):
+                    dc_new = ti.f64(1.0) - (ti.f64(1.0) - d_new) * (ti.f64(1.0) - d_other)
+                    dc_old = ti.f64(1.0) - (ti.f64(1.0) - d_old) * (ti.f64(1.0) - d_other)
+                Hold = ti.cast(ti.f64(0.0), self.float_ti)
+                if ti.static(self._uses_history):
+                    Hold = self._f_hist[phase_row, GPi]
+                # The drive at the mechanical damage phi_old, in the field precision as in PF_R.
+                d_mech = self.Sim.element.val_at_GP(GPi, Po)
+                f_new = ti.f64(0.0)
+                f_old = ti.f64(0.0)
+                k0 = ti.f64(0.0)
+                lump_w = SF64 * ti.f64(0.0)
+                if ti.static(self._lump_reaction):
+                    s2 = (SF64 * SF64).sum()
+                    lump_w = SF64 * SF64 / s2
+                if ti.static(self._drive_shear and self._constitutive.has_asb):
+                    pf = self._constitutive.PF_ASB
+                    d_mech_asb = d_mech
+                    if ti.static(self._pf_coupling_combined):
+                        one = ti.cast(ti.f64(1.0), self.float_ti)
+                        d_other_mech = self.Sim.element.val_at_GP(
+                            GPi, self._gather_phase(element, phase_row, self._f_phi_other)
+                        )
+                        d_mech_asb = one - (one - d_mech) * (one - d_other_mech)
+                    g_mech = pf.degradation(d_mech_asb)
+                    H = ti.cast(self._shear_drive(element, GPi, K_el, mu_el, g_mech, Hold), ti.f64)
+                    f_new += self._reaction_energy(pf, d_new, dc_new, Pn64, Pother64, lump_w, H)
+                    f_old += self._reaction_energy(pf, d_old, dc_old, Po64, Pother64, lump_w, H)
+                    k0 += self._k0_f64(pf)
+                if ti.static(self._drive_spall and self._constitutive.has_spall):
+                    pf = self._constitutive.PF_Spall
+                    H = ti.cast(
+                        self._spall_drive(element, GPi, Nodes_xyz, K_el, mu_el, Hold, d_mech),
+                        ti.f64,
+                    )
+                    f_new += self._reaction_energy(pf, d_new, dc_new, Pn64, Pother64, lump_w, H)
+                    f_old += self._reaction_energy(pf, d_old, dc_old, Po64, Pother64, lump_w, H)
+                    k0 += self._k0_f64(pf)
+                _J, dN_dxyz = self.Sim.element.Jacobian_mat(GPi, Nodes_xyz)
+                dN64 = dN_dxyz.cast(ti.f64)
+                g_new = dN64.transpose() @ Pn64
+                g_old = dN64.transpose() @ Po64
+                wV = ti.cast(self.Sim.Vol0[element, GPi], ti.f64) * ti.cast(
+                    self.Sim.element.GPs[GPi][3], ti.f64
+                )
+                half_k0 = ti.f64(0.5) * k0
+                e_new += wV * (f_new + half_k0 * g_new.dot(g_new))
+                e_old += wV * (f_old + half_k0 * g_old.dot(g_old))
+                de += wV * ((f_new - f_old) + half_k0 * (g_new - g_old).dot(g_new + g_old))
+            ti.atomic_add(out[0], de)
+            ti.atomic_add(out[1], ti.abs(e_new) + ti.abs(e_old))
+
+    @ti.func
+    def _k0_f64(self, pf: ti.template()):
+        """``k0 = 2 Gc ell / c_alpha`` of one family (the ``PF_R`` gradient coefficient), f64."""
+        return (
+            ti.f64(2.0)
+            * ti.cast(pf.Params.Gc, ti.f64)
+            * ti.cast(pf.Params.ell, ti.f64)
+            / ti.cast(pf.Params.c_alpha, ti.f64)
+        )
+
+    @ti.func
+    def _reaction_energy(self, pf: ti.template(), d, d_comb, P64, Pother64, lump_w, H):
+        """One family's reaction density at a Gauss point, f64.
+
+        Consistent elements: ``f(d_g; H_g)``. HEX20 (``_lump_reaction``): the reaction at the
+        nodes with the HRZ weights ``W_gi = N_i^2 / sum_j N_j^2``, ``sum_i W_gi f(phi_i; H_g)``,
+        the energy whose gradient is the lumped ``PF_R`` reaction.
+        """
+        value = ti.f64(0.0)
+        if ti.static(self._lump_reaction):
+            for i in range(self.nverts):
+                d_i = P64[i]
+                dc_i = d_i
+                if ti.static(self._pf_coupling_combined):
+                    dc_i = ti.f64(1.0) - (ti.f64(1.0) - d_i) * (ti.f64(1.0) - Pother64[i])
+                value += lump_w[i] * self._density_f64(pf, d_i, dc_i, H)
+        else:
+            value = self._density_f64(pf, d, d_comb, H)
+        return value
 
     def PF_K(self):
         """Write the tangent rows owned by this driver."""

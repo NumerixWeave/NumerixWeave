@@ -19,8 +19,8 @@ residual evaluation every pair boxel solves its own rank-one laminate
 equilibrium `r(a) = (P⁺ − P⁻)n = 0`; the condensed `9×9` tangent is
 cached and **replayed** by every Krylov action, never re-solved.
 
-The printed report is the F6 four-**physical**-phase report (`⟨P⟩_p`,
-`⟨σ⟩_p` for IDs `0–3` only) plus the F6.4 local-solve diagnostics
+The printed report is the four-**physical**-phase report (`⟨P⟩_p`,
+`⟨σ⟩_p` for IDs `0–3` only) plus the local-solve diagnostics
 (iteration and back-projection distributions, failure reasons, the `J^±`
 range) and CPU timings. Runtime IDs `4–10` are never reported as phases.
 
@@ -47,12 +47,12 @@ Taichi compilation of the `9×9` tangent kernels.
 
 | Block | Role |
 |---|---|
-| `physics.mechanics.formulation: finite_strain` | Selects the 9-component DOF, the non-symmetric Green operator, and the F5 composite pair dispatch |
+| `physics.mechanics.formulation: finite_strain` | Selects the 9-component DOF, the non-symmetric Green operator, and the composite pair dispatch |
 | `materials` ids `0–3` | Four **distinct** `HyperElasticNeoHookeanLogJ` phases; `(E, ν)` or `(λ, μ)`, never a mixture |
 | `microstructure.type: composite_boxel_bundle` | Fine labels + block shape + six pair HDF5s |
-| `composite_boxel.local_solver` | The plan §13.2 local-Newton block: `rel_tol`, `abs_tol`, `max_iter`, `warm_start`, `selective_backprojection` |
+| `composite_boxel.local_solver` | The local-Newton block: `rel_tol`, `abs_tol`, `max_iter`, `warm_start`, `selective_backprojection` |
 | `grid.dims: [4, 3, 2]` | Must match the assembled coarse shape |
-| `solver.mechanical` | `newton_krylov` + **`gmres`** — the F5.4 selection; the finite composite gate rejects `cg`/`minres` |
+| `solver.mechanical` | `newton_krylov` + **`gmres`**; the finite composite gate rejects `cg`/`minres` |
 | `loading.control: deformation_gradient` | All nine `F_*` components, ramped over the three increments |
 | `optimization.ti_type: f64` | Mandatory — the first finite-strain release is f64-only |
 | `output.fields` | `P` / `F` plus the seven frozen `combo_*` diagnostics |
@@ -70,10 +70,10 @@ Three gates will refuse a deck rather than run a wrong one:
 - **Four physical phase averages** — `⟨P⟩_p` (reference-volume weighted)
   and `⟨σ⟩_p` (current-volume weighted), aggregating pure voxels, pair
   constituents and Taylor constituents into the same four buckets.
-- **Local-solve diagnostics** — the F6.4 distributions plus the `J^±`
-  interval over all pair boxels.
+- **Local-solve diagnostics** — iteration and back-projection distributions
+  plus the `J^±` interval over all pair boxels.
 - **Cached-tangent counters** — local pair solve launches, cached-`K4`
-  applications, and the Gate-F7 probe: five pure `Apply_C_deps` calls
+  applications, and a probe: five pure `Apply_C_deps` calls
   must move the solve counter by exactly zero.
 - **CPU performance** — manager construction, solve wall time, and the
   compact composite storage in bytes.
@@ -83,7 +83,7 @@ Three gates will refuse a deck rather than run a wrong one:
 ## Emitted fields
 
 `output.format: npz` writes one archive per step containing `P`, `F` and
-the seven scattered §14.5 diagnostics:
+the seven scattered diagnostics:
 
 ```
 combo_local_iterations  combo_backprojection_count  combo_local_converged

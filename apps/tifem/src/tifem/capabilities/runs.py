@@ -10,7 +10,9 @@ import os
 import sys
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import Field, model_validator
 
 from nw_capabilities.contracts import (
     ArtifactDeclaration,
@@ -18,16 +20,30 @@ from nw_capabilities.contracts import (
     DiagnosticSource,
     DocumentEnvelope,
     EnvEntry,
+    RunOptions,
+    RunOptionsDescriptor,
     RunSpec,
     Severity,
     StagingAction,
     StagingEntry,
 )
+from nw_capabilities.input_files import named_input_files, replace_input_file
+from nw_capabilities.provider import DocumentRefusedError
+from nw_capabilities.run_launch import (
+    LaunchPlan,
+    describe_run_options,
+    devices_need_cuda,
+    launch_without_options,
+    plan_launch,
+)
 from tifem.capabilities.support.yaml_render import dump_config
+from tifem.parallel.admission import DECOMPOSITION, DECOMPOSITIONS
 
 from .documents import (
     APP_ID,
     DOCUMENT_VERSION,
+    INPUT_FILE_FIELDS,
+    INPUT_FOLDER_FIELDS,
     PROVIDER_REVISION,
     SCHEMA_ID,
     evaluate_document,
@@ -39,39 +55,33 @@ from .documents import (
 # No "metal": not supported on Metal (docs/backend_support.md); the run is refused up front.
 SUPPORTED_BACKENDS = frozenset({"cpu", "cuda", "vulkan"})
 DEFAULT_TAICHI_PRECISION = "f64"
-
-_INPUT_RESOURCES = (
-    ("/mesh/file", ("mesh", "file")),
-    ("/physics/damage/initial_damage/path", ("physics", "damage", "initial_damage", "path")),
-    ("/restart/restart_from", ("restart", "restart_from")),
-)
+#: Index of the binary field output of each rank, which ``tifem-to-vtu`` reads.
+RANK_MANIFESTS = "results/rank*/manifest.json"
 
 
-class RunPreparationError(ValueError):
+class TifemRunOptions(RunOptions):
+    """Run options of TiFEM."""
+
+    backend: Literal["cpu", "cuda", "vulkan"] | None = Field(
+        default=None,
+        title=RunOptions.model_fields["backend"].title,
+        description=RunOptions.model_fields["backend"].description,
+    )
+
+    @model_validator(mode="after")
+    def _devices_need_cuda(self) -> TifemRunOptions:
+        return devices_need_cuda(self)
+
+
+def tifem_run_options() -> RunOptionsDescriptor:
+    """What TiFEM offers on this machine."""
+    return describe_run_options(
+        APP_ID, TifemRunOptions, backends=("cpu", "cuda", "vulkan"), decomposed=True
+    )
+
+
+class RunPreparationError(DocumentRefusedError):
     """A document cannot safely be converted into a runnable specification."""
-
-    def __init__(self, message: str, diagnostics: tuple[Diagnostic, ...] = ()) -> None:
-        super().__init__(message)
-        self.diagnostics = diagnostics
-
-
-def _value_at(document: Any, tokens: tuple[str, ...]) -> Any:
-    current = document
-    for token in tokens:
-        if not isinstance(current, dict) or token not in current:
-            return None
-        current = current[token]
-    return current
-
-
-def _set_value(document: dict[str, Any], tokens: tuple[str, ...], value: Any) -> None:
-    current = document
-    for token in tokens[:-1]:
-        child = current.get(token)
-        if not isinstance(child, dict):
-            raise RunPreparationError(f"cannot stage resource at /{'/'.join(tokens)}")
-        current = child
-    current[tokens[-1]] = value
 
 
 def _identity_diagnostics(document: DocumentEnvelope) -> tuple[Diagnostic, ...]:
@@ -122,30 +132,42 @@ def _resolve_inputs(
     repository_root: Path,
 ) -> None:
     missing: list[Diagnostic] = []
-    for pointer, tokens in _INPUT_RESOURCES:
-        authored = _value_at(document.authored, tokens)
-        if authored is None:
-            continue
+    for pointer, authored in named_input_files(document.authored, INPUT_FILE_FIELDS):
         resolution = resolve_resource_path(
             authored,
             source=document.source,
             repository_root=repository_root,
+            folder=pointer in INPUT_FOLDER_FIELDS,
         )
         if not resolution.exists:
             missing.append(
                 Diagnostic(
                     code="tifem.run.input_missing",
                     severity=Severity.ERROR,
-                    message=f"Run input {authored!s} does not exist.",
+                    message=f"Run input {authored} does not exist.",
                     source=DiagnosticSource.PROVIDER,
                     pointer=pointer,
                     details=resolution.as_json(pointer),
                 )
             )
             continue
-        _set_value(staged, tokens, str(resolution.resolved))
+        replace_input_file(staged, pointer, str(resolution.resolved))
     if missing:
         raise RunPreparationError("one or more TiFEM run inputs are missing", tuple(missing))
+
+
+def _case_diagnostics(staged: dict[str, Any]) -> list[Diagnostic]:
+    """What the mesh and the output fields say, once every input path is absolute."""
+    from tifem.Sim_managers.config.loader import ConfigLoader
+
+    from .mesh_check import mesh_findings, output_findings
+
+    config = ConfigLoader.from_dict(staged)
+    findings = [*mesh_findings(config), *output_findings(config)]
+    blocking = tuple(item for item in findings if item.severity is Severity.ERROR)
+    if blocking:
+        raise RunPreparationError("the case does not fit its mesh", tuple(findings))
+    return findings
 
 
 def _contain_outputs(staged: dict[str, Any]) -> None:
@@ -170,12 +192,25 @@ def _contain_outputs(staged: dict[str, Any]) -> None:
             debug["step_diagnostics_csv"] = "diagnostics/step_diagnostics.csv"
 
 
+def _rank_artifacts(plan: LaunchPlan) -> tuple[ArtifactDeclaration, ...]:
+    """One index per rank. The field files are too many to collect; the runner names them as
+    far as the run's event limit allows."""
+    if plan.processes == 1:
+        return ()
+    return (ArtifactDeclaration(name="results", path=RANK_MANIFESTS),)
+
+
 def prepare_tifem_run(
     document: DocumentEnvelope,
     *,
     repository_root: str | Path,
+    options: RunOptions | None = None,
 ) -> RunSpec:
-    """Return a traceable, contained, argv-based run description."""
+    """Return a traceable, contained, argv-based run description.
+
+    Without ``options`` the run is one process on the service's backend, also for a document
+    with a decomposition.
+    """
     identity_diagnostics = _identity_diagnostics(document)
     if identity_diagnostics:
         raise RunPreparationError(
@@ -195,10 +230,23 @@ def prepare_tifem_run(
         raise RunPreparationError("TiFEM normalization did not produce a configuration mapping")
     staged = deepcopy(normalized.normalized)
     _resolve_inputs(staged, document, root)
+    if options is None:
+        plan = launch_without_options(_selected_backend())
+    else:
+        parallel = staged.get("parallel") or {}
+        chosen = parallel.get("decomposition")
+        plan = plan_launch(
+            options,
+            options_model=TifemRunOptions,
+            parallel=parallel,
+            # The one the document uses, or the one a refusal proposes.
+            decomposition=chosen if chosen in DECOMPOSITIONS else DECOMPOSITION,
+        )
+    # Reading the mesh takes the longest, so a refusal of the options does not wait for it.
+    remarks = _case_diagnostics(staged)
     _contain_outputs(staged)
     rendered = dump_config(staged)
     config_revision = f"sha256:{hashlib.sha256(rendered.encode('utf-8')).hexdigest()}"
-    backend = _selected_backend()
     schema = schema_bundle()
 
     return RunSpec(
@@ -208,9 +256,10 @@ def prepare_tifem_run(
             "tifem.capabilities.runner",
             "config.yaml",
             "--backend",
-            backend,
+            plan.backend,
             "--default-fp",
             DEFAULT_TAICHI_PRECISION,
+            *plan.runner_arguments(),
         ),
         env=(EnvEntry(name="HOME", value="runtime-home"),),
         staging=(
@@ -222,6 +271,7 @@ def prepare_tifem_run(
         ),
         artifacts=(
             ArtifactDeclaration(name="results", path="results/*"),
+            *_rank_artifacts(plan),
             ArtifactDeclaration(name="element-dumps", path="results/element_dumps/**/*"),
             ArtifactDeclaration(name="checkpoints", path="checkpoints/**/*"),
             ArtifactDeclaration(name="diagnostics", path="diagnostics/*"),
@@ -232,8 +282,10 @@ def prepare_tifem_run(
         document_schema_version=str(DOCUMENT_VERSION),
         document_schema_revision=schema.revision,
         staged_config_revision=config_revision,
-        backend=backend,
+        backend=plan.backend,
         taichi_default_fp=DEFAULT_TAICHI_PRECISION,
+        diagnostics=[item.model_dump(mode="json") for item in remarks],
+        **plan.record(),
     )
 
 
@@ -241,5 +293,7 @@ __all__ = [
     "DEFAULT_TAICHI_PRECISION",
     "SUPPORTED_BACKENDS",
     "RunPreparationError",
+    "TifemRunOptions",
     "prepare_tifem_run",
+    "tifem_run_options",
 ]

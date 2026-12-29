@@ -1,0 +1,32 @@
+{
+  "id": "L20261228-f83p",
+  "date_found": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.allocation.mat_phys_id_builder",
+    "file": "apps/tifem/src/tifem/Sim_managers/allocation/mat_phys_id_builder.py",
+    "symbol": "build, check_card_regions",
+    "line_hint": "where the regions of a card are looked up"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "asking how a card without elements can come about"
+  },
+  "symptom": "A deck with a wrong region number in a material card ran without a message when its other regions covered every element. The card had no effect.",
+  "root_cause": "A region that no element type had was skipped in the lookup, on the assumption that the later check for elements without a card reports every wrong name. That check sees missing elements, not names that match nothing.",
+  "fix": "The regions of every card are compared with the regions of the mesh file before anything is built. An unknown one is refused with the regions of the mesh and the closest one. A numbered set without cells is known and gives a warning; a decomposed run compares with the whole mesh on rank 0.",
+  "prevention": "A name from a configuration that matches nothing is an error at the lookup itself; do not rely on a later check to notice the consequence. Keep unknown and empty apart, and decide by the whole mesh, since a rank does not see every set. Test wrong names in a deck that is complete without them.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261228-jmc7"
+  ]
+}

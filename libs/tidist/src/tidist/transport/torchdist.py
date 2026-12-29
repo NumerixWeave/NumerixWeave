@@ -38,7 +38,13 @@ from .base import (
 INIT_METHOD_ENV = "NW_TIDIST_INIT_METHOD"
 """torch.distributed rendezvous URL (``env://``, ``file://``, ``tcp://``)."""
 
-__all__ = ["INIT_METHOD_ENV", "TorchDistributedTransport"]
+INLINE_BYTES = 1024
+"""A pickled object up to this size travels in one gloo gather, a larger one in two. The
+reductions of a solver iteration, one or a few floats, stay far below it."""
+
+_LENGTH_BYTES = 8
+
+__all__ = ["INIT_METHOD_ENV", "INLINE_BYTES", "TorchDistributedTransport"]
 
 
 def _env_rendezvous(env: Mapping[str, str]) -> str:
@@ -65,10 +71,12 @@ class TorchDistributedTransport(BaseTransport):
     after ``wait()`` returns, and releases it, and with it the collective's tensors, while
     holding the group's work mutex. If those tensors are Python-owned, freeing them needs the
     GIL. The C++ group, when destroyed, takes the same mutex to stop its workers, and the main
-    thread holds the GIL while it does. So the transport keeps the tensors of its latest
-    collective until :meth:`close` has dropped its last references to the groups (which joins
-    the workers), and frees the tensors only after that. Freeing them first, or freeing the
-    groups later with the transport object, can deadlock the process at exit.
+    thread holds the GIL while it does. So a worker must never free a Python-owned tensor:
+    every tensor given to a gloo collective stays referenced here (:meth:`_keep`) until gloo has
+    released it, which on a busy host can be several collectives later. :meth:`close` first drops
+    its last references to the groups (which joins the workers) and only then the tensors.
+    Freeing them first, or freeing the groups later with the transport object, can deadlock the
+    process at exit.
 
     ``environ`` (default ``os.environ``) supplies ``NW_TIDIST_INIT_METHOD``, ``MASTER_ADDR``
     and ``MASTER_PORT`` when the transport creates the default process group.
@@ -98,7 +106,7 @@ class TorchDistributedTransport(BaseTransport):
         self._dist = dist
         self._p2p: Any = None
         self._coll: Any = None
-        self._collective_tensors: tuple[Any, ...] = ()
+        self._collective_tensors: list[Any] = []
         env = os.environ if environ is None else environ
         self._owns_world = not dist.is_initialized()
         seconds = default_timeout() if timeout is None else _check_timeout(timeout)
@@ -141,25 +149,45 @@ class TorchDistributedTransport(BaseTransport):
 
     def allgather_object(self, obj: Any, timeout: float | None = None) -> list[Any]:
         self._check_open()
-        dist, torch = self._dist, self._torch
         seconds = self._timeout if timeout is None else _check_timeout(timeout)
         deadline = time.monotonic() + seconds
         payload = np.frombuffer(dumps(obj), dtype=np.uint8)
-        lengths = [torch.zeros(1, dtype=torch.int64) for _ in range(self._size)]
-        mine = torch.tensor([payload.size], dtype=torch.int64)
-        # Held on the transport, not only in locals: see the class docstring on teardown.
-        self._collective_tensors = (lengths, mine)
-        work = dist.all_gather(lengths, mine, group=self._coll, async_op=True)
-        self._wait_work(work, deadline, "collective (lengths)")
-        counts = [int(n) for n in lengths]
+        # The length and the first bytes travel together, so a small object needs one gather.
+        # Every rank sees all lengths, so all of them agree on whether a second one follows.
+        first = np.zeros(_LENGTH_BYTES + INLINE_BYTES, dtype=np.uint8)
+        first[:_LENGTH_BYTES] = np.frombuffer(np.int64(payload.size).tobytes(), dtype=np.uint8)
+        inline = payload[:INLINE_BYTES]
+        first[_LENGTH_BYTES : _LENGTH_BYTES + inline.size] = inline
+        blocks = self._gather_bytes(first, deadline, "collective (lengths)")
+        counts = [int(np.frombuffer(b[:_LENGTH_BYTES], dtype=np.int64)[0]) for b in blocks]
         width = max(counts)
-        padded = torch.zeros(width, dtype=torch.uint8)
-        padded[: payload.size] = torch.from_numpy(payload.copy())
-        gathered = [torch.zeros(width, dtype=torch.uint8) for _ in range(self._size)]
-        self._collective_tensors = (lengths, mine, padded, gathered)
-        work = dist.all_gather(gathered, padded, group=self._coll, async_op=True)
-        self._wait_work(work, deadline, "collective (payload)")
-        return [pickle.loads(g.numpy()[:n].tobytes()) for g, n in zip(gathered, counts)]
+        if width <= INLINE_BYTES:
+            blocks = [b[_LENGTH_BYTES:] for b in blocks]
+        else:
+            padded = np.zeros(width, dtype=np.uint8)
+            padded[: payload.size] = payload
+            blocks = self._gather_bytes(padded, deadline, "collective (payload)")
+        return [pickle.loads(b[:n]) for b, n in zip(blocks, counts)]
+
+    def _gather_bytes(self, block: np.ndarray, deadline: float, what: str) -> list[bytes]:
+        """One gloo gather of ``block``, which has the same size on every rank."""
+        dist, torch = self._dist, self._torch
+        mine = torch.zeros(block.size, dtype=torch.uint8)
+        mine[:] = torch.from_numpy(block)
+        gathered = [torch.zeros(block.size, dtype=torch.uint8) for _ in range(self._size)]
+        self._keep(mine, *gathered)
+        work = dist.all_gather(gathered, mine, group=self._coll, async_op=True)
+        self._wait_work(work, deadline, what)
+        return [g.numpy().tobytes() for g in gathered]
+
+    def _keep(self, *tensors: Any) -> None:
+        """Reference the tensors of a gloo collective until gloo has released them.
+
+        See the class docstring on teardown. A tensor that only Python still uses has the use
+        count 1; those are dropped here, so the list stays as short as gloo's backlog.
+        """
+        self._collective_tensors = [t for t in self._collective_tensors if t._use_count() > 1]
+        self._collective_tensors.extend(tensors)
 
     def barrier(self, timeout: float | None = None) -> None:
         self.allgather_object(None, timeout)
@@ -194,7 +222,7 @@ class TorchDistributedTransport(BaseTransport):
                 self._destroy_group(None)
         self._p2p = None
         self._coll = None
-        self._collective_tensors = ()
+        self._collective_tensors = []
 
     def _destroy_group(self, group: Any) -> None:
         """Unregister ``group`` (``None``: the default group); a missing group is ignored.

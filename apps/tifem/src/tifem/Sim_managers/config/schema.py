@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import warnings
 from pathlib import Path
@@ -14,10 +15,14 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    ValidationError,
+    ValidationInfo,
     field_validator,
     model_serializer,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticCustomError
 
 from nw_capabilities.experimental import (
     experimental_field,
@@ -26,7 +31,32 @@ from nw_capabilities.experimental import (
 )
 from tifem.Sim_managers.config.composite_boxel import CompositeBoxelConfig
 from tifem.Sim_managers.config.load_regions import WHOLE_BODY_REGIONS, whole_body_load_message
-from tifem.Sim_managers.config.predicates import ROOM_TEMPERATURE_K, uses_partial_explicit_spall
+from tifem.Sim_managers.config.predicates import (
+    ROOM_TEMPERATURE_K,
+    has_cohesive_interface,
+    uses_partial_explicit_spall,
+)
+from tisolvers.block_fallback import BlockFallback
+
+
+def _error_at(message: str, value: Any, *location: str | int) -> ValidationError:
+    """An error at ``location``, relative to the model whose validator raises it.
+
+    A plain ``ValueError`` from a model validator points at the whole model.
+    """
+    return ValidationError.from_exception_data(
+        "SimConfig",
+        [{"type": PydanticCustomError("value_error", message), "loc": location, "input": value}],
+    )
+
+
+def _named_node_set(region: str, use: str) -> str:
+    """``region``, refused when it is a whole-body alias, which ``use`` cannot take."""
+    if region in WHOLE_BODY_REGIONS:
+        raise ValueError(
+            f"{use} needs a named node set of the mesh; {region!r} stands for the whole body"
+        )
+    return region
 
 
 class MeshConfig(BaseModel):
@@ -35,11 +65,18 @@ class MeshConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     file: Path
-    element_type: Literal["hex8", "hex20", "tet4", "tet10", "mesh"] = Field(
+    element_type: Literal["hex8", "hex20", "tet4", "tet10", "wedge6", "mesh"] = Field(
         description=(
-            "'mesh' selects element types from disconnected HEX8/TET4 or HEX20/TET10 blocks."
+            "'mesh' selects element types from disconnected HEX8/TET4 or HEX20/TET10 blocks. "
+            "'wedge6' is the 6-node wedge, which exists only as an installed table: it needs "
+            "mesh.table_element naming a wedge table and runs with type: Law cards only, on "
+            "meshes of wedges only, read from Abaqus .inp or Gmsh .msh files, "
+            "with pressure loads on a face set or a node set; both output formats. "
+            "Experimental: needs allow_experimental: true."
         ),
-        json_schema_extra={"enum": ["hex8", "hex20", "tet4", "tet10", "hex8_full", "mesh"]},
+        json_schema_extra=experimental_values(
+            "wedge6", enum=["hex8", "hex20", "tet4", "tet10", "wedge6", "hex8_full", "mesh"]
+        ),
     )
     dim: Literal[2, 3] = Field(default=3, description="Spatial dimension (2 or 3)")
     scale_factor: float = Field(
@@ -111,6 +148,19 @@ class MeshConfig(BaseModel):
             "element_type. Both coexist; they are not mutually exclusive."
         ),
     )
+    precrack_block: str | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Optional name of a second cohesive block whose faces start fully failed (a "
+            "pre-existing crack): no shear and no tension, the normal penalty in compression. "
+            "Authored like cohesive_block, as two coincident face sets '<name>' (bottom) and "
+            "'<name>_top', with the same face type. It joins cohesive_block in the one "
+            "CohesiveInterface element and shares its law, quadrature and tangent form. "
+            "Given without cohesive_block, it is the whole interface: every face starts "
+            "failed. Experimental: needs allow_experimental: true."
+        ),
+    )
     cohesive_quadrature: Literal["newton_cotes", "gauss"] = Field(
         default="newton_cotes",
         description=(
@@ -120,7 +170,7 @@ class MeshConfig(BaseModel):
             "negative corner-weight tangent diagonals (worse implicit "
             "conditioning). 'gauss' is positive-weighted (better-conditioned "
             "for implicit/mode-I DCB) but can oscillate. Only consulted when "
-            "cohesive_block is set."
+            "cohesive_block or precrack_block is set."
         ),
     )
     cohesive_tangent: Literal["assembled", "matrix_free"] = Field(
@@ -133,7 +183,42 @@ class MeshConfig(BaseModel):
             "integration point (9*nGP values per element), refreshed at every "
             "operator update, and applies it to a vector directly; the tangent "
             "diagonal of the preconditioner is formed from the same moduli. Only "
-            "consulted when cohesive_block is set."
+            "consulted when cohesive_block or precrack_block is set."
+        ),
+    )
+    cohesive_tangent_variant: Literal["symmetric", "exact"] = Field(
+        default="symmetric",
+        json_schema_extra=experimental_values("exact"),
+        description=(
+            "Which tangent of the cohesive law the implicit solve uses, in either storage form "
+            "of cohesive_tangent. 'symmetric' (default) keeps the symmetric part of the "
+            "derivative of the traction with the opening. 'exact' keeps the whole derivative, "
+            "which is not symmetric in mixed mode while the damage grows; Newton took far "
+            "fewer iterations there in the cases run, with the tangent rebuilt at every "
+            "iteration. In pure mode I the two are the same. Both leave "
+            "out the change of the interface's frame and area with the displacement. 'exact' "
+            "needs a cohesive interface, quasi-static newton_krylov or newton_raphson, "
+            "and solver.mechanical.linear_solver 'direct' with preconditioner 'none', or "
+            "'gmres', 'gmres_fused' (not with solver.path 'arc_length' or implicit rollers), "
+            "'fgmres' or 'bicgstab' with 'none', 'diagonal' or 'block_jacobi'; anything "
+            "else is refused. The equations solved do not depend on it. Experimental: "
+            "needs allow_experimental: true. docs/apps/tifem/workflows/cohesive-interface.md."
+        ),
+    )
+    cohesive_regions: list[CohesiveRegion] | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Parts of the cohesive interface with properties or a start state of their own "
+            "(defects, weak zones, partial delaminations). Each region selects interface "
+            "elements by one selector (element_set, node_set, box or sphere; box and sphere "
+            "test the element centroid in reference coordinates) and gives one effect: "
+            "'scale' factors on the law's strengths, toughnesses and stiffnesses, 'law' a "
+            "full replacement card of the same law family, or 'initial_damage' in [0, 1] "
+            "(1 = debonded, as mesh.precrack_block). Two regions that set properties may not "
+            "share an element, nor may two that set initial damage; a property region and a "
+            "damage region may. Needs cohesive_block or precrack_block. Experimental: needs "
+            "allow_experimental: true. docs/apps/tifem/workflows/cohesive-interface.md."
         ),
     )
     volumetric: Literal["standard", "fbar"] = Field(
@@ -163,6 +248,43 @@ class MeshConfig(BaseModel):
             "Set only with volumetric='fbar'; stays None with 'standard'."
         ),
     )
+    table_element: str | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Name of an element from an installed numerixweave-target/1 package (an entry "
+            "point of numerixweave.elements), used instead of the built-in element of "
+            "element_type. The table is hash-checked and checked statically before the run; "
+            "the element's rules decide the integration points. Only with type: Law cards; "
+            "an 8-node hexahedron with its nodes in VTK order on element_type='hex8' meshes, "
+            "or a 6-node wedge in any node order on element_type='wedge6' meshes, whose cells "
+            "the reader puts in the table's order. "
+            "A name, never a file. Unset (default): the built-in element. Experimental: "
+            "needs allow_experimental: true."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _serialize_mesh(self, handler: SerializerFunctionWrapHandler):
+        """Omit ``cohesive_tangent_variant`` at its default, so configs without it dump, and
+        their checkpoints hash, as before."""
+        payload = handler(self)
+        if isinstance(payload, dict) and self.cohesive_tangent_variant == "symmetric":
+            payload.pop("cohesive_tangent_variant", None)
+        return payload
+
+    @field_validator("table_element")
+    @classmethod
+    def _table_element_is_a_name(cls, value: str | None) -> str | None:
+        """An installed element is chosen by its name; a path or a file is refused."""
+        from tifem.Sim_managers.config.table_elements import is_element_name
+
+        if value is not None and not is_element_name(value):
+            raise ValueError(
+                f"mesh.table_element must be the name of an installed element (an entry point "
+                f"of numerixweave.elements), not a file or a path; got {value!r}"
+            )
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -182,16 +304,78 @@ class MeshConfig(BaseModel):
         return {**data, "element_type": "hex8", "integration": "full"}
 
     @model_validator(mode="after")
+    def _check_precrack_block(self) -> MeshConfig:
+        """The two blocks of the cohesive interface have names of their own.
+
+        ``cohesive_block`` holds the intact faces and ``precrack_block`` the faces that start
+        failed. Either may be given alone: an interface whose faces are all pre-cracked has
+        no intact block. A blank name is refused for either block: it reads as "no block"
+        further down and would drop the interface, or the pre-crack, without a word.
+        """
+        for key in ("cohesive_block", "precrack_block"):
+            name = getattr(self, key)
+            if name is not None and not name.strip():
+                raise ValueError(
+                    f"mesh.{key} is blank ({name!r}); name the mesh block, or omit the key "
+                    "to run without it."
+                )
+        if self.precrack_block is None or self.cohesive_block is None:
+            return self
+        if self.precrack_block == self.cohesive_block:
+            raise ValueError(
+                f"mesh.precrack_block and mesh.cohesive_block name the same block "
+                f"{self.cohesive_block!r}; the pre-cracked faces need their own block."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_cohesive_regions(self) -> MeshConfig:
+        """Regions need an interface, have distinct names, and are not an empty list."""
+        regions = self.cohesive_regions
+        if regions is None:
+            return self
+        if self.cohesive_block is None and self.precrack_block is None:
+            raise ValueError(
+                "mesh.cohesive_regions needs a cohesive interface: set mesh.cohesive_block "
+                "or mesh.precrack_block."
+            )
+        if not regions:
+            raise ValueError(
+                "mesh.cohesive_regions is an empty list; give at least one region or omit the key."
+            )
+        seen: dict[str, int] = {}
+        for index, region in enumerate(regions):
+            if region.name in seen:
+                raise ValueError(
+                    f"mesh.cohesive_regions[{index}].name: {region.name!r} is also the name of "
+                    f"mesh.cohesive_regions[{seen[region.name]}]; region names must be distinct."
+                )
+            seen[region.name] = index
+        return self
+
+    @model_validator(mode="after")
+    def _wedge6_needs_its_table(self) -> MeshConfig:
+        """The 6-node wedge has no built-in element: it is the element of an installed table."""
+        if self.element_type == "wedge6" and self.table_element is None:
+            raise ValueError(
+                "mesh.element_type='wedge6' needs mesh.table_element naming an installed wedge "
+                "table (an entry point of numerixweave.elements): the wedge exists only as a "
+                "table element"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _resolve_default_integration(self) -> MeshConfig:
         """Resolve an omitted ``integration`` (issue #533).
 
         HEX8 defaults to the rank-sufficient 2x2x2 rule; with ``hourglass_control`` set the
-        omitted key means the one-point element that control stabilises. The other element
-        types ignore the knob and record their legacy ``'reduced'``.
+        omitted key means the one-point element that control stabilises. A table element's
+        own rules decide its points, so ``wedge6`` records ``'full'``, the value a Law card
+        needs. The other element types ignore the knob and record their legacy ``'reduced'``.
         """
         if "integration" in self.model_fields_set:
             return self
-        if self.element_type not in {"hex8", "mesh"} or self.hourglass_control != "none":
+        if self.element_type not in {"hex8", "mesh", "wedge6"} or self.hourglass_control != "none":
             self.integration = "reduced"
         return self
 
@@ -208,9 +392,10 @@ class MeshConfig(BaseModel):
                 "spurious modes, and adding the stabilisation would double-count the "
                 "deviatoric stiffness."
             )
-        if self.cohesive_block is not None:
+        if self.cohesive_block is not None or self.precrack_block is not None:
             raise ValueError(
-                f"hourglass_control='{self.hourglass_control}' does not support a cohesive_block."
+                f"hourglass_control='{self.hourglass_control}' does not support a cohesive "
+                "interface (mesh.cohesive_block, mesh.precrack_block)."
             )
         return self
 
@@ -241,8 +426,11 @@ class MeshConfig(BaseModel):
                 "the one-point HEX8 already has one dilatation per element, and HEX20 / the "
                 "tetrahedra have no F-bar implementation."
             )
-        if self.cohesive_block is not None:
-            raise ValueError("mesh.volumetric='fbar' does not support a cohesive_block.")
+        if self.cohesive_block is not None or self.precrack_block is not None:
+            raise ValueError(
+                "mesh.volumetric='fbar' does not support a cohesive interface "
+                "(mesh.cohesive_block, mesh.precrack_block)."
+            )
         if self.fbar_jbar is None:
             # Written back so a dumped config reloads to the same J_bar.
             self.fbar_jbar = "centroid"
@@ -294,6 +482,29 @@ class MechanicsConfig(BaseModel):
             "on those two routes; 'consistent' requires those three settings."
         ),
     )
+    element_tangent: Literal["stored", "quadrature"] = Field(
+        default="stored",
+        json_schema_extra=experimental_values("quadrature"),
+        description=(
+            "How the tangent is kept for an implicit solve. 'stored' (default) keeps one "
+            "dense matrix per element, (3 n)^2 values for n nodes. 'quadrature' is experimental "
+            "(needs allow_experimental: true): no element matrix is allocated, and every "
+            "application of the tangent is evaluated at the quadrature points from the nodal "
+            "fields. Total-Lagrangian laws other than the constant-stiffness St.-Venant-Kirchhoff "
+            "one, and that one with an eigenstrain, keep 27 values per point; plastic and GTN "
+            "cards keep 27, plastic cards with tl_tangent='exact' and geometric stiffness 42, "
+            "and both 81 with 'consistent'. The log_strain_* laws keep 42, log_strain_j2 and "
+            "log_strain_hill 81 with 'exact'. The forms with 81 values are refused on full HEX8, "
+            "where the element matrix is smaller. The result equals the stored form to "
+            "round-off, not bit for bit. "
+            "It takes elastic, hyperelastic, log_strain_*, rate-form plastic and classical GTN "
+            "cards, alone or mixed as in the stored form, on one element type, with or without "
+            "mesh.hourglass_control, and "
+            "preconditioner 'none', 'diagonal' or 'block_jacobi' (in a decomposed run also "
+            "'block_jacobi_coarse'); SimConfig refuses the rest. "
+            "docs/apps/tifem/workflows/quadrature-tangent.md."
+        ),
+    )
 
     eigenstrains: list[Literal["thermal"]] = Field(
         default_factory=list,
@@ -319,10 +530,13 @@ class MechanicsConfig(BaseModel):
 
     @model_serializer(mode="wrap")
     def _serialize_mechanics(self, handler: SerializerFunctionWrapHandler):
-        """Omit an empty ``eigenstrains`` list, so configs without it dump as before."""
+        """Omit an empty ``eigenstrains`` list and the stored element tangent, so configs without
+        them dump, and hash in a checkpoint, as before."""
         payload = handler(self)
         if isinstance(payload, dict) and not self.eigenstrains:
             payload.pop("eigenstrains", None)
+        if isinstance(payload, dict) and self.element_tangent == "stored":
+            payload.pop("element_tangent", None)
         return payload
 
     @model_validator(mode="after")
@@ -850,6 +1064,16 @@ class DamageConfig(BaseModel):
         ),
     )
 
+    @field_validator("initial_damage")
+    @classmethod
+    def _no_seeds_is_none(cls, seeds: Any) -> Any:
+        """An empty seed list means no seeding, so every reader sees the same ``None``.
+
+        The history fields are allocated, and read by the damage operators, only for a seeded
+        run or ``solver_approach: history``.
+        """
+        return seeds or None
+
     @model_validator(mode="before")
     @classmethod
     def _reject_gp_failure_threshold(cls, data: Any) -> Any:
@@ -876,11 +1100,29 @@ class PhysicsConfig(BaseModel):
     mechanics: MechanicsConfig = Field(default_factory=MechanicsConfig)
     thermal: ThermalConfig | None = None
     damage: DamageConfig | None = None
-    coupling_mode: Literal["single_physics", "staggered", "monolithic"] = "single_physics"
+    coupling_mode: Literal["single_physics", "staggered", "monolithic"] = Field(
+        default="single_physics",
+        json_schema_extra=experimental_values("monolithic"),
+        description=(
+            "How the active physics are solved together. 'staggered' solves them in turn. "
+            "'monolithic' (experimental) solves displacement and phase-field damage in one "
+            "Newton iteration with the bounds d_n <= d <= 1: quasi-static small strain, one "
+            "isotropic elastic card with an AT1 or AT2 PF_model, HEX8 or HEX20, Dirichlet "
+            "loading, damage.solver_approach 'damage_solver', "
+            "solver.mechanical.linear_solver 'direct', f64. See solver.monolithic."
+        ),
+    )
 
     @model_validator(mode="after")
     def _auto_correct_coupling_mode(self) -> PhysicsConfig:
         """Auto-correct coupling_mode based on active physics count."""
+        if self.coupling_mode == "monolithic" and not (
+            self.mechanics.enabled and self.damage is not None and self.damage.enabled
+        ):
+            raise ValueError(
+                "physics.coupling_mode 'monolithic' solves mechanics and damage together; "
+                "enable physics.mechanics and physics.damage"
+            )
         active = 0
         if self.mechanics.enabled:
             active += 1
@@ -930,7 +1172,8 @@ class ElasticAnisotropicParams(BaseModel):
         max_length=6,
         description=(
             "6×6 Voigt stiffness tensor in the material frame (tensorial "
-            "convention, Pa).  Must be symmetric positive-definite."
+            "convention, Pa), in the order 11 22 33 12 13 23, so row 4 holds G12 and row 6 "
+            "G23.  Must be symmetric positive-definite."
         ),
     )
     rho: float | None = Field(
@@ -1074,13 +1317,20 @@ class PowerLawRateParams(BaseModel):
 
 
 class PowerLawSimpleParams(BaseModel):
-    """Simple power-law hardening: sigma_y = sigma0 + K * eps_p^n."""
+    """Simple power-law hardening: sigma_y = sigma0 + K * ((eps_p + p0)^n - p0^n).
+
+    The shift p0 keeps the hardening slope finite at eps_p = 0 for n < 1. It lowers the curve:
+    at small n, K * p0^n is a large part of K * eps_p^n.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     sigma0: float = Field(gt=0, description="Initial yield stress")
     K: float = Field(gt=0, description="Hardening coefficient")
     n: float = Field(ge=0, description="Hardening exponent")
+    p0: float = Field(
+        gt=0, default=1.0e-4, description="Shift of the plastic strain in the hardening term"
+    )
 
 
 class VoceHardeningParams(BaseModel):
@@ -1378,7 +1628,7 @@ class CohesiveParams(BaseModel):
     """Cohesive traction-separation law (``ticonstit.Cohesive.CohesiveLaw``).
 
     ``law``: ``"bilinear"`` single-mode or ``"bk"`` Benzeggagh-Kenane mixed mode (exponent
-    ``bk_eta``). ``eta_visc`` > 0 enables Duvaut-Lions viscous regularization.
+    ``bk_eta``). ``eta_visc`` > 0 enables Duvaut-Lions viscous regularization (experimental).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1407,11 +1657,193 @@ class CohesiveParams(BaseModel):
     eta_visc: float = Field(
         default=0.0,
         ge=0,
+        allow_inf_nan=False,
+        json_schema_extra=experimental_field(),
         description=(
-            "Duvaut-Lions viscous regularization coefficient. "
-            "Default 0.0 = rate-independent (inert viscous branch)."
+            "EXPERIMENTAL: Duvaut-Lions viscosity of the damage, a relaxation time in the "
+            "time unit of solver.time or the arc-length pseudo-time (load time on a "
+            "quasi-static route). Each step moves the damage toward its rate-independent value "
+            "by dt / (eta_visc + dt) of the gap (backward Euler), so the response approaches "
+            "the rate-independent one when eta_visc is small against dt. Under arc length, "
+            "eta_visc is in initial arc lengths by default. See time_per_length and eta_energy. "
+            "Admitted only with analysis_type 'quasi_static' and without the thermal PDE. "
+            "Default 0.0: rate-independent."
         ),
     )
+
+
+_Vector3 = Annotated[list[float], Field(min_length=3, max_length=3)]
+
+
+class CohesiveRegionBox(BaseModel):
+    """Axis-aligned box in reference coordinates; an element is in it when its centroid is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min: _Vector3 = Field(description="Lower corner (x, y, z), mesh units after scale_factor.")
+    max: _Vector3 = Field(description="Upper corner (x, y, z), mesh units after scale_factor.")
+
+    def problems(self) -> list[str]:
+        out = []
+        for i, (low, high) in enumerate(zip(self.min, self.max, strict=True)):
+            if not (math.isfinite(low) and math.isfinite(high)):
+                out.append(f"box.min[{i}]={low} and box.max[{i}]={high} must be finite")
+            elif low > high:
+                out.append(f"box.min[{i}]={low} is above box.max[{i}]={high}")
+        return out
+
+
+class CohesiveRegionSphere(BaseModel):
+    """Sphere in reference coordinates; an element is in it when its centroid is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    center: _Vector3 = Field(description="Centre (x, y, z), mesh units after scale_factor.")
+    radius: float = Field(description="Radius (> 0), mesh units.")
+
+    def problems(self) -> list[str]:
+        out = []
+        if not all(math.isfinite(c) for c in self.center):
+            out.append(f"sphere.center={self.center} must be finite")
+        if not (math.isfinite(self.radius) and self.radius > 0.0):
+            out.append(f"sphere.radius={self.radius} must be positive and finite")
+        return out
+
+
+_POSITIVE_FACTOR = {"default": None}
+
+
+class CohesiveRegionScale(BaseModel):
+    """Factors on the parameters of the interface law within a region.
+
+    ``strength``, ``toughness`` and ``stiffness`` scale both modes (``sigma_n`` and
+    ``sigma_s``, ``G_Ic`` and ``G_IIc``, ``K_n`` and ``K_s``); the per-mode keys scale one
+    parameter. A group and one of its modes may not both be given. Unset factors are 1.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    GROUPS: ClassVar[dict[str, tuple[str, str]]] = {
+        "strength": ("sigma_n", "sigma_s"),
+        "toughness": ("G_Ic", "G_IIc"),
+        "stiffness": ("K_n", "K_s"),
+    }
+
+    strength: float | None = Field(**_POSITIVE_FACTOR, description="Factor on sigma_n and sigma_s.")
+    toughness: float | None = Field(**_POSITIVE_FACTOR, description="Factor on G_Ic and G_IIc.")
+    stiffness: float | None = Field(**_POSITIVE_FACTOR, description="Factor on K_n and K_s.")
+    sigma_n: float | None = Field(**_POSITIVE_FACTOR, description="Factor on sigma_n (mode I).")
+    sigma_s: float | None = Field(**_POSITIVE_FACTOR, description="Factor on sigma_s (mode II).")
+    G_Ic: float | None = Field(**_POSITIVE_FACTOR, description="Factor on G_Ic (mode I).")
+    G_IIc: float | None = Field(**_POSITIVE_FACTOR, description="Factor on G_IIc (mode II).")
+    K_n: float | None = Field(**_POSITIVE_FACTOR, description="Factor on K_n (normal).")
+    K_s: float | None = Field(**_POSITIVE_FACTOR, description="Factor on K_s (shear).")
+
+    def problems(self) -> list[str]:
+        out = []
+        for name in type(self).model_fields:
+            value = getattr(self, name)
+            if value is not None and not (math.isfinite(value) and value > 0.0):
+                out.append(f"scale.{name}={value} must be positive and finite")
+        for group, modes in self.GROUPS.items():
+            given = [mode for mode in modes if getattr(self, mode) is not None]
+            if getattr(self, group) is not None and given:
+                out.append(
+                    f"scale.{group} and scale.{given[0]} both scale {given[0]}; give the group "
+                    "or its modes, not both"
+                )
+        if all(getattr(self, name) is None for name in type(self).model_fields):
+            out.append("scale gives no factor; give at least one key or drop scale")
+        return out
+
+    def factors(self) -> dict[str, float]:
+        """Factor of each law parameter the block sets (per-mode names)."""
+        out: dict[str, float] = {}
+        for group, modes in self.GROUPS.items():
+            for mode in modes:
+                value = getattr(self, mode)
+                if value is None:
+                    value = getattr(self, group)
+                if value is not None:
+                    out[mode] = float(value)
+        return out
+
+
+class CohesiveRegion(BaseModel):
+    """One region of a cohesive interface: a selector and one effect.
+
+    Selectors (exactly one): ``element_set`` (a face set of the mesh; an interface element is
+    in it when its lower or its upper face is a face of the set), ``node_set`` (an element is
+    in it when every node of its lower face, or every node of its upper face, is in the set),
+    ``box`` / ``sphere`` (an element is in it when its centroid, the mean of its reference
+    node coordinates, is inside or on the boundary). Effects (exactly one): ``scale``,
+    ``law`` or ``initial_damage``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    SELECTORS: ClassVar[tuple[str, ...]] = ("element_set", "node_set", "box", "sphere")
+    EFFECTS: ClassVar[tuple[str, ...]] = ("scale", "law", "initial_damage")
+
+    name: str = Field(description="Name used in messages and logs; distinct per interface.")
+    element_set: str | None = Field(default=None, description="Face set of the mesh.")
+    node_set: str | None = Field(default=None, description="Node set of the mesh.")
+    box: CohesiveRegionBox | None = Field(default=None, description="Box selector (centroid).")
+    sphere: CohesiveRegionSphere | None = Field(
+        default=None, description="Sphere selector (centroid)."
+    )
+    scale: CohesiveRegionScale | None = Field(
+        default=None, description="Factors on the interface law's parameters."
+    )
+    law: CohesiveParams | None = Field(
+        default=None,
+        description=(
+            "Replacement law card. Same family as the interface law: same 'law' kind and "
+            "the same eta_visc; every other parameter may differ."
+        ),
+    )
+    initial_damage: float | None = Field(
+        default=None,
+        description=(
+            "Damage the region starts with, in [0, 1]; 1 is debonded (no shear, no tension, "
+            "the normal penalty in compression), as mesh.precrack_block."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_one_selector_one_effect(self) -> CohesiveRegion:
+        if not self.name.strip():
+            raise ValueError(f"region name is blank ({self.name!r}).")
+        for kind, keys in (("selector", self.SELECTORS), ("effect", self.EFFECTS)):
+            given = [key for key in keys if getattr(self, key) is not None]
+            if len(given) != 1:
+                raise ValueError(
+                    f"region {self.name!r} gives {len(given)} {kind}s {given}; give exactly one "
+                    f"of {list(keys)}."
+                )
+        problems = []
+        for key in ("element_set", "node_set"):
+            value = getattr(self, key)
+            if value is not None and not value.strip():
+                problems.append(f"{key} is blank")
+        for key in ("box", "sphere", "scale"):
+            block = getattr(self, key)
+            if block is not None:
+                problems.extend(block.problems())
+        damage = self.initial_damage
+        if damage is not None and not (math.isfinite(damage) and 0.0 <= damage <= 1.0):
+            problems.append(f"initial_damage={damage} must lie in [0, 1]")
+        if problems:
+            raise ValueError(f"region {self.name!r}: " + "; ".join(problems) + ".")
+        return self
+
+    @property
+    def selector(self) -> str:
+        return next(key for key in self.SELECTORS if getattr(self, key) is not None)
+
+    @property
+    def effect(self) -> str:
+        return next(key for key in self.EFFECTS if getattr(self, key) is not None)
 
 
 class GTNStressNucleationConfig(BaseModel):
@@ -1469,114 +1901,13 @@ class GTNStressNucleationConfig(BaseModel):
         return self
 
 
-class GTNGroupParams(BaseModel):
-    """One GTN palette entry: per-group scalars for a single compiled GTN law.
-
-    ``q1, q2, fc, ff`` are required; ``q3`` defaults to ``q1**2`` and unset Chu-Needleman keys
-    to the lib defaults. ``f_N_stress`` is the stress-nucleation counterpart of ``f_N``.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    q1: float = Field(gt=0, description="GTN q1 parameter")
-    q2: float = Field(gt=0, description="GTN q2 parameter")
-    q3: float | None = Field(
-        default=None, gt=0, description="GTN q3 (defaults to q1**2 when omitted)"
-    )
-    fc: float = Field(ge=0, description="Critical void fraction")
-    ff: float = Field(gt=0, description="Failure void fraction")
-    f_N: float | None = Field(
-        default=None,
-        ge=0,
-        description="Strain-nucleation volume fraction for this group (None=default).",
-    )
-    s_N: float | None = Field(
-        default=None,
-        gt=0,
-        description="Strain-nucleation Gaussian std dev (None=default).",
-    )
-    eps_N: float | None = Field(
-        default=None,
-        ge=0,
-        description="Mean (strain) nucleation strain (None=default).",
-    )
-    f_N_stress: float | None = Field(
-        default=None,
-        ge=0,
-        description=(
-            "Stress-nucleation volume fraction for this group (None=default / "
-            "stress mechanism off).  Surfaced separately from strain f_N so the "
-            "per-GP mutual-exclusion validator can attribute it to a mechanism."
-        ),
-    )
-    sig_N: float | None = Field(
-        default=None,
-        gt=0,
-        description="Mean (stress) nucleation stress (None=default).",
-    )
-
-    @model_validator(mode="after")
-    def _check_fc_lt_ff(self) -> GTNGroupParams:
-        if self.fc >= self.ff:
-            raise ValueError("palette group: fc must be less than ff")
-        return self
-
-
-class GTNGroupAssignment(BaseModel):
-    """Map mesh region IDs to a palette ``group_id``; uncovered elements get group 0."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    group_id: int = Field(ge=0, description="Palette entry index for these regions.")
-    regions: list[int] = Field(
-        min_length=1, description="Mesh region IDs receiving this parameter group."
-    )
-
-
-class GTNParamPaletteConfig(BaseModel):
-    """Per-group GTN parameter palette and region assignments.
-
-    Absent: single group from the flat ``GTNParams``. A group is active when an assignment
-    names it; group 0 is always active.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    groups: list[GTNGroupParams] = Field(
-        min_length=1,
-        description="Ordered per-group GTN parameter entries (index = group_id).",
-    )
-    assignments: list[GTNGroupAssignment] = Field(
-        default_factory=list,
-        description=(
-            "Per-region group_id assignments.  Elements not covered default to group_id=0."
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _check_assignment_ids_in_range(self) -> GTNParamPaletteConfig:
-        n = len(self.groups)
-        for a in self.assignments:
-            if a.group_id >= n:
-                raise ValueError(
-                    f"GTN palette: assignment group_id={a.group_id} is out of "
-                    f"range [0, {n}) for a palette of {n} group(s)."
-                )
-        return self
-
-    def active_group_ids(self) -> set[int]:
-        """Palette indices some element receives (group 0 always)."""
-        active = {0}
-        active.update(a.group_id for a in self.assignments)
-        return active
-
-
 class GTNParams(BaseModel):
     """GTN damage parameters.
 
-    ``update_flag``: ``implicit`` (Aravas return map) or ``rate_tangent`` (Peirce-Needleman).
-    ``per_gp_f_N_strain`` / ``per_gp_f_N_stress`` exclude the same mechanism's ``f_N`` in an
-    active palette entry. ``shear``, ``gld`` and ``eos`` are inert reserved keys.
+    ``update_flag``: ``implicit`` (Aravas return map) or ``rate_tangent`` (Peirce-Needleman,
+    explicit dynamics only; see ``SimConfig._validate_gtn_rate_tangent_route``).
+    ``shear``, ``gld`` and ``eos`` are inert reserved keys. ``palette`` and
+    ``per_gp_f_N_*`` are refused.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1596,9 +1927,10 @@ class GTNParams(BaseModel):
             "GTN stress-update integrator.  'implicit' = Aravas backward-Euler "
             "return map (GTN_Update_Flag='Implicit'); 'rate_tangent' = "
             "Peirce-Needleman θ-method rate tangent (GTN_Update_Flag="
-            "'Rate_Tangent'), the explicit-dynamic path.  Case-sensitive, "
-            "lowercase.  Default 'implicit' matches the builder default and "
-            "keeps the legacy demo config valid."
+            "'Rate_Tangent'), admitted with analysis_type='explicit_dynamic' only; "
+            "quasi_static and implicit_dynamic runs are refused with it.  "
+            "Case-sensitive, lowercase.  Default 'implicit' matches the builder "
+            "default and keeps the legacy demo config valid."
         ),
     )
     corrector: Literal["picard", "newton_sbar"] = Field(
@@ -1620,8 +1952,10 @@ class GTNParams(BaseModel):
         allow_inf_nan=False,
         description=(
             "Residual tolerance of the local GTN return (both update_flag values): the "
-            "return stops when |R1| and the yield function |Phi| (dimensionless) are below "
-            "it, and plastic flow starts at Phi_trial > local_tol_res.  Omitted => the "
+            "return stops when the yield function |Phi| (dimensionless) is below it and the "
+            "residual of the flow rule is below 100 times it relative to its own terms (at "
+            "most 1e-4 in f64, 1e-3 in f32), in every system of units alike, and plastic "
+            "flow starts at Phi_trial > local_tol_res.  Omitted => the "
             "law's precision default (1e-6 in f64, 1e-4 in f32).  With "
             "physics.mechanics.tl_tangent='consistent' the assembled tangent is exact only "
             "to about this tolerance; tighten it (with local_tol_inc) for a sharper tangent "
@@ -1639,6 +1973,19 @@ class GTNParams(BaseModel):
             "default (1e-10 in f64, 1e-7 in f32)."
         ),
     )
+    coalescence_drop_strain: float = Field(
+        default=0.05,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Plastic strain, counted from coalescence (f* = 0.9/q1), over which a failed "
+            "point loses the strength it has left, linearly down to almost nothing (1e-6 of "
+            "the matrix flow stress in shear, in f64).  Quasi-static and implicit dynamic "
+            "runs only; explicit_dynamic removes such a point with its force ramp and does not "
+            "read the key.  Steps much smaller than this strain follow the drop accurately: "
+            "each step uses the strength at its start."
+        ),
+    )
 
     stress_nucleation: GTNStressNucleationConfig | None = Field(
         default=None,
@@ -1649,28 +1996,35 @@ class GTNParams(BaseModel):
         ),
     )
 
-    palette: GTNParamPaletteConfig | None = Field(
-        default=None,
-        description=(
-            "Optional per-group GTN parameter palette + region→group "
-            "assignments.  Absent => single-group from the flat scalars above."
-        ),
-    )
+    # Known only to be refused with messages of their own; the exported schema leaves them out.
+    palette: SkipJsonSchema[Any] = Field(default=None, repr=False)
+    per_gp_f_N_strain: SkipJsonSchema[bool] = Field(default=False, repr=False)
+    per_gp_f_N_stress: SkipJsonSchema[bool] = Field(default=False, repr=False)
 
-    per_gp_f_N_strain: bool = Field(
-        default=False,
-        description=(
-            "Opt in to per-Gauss-point STRAIN-nucleation f_N fields.  "
-            "Mutually exclusive with a strain f_N set in an active palette entry."
-        ),
-    )
-    per_gp_f_N_stress: bool = Field(
-        default=False,
-        description=(
-            "Opt in to per-Gauss-point STRESS-nucleation f_N fields.  "
-            "Mutually exclusive with a stress f_N set in an active palette entry."
-        ),
-    )
+    @field_validator("palette", mode="before")
+    @classmethod
+    def _refuse_palette(cls, value: Any) -> None:
+        if value is not None:
+            raise ValueError(
+                "GTN.palette is not supported: no GTN law reads it, so every region would run "
+                "with the flat values of the GTN block. Write one material card per group of "
+                "regions instead, each with its own GTN block and regions. Several classical GTN "
+                "cards (update_flag 'implicit') run in explicit dynamics and quasi-static analyses, several "
+                "GeneralizedAnisotropicGTN cards in explicit dynamics."
+            )
+
+    @field_validator("per_gp_f_N_strain", "per_gp_f_N_stress")
+    @classmethod
+    def _refuse_per_point_nucleation(cls, value: bool, info: ValidationInfo) -> bool:
+        if value:
+            flat = "f_N" if info.field_name == "per_gp_f_N_strain" else "stress_nucleation.f_N"
+            raise ValueError(
+                f"GTN.{info.field_name} is not supported: no GTN route reads nucleation values "
+                f"per Gauss point, so every point would run with the one value of GTN.{flat}. "
+                "Remove the key; where regions differ, write one material card per group of "
+                "regions."
+            )
+        return value
 
     # reserved extension seams (inert)
     shear: dict[str, Any] | None = Field(
@@ -1699,38 +2053,6 @@ class GTNParams(BaseModel):
     def _check_fc_lt_ff(self) -> GTNParams:
         if self.fc >= self.ff:
             raise ValueError("fc must be less than ff")
-        return self
-
-    @model_validator(mode="after")
-    def _check_per_gp_palette_mutual_exclusion(self) -> GTNParams:
-        """Reject a per-GP ``f_N`` opt-in whose mechanism also sets ``f_N`` in an active palette entry."""
-        if self.palette is None:
-            return self
-        active = self.palette.active_group_ids()
-
-        def _set_in_active(field_name: str) -> bool:
-            # gid < len(groups) always holds today; kept so this stays IndexError-safe
-            return any(
-                getattr(self.palette.groups[gid], field_name) is not None
-                for gid in active
-                if gid < len(self.palette.groups)
-            )
-
-        if self.per_gp_f_N_strain and _set_in_active("f_N"):
-            raise ValueError(
-                "per_gp_f_N_strain=True conflicts with a strain-nucleation f_N "
-                "set in an active palette entry: the per-GP field and the "
-                "palette f_N both control the SAME strain-nucleation intensity "
-                "(double control). Set f_N in the palette OR opt in per-GP, not both."
-            )
-        if self.per_gp_f_N_stress and _set_in_active("f_N_stress"):
-            raise ValueError(
-                "per_gp_f_N_stress=True conflicts with a stress-nucleation "
-                "f_N (f_N_stress) set in an active palette entry: the per-GP "
-                "field and the palette f_N_stress both control the SAME "
-                "stress-nucleation intensity (double control). Set f_N_stress "
-                "in the palette OR opt in per-GP, not both."
-            )
         return self
 
 
@@ -2032,6 +2354,7 @@ class PFParams(BaseModel):
     dev_degradation_beta: float | None = Field(
         default=None,
         gt=0,
+        allow_inf_nan=False,
         json_schema_extra=experimental_field(),
         description=(
             "EXPERIMENTAL, modal_amor only: the traceless modes are degraded by "
@@ -2181,8 +2504,8 @@ class PFModelParams(BaseModel):
     # "crack_normal" is EXPERIMENTAL (opt-in, not calibrated): the volumetric split is replaced by
     # a fixed smeared crack whose open faces lose (1 - wt) of their normal traction only
     # (ticonstit degrade_stress_crack_normal). Explicit-dynamics phase field
-    # (MechanicalVPFIntegrator) only, without hourglass control or an EOS; the operator factory
-    # refuses the other routes.
+    # (MechanicalVPFIntegrator) only, without hourglass control, an EOS or the thermal PDE;
+    # SimConfig._validate_crack_normal_route refuses the other routes.
     deviatoric_spall_closure: Literal["mean_stress_unilateral", "none", "crack_normal"] = Field(
         default="none", json_schema_extra=experimental_values("crack_normal")
     )
@@ -2372,8 +2695,9 @@ class OrientationConfig(BaseModel):
     """Orientation palette plus region assignments for anisotropic materials.
 
     Palette entries become validated 3×3 rotations at load time (degenerate input raises).
-    Unassigned elements get orient_id 0, so entry 0 should be the identity when mixing
-    oriented and isotropic regions. Absent: a single identity rotation.
+    Elements of the card that no assignment covers get entry 0 of its palette. If only one card
+    owns elements and its palette has several entries, entry 0 must be the identity.
+    Absent: the identity rotation.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2496,6 +2820,447 @@ def _mirror_note(*labels: str) -> str:
     return ""
 
 
+class LawConfig(BaseModel):
+    """``Law`` block of a ``type: Law`` card: a law with its own state, named by ``name``.
+
+    ``params`` holds the law's own parameters; they are checked by the law's description in
+    the ticonstit law registry (``ticonstit.registry.get_law``), every problem at once.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        min_length=1, description="Name of a registered or installed law, e.g. Chaboche."
+    )
+    params: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Parameters of the law, as the law documents them (SI units).",
+    )
+
+
+#: Blocks and options refused beside ``Law``: a law with its own state owns the whole
+#: constitutive response, and version 1 is isothermal.
+_USER_LAW_REFUSED_BLOCKS = (
+    "Plastic",
+    "HyperElastic",
+    "GTN",
+    "Cohesive",
+    "EOS",
+    "PF_model",
+    "Thermal",
+    "Behaviour",
+    "Criterion",
+    "orientation",
+)
+
+
+def _refuse_blocks_beside_law(data: dict[str, Any]) -> None:
+    """Raise, naming every refused block of a raw ``type: Law`` card, before parsing them."""
+    where = f"materials[id={data.get('id')}]"
+    refused = [name for name in _USER_LAW_REFUSED_BLOCKS if data.get(name) is not None]
+    refused += [
+        name
+        for name in ("yield_scatter_std", "yield_scatter_halfwidth")
+        if isinstance(data.get(name), (int, float)) and data[name] > 0
+    ]
+    physical = data.get("Physical")
+    if isinstance(physical, dict) and physical.get("taylor_quinney") is not None:
+        refused.append("Physical.taylor_quinney")
+    if refused:
+        lines = "\n".join(f"  - {where}.{name} is refused beside Law" for name in refused)
+        raise ValueError(
+            f"{len(refused)} problem(s) with a Law card (a law with its own state owns the "
+            f"whole constitutive response and is isothermal):\n{lines}"
+        )
+
+
+def _user_law_card_problems(card: MaterialConfig) -> list[str]:
+    """Every problem of a ``type: Law`` card, each with its path; empty when it is valid."""
+    from ticonstit import registry
+    from ticonstit.user_law import UserLawError
+
+    where = f"materials[id={card.id}]"
+    problems = []
+    if card.type != "Law":
+        problems.append(f"{where}.type must be 'Law' with a Law block (got {card.type!r})")
+    for name in _USER_LAW_REFUSED_BLOCKS:
+        if getattr(card, name) is not None:
+            problems.append(f"{where}.{name} is refused beside Law")
+    for name in ("yield_scatter_std", "yield_scatter_halfwidth"):
+        if getattr(card, name) > 0.0:
+            problems.append(f"{where}.{name} is refused beside Law")
+    if card.Physical is not None and card.Physical.taylor_quinney is not None:
+        problems.append(
+            f"{where}.Physical.taylor_quinney is refused: laws with their own state are "
+            "isothermal in this version"
+        )
+    elastic = card.Elastic
+    if elastic is None:
+        problems.append(f"{where}.Elastic is required with Law (isotropic E and nu)")
+    elif getattr(elastic, "model", None) != "isotropic":
+        problems.append(f"{where}.Elastic.model must be 'isotropic' with Law")
+    rho = None if card.Physical is None else card.Physical.rho
+    if rho is None and elastic is not None:
+        rho = getattr(elastic, "rho", None)
+    if rho is None:
+        problems.append(f"{where}.Physical.rho is required with Law")
+
+    try:
+        spec = registry.get_law(card.Law.name)
+    except KeyError:
+        problems.append(
+            f"{where}.Law.name={card.Law.name!r} is not a registered law; registered or "
+            f"installed: {registry.list_law_names()}"
+        )
+        return problems
+    except UserLawError as exc:
+        # An installed package offers the law, but it is refused.
+        problems.extend(f"{where}: {exc.subject}: {error}" for error in exc.errors)
+        return problems
+    if elastic is None or getattr(elastic, "model", None) != "isotropic" or rho is None:
+        return problems
+    physical = {"rho": rho}
+    if card.Physical is not None and card.Physical.cp is not None:
+        physical["cp"] = card.Physical.cp
+    try:
+        spec.resolve({"E": elastic.E, "nu": elastic.nu}, physical, card.Law.params, "f64")
+    except UserLawError as exc:
+        problems.extend(f"{where}: {error}" for error in exc.errors)
+    return problems
+
+
+# Output names each Law route writes, besides the law's state names.
+_USER_LAW_OUTPUT_FIELDS = {
+    "explicit_dynamic": ("displacement", "velocity", "acceleration", "stress", "strain"),
+    "quasi_static": ("displacement", "stress", "strain"),
+}
+
+# Settings of the quasi-static Law route: the ones its tests run.
+_USER_LAW_QS_LINEAR_SOLVERS = ("gmres",)
+_USER_LAW_QS_PRECONDITIONERS = ("none", "diagonal")
+
+
+def _user_law_time_problems(time: TimeConfig, analysis_type: str = "explicit_dynamic") -> list[str]:
+    """Time controls the Law route would ignore or misuse."""
+    if analysis_type == "quasi_static":
+        problems = []
+        if time.adaptive.enabled:
+            problems.append(
+                "solver.time.adaptive is refused with a Law card (the quasi-static route takes "
+                "its steps from dt or n_steps; use solver.time.cutback for smaller steps)"
+            )
+        problems.extend(_user_law_quasi_static_grid_problems(time))
+        for name in ("dt_min", "growth"):
+            value = getattr(time.cutback, name)
+            if value is not None and not math.isfinite(value):
+                problems.append(
+                    f"solver.time.cutback.{name} must be finite with a Law card (got {value!r})"
+                )
+        return problems
+    problems = []
+    integrator = time.integrator
+    if integrator.type not in ("central_difference", "explicit_newmark"):
+        problems.append(
+            "solver.time.integrator.type must be 'central_difference' with a Law card (got "
+            f"{integrator.type!r}; the explicit route always runs central differences)"
+        )
+    if integrator.explicit_gamma != 0.5:
+        problems.append(
+            "solver.time.integrator.explicit_gamma must be 0.5 with a Law card (got "
+            f"{integrator.explicit_gamma!r}; the explicit route applies no numerical damping)"
+        )
+    for name in ("rayleigh_alpha_M", "rayleigh_alpha_K"):
+        value = getattr(integrator, name)
+        if value != 0.0:
+            problems.append(
+                f"solver.time.integrator.{name} is refused with a Law card (got {value!r}; "
+                "the explicit route applies no Rayleigh damping)"
+            )
+    if time.adaptive.enabled:
+        problems.append(
+            "solver.time.adaptive is refused with a Law card (the explicit route takes its "
+            "step from dt and the stable step only)"
+        )
+    return problems
+
+
+# The quasi-static step grid of a Law card: without n_steps, total / dt must be a whole
+# number N to 1e-9 of one step. The ratio itself carries the rounding of the division and of
+# total and dt (a decimal dt such as 1e-5 is not exact in binary), about one ulp of the
+# ratio each, which exceeds 1e-9 for counts above about 1e6; four ulp of the ratio are
+# allowed on top for it.
+_USER_LAW_QS_GRID_TOL = 1.0e-9
+_USER_LAW_QS_GRID_ULPS = 4
+
+
+def user_law_step_count(time: TimeConfig) -> int | None:
+    """Number of steps of a Law card's quasi-static run, or ``None`` for a grid that is not
+    valid (``_user_law_quasi_static_grid_problems`` says why).
+
+    ``n_steps`` when set (it overrides ``dt``, as on every route); else ``N = round(total /
+    dt)`` when ``total / dt`` is within ``_USER_LAW_QS_GRID_TOL`` of a step (plus the
+    rounding of the ratio) of ``N >= 1``. The validator and the run read the count from here;
+    the run's step is ``total / N`` and its last step ends on ``total``.
+    """
+    total = time.total
+    if not (math.isfinite(total) and total > 0.0):
+        return None
+    if time.n_steps is not None:
+        return time.n_steps if time.n_steps >= 1 else None
+    dt = time.dt if isinstance(time.dt, (int, float)) else None
+    if dt is None or not (math.isfinite(dt) and dt > 0.0):
+        return None
+    ratio = total / dt
+    count = round(ratio)
+    if count < 1:
+        return None
+    slack = _USER_LAW_QS_GRID_TOL + _USER_LAW_QS_GRID_ULPS * math.ulp(ratio)
+    return count if abs(ratio - count) <= slack else None
+
+
+def _user_law_quasi_static_grid_problems(time: TimeConfig) -> list[str]:
+    """Step grids the quasi-static route would run short, long or not at all; empty exactly
+    when ``user_law_step_count`` gives a count."""
+    if user_law_step_count(time) is not None:
+        return []
+    total = time.total
+    if not (math.isfinite(total) and total > 0.0):
+        return [f"solver.time.total must be finite and > 0 with a Law card (got {total!r})"]
+    if time.n_steps is not None:
+        return [f"solver.time.n_steps must be >= 1 with a Law card (got {time.n_steps})"]
+    dt = time.dt if isinstance(time.dt, (int, float)) else None
+    if dt is None:
+        return [
+            f"solver.time.dt={time.dt!r} without solver.time.n_steps is refused with a Law "
+            "card on quasi_static (it would silently become total / 100); set n_steps or a "
+            "number dt"
+        ]
+    if not (math.isfinite(dt) and dt > 0.0):
+        return [f"solver.time.dt must be finite and > 0 with a Law card (got {dt!r})"]
+    return [
+        f"solver.time.total={total!r} is not a whole number of dt={dt!r} steps "
+        f"({total / dt!r}, to 1e-9 of a step) with a Law card on quasi_static; set n_steps "
+        "or a dt that divides total"
+    ]
+
+
+def _time_value_at_zero(value: float | TimeVaryingValue) -> float:
+    if not isinstance(value, TimeVaryingValue):
+        return float(value)
+    from tiprpo.pre.loading.time_varying import evaluate_time_varying
+
+    return evaluate_time_varying(
+        value.type,
+        0.0,
+        start=value.start,
+        end=value.end,
+        t_start=value.t_start,
+        t_end=value.t_end,
+        frequency=value.frequency or 0.0,
+        amplitude=value.amplitude or 0.0,
+        table=value.table,
+    )
+
+
+def _curve_problems(where: str, value: float | TimeVaryingValue) -> list[str]:
+    """Curve values the time-varying evaluator would read as zero, 1 Hz or not at all."""
+    if not isinstance(value, TimeVaryingValue):
+        return []
+    problems = []
+    if value.type == "tabular":
+        rows = value.table or []
+        if not rows:
+            problems.append(f"{where}: a tabular value needs table rows")
+        elif any(len(row) != 2 or not all(math.isfinite(x) for x in row) for row in rows):
+            problems.append(f"{where}: every table row is a finite pair [time, value]")
+        elif any(b[0] < a[0] for a, b in itertools.pairwise(rows)):
+            problems.append(f"{where}: the table times must not decrease")
+    if value.type == "cyclic":
+        freq = value.frequency
+        if freq is None or not (math.isfinite(freq) and freq > 0.0):
+            problems.append(f"{where}: a cyclic value needs a finite frequency > 0 (got {freq!r})")
+        amp = value.amplitude
+        if amp is None or not math.isfinite(amp):
+            problems.append(f"{where}: a cyclic value needs a finite amplitude (got {amp!r})")
+    if not problems:
+        try:
+            _time_value_at_zero(value)
+        except (ValueError, TypeError, IndexError, ZeroDivisionError) as exc:
+            problems.append(f"{where}: the value cannot be evaluated ({exc})")
+    return problems
+
+
+def _user_law_boundary_problems(bcs: BCConfig) -> list[str]:
+    """Boundary conditions the Law route would ignore or change."""
+    problems = []
+    for i, dbc in enumerate(bcs.dirichlet):
+        where = f"boundary_conditions.dirichlet[{i}] (region {dbc.region!r})"
+        problems.extend(_curve_problems(where, dbc.value))
+        if dbc.after_ramp == "contact":
+            problems.append(
+                f"{where}: after_ramp='contact' is refused with a Law card (no tested combination)"
+            )
+    for i, load in enumerate(bcs.loads):
+        if load.type == "pressure":
+            where = f"boundary_conditions.loads[{i}] (pressure on {load.region!r})"
+            problems.extend(_curve_problems(where, load.value))
+    return problems
+
+
+def _user_law_output_problems(
+    output: OutputConfig, materials: list, analysis_type: str = "explicit_dynamic"
+) -> list[str]:
+    """Output names the Law route cannot write, with the list of those it can."""
+    from tifem.Sim_managers.config.predicates import is_user_law_card
+
+    names = list(_USER_LAW_OUTPUT_FIELDS.get(analysis_type, ()))
+    for card in materials:
+        if is_user_law_card(card) and card.Law is not None:
+            names.extend(_user_law_state_names(card))
+    unknown = [name for name in output.fields if name not in names]
+    if not unknown:
+        return []
+    return [
+        f"output.fields {unknown} cannot be written with a Law card; it writes {names} (the "
+        "equivalent plastic strain of a J2 law is its state variable 'p')"
+    ]
+
+
+def _resolve_user_law(card: MaterialConfig) -> Any:
+    """The card's resolved law, or ``None`` when it does not resolve (its card check says why)."""
+    from ticonstit import registry
+    from ticonstit.user_law import UserLawError
+
+    elastic = card.Elastic
+    rho = None if card.Physical is None else card.Physical.rho
+    if rho is None and elastic is not None:
+        rho = getattr(elastic, "rho", None)
+    try:
+        spec = registry.get_law(card.Law.name)
+        return spec.resolve(
+            {"E": elastic.E, "nu": elastic.nu}, {"rho": rho}, card.Law.params, "f64"
+        )
+    except (KeyError, AttributeError, UserLawError):
+        return None
+
+
+def _user_law_state_names(card: MaterialConfig) -> list[str]:
+    """State variable names of the card's resolved law, empty when it does not resolve."""
+    resolved = _resolve_user_law(card)
+    return [] if resolved is None else [var.name for var in resolved.layout.variables]
+
+
+def _user_law_explicit_problems(config: Any) -> list[str]:
+    """What the explicit Law route cannot honour: a law that can be stiffer than its elastic
+    response, since the stable step comes from the elastic wave speed and would be too
+    large."""
+    from tifem.Sim_managers.config.predicates import is_user_law_card
+
+    problems = []
+    for card in config.materials:
+        if not is_user_law_card(card) or card.Law is None:
+            continue
+        resolved = _resolve_user_law(card)
+        if resolved is not None and resolved.capabilities.stiffer_than_elastic:
+            problems.append(
+                f"materials[id={card.id}]: law {resolved.name!r} declares "
+                "stiffer_than_elastic; the explicit route takes its stable step from the "
+                "elastic wave speed, which this law can exceed, and is refused for it"
+            )
+    return problems
+
+
+def _user_law_quasi_static_problems(config: Any) -> list[str]:
+    """What the quasi-static Law route needs beyond the shared checks: a rate-independent law
+    with a consistent tangent, and the nonlinear and linear solvers it was tested with."""
+    from tifem.Sim_managers.config.predicates import is_user_law_card
+
+    problems = []
+    mech = config.solver.mechanical
+    if mech.type != "newton_krylov":
+        problems.append(
+            f"solver.mechanical.type must be 'newton_krylov' with a Law card on quasi_static "
+            f"(got {mech.type!r})"
+        )
+    general = True
+    for card in config.materials:
+        if not is_user_law_card(card) or card.Law is None:
+            continue
+        resolved = _resolve_user_law(card)
+        if resolved is None:
+            continue
+        caps = resolved.capabilities
+        where = f"materials[id={card.id}]: law {resolved.name!r}"
+        if caps.tangent != "consistent":
+            problems.append(
+                f"{where} declares no consistent tangent (tangent={caps.tangent!r}); the "
+                "quasi-static route needs one"
+            )
+        if caps.rate_dependent:
+            problems.append(
+                f"{where} is rate dependent; the quasi-static route runs every step with "
+                "dt = 1.0 and is refused for it"
+            )
+        general = caps.tangent_symmetry == "general"
+    if mech.linear_solver not in _USER_LAW_QS_LINEAR_SOLVERS:
+        why = (
+            "cg and minres assume a symmetric tangent and this law's tangent is general"
+            if general and mech.linear_solver in _SYMMETRIC_KRYLOV_SOLVERS
+            else "it is the solver this route is tested with"
+        )
+        problems.append(
+            f"solver.mechanical.linear_solver must be 'gmres' with a Law card on quasi_static "
+            f"(got {mech.linear_solver!r}; {why})"
+        )
+    if mech.preconditioner not in _USER_LAW_QS_PRECONDITIONERS:
+        problems.append(
+            f"solver.mechanical.preconditioner={mech.preconditioner!r} is refused with a Law "
+            f"card on quasi_static; use one of {list(_USER_LAW_QS_PRECONDITIONERS)} "
+            "(block_jacobi, additive_schwarz and hp_multigrid are not checked for a "
+            "non-symmetric tangent)"
+        )
+    if not _is_per_newton(mech.tangent_update_freq):
+        problems.append(
+            f"solver.mechanical.tangent_update_freq={mech.tangent_update_freq!r} is refused "
+            "with a Law card on quasi_static: the tangent follows the law state and is "
+            "rebuilt at every Newton iteration ('per_newton')"
+        )
+    if mech.line_search == "strong_wolfe":
+        problems.append(
+            "solver.mechanical.line_search='strong_wolfe' is refused with a Law card on "
+            "quasi_static: Newton-Krylov runs a backtracking Armijo search for it; use "
+            "'armijo' or 'none'"
+        )
+    if mech.residual_floor_factor is not None:
+        problems.append(
+            "solver.mechanical.residual_floor_factor is refused with a Law card on "
+            "quasi_static: it accepts a step above the requested tolerance"
+        )
+    for name in ("rtol", "atol", "stagger_tol", "armijo_c1_min"):
+        value = getattr(mech, name)
+        if not math.isfinite(value):
+            problems.append(
+                f"solver.mechanical.{name} must be finite with a Law card (got {value!r})"
+            )
+    return problems
+
+
+def _is_per_newton(spec: Any) -> bool:
+    """Whether the Newton-Krylov solver reads ``spec`` as a rebuild at every iteration:
+    ``per_newton`` or ``every_N_iters:1`` (surrounding blanks ignored)."""
+    if not isinstance(spec, str):
+        return False
+    spec = spec.strip()
+    if spec == "per_newton":
+        return True
+    if spec.startswith("every_N_iters:"):
+        try:
+            return int(spec[len("every_N_iters:") :]) == 1
+        except ValueError:
+            return False
+    return False
+
+
 class MaterialConfig(BaseModel):
     """Single material definition."""
 
@@ -2519,6 +3284,18 @@ class MaterialConfig(BaseModel):
     # absent = J2 default. Never part of material-family routing.
     Behaviour: BehaviourConfig | None = None
     Criterion: CriterionConfig | None = None
+
+    # A law with its own state (``type: Law``). Experimental.
+    Law: LawConfig | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Law with its own state (type: Law): the registered law name and its "
+            "parameters. Experimental: explicit dynamics or implicit quasi-statics "
+            "(newton_krylov with gmres), small strain, HEX8 full integration or an installed "
+            "element chosen by mesh.table_element, one card, f64, isothermal."
+        ),
+    )
 
     # Local orientation palette; None = identity.
     orientation: OrientationConfig | None = Field(
@@ -2562,6 +3339,27 @@ class MaterialConfig(BaseModel):
     )
 
     @model_validator(mode="after")
+    def _check_user_law_card(self) -> MaterialConfig:
+        """``type: Law`` and a ``Law`` block go together; the card is checked whole.
+
+        Every other constitutive block, yield scatter and a Taylor-Quinney value are refused
+        beside ``Law``; ``Elastic`` (isotropic) and a density are required; the law's own
+        parameters are checked by its description. All problems are reported together.
+        """
+        if self.Law is None:
+            if self.type == "Law":
+                raise ValueError(
+                    f"materials[id={self.id}]: type 'Law' needs a Law block "
+                    "(Law: {name: <registered law>, params: {...}})"
+                )
+            return self
+        problems = _user_law_card_problems(self)
+        if problems:
+            lines = "\n".join(f"  - {p}" for p in problems)
+            raise ValueError(f"{len(problems)} problem(s) with a Law card:\n{lines}")
+        return self
+
+    @model_validator(mode="after")
     def _check_yield_scatter_requires_plastic(self) -> MaterialConfig:
         """Yield scatter only makes sense for a plastic material; normal and uniform are exclusive."""
         if self.yield_scatter_std > 0.0 and self.yield_scatter_halfwidth > 0.0:
@@ -2602,6 +3400,10 @@ class MaterialConfig(BaseModel):
             return data
         law = data.get("type")
         plastic = data.get("Plastic")
+        if law == "Law" or data.get("Law") is not None:
+            # Refused before the blocks are parsed, so the card gets its own message.
+            _refuse_blocks_beside_law(data)
+            return data
         if (
             not isinstance(law, str)
             or law in TYPED_PLASTIC_TYPES
@@ -2935,12 +3737,38 @@ class RadiationLoadValue(BaseModel):
     view_factor: float = Field(default=1.0, ge=0.0, le=1.0, allow_inf_nan=False)
 
 
+def _non_finite_load_parts(value: Any) -> list[str]:
+    """The parts of a load value that are NaN or infinite: the value itself, an entry of a
+    vector, or a number of a time-varying value (its ends, times, frequency, amplitude, table
+    rows). A radiation value refuses them in its own fields."""
+    if isinstance(value, RadiationLoadValue):
+        return []
+    if isinstance(value, TimeVaryingValue):
+        numbers = {
+            "start": value.start,
+            "end": value.end,
+            "t_start": value.t_start,
+            "t_end": value.t_end,
+            "frequency": value.frequency,
+            "amplitude": value.amplitude,
+        }
+        parts = [key for key, x in numbers.items() if x is not None and not math.isfinite(x)]
+        if any(not math.isfinite(x) for row in value.table or () for x in row):
+            parts.append("a table row")
+        return parts
+    if isinstance(value, list):
+        return [f"entry {i}" for i, x in enumerate(value) if not math.isfinite(x)]
+    return [] if math.isfinite(value) else ["the value"]
+
+
 class LoadBC(BaseModel):
     """Applied load boundary condition.
 
     ``pressure`` [Pa, positive = compressive] acts on the boundary HEX8 faces whose nodes all lie
     in the node set ``region``, as a follower load in the current configuration; its value is a
-    scalar or a ``TimeVaryingValue`` (e.g. tabular). Explicit dynamics only.
+    scalar or a ``TimeVaryingValue`` (e.g. tabular). Explicit dynamics only, except on a wedge6
+    mesh: there it acts on the triangles and quadrilaterals of a face set or of a node set, in
+    explicit dynamics and quasi-statics (``tifem.bc_loads.face_pressure``).
     ``heat_flux`` [W/m², positive inward] is constant on exterior HEX8 faces of a node set.
     ``traction`` and ``body_force`` apply their vector once per listed node of the node set.
     Every load needs a named node set: whole-body loads are not supported yet.
@@ -2948,10 +3776,17 @@ class LoadBC(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["traction", "pressure", "body_force", "heat_flux", "radiation"]
+    type: Literal["traction", "pressure", "body_force", "heat_flux", "radiation"] = Field(
+        description=(
+            "traction and body_force put their vector on every node of the set, as a force per "
+            "node and not per area. pressure is a stress on the faces, in explicit dynamics "
+            "only, and on wedge6 meshes also in quasi-statics."
+        )
+    )
     region: str = Field(
         description=(
-            "Named node set of the mesh. The whole-body aliases 'all', 'all_nodes' and '*' "
+            "Named node set of the mesh; a pressure on a wedge6 mesh may name a face set "
+            "instead. The whole-body aliases 'all', 'all_nodes' and '*' "
             "are refused on loads (they are accepted by Dirichlet conditions)."
         )
     )
@@ -2985,6 +3820,12 @@ class LoadBC(BaseModel):
             raise ValueError(
                 f"{self.type} load on '{self.region}': time-varying values are supported for "
                 f"pressure loads only"
+            )
+        unbounded = _non_finite_load_parts(self.value)
+        if unbounded:
+            raise ValueError(
+                f"{self.type} load on '{self.region}': every number of the value must be finite; "
+                f"{', '.join(unbounded)} is not"
             )
         return self
 
@@ -3085,7 +3926,8 @@ class AdaptiveTimeConfig(BaseModel):
 
 
 class CutbackConfig(BaseModel):
-    """Rollback and retry policy for implicit mechanics and grouped explicit rate-form mechanics.
+    """Rollback and retry policy for implicit mechanics, grouped explicit rate-form mechanics
+    and the steps of a Law card on explicit dynamics.
 
     An implicit step whose mechanical Newton solve does not converge is rolled back to the last accepted
     state and retried with ``dt * factor``; after ``grow_after`` accepted steps the dt grows by
@@ -3095,6 +3937,11 @@ class CutbackConfig(BaseModel):
     stops the run with ``CutbackBudgetExhausted``. With ``enabled: false`` a failed Newton
     solve stops the run with a ``RuntimeError`` naming the step, its time and the Newton status;
     the step is not committed. A 'stagnated' solve is kept and committed either way.
+
+    With heat conduction, a quasi-static step is also cut when its stagger does not converge
+    (``solver.thermal.on_stagger_failure``), when a mechanical, thermal or phase-field linear
+    solve or a local return fails, and when a pass gives a non-finite field; an
+    implicit-dynamic step also when its thermal or phase-field solve fails.
 
     A grouped explicit trial with a failed return map or nonfinite state is always rolled back.
     When enabled, retry reduces its dt by `factor` up to `max_cuts` and respects `dt_min`.
@@ -3115,6 +3962,29 @@ class CutbackConfig(BaseModel):
         default=2.0, gt=1.0, description="dt multiplier on growing back (capped at the dt)"
     )
     grow_after: int = Field(default=2, ge=1, description="Accepted cut steps before each growth")
+    max_cohesive_damage_fraction: float | None = Field(
+        default=None,
+        gt=0.0,
+        lt=1.0,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Experimental. Retry a stepped quasi-static trial if a viscous cohesive point "
+            "loses more than this fraction of its remaining stiffness, including relaxation. "
+            "Requires enabled cutbacks. This limits damage increments, not the energy error."
+        ),
+    )
+    max_cohesive_driven_damage: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=1.0,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Experimental. Retry a stepped quasi-static trial if the damage the opening change "
+            "drives at any cohesive point, w max(h_1 - h_0, 0), exceeds this value. Relaxation "
+            "of a lagging or failed point does not count. Requires enabled cutbacks and "
+            "solver.path 'none'."
+        ),
+    )
 
 
 class DamageSubcyclingConfig(BaseModel):
@@ -3162,7 +4032,15 @@ class TimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     total: float = Field(gt=0, description="Total simulation time or pseudo-time")
-    dt: float | Literal["auto"] = Field(description="Time step size or 'auto' for CFL-based")
+    dt: float | Literal["auto"] = Field(
+        description=(
+            "Time step size, finite and > 0 unless n_steps is set, or 'auto'. Explicit routes: a "
+            "cap on the CFL step; 'auto' is the CFL step itself. Quasi-static, implicit and "
+            "thermal routes without n_steps: total / dt steps when that is a whole number (to "
+            "1e-6 of a step), otherwise one more, shorter step; the last step ends on total "
+            "exactly. There 'auto' is total / 100 (refused by implicit_dynamic without n_steps)."
+        )
+    )
     cfl_factor: float = Field(
         default=0.8,
         gt=0,
@@ -3170,10 +4048,14 @@ class TimeConfig(BaseModel):
         description=(
             "Explicit routes: the Courant number dt * c / h the step is set to at the start and "
             "after each deformed-mesh rescale (h the smallest live element length V / A_max, c "
-            "the largest P-wave speed); it also scales the hourglass and damage limits. On the "
+            "the largest P-wave speed); it also scales the hourglass and damage limits. The "
+            "largest stable Courant number r of the mesh is measured at the start (about 0.73 for "
+            "one free HEX8 cube at nu = 0.3, 0.96 for a thick block) and the start value is "
+            "min(cfl_factor, 0.9 r). The total-Lagrangian route measures r again when the "
+            "elements have changed shape so far that the step might not be stable. On the "
             "total-Lagrangian route h is measured on the current mesh every 10 steps and dt is "
-            "cut back to cfl_factor only once the Courant number would exceed 0.9, so between "
-            "rescales it may rise from cfl_factor up to 0.9. With damage subcycling the "
+            "cut back only once the Courant number would exceed min(0.9, 0.97 r), so between "
+            "rescales it may rise up to that value. With damage subcycling the "
             "mechanical limit sets the step, so this drift shows in the progress line."
         ),
     )
@@ -3192,7 +4074,14 @@ class TimeConfig(BaseModel):
             "demo); lower it for a run known to need a smaller step."
         ),
     )
-    n_steps: int | None = Field(default=None, description="Number of steps (overrides dt if set)")
+    n_steps: int | None = Field(
+        default=None,
+        description=(
+            "Number of steps, at least 1 (overrides dt if set). Explicit routes: the largest "
+            "number of steps; dt still caps the CFL step, and the run ends at total or after "
+            "n_steps, whichever comes first."
+        ),
+    )
     integrator: TimeIntegratorConfig = Field(default_factory=TimeIntegratorConfig)
     adaptive: AdaptiveTimeConfig = Field(default_factory=AdaptiveTimeConfig)
     cutback: CutbackConfig = Field(default_factory=CutbackConfig)
@@ -3211,6 +4100,13 @@ class TimeConfig(BaseModel):
         if isinstance(data, dict) and isinstance(data.get("adaptive"), bool):
             data["adaptive"] = {"enabled": data["adaptive"]}
         return data
+
+    @field_validator("n_steps")
+    @classmethod
+    def _validate_n_steps(cls, value: int | None) -> int | None:
+        if value is not None and value < 1:
+            raise ValueError(f"solver.time.n_steps must be >= 1 (got {value})")
+        return value
 
 
 class AdditiveSchwarzOptions(BaseModel):
@@ -3251,12 +4147,14 @@ class HpMultigridOptions(BaseModel):
         ),
     )
     smoother_steps: int = Field(
-        default=3,
+        default=1,
         ge=1,
         description=(
             "Symmetric pre = post smoothing sweeps per V-cycle level. The "
             "library enforces num_pre == num_post for an SPD M^{-1}, so a "
-            "single knob is exposed (separate pre/post would be a foot-gun)."
+            "single knob is exposed (separate pre/post would be a foot-gun). "
+            "One sweep gives the shortest solve on the cohesive DCB meshes "
+            "measured; more sweeps cut CG iterations but cost more per cycle."
         ),
     )
     max_coarse: int = Field(
@@ -3296,17 +4194,36 @@ class HpMultigridOptions(BaseModel):
             "components.solvers.preconditioner.invalidate() re-anchors it."
         ),
     )
+    refresh_route: Literal["auto", "host"] = Field(
+        default="auto",
+        description=(
+            "'auto' (default): assemble the tangent on the device and compute the coarse "
+            "operators with the NW_Engine SpGEMM when the engine provides the sparse "
+            "operations for the backend and dtype (qualified: CUDA f64) and the model is "
+            "supported (one element type, a Sim.Ktangent scalar field in f64, a mechanical "
+            "operator that does not switch backends); otherwise the host route, with the "
+            "reason logged once at setup. 'host': always the host CSR assembly and host "
+            "Galerkin products. Both routes give the same levels to rounding; on one GB10 "
+            "the device route refreshed in 1.73 s instead of 22.5 s."
+        ),
+    )
 
 
 #: Krylov solvers that assume a symmetric operator; ``tl_tangent='exact'`` refuses them.
 _SYMMETRIC_KRYLOV_SOLVERS = frozenset({"cg", "minres"})
 #: Krylov solvers that accept the unsymmetric ``tl_tangent='exact'`` operator.
 _NONSYMMETRIC_KRYLOV_SOLVERS = frozenset({"gmres", "gmres_fused", "fgmres", "bicgstab"})
+#: Preconditioners admitted with the unsymmetric ``cohesive_tangent_variant='exact'`` operator.
+_UNSYMMETRIC_PRECONDITIONERS = ("none", "diagonal", "block_jacobi")
 
 
 def _validate_minres_newton_preconditioner(linear_solver: str, preconditioner: str) -> None:
     """Reject MINRES with a preconditioner lacking a metric action (Newton inner solve)."""
-    if linear_solver == "minres" and preconditioner in {"block_jacobi", "additive_schwarz"}:
+    if linear_solver == "minres" and preconditioner in {
+        "block_jacobi",
+        "block_jacobi_coarse",
+        "additive_schwarz",
+    }:
         raise ValueError(
             f"linear_solver='minres' under Newton needs a preconditioner with a metric "
             f"action ('none' or 'diagonal'); got preconditioner='{preconditioner}'."
@@ -3373,20 +4290,49 @@ class MechanicalSolverConfig(BaseModel):
     type: Literal["newton_krylov", "lbfgs", "explicit_central_diff", "newton_raphson", "fr_ncg"] = (
         "newton_krylov"
     )
-    linear_solver: Literal["cg", "gmres", "gmres_fused", "fgmres", "bicgstab", "minres"] = "cg"
+    linear_solver: Literal[
+        "cg", "gmres", "gmres_fused", "fgmres", "bicgstab", "minres", "direct"
+    ] = Field(
+        default="cg",
+        json_schema_extra=experimental_values("direct"),
+        description=(
+            "Inner linear solver of the Newton (and arc-length) iterations. 'direct' "
+            "(experimental) factorises the assembled consistent tangent with a sparse LU "
+            "(tisolvers SparseDirectSolver, one process, f64: the Taichi LU on a CPU, "
+            "NW_Engine's cuDSS solver on CUDA where the engine provides "
+            "sparse.direct_solver, refused otherwise) once per new tangent; quasi-static "
+            "newton_krylov / newton_raphson with stateless elastic bulk cards and cohesive cards "
+            "(viscous ones too), preconditioner 'none', also with the thermal PDE and with one "
+            "implicit phase field on one elastic card with a PF_model (those systems keep their "
+            "own solvers). The nk_krylov_* settings and arc_length.krylov_maxiter do not apply "
+            "to it."
+        ),
+    )
     preconditioner: Literal[
-        "none", "diagonal", "block_jacobi", "additive_schwarz", "hp_multigrid"
+        "none",
+        "diagonal",
+        "block_jacobi",
+        "block_jacobi_coarse",
+        "additive_schwarz",
+        "hp_multigrid",
     ] = Field(
         default="diagonal",
+        json_schema_extra=experimental_values("block_jacobi_coarse"),
         description=(
             "Linear-solver preconditioner used in Newton-Krylov inner solves. "
             "'none' is identity, 'diagonal' is the existing point-Jacobi path "
             "(GlobalDiag-based, integrator-internal), 'block_jacobi' selects the "
             "tisolvers BlockJacobiPreconditioner (B=3 for 3-D mechanics) wired "
             "via the integrator's assemble_block_jacobi(D) callback, "
+            "'block_jacobi_coarse' (experimental, needs allow_experimental: true and "
+            "parallel.decomposition) adds to block Jacobi a coarse correction with the six "
+            "rigid-body modes of every rank's piece; quasi-static and implicit dynamic runs with "
+            "a symmetric tangent, "
             "'hp_multigrid' selects the tisolvers smoothed-aggregation AMG "
             "V-cycle (CG or FGMRES, plus MINRES outside Newton; configured via the "
-            "'hp_multigrid' block). Under Newton, MINRES accepts only 'none' or 'diagonal'."
+            "'hp_multigrid' block). Under Newton, MINRES accepts only 'none' or 'diagonal'. "
+            "The quasi-static thermal stagger uses it too, refreshed on every pass, for its one "
+            "linear mechanical solve per pass; 'additive_schwarz' is refused there."
         ),
     )
     tangent_update_freq: str = Field(
@@ -3410,7 +4356,17 @@ class MechanicalSolverConfig(BaseModel):
     additive_schwarz: AdditiveSchwarzOptions | None = None
     hp_multigrid: HpMultigridOptions | None = None
     rtol: float = Field(default=1e-8, gt=0)
-    atol: float = Field(default=1e-10, gt=0)
+    atol: float = Field(
+        default=1e-10,
+        gt=0,
+        description=(
+            "Absolute residual tolerance of Newton. The linear mechanical solves of the "
+            "quasi-static thermal stagger stop at the larger of 1e-8 of the right-hand side and "
+            "this value when the deck sets it, else 1e-12 (linear_solver 'direct' always reads it). "
+            "physics.coupling_mode 'monolithic' does not read it and refuses any value other than "
+            "the default; its force tolerance is solver.monolithic.force_atol."
+        ),
+    )
     maxiter: int = Field(default=500, gt=0)
     stagger_tol: float = Field(
         default=1e-6,
@@ -3528,7 +4484,11 @@ class MechanicalSolverConfig(BaseModel):
     nk_krylov_maxiter: int = Field(
         default=100,
         gt=0,
-        description="Maximum Krylov iterations per Newton step.",
+        description=(
+            "Maximum Krylov iterations per Newton step. It also caps the one linear mechanical "
+            "solve per pass of the quasi-static thermal stagger when the deck sets it; without "
+            "it that solve stops at 500 iterations, not at this default."
+        ),
     )
     load_predictor: Literal["none", "tangent"] = Field(
         default="tangent",
@@ -3556,11 +4516,17 @@ class MechanicalSolverConfig(BaseModel):
     nk_krylov_restart: int = Field(
         default=30,
         gt=0,
-        description="GMRES restart parameter for Newton-Krylov inner solves.",
+        description=(
+            "GMRES restart parameter for Newton-Krylov inner solves. Under solver.path "
+            "'arc_length' it is also the path solver's cycle unless "
+            "solver.arc_length.krylov_restart is set; there it is clamped to [2, 100] with "
+            "a warning."
+        ),
     )
     residual_floor_factor: float | None = Field(
         default=None,
         gt=0,
+        allow_inf_nan=False,
         description=(
             "Newton-Krylov round-off floor of the mechanical residual. When set to C, the "
             "operator also assembles a_i = sum_e |f^e_i| + |f_ext_i| (free DOFs) and Newton ends "
@@ -3749,16 +4715,20 @@ class ThermalSolverConfig(BaseModel):
         description=(
             "What a quasi-static thermo-mechanical step does when its stagger has not met the "
             "displacement, temperature and phase-field tolerances after solver.damage."
-            "max_stagger passes (10 without a solver.damage block). 'raise': stop the run with "
-            "the step, the pass count and each field change against its tolerance. "
-            "'accept_last': keep the last pass, commit it like a converged step (plastic "
-            "state, eigenstrain start temperature, phase field and drive history advance), "
+            "max_stagger passes (10 without a solver.damage block). 'raise': the step fails. "
+            "With solver.time.cutback on it is rolled back and retried with a smaller dt, and "
+            "the run stops when the cuts are used up; with cut-back off the run stops at once. "
+            "The message gives the step, the pass count and each field change against its "
+            "tolerance. 'accept_last': keep the last pass, commit it like a converged step "
+            "(plastic state, eigenstrain start temperature, phase field and drive history advance), "
             "log a warning and report the step as not converged. The displacement check is "
             "the mechanical convergence test of this route (one linear solve per pass), so an "
             "accepted step is not in equilibrium to stagger_tol. A pass compares with the one "
             "before it, the first with the step start: with max_stagger 1 any step in which a "
-            "field moves is unconverged. The transient routes take one pass per step and do "
-            "not read it."
+            "field moves is unconverged. A pass whose mechanical or phase-field linear solve "
+            "failed never counts as converged. As the last pass it is cut under either value; "
+            "with cut-back off it stops the run under 'raise' and is kept but not committed "
+            "under 'accept_last'. The transient routes take one pass per step and do not read it."
         ),
     )
 
@@ -3822,6 +4792,493 @@ class NewmarkConfig(BaseModel):
         return self
 
 
+def _unit_vector3(value: list[float], label: str) -> list[float]:
+    if len(value) != 3 or not all(math.isfinite(v) for v in value):
+        raise ValueError(f"{label} needs three finite components")
+    norm = math.sqrt(sum(v * v for v in value))
+    if norm <= 0.0:
+        raise ValueError(f"{label} must be a nonzero vector")
+    return [v / norm for v in value]
+
+
+class RollerConfig(BaseModel):
+    """One rigid cylindrical roller (node-to-surface penalty, frictionless, HEX8 surfaces).
+
+    The axis passes through ``center + s * travel`` at amplitude ``s``. Under
+    ``solver.path: arc_length`` ``s`` is the path parameter of every roller with a ``travel``;
+    under time stepping it is the roller's ``amplitude`` curve.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    axis: list[float] = Field(description="Axis direction; normalised on load.")
+    radius: float = Field(gt=0)
+    center: list[float] = Field(description="A point on the axis at amplitude 0, before seating.")
+    region: str = Field(description="Named node set of the candidate surface nodes.")
+    penalty: float = Field(gt=0, description="Contact stiffness, pressure per unit penetration.")
+    travel: list[float] | None = Field(
+        default=None, description="Axis translation per unit amplitude; none for a fixed roller."
+    )
+    amplitude: TimeVaryingValue | None = Field(
+        default=None, description="Amplitude curve of a driven roller under time stepping."
+    )
+    seat: bool = Field(
+        default=True,
+        description="Move the roller before the run so that its smallest candidate gap is zero.",
+    )
+
+    @field_validator("region")
+    @classmethod
+    def _check_region(cls, value: str) -> str:
+        return _named_node_set(value, "a roller")
+
+    @model_validator(mode="after")
+    def _check_geometry(self) -> RollerConfig:
+        self.axis = _unit_vector3(self.axis, f"roller {self.name!r} axis")
+        if len(self.center) != 3 or not all(math.isfinite(v) for v in self.center):
+            raise ValueError(f"roller {self.name!r} center needs three finite components")
+        if self.travel is not None:
+            if len(self.travel) != 3 or not all(math.isfinite(v) for v in self.travel):
+                raise ValueError(f"roller {self.name!r} travel needs three finite components")
+            if not any(self.travel):
+                raise ValueError(
+                    f"roller {self.name!r}: a zero travel is a fixed roller; leave travel unset"
+                )
+        if self.amplitude is not None and self.travel is None:
+            raise ValueError(f"roller {self.name!r}: amplitude needs a travel")
+        return self
+
+
+class ContactConfig(BaseModel):
+    """Contact definitions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rollers: list[RollerConfig] = Field(
+        min_length=1,
+        json_schema_extra=experimental_field(),
+        description="Rigid cylindrical rollers on HEX8 surfaces (3-D, quasi-static or explicit).",
+    )
+    history_every: int = Field(
+        default=10,
+        ge=1,
+        description=(
+            "Explicit dynamics: write roller_history.csv every this many accepted steps (the "
+            "first and the last step are always written). Implicit and path-following runs "
+            "write every accepted step."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _unique_names(self) -> ContactConfig:
+        names = [roller.name for roller in self.rollers]
+        if len(set(names)) != len(names):
+            raise ValueError(f"contact.rollers names must be unique; got {names}")
+        return self
+
+
+class ArcLengthControlConfig(BaseModel):
+    """Constraint of the arc-length path following.
+
+    - ``indirect``: ``lambda_weight * dlambda + d(mean_plus(a . u) - mean_minus(a . u)) = ds``,
+      with ``a`` the unit ``direction``. Each set enters through its mean, so the weight
+      means the same for a set of two nodes and for a whole interface.
+    - ``load_factor``: ``dlambda = ds``, plain load control (a driven roller then moves by
+      ``dlambda`` times its travel). It takes no measure; lambda only grows, so the path
+      cannot pass a limit point in lambda (a peak of the load under roller travel).
+    - ``spherical``: ``|du|^2 + psi^2 dlambda^2 = ds^2``, ``psi`` set from the first
+      increment.
+    - ``dissipation``: starts with the control named by ``start`` (one of the three above,
+      default ``indirect``, whose keys it takes), switches to the energy the cohesive
+      interface dissipates per step and back to the start control.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["spherical", "indirect", "load_factor", "dissipation"] = Field(
+        default="indirect",
+        description=(
+            "spherical; indirect (a linear measure of node sets); load_factor (dlambda = ds, "
+            "no measure); or dissipation: the indirect control, switched to the energy the "
+            "cohesive interface dissipates in the step (Form II) after an accepted step whose "
+            "dissipation is at least enter_ratio of the external work, and back below "
+            "exit_ratio (experimental)."
+        ),
+        json_schema_extra=experimental_values("dissipation"),
+    )
+    plus: str | None = Field(default=None, description="Node set of the indirect measure (+).")
+    minus: str | None = Field(default=None, description="Node set of the indirect measure (-).")
+    direction: list[float] | None = None
+    lambda_weight: float | None = Field(default=None, gt=0)
+    psi: Literal["auto"] = "auto"
+    start: Literal["indirect", "load_factor", "spherical"] | None = Field(
+        default=None,
+        description=(
+            "type dissipation only (default indirect): the control the path starts with and "
+            "returns to when it leaves energy control; its measure keys are given as for that "
+            "type."
+        ),
+    )
+    # The dissipation keys default to None so that their presence, not their value, tells a
+    # misplaced key under another control; type dissipation fills in DISSIPATION_DEFAULTS.
+    DISSIPATION_DEFAULTS: ClassVar[dict[str, float]] = {
+        "enter_ratio": 0.05,
+        "exit_ratio": 0.01,
+        "energy_floor_factor": 1.0e-8,
+    }
+    max_energy_dlam: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Dissipation control only. Retry an energy step if its absolute change in "
+            "load factor exceeds this value. For a roller divide the maximum travel "
+            "per step by its travel at unit load factor."
+        ),
+    )
+    max_driven_damage: float | None = Field(
+        default=None,
+        gt=0,
+        le=1,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Experimental. Dissipation control only. Retry an energy step if the damage the "
+            "opening change drives at any cohesive point, w max(h_1 - h_0, 0), exceeds this "
+            "value (relaxation of a lagging or failed point does not count), and cap the next "
+            "energy arc length at the step's arc length times this value over its increment."
+        ),
+    )
+    enter_ratio: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "type dissipation only (default 0.05): switch to energy control after an accepted "
+            "step with dissipated energy / |trapezoidal external work| >= enter_ratio."
+        ),
+    )
+    exit_ratio: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "type dissipation only (default 0.01): switch back after an accepted step below "
+            "exit_ratio."
+        ),
+    )
+    energy_floor_factor: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "type dissipation only (default 1e-8): energies below energy_floor_factor * (sum "
+            "of G_Ic dA over the quadrature points that are not fully failed at the start, "
+            "G_Ic per region) count as zero in the ratio and the entry test."
+        ),
+    )
+
+    @field_validator("plus", "minus")
+    @classmethod
+    def _check_measure_region(cls, value: str | None) -> str | None:
+        return None if value is None else _named_node_set(value, "the indirect measure")
+
+    @model_validator(mode="after")
+    def _check(self) -> ArcLengthControlConfig:
+        if self.type != "dissipation" and self.start is not None:
+            raise ValueError("arc_length.control start belongs to type 'dissipation' only")
+        if self.type == "dissipation" and self.start is None:
+            self.start = "indirect"
+        # The measure keys follow the control that steps the path outside energy control.
+        kind = self.start if self.type == "dissipation" else self.type
+        label = f"'dissipation' with start {kind!r}" if self.type == "dissipation" else repr(kind)
+        if kind == "indirect":
+            missing = [
+                key for key in ("plus", "direction", "lambda_weight") if getattr(self, key) is None
+            ]
+            if missing:
+                raise ValueError(f"arc_length.control type {label} needs {missing}")
+            self.direction = _unit_vector3(self.direction, "arc_length.control.direction")
+        elif kind == "load_factor":
+            stray = [
+                key
+                for key in ("plus", "minus", "direction", "lambda_weight")
+                if getattr(self, key) is not None
+            ]
+            if stray:
+                raise ValueError(
+                    f"arc_length.control type {label} takes no measure; remove {stray}"
+                )
+        elif any(getattr(self, key) is not None for key in ("plus", "minus", "direction")):
+            raise ValueError(
+                "arc_length.control plus/minus/direction belong to type 'indirect' only (and "
+                "to 'dissipation' with start 'indirect')"
+            )
+        if self.type != "dissipation":
+            given = [key for key in self.DISSIPATION_DEFAULTS if getattr(self, key) is not None]
+            given += [
+                key
+                for key in ("max_energy_dlam", "max_driven_damage")
+                if getattr(self, key) is not None
+            ]
+            if given:
+                raise ValueError(f"arc_length.control {given} belong to type 'dissipation' only")
+            return self
+        for key, default in self.DISSIPATION_DEFAULTS.items():
+            if getattr(self, key) is None:
+                setattr(self, key, default)
+        if not self.exit_ratio < self.enter_ratio:
+            raise ValueError(
+                f"arc_length.control exit_ratio ({self.exit_ratio}) must be below enter_ratio "
+                f"({self.enter_ratio})"
+            )
+        return self
+
+
+class ArcLengthConfig(BaseModel):
+    """Knobs of ``solver.path: arc_length``; valid only with that value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dlam0: float = Field(gt=0, description="Load-parameter increment of the first step.")
+    time_per_length: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        json_schema_extra=experimental_field(),
+        description=(
+            "EXPERIMENTAL: viscous pseudo-time per unit of start-control length. "
+            "By default dt = attempted length / initial length (after calibration for a sphere). "
+            "A fixed multiplier overrides the reciprocal initial length."
+        ),
+    )
+    eta_energy: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        json_schema_extra=experimental_field(),
+        description=(
+            "EXPERIMENTAL: viscous energy scale eta_E [J] for dissipation control. "
+            "Multiply a reference dissipation step by the desired eta/dt at that step. "
+            "The damage weight is target / (target + eta_E). Requires a common positive "
+            "eta_visc on viscous cards. Mutually exclusive with time_per_energy."
+        ),
+    )
+    time_per_energy: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        json_schema_extra=experimental_field(),
+        description=(
+            "EXPERIMENTAL: viscous pseudo-time per joule of target dissipation. "
+            "Equivalent to eta_E = eta_visc / time_per_energy on each viscous card. Use this instead of eta_energy for distinct viscosities."
+        ),
+    )
+    max_steps: int = Field(default=200, gt=0)
+    lam_max: float = Field(default=1.0, gt=0)
+    control: ArcLengthControlConfig = Field(default_factory=ArcLengthControlConfig)
+    predictor: Literal["secant", "tangent"] = "secant"
+    step_control: Literal["iterations", "ratio"] = "iterations"
+    target_iters: int = Field(default=5, gt=0)
+    max_iters: int = Field(default=25, gt=0)
+    max_cutbacks: int = Field(default=8, ge=0)
+    ds_max_factor: float = Field(default=4.0, ge=1.0)
+    ds_min_factor: float = Field(default=1e-6, gt=0, le=1.0)
+    krylov_rtol: float = Field(default=1e-8, gt=0)
+    krylov_maxiter: int = Field(default=500, gt=0)
+    krylov_restart: int | None = Field(
+        default=None,
+        ge=2,
+        description=(
+            "GMRES / FGMRES cycle length of the path solver's tangent solves, with no upper "
+            "bound. None takes solver.mechanical.nk_krylov_restart clamped to [2, 100]. "
+            "Refused with linear_solver 'bicgstab'."
+        ),
+    )
+    krylov_restart_max: int | None = Field(
+        default=None,
+        ge=2,
+        description=(
+            "Krylov basis capacity for restart escalation: a tangent solve that reaches "
+            "krylov_maxiter is repeated with the cycle doubled, up to this value, and the "
+            "wider cycle is kept for the rest of the path. Must be >= the cycle. None means "
+            "no escalation. Refused with linear_solver 'bicgstab'."
+        ),
+    )
+    tol_constraint: float = Field(default=1e-10, gt=0)
+    stop_load_drop: float | None = Field(default=None, gt=0, lt=1)
+    # Acceptance guards of the path solver (tisolvers ArcLengthSolver, same defaults). A
+    # refused step is cut back like a failed corrector; null disables a guard.
+    max_step_growth: float | None = Field(
+        default=1.0e2,
+        gt=0,
+        description=(
+            "Refuse a converged step whose displacement increment per unit arc length, "
+            "|Du| / ds, is more than this many times that of the previous accepted step "
+            "(rejected:step_growth; cut back). Catches a corrector that converged on another "
+            "branch far from the path. null disables."
+        ),
+    )
+    max_measure_reversal: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Indirect control only: refuse a converged step whose control measure c.Du runs "
+            "back by more than this many arc lengths, -c.Du / ds (rejected:measure_reversal; "
+            "cut back); the lambda term then carries the whole constraint. Off (null) by "
+            "default: it can refuse equilibrated steps; 20 was the default before."
+        ),
+    )
+    max_residual_growth: float | None = Field(
+        default=1.0e3,
+        gt=0,
+        description=(
+            "Fail a corrector attempt once ||R|| exceeds this many times max(||R_0||, tol), "
+            "R_0 the residual at the predictor (residual_growth; cut back). null disables."
+        ),
+    )
+    line_search: Literal["off", "armijo", "armijo_on_cycle"] = Field(
+        default="off",
+        json_schema_extra=experimental_values("armijo", "armijo_on_cycle"),
+        description=(
+            "Globalisation of the bordered Newton corrector. 'off' takes every full Newton "
+            "step. 'armijo' (experimental) backtracks on the residual and the constraint "
+            "residual, each over its convergence tolerance (tisolvers CorrectorLineSearch, "
+            "its defaults: c1 1e-4, quadratic step, at most 8 backtracks, then the attempt "
+            "fails as line_search_failed and is cut back), with a cycle detector that "
+            "shortens the first trial of later iterations when the undamped residual pattern "
+            "repeats. 'armijo_on_cycle' (experimental) takes full steps, as 'off', until that "
+            "detector first fires in an attempt and searches from then on, so an attempt "
+            "whose residuals never repeat is unchanged bit for bit. Each backtrack costs one "
+            "residual evaluation; a full step that passes costs nothing more."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _krylov_restart_order(self) -> ArcLengthConfig:
+        if (
+            self.krylov_restart is not None
+            and self.krylov_restart_max is not None
+            and self.krylov_restart_max < self.krylov_restart
+        ):
+            raise ValueError(
+                f"solver.arc_length.krylov_restart_max ({self.krylov_restart_max}) must be "
+                f">= krylov_restart ({self.krylov_restart})"
+            )
+        return self
+
+
+#: Range ``nk_krylov_restart`` is clamped to when it stands in for the path solver's cycle.
+NK_RESTART_RANGE = (2, 100)
+
+
+def arc_length_krylov_restart(solver: SolverConfig) -> int:
+    """Cycle length of the path solver's GMRES / FGMRES tangent solves.
+
+    ``solver.arc_length.krylov_restart`` when set, else ``solver.mechanical.nk_krylov_restart``
+    clamped to :data:`NK_RESTART_RANGE`.
+    """
+    arc = solver.arc_length
+    if arc is not None and arc.krylov_restart is not None:
+        return int(arc.krylov_restart)
+    lo, hi = NK_RESTART_RANGE
+    return max(lo, min(int(solver.mechanical.nk_krylov_restart), hi))
+
+
+class BlockFallbackConfig(BaseModel):
+    """What follows a coupled solve that failed: ``tisolvers.nonlinear.BlockFallback``.
+
+    ``tisolvers`` owns the defaults and the checks.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["none", "staggered"] = Field(
+        default=BlockFallback.kind,
+        description=(
+            "'staggered' solves for one field at a time from the state before the failed solve, "
+            "then goes on with the coupled solve, whose tolerances accept the step."
+        ),
+    )
+    max_passes: int = Field(
+        default=BlockFallback.max_passes, description="Largest number of staggered passes."
+    )
+    tol: float = Field(
+        default=BlockFallback.tol,
+        description=(
+            "The passes have settled when one pass changes no value of a field by more than "
+            "this times the largest value of the field."
+        ),
+    )
+    order: list[str] | None = Field(
+        default=BlockFallback.order,
+        description="Every field once, in the order of a pass (absent = the solver's order).",
+    )
+    resume: float = Field(
+        default=BlockFallback.resume,
+        description=(
+            "Try the coupled solve once the scaled residual is at most this times its largest "
+            "value over the passes; 0 waits for 'tol'."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> BlockFallbackConfig:
+        self.settings()
+        return self
+
+    def settings(self) -> BlockFallback:
+        """The settings for ``tisolvers``, which checks them."""
+        return BlockFallback(**self.model_dump())
+
+
+class MonolithicSolverConfig(BaseModel):
+    """Newton solver of ``physics.coupling_mode: monolithic``.
+
+    The force balance stops at ``solver.mechanical.rtol``, relative to the load increment of the
+    step: the free forces with the new prescribed displacements, before anything else has moved.
+    ``force_atol`` adds an absolute limit. The linear systems are solved by
+    ``solver.mechanical.linear_solver: direct``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_iters: int = Field(
+        default=30, gt=0, description="Newton iterations of one load step before it is cut."
+    )
+    damage_rtol: float = Field(
+        default=1e-8,
+        gt=0,
+        lt=1,
+        description=(
+            "Tolerance of the damage equation, relative to the nodal vector "
+            "Gc / (c_alpha ell) int N dV (Euclidean norms)."
+        ),
+    )
+    force_atol: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Absolute tolerance of the force balance, in units of force (Euclidean norm over the "
+            "free displacements). Absent: only solver.mechanical.rtol counts. Set it when the "
+            "load increments are so small that rtol of them is below rounding."
+        ),
+    )
+    max_backtracks: int = Field(
+        default=8, ge=0, description="Halvings of the Newton step in one line search."
+    )
+    fallback: BlockFallbackConfig = Field(
+        default_factory=BlockFallbackConfig,
+        description=(
+            "What follows a coupled solve that failed, before the load step is cut. "
+            "The fields of 'order' are 'u' and 'd'."
+        ),
+    )
+
+    @field_validator("fallback")
+    @classmethod
+    def _fallback_fields(cls, value: BlockFallbackConfig) -> BlockFallbackConfig:
+        value.settings().check_fields(("u", "d"))
+        return value
+
+
 class SolverConfig(BaseModel):
     """Top-level solver configuration."""
 
@@ -3829,7 +5286,21 @@ class SolverConfig(BaseModel):
 
     time: TimeConfig
     mechanical: MechanicalSolverConfig = Field(default_factory=MechanicalSolverConfig)
+    path: Literal["none", "arc_length"] = Field(
+        default="none",
+        json_schema_extra=experimental_values("arc_length"),
+        description="Path following: 'none' steps in time; 'arc_length' follows the load path.",
+    )
+    arc_length: ArcLengthConfig | None = None
     damage: DamageSolverConfig | None = None
+    monolithic: MonolithicSolverConfig | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Newton settings of physics.coupling_mode 'monolithic' (absent = the defaults); "
+            "refused with any other mode."
+        ),
+    )
     thermal: ThermalSolverConfig | None = None
     newmark: NewmarkConfig = Field(default_factory=NewmarkConfig)
     n_phi_skip: int = Field(
@@ -3845,6 +5316,18 @@ class SolverConfig(BaseModel):
             "physics.thermal.enabled (a skipped step's heat would be lost)."
         ),
     )
+
+    @model_validator(mode="after")
+    def _arc_length_block(self) -> SolverConfig:
+        if self.path == "arc_length" and self.arc_length is None:
+            raise ValueError("solver.path 'arc_length' needs a solver.arc_length block")
+        if self.path != "arc_length" and self.arc_length is not None:
+            raise ValueError("solver.arc_length is read only with solver.path 'arc_length'")
+        if self.path == "arc_length" and "load_predictor" not in self.mechanical.model_fields_set:
+            # The time-stepping predictor does not run under path following. Writing 'none'
+            # makes a dumped config reload; an explicit 'tangent' is still refused.
+            self.mechanical.load_predictor = "none"
+        return self
 
 
 class ElementDumpConfig(BaseModel):
@@ -3935,7 +5418,17 @@ class OutputConfig(BaseModel):
     frequency: int = Field(default=1, gt=0)
     time_interval: float | None = Field(default=None, gt=0)
     format: Literal["vtu", "npz"] = "vtu"
-    fields: list[str] = Field(default_factory=lambda: ["displacement", "stress", "strain"])
+    fields: list[str] = Field(
+        default_factory=lambda: ["displacement", "stress", "strain"],
+        description=(
+            "Fields to write. Every analysis has displacement, stress and strain; with "
+            "plasticity also peeq (equivalent plastic strain). Dynamics adds velocity and "
+            "acceleration, a thermal analysis temperature, a phase field phi and history "
+            "(phi_spall and phi_shear when coupled), GTN volfrc, frac, fstar and triaxiality "
+            "(without explicit dynamics also gtn_strength, the remaining share of the strength), "
+            "erosion eroded. A name that the analysis does not have is left out with a warning."
+        ),
+    )
     element_dump: ElementDumpConfig | None = Field(
         default=None,
         description=(
@@ -3959,7 +5452,13 @@ class RestartConfig(BaseModel):
 
     ``checkpoint_frequency > 0`` writes ``<checkpoint_directory>/step_<N>/{fields.npz, metadata.json}``
     (registered state, layout identity, step, time, dt); ``restart_from`` (+ optional
-    ``restart_step``, default latest) resumes a compatible layout.
+    ``restart_step``, default latest) resumes a compatible layout. A resumed run adds its VTU
+    output to the dump in ``output.directory``: a step after the checkpoint is replaced when it
+    is written again, and every other step stays. With ``parallel.decomposition`` a checkpoint is
+    ``step_<N>.json`` and one file per rank (``tifem.parallel.checkpoint``). A new run that writes
+    checkpoints renames those it finds in ``checkpoint_directory``, of either format; none is
+    deleted, also when the folder lies in ``output.directory``. It must not be that directory
+    itself, where a serial run's output and checkpoints would both name folders ``step_<N>``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -3997,11 +5496,19 @@ class OptimizationConfig(BaseModel):
     field_allocation: Literal["global", "compact", "adaptive"] = "adaptive"
     compact_threshold: float = Field(default=0.3, ge=0, le=1)
     enable_permutation: bool = Field(
-        default=True, description="Group bulk elements by material and physics for traversal."
+        default=True,
+        description=(
+            "Group bulk elements by material and physics in the domain tables, the compact "
+            "thermal and phase-field storage and the sparse assembly."
+        ),
     )
     enable_morton_sort: bool = Field(
         default=True,
-        description="Sort within domains spatially; disabled when permutation is disabled.",
+        description=(
+            "Sort the elements of each domain spatially in the compact thermal and phase-field "
+            "storage and the sparse assembly. The other element loops keep the order of the mesh "
+            "file. Disabled when permutation is disabled."
+        ),
     )
     ti_type: Literal["f32", "f64"] = "f64"
     native_gtn_tangent_store: bool = Field(
@@ -4027,7 +5534,7 @@ class OptimizationConfig(BaseModel):
             "Generalized GTN only (experimental, needs allow_experimental: true): the 9x9 "
             "LU factor and solves of the generalized GTN local Newton (and of its exact "
             "tangent) use the NW_Engine solvers.lu_factor and solvers.lu_solve (engine "
-            "capabilities version 7 or later) on every backend and dtype the engine provides "
+            "capabilities version 8 or later) on every backend and dtype the engine provides "
             "them for; without them the return falls back to the Taichi reference LU. The "
             "generalized model's tangent store has no engine path and is unchanged. Results "
             "agree with the reference to rounding, not bit for bit. Measured on one GB10 in "
@@ -4069,44 +5576,69 @@ class ParallelConfig(BaseModel):
     """Domain decomposition of a distributed run; the rank count comes from the launcher.
 
     ``decomposition: centroid_slab`` sorts the elements by centroid along ``axis`` into one
-    piece of equal element count per rank (``tifem.parallel.decomposition``). It is
-    experimental (``allow_experimental: true``); ``axis``, ``transport``, ``check_ghosts`` and
-    ``debug`` are valid only with it. ``transport: nccl`` (device-resident exchange) is marked
-    experimental on its own as well, so it keeps that status until it has its own CUDA
-    reference run. The admitted routes are in ``tifem.parallel.admission``. Device binding and
+    piece per rank, element counts at most one apart (``tifem.parallel.decomposition``);
+    ``recursive_bisection`` cuts pieces of the same counts by halving the mesh across its
+    longest extent again and again. Both are experimental (``allow_experimental: true``);
+    ``transport``, ``check_ghosts``, ``refresh_every`` and ``debug`` are valid only with one of
+    them, ``axis`` only with ``centroid_slab``. ``transport: nccl`` (device-resident exchange)
+    stays experimental until it has its own CUDA reference run.
+    The admitted routes are in ``tifem.parallel.admission``. Device binding and
     rendezvous are launcher properties, not config.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    decomposition: Literal["none", "centroid_slab"] = Field(
+    decomposition: Literal["none", "centroid_slab", "recursive_bisection"] = Field(
         default="none",
         description=(
-            "Domain decomposition: 'none' (one process) or 'centroid_slab' (elements sorted by "
-            "centroid along parallel.axis into one piece of equal element count per rank). "
-            "centroid_slab runs f64 HEX8 explicit dynamics with one material card: Elastic "
-            "without damage, or PowerLawModel with forward-Euler spall damage (no erosion, no "
-            "damage subcycling, no initial_damage)."
+            "Domain decomposition: 'none' (one process), 'centroid_slab' (elements sorted by "
+            "centroid along parallel.axis into one piece per rank, counts at most one apart) or "
+            "'recursive_bisection' (pieces of the same counts, cut by halving the mesh across "
+            "its longest extent again and again; from about four ranks on a compact body they "
+            "share fewer nodes). "
+            "Both run f64 explicit dynamics on HEX8 (full integration), HEX20, TET4 "
+            "or TET10 meshes with one material card: isotropic Elastic without damage, "
+            "PowerLawModel with forward-Euler spall damage (no EOS), or on HEX8 JohnsonCook with "
+            "a Gruneisen EOS and forward-Euler coupled spall and shear damage, there also with "
+            "damage.erosion in either mode; no damage subcycling, no initial_damage. Both also "
+            "run f64 quasi-static and implicit_dynamic (Newmark) solves on the same meshes, on "
+            "HEX8 also with hourglass_control for the cards a serial run takes with it, with one "
+            "isotropic Elastic card (small strain or "
+            "total Lagrangian), one HyperElastic card without history, one J2 plastic card, or "
+            "one classical GTN card (quasi-static, total Lagrangian), any Krylov method and "
+            "preconditioner 'none', 'diagonal', 'block_jacobi' or 'block_jacobi_coarse'; quasi-static "
+            "runs with the Elastic card also take one staggered phase field (solver_approach "
+            "'damage_solver' or 'history', any phi_solver.type; HEX8 with full integration). "
+            "Except with erosion, all of them write checkpoints and restart on the same number of "
+            "ranks. Every other option is refused by name."
         ),
         json_schema_extra=experimental_field(),
     )
     axis: Literal["auto", "x", "y", "z"] = Field(
         default="auto",
         description=(
-            "Axis the element centroids are sorted along; 'auto' takes the longest extent of "
-            "the mesh bounding box (the first of equal extents)."
+            "Axis centroid_slab sorts the element centroids along; 'auto' takes the longest "
+            "extent of the mesh bounding box (the first of equal extents)."
         ),
     )
     transport: Literal["auto", "host", "nccl", "cuda_mpi"] = Field(
         default="auto",
         description=(
-            "Transport for centroid_slab: 'auto' (serial on one rank, the launcher's loopback "
+            "Transport of a decomposed run: 'auto' (serial on one rank, the launcher's loopback "
             "connection under tidist.loopback, host otherwise), 'host' (mpi4py or gloo, "
             "staged through host memory), 'nccl' (exchanged rows stay on the GPU; needs "
             "TI_BACKEND=cuda, one GPU per rank and nw-tidist[torch]). 'cuda_mpi' is a reserved "
             "name, refused while the config validates."
         ),
         json_schema_extra=experimental_values("nccl"),
+    )
+    refresh_every: int = Field(
+        default=0,
+        ge=0,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Debug fallback: refresh every replicated pointwise update every N steps (0 disables)."
+        ),
     )
     check_ghosts: int = Field(
         default=0,
@@ -4139,6 +5671,7 @@ class ParallelConfig(BaseModel):
                     ("axis", "auto"),
                     ("transport", "auto"),
                     ("check_ghosts", 0),
+                    ("refresh_every", 0),
                     ("debug", False),
                 )
                 if getattr(self, name) != default
@@ -4146,8 +5679,14 @@ class ParallelConfig(BaseModel):
             if set_knobs:
                 raise ValueError(
                     f"parallel.{', parallel.'.join(set_knobs)} apply only with "
-                    "parallel.decomposition='centroid_slab'."
+                    "parallel.decomposition='centroid_slab' or 'recursive_bisection'."
                 )
+        elif self.decomposition != "centroid_slab" and self.axis != "auto":
+            raise ValueError(
+                f"parallel.axis={self.axis!r} applies only with "
+                "parallel.decomposition='centroid_slab'; 'recursive_bisection' chooses the axis "
+                "of every cut itself."
+            )
         return self
 
 
@@ -4271,6 +5810,403 @@ def check_pf_onset_convexity(materials: list[MaterialConfig], *, allow_nonconvex
         )
 
 
+_ROLLER_LINEAR_SOLVERS = ("gmres", "fgmres", "bicgstab", "direct")
+_ROLLER_PRECONDITIONERS = ("none", "diagonal", "block_jacobi", "hp_multigrid")
+_STATEFUL_BLOCKS = (
+    "Plastic",
+    "HyperElastic",
+    "GTN",
+    "EOS",
+    "PF_model",
+    "Behaviour",
+    "Criterion",
+    "Law",
+)
+
+
+def roller_and_path_problems(config: SimConfig) -> list[str]:
+    """Reasons a configuration with rollers or ``solver.path: arc_length`` cannot run.
+
+    Rollers: 3-D HEX8 mechanics, quasi-static or explicit. The roller tangent is symmetric but
+    can be indefinite and its normal can be skew, so implicit runs take GMRES, FGMRES,
+    BiCGSTAB or the (experimental) direct solve. The preconditioner is none, point Jacobi, block Jacobi or hp_multigrid: the
+    roller tangent is a 3x3 block per contact node, which these four take from the operator
+    (the diagonal, the nodal blocks, the assembled fine matrix). Additive Schwarz builds its
+    matrix from the elements alone and is refused.
+
+    Arc length: quasi-static, the same solver allow-list, stateless elastic bulk cards (plus a
+    cohesive card), no phase-field damage, no restart, and the motion driven by lambda (no
+    roller amplitude curves).
+    """
+    problems: list[str] = []
+    mechanics = config.physics.mechanics
+    solver = config.solver
+    linear = solver.mechanical.linear_solver
+    precond = solver.mechanical.preconditioner
+    rollers = config.contact.rollers if config.contact is not None else []
+    path = solver.path == "arc_length"
+    implicit = mechanics.analysis_type == "quasi_static"
+
+    if rollers:
+        if not mechanics.enabled:
+            problems.append("contact.rollers needs mechanics")
+        if mechanics.analysis_type not in ("quasi_static", "explicit_dynamic"):
+            problems.append("contact.rollers runs quasi_static or explicit_dynamic analyses only")
+        if config.mesh.dim != 3:
+            problems.append("contact.rollers is 3-D only")
+        if config.mesh.element_type != "hex8":
+            problems.append("contact.rollers needs element_type 'hex8' (node-wise penalty)")
+        if path and any(roller.amplitude is not None for roller in rollers):
+            problems.append(
+                "contact.rollers amplitude is refused under solver.path 'arc_length' "
+                "(lambda drives every roller with a travel)"
+            )
+        erosion = getattr(config.physics.damage, "erosion", None)
+        if getattr(erosion, "enabled", False):
+            problems.append(
+                "contact.rollers is refused with damage.erosion: erosion changes the lumped "
+                "masses that bound the explicit contact step"
+            )
+    if (rollers and implicit) or path:
+        label = "solver.path 'arc_length'" if path else "contact.rollers on an implicit run"
+        if linear not in _ROLLER_LINEAR_SOLVERS:
+            problems.append(
+                f"{label} needs solver.mechanical.linear_solver in "
+                f"{list(_ROLLER_LINEAR_SOLVERS)}; got {linear!r}"
+            )
+        if precond not in _ROLLER_PRECONDITIONERS:
+            problems.append(
+                f"{label} needs solver.mechanical.preconditioner in "
+                f"{list(_ROLLER_PRECONDITIONERS)}; got {precond!r}"
+            )
+    if path:
+        if not mechanics.enabled:
+            problems.append("solver.path 'arc_length' needs mechanics")
+        if mechanics.analysis_type != "quasi_static":
+            problems.append("solver.path 'arc_length' runs quasi_static analyses only")
+        if getattr(config.physics.thermal, "enabled", False):
+            problems.append(
+                "solver.path 'arc_length' does not run the thermal PDE (the thermal stagger "
+                "steps its own mechanical solve)"
+            )
+        if getattr(config.physics.damage, "enabled", False):
+            problems.append("solver.path 'arc_length' does not run damage models")
+        arc = solver.arc_length
+        if arc is not None:
+            viscosities = {
+                c.Cohesive.eta_visc
+                for c in config.materials
+                if c.Cohesive is not None and c.Cohesive.eta_visc > 0
+            }
+            if arc.eta_energy is not None and arc.time_per_energy is not None:
+                problems.append("Set only one of eta_energy and time_per_energy.")
+            if arc.control.type == "dissipation" and viscosities:
+                if arc.eta_energy is None and arc.time_per_energy is None:
+                    problems.append(
+                        "solver.arc_length.eta_energy or time_per_energy is required for "
+                        "dissipation control with Cohesive.eta_visc > 0. Set eta_energy [J] "
+                        "to the reference dissipation increment times the desired eta/dt."
+                    )
+                if arc.eta_energy is not None and len(viscosities) > 1:
+                    problems.append(
+                        "eta_energy requires a common positive eta_visc on viscous cards. "
+                        "Set time_per_energy for distinct viscosities."
+                    )
+        for card in config.materials:
+            if card.Cohesive is not None:
+                continue
+            stateful = [name for name in _STATEFUL_BLOCKS if getattr(card, name) is not None]
+            if card.type != "Elastic" or card.Elastic is None or stateful:
+                problems.append(
+                    f"solver.path 'arc_length' takes stateless elastic bulk cards only; "
+                    f"material {card.id} is {card.type!r}"
+                    + (f" with {stateful}" if stateful else "")
+                )
+        # An omitted predictor is set to 'none' when the solver block is validated, so only
+        # an explicit 'tangent' reaches this check.
+        if solver.mechanical.load_predictor == "tangent":
+            problems.append(
+                "solver.mechanical.load_predictor 'tangent' is a time-stepping predictor; "
+                "use solver.arc_length.predictor under solver.path 'arc_length'"
+            )
+        if config.restart.restart_from is not None:
+            problems.append("solver.path 'arc_length' cannot restart from a checkpoint")
+        arc = solver.arc_length
+        if arc is not None and arc.stop_load_drop is not None:
+            if not any(roller.travel is not None for roller in rollers):
+                problems.append("solver.arc_length.stop_load_drop needs a driven roller")
+        if arc is not None:
+            problems.extend(_arc_length_restart_problems(solver))
+    return problems
+
+
+def direct_linear_solver_problems(config: SimConfig) -> list[str]:
+    """Reasons ``solver.mechanical.linear_solver: direct`` cannot run with ``config``.
+
+    The direct solve factorises the assembled consistent tangent of the mechanical operator
+    (bulk element tangents, cohesive element tangents, roller node blocks, identity rows on
+    the held DOFs). It is offered where that matrix is the operator the mechanical solves
+    apply, on one process in f64: quasi-static mechanics, stateless elastic bulk cards and
+    cohesive cards (viscous ones too: the cohesive tangents carry the attempt's time
+    increment), a Dirichlet mask that does not change (no ``after_ramp='release'``). The
+    thermal PDE and phase-field damage keep their own solvers; the damage is one implicit
+    phase field on one bulk card, whose degraded tangent (with its split) is the stored one.
+    A preconditioner would be ignored by an exact solve, so any other than ``'none'`` is
+    refused rather than dropped. The backend is checked when the solver is built (the arch is
+    not in the config).
+    """
+    mech = config.solver.mechanical
+    if mech.linear_solver != "direct":
+        return []
+    label = "solver.mechanical.linear_solver 'direct'"
+    problems: list[str] = []
+    mechanics = config.physics.mechanics
+    if mech.type not in ("newton_krylov", "newton_raphson"):
+        problems.append(
+            f"{label} is the inner solve of newton_krylov / newton_raphson; got type {mech.type!r}"
+        )
+    if not mechanics.enabled or mechanics.analysis_type != "quasi_static":
+        problems.append(f"{label} runs quasi_static mechanics only")
+    if mech.preconditioner != "none":
+        problems.append(
+            f"{label} takes solver.mechanical.preconditioner 'none' (an exact solve has no use "
+            f"for one); got {mech.preconditioner!r}"
+        )
+    if config.mesh.element_type == "mesh":
+        problems.append(
+            f"{label} assembles the tangent of one element type; got mesh.element_type 'mesh'"
+        )
+    damage = config.physics.damage
+    phase_field = False
+    if getattr(damage, "enabled", False):
+        phase_field = damage.model == "phase_field"
+        if not phase_field:
+            problems.append(
+                f"{label} runs phase-field damage only; got physics.damage.model {damage.model!r}"
+            )
+        if damage.solver_approach == "explicit":
+            problems.append(
+                f"{label} needs an implicit phase field; got physics.damage.solver_approach "
+                "'explicit'"
+            )
+        if damage.pf_type == "coupled":
+            problems.append(f"{label} takes one phase field; got physics.damage.pf_type 'coupled'")
+        bulk = [card.id for card in config.materials if card.Cohesive is None]
+        if phase_field and len(bulk) > 1:
+            problems.append(
+                f"{label} with phase-field damage takes one bulk card in materials (a tangent "
+                f"grouped by material is not covered); got materials {bulk}"
+            )
+    for index, card in enumerate(config.materials):
+        if phase_field and getattr(card.PF_model, "pf_type", None) == "coupled":
+            problems.append(
+                f"{label} takes one phase field; got materials[{index}].PF_model.pf_type 'coupled'"
+            )
+        if card.Cohesive is not None:
+            # A viscous card (eta_visc > 0) is admitted: the matrix the direct solve factorises
+            # is assembled from the cohesive element tangents of the last update_operator, and
+            # that update already passes the attempt's time increment to the law
+            # on both time-stepped and arc-length routes, including cut-backs.
+            continue
+        stateful = [
+            name
+            for name in _STATEFUL_BLOCKS
+            if getattr(card, name) is not None and not (phase_field and name == "PF_model")
+        ]
+        if card.type != "Elastic" or card.Elastic is None or stateful:
+            problems.append(
+                f"{label} takes stateless elastic bulk cards only"
+                + (" (with a PF_model)" if phase_field else "")
+                + f"; material {card.id} (materials[{index}]) is {card.type!r}"
+                + (f" with {stateful}" if stateful else "")
+            )
+    if config.composite_boxel is not None:
+        problems.append(f"{label} is not available with composite_boxel")
+    if config.parallel.decomposition != "none":
+        problems.append(
+            f"{label} factorises the whole matrix on one process; got parallel.decomposition "
+            f"{config.parallel.decomposition!r}"
+        )
+    if config.optimization.ti_type != "f64":
+        problems.append(
+            f"{label} runs in f64 only; got optimization.ti_type {config.optimization.ti_type!r}"
+        )
+    if any(d.after_ramp == "release" for d in config.boundary_conditions.dirichlet):
+        problems.append(
+            f"{label} assembles its identity rows from the Dirichlet mask at setup; a "
+            "condition with after_ramp='release' would leave them stale"
+        )
+    return problems
+
+
+def cohesive_exact_tangent_problems(config: SimConfig) -> list[str]:
+    """Reasons ``mesh.cohesive_tangent_variant: exact`` cannot run with ``config``.
+
+    The matrix is not symmetric, so it is offered only where every solver that receives it
+    takes a general matrix: Newton's method on the quasi-static routes (with the thermal or
+    phase-field stagger, or along an arc-length path, whose bordered solves never use the
+    transpose), with the direct LU or a Krylov method for general matrices. The block-Jacobi
+    blocks of a cohesive run come from the secant stiffness, which this option does not change.
+    The hp_multigrid cycle is symmetric and is not qualified for this operator.
+    """
+    if config.mesh.cohesive_tangent_variant != "exact":
+        return []
+    label = "mesh.cohesive_tangent_variant 'exact'"
+    mech, mechanics = config.solver.mechanical, config.physics.mechanics
+    problems: list[str] = []
+    if not has_cohesive_interface(config.mesh):
+        problems.append(
+            f"{label} needs a cohesive interface: set mesh.cohesive_block or mesh.precrack_block"
+        )
+    if not mechanics.enabled or mechanics.analysis_type != "quasi_static":
+        got = repr(mechanics.analysis_type) if mechanics.enabled else "mechanics disabled"
+        problems.append(
+            f"{label} runs quasi_static mechanics only (explicit dynamics uses no tangent, and "
+            f"implicit dynamics is not qualified for an unsymmetric one); got {got}"
+        )
+    elif mech.type not in ("newton_krylov", "newton_raphson"):
+        problems.append(f"{label} needs newton_krylov or newton_raphson; got type {mech.type!r}")
+    general = sorted(_NONSYMMETRIC_KRYLOV_SOLVERS | {"direct"})
+    if mech.linear_solver not in general:
+        problems.append(
+            f"{label} gives an unsymmetric matrix, and solver.mechanical.linear_solver "
+            f"{mech.linear_solver!r} requires a symmetric operator; use one of {general}, or "
+            "keep 'symmetric'"
+        )
+    if mech.preconditioner not in _UNSYMMETRIC_PRECONDITIONERS:
+        problems.append(
+            f"{label} takes solver.mechanical.preconditioner in "
+            f"{list(_UNSYMMETRIC_PRECONDITIONERS)}; {mech.preconditioner!r} is not qualified "
+            "for an unsymmetric operator"
+        )
+    if config.parallel.decomposition != "none":
+        problems.append(
+            f"{label} runs on one process; got parallel.decomposition "
+            f"{config.parallel.decomposition!r}"
+        )
+    return problems
+
+
+def monolithic_problems(config: SimConfig) -> list[str]:
+    """Reasons ``physics.coupling_mode: monolithic`` cannot run with ``config``, each at its field.
+
+    What ``linear_solver: direct`` refuses as well (dynamics, several cards, plasticity, two
+    phase fields, f32, decomposition, released conditions) is left to
+    :func:`direct_linear_solver_problems`.
+    """
+    solver = config.solver
+    if config.physics.coupling_mode != "monolithic":
+        if solver.monolithic is not None:
+            return ["solver.monolithic is read only with physics.coupling_mode 'monolithic'"]
+        return []
+    mesh, mechanics, damage = config.mesh, config.physics.mechanics, config.physics.damage
+    conditions = config.boundary_conditions
+    needs: list[tuple[str, Any, tuple]] = [
+        ("mesh.dim", mesh.dim, (3,)),
+        ("mesh.element_type", mesh.element_type, ("hex8", "hex20")),
+        ("mesh.hourglass_control", mesh.hourglass_control, ("none",)),
+        ("mesh.volumetric", mesh.volumetric, ("standard",)),
+        ("mesh.cohesive_block", mesh.cohesive_block, (None,)),
+        ("mesh.precrack_block", mesh.precrack_block, (None,)),
+        ("physics.mechanics.formulation", mechanics.formulation, ("small_strain",)),
+        ("physics.damage.model", damage.model, ("phase_field",)),
+        ("physics.damage.solver_approach", damage.solver_approach, ("damage_solver",)),
+        ("solver.mechanical.linear_solver", solver.mechanical.linear_solver, ("direct",)),
+        ("solver.path", solver.path, ("none",)),
+    ]
+    if mesh.element_type == "hex8":
+        needs.append(("mesh.integration", mesh.integration, ("full",)))
+    for index, card in enumerate(config.materials):
+        where = f"materials[{index}]"
+        if card.Cohesive is not None:
+            needs.append((f"{where}.Cohesive", "a card", (None,)))
+            continue
+        if card.Elastic is not None:
+            needs.append((f"{where}.Elastic.model", card.Elastic.model, ("isotropic",)))
+        params = getattr(card.PF_model, "params", None)
+        if not isinstance(params, PFParams):
+            needs.append((f"{where}.PF_model.params", None, ("one phase-field model",)))
+            continue
+        name = f"{where}.PF_model.params"
+        needs.append((f"{name}.model", params.model, ("canonical", "at2_miehe")))
+        needs.append((f"{name}.xi", params.xi, (0.0, 1.0)))
+        needs.append((f"{name}.dev_degradation_beta", params.dev_degradation_beta, (None, 1.0)))
+    for index, condition in enumerate(conditions.dirichlet):
+        name = f"boundary_conditions.dirichlet[{index}].field"
+        needs.append((name, condition.field, ("displacement",)))
+    label = "physics.coupling_mode 'monolithic'"
+    problems = [
+        f"{label} needs {name} in {list(allowed)}; got {value!r}"
+        for name, value, allowed in needs
+        if value not in allowed
+    ]
+    unused = {
+        "physics.thermal": getattr(config.physics.thermal, "enabled", False),
+        "physics.mechanics.eigenstrains": mechanics.eigenstrains,
+        "physics.damage.initial_damage": damage.initial_damage,
+        "physics.damage.erosion": damage.erosion.enabled,
+        "boundary_conditions.loads": conditions.loads,
+        "contact": config.contact is not None,
+        "solver.damage (the staggered damage solver; use solver.monolithic)": solver.damage,
+    }
+    problems += [f"{label} does not run {name}" for name, active in unused.items() if active]
+    # Compared with the default, not model_fields_set, so a dumped config round-trips.
+    force = solver.mechanical.atol
+    if force != type(solver.mechanical).model_fields["atol"].default:
+        problems.append(
+            f"{label} does not read solver.mechanical.atol ({force:g}): its force tolerance "
+            "follows the load increment of the step. For an absolute one set "
+            "solver.monolithic.force_atol"
+        )
+    return problems
+
+
+def thermal_stagger_solver_problems(config: SimConfig) -> list[str]:
+    """Reasons the quasi-static thermal stagger cannot use the deck's preconditioner.
+
+    No tifem operator builds the additive Schwarz blocks. The other preconditioners are
+    applied; MINRES with one that has no metric action is refused by the solver block.
+    """
+    mechanics, thermal = config.physics.mechanics, config.physics.thermal
+    if (
+        not mechanics.enabled
+        or mechanics.analysis_type != "quasi_static"
+        or not getattr(thermal, "enabled", False)
+        or config.solver.mechanical.preconditioner != "additive_schwarz"
+    ):
+        return []
+    return [
+        "solver.mechanical.preconditioner 'additive_schwarz' is not available in quasi-static "
+        "runs with the thermal PDE; use 'diagonal', 'block_jacobi' or 'hp_multigrid'"
+    ]
+
+
+def _arc_length_restart_problems(solver: SolverConfig) -> list[str]:
+    arc = solver.arc_length
+    keys = [k for k in ("krylov_restart", "krylov_restart_max") if getattr(arc, k) is not None]
+    if not keys:
+        return []
+    linear = solver.mechanical.linear_solver
+    if linear not in ("gmres", "fgmres"):
+        return [
+            f"solver.arc_length {', '.join(keys)} apply to linear_solver 'gmres' or 'fgmres' "
+            f"only; got {linear!r}"
+        ]
+    restart = arc_length_krylov_restart(solver)
+    if arc.krylov_restart_max is not None and arc.krylov_restart_max < restart:
+        return [
+            f"solver.arc_length.krylov_restart_max ({arc.krylov_restart_max}) must be >= the "
+            f"path solver's cycle ({restart}, from "
+            + (
+                "solver.arc_length.krylov_restart"
+                if arc.krylov_restart is not None
+                else "solver.mechanical.nk_krylov_restart"
+            )
+            + ")"
+        ]
+    return []
+
+
 class SimConfig(BaseModel):
     """Root configuration model (``extra='forbid'`` catches YAML key typos)."""
 
@@ -4282,6 +6218,7 @@ class SimConfig(BaseModel):
     physics: PhysicsConfig
     materials: list[MaterialConfig] = Field(min_length=1)
     boundary_conditions: BCConfig
+    contact: ContactConfig | None = None
     solver: SolverConfig
     output: OutputConfig = Field(default_factory=OutputConfig)
     optimization: OptimizationConfig = Field(default_factory=OptimizationConfig)
@@ -4323,6 +6260,96 @@ class SimConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _validate_cohesive_cutback(self) -> SimConfig:
+        cutback = self.solver.time.cutback
+        if cutback.max_cohesive_damage_fraction is not None:
+            cards = [m.Cohesive for m in self.materials if m.Cohesive is not None]
+            if (
+                not cutback.enabled
+                or self.solver.path != "none"
+                or not cards
+                or any(not (0 < card.eta_visc < math.inf) for card in cards)
+            ):
+                raise ValueError(
+                    "solver.time.cutback.max_cohesive_damage_fraction requires enabled cutbacks, "
+                    "solver.path='none' and finite eta_visc > 0 on every cohesive card."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cohesive_driven_cutback(self) -> SimConfig:
+        cutback = self.solver.time.cutback
+        if cutback.max_cohesive_driven_damage is None:
+            return self
+        if (
+            not cutback.enabled
+            or self.solver.path != "none"
+            or not any(m.Cohesive is not None for m in self.materials)
+        ):
+            raise ValueError(
+                "solver.time.cutback.max_cohesive_driven_damage requires enabled cutbacks, "
+                "solver.path='none' and a cohesive card."
+            )
+        # Only the stepped quasi-static mechanical strategy checks the bound.
+        mech = self.physics.mechanics
+        analysis = getattr(mech, "analysis_type", None)
+        thermal = self.physics.thermal is not None and self.physics.thermal.enabled
+        if analysis != "quasi_static" or thermal:
+            route = (
+                "the thermo-mechanical stagger (physics.thermal enabled)"
+                if thermal
+                else f"analysis_type={analysis!r}"
+            )
+            raise ValueError(
+                "solver.time.cutback.max_cohesive_driven_damage is enforced only by the "
+                "quasi-static mechanical route without the thermal PDE, not on "
+                f"{route}; remove it or use analysis_type='quasi_static'."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cohesive_viscosity_route(self) -> SimConfig:
+        """Admit ``Cohesive.eta_visc > 0`` only on the quasi-static mechanical route.
+
+        That route hands the cohesive law each step attempt's time increment for residual,
+        tangent and history commit. Explicit and implicit dynamics and the thermo-mechanical
+        stagger do not, so a positive viscosity there fails here instead of running without
+        regularization.
+        """
+        mech = self.physics.mechanics
+        thermal = self.physics.thermal is not None and self.physics.thermal.enabled
+        if mech.analysis_type == "quasi_static" and not thermal:
+            return self
+        route = (
+            "the thermo-mechanical stagger (physics.thermal enabled)"
+            if thermal
+            else f"analysis_type='{mech.analysis_type}'"
+        )
+        for index, mat in enumerate(self.materials):
+            cohesive = mat.Cohesive
+            if cohesive is not None and cohesive.eta_visc > 0.0:
+                raise ValueError(
+                    f"materials[{index}].Cohesive.eta_visc={cohesive.eta_visc!r} is admitted "
+                    f"only on the quasi-static mechanical route without the thermal PDE, not on "
+                    f"{route}; set eta_visc to 0 or use analysis_type='quasi_static'."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_rollers_and_path(self) -> SimConfig:
+        """Keep rollers, path following, the direct and monolithic solves and the preconditioners on their routes."""
+        problems = (
+            roller_and_path_problems(self)
+            + direct_linear_solver_problems(self)
+            + cohesive_exact_tangent_problems(self)
+            + monolithic_problems(self)
+            + thermal_stagger_solver_problems(self)
+        )
+        if problems:
+            raise ValueError("; ".join(problems) + ".")
+        return self
+
+    @model_validator(mode="after")
     def _check_pf_onset_convexity(self) -> SimConfig:
         """Onset-convexity floor (error unless overridden) and advisories (warnings)."""
         check_pf_onset_convexity(self.materials, allow_nonconvex=self.allow_pfczm_nonconvex_onset)
@@ -4333,9 +6360,17 @@ class SimConfig(BaseModel):
         """Refuse a decomposition for combinations that have no distributed implementation."""
         from tifem.parallel.admission import centroid_slab_refusals, refusal_message
 
+        if (
+            self.parallel.decomposition == "none"
+            and self.solver.mechanical.preconditioner == "block_jacobi_coarse"
+        ):
+            raise ValueError(
+                "solver.mechanical.preconditioner='block_jacobi_coarse' uses the pieces of a "
+                "decomposed run: set parallel.decomposition, or use 'block_jacobi'"
+            )
         reasons = centroid_slab_refusals(self)
         if reasons:
-            raise ValueError(refusal_message(reasons))
+            raise ValueError(refusal_message(reasons, self.parallel.decomposition))
         return self
 
     @model_validator(mode="after")
@@ -4513,10 +6548,14 @@ class SimConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_damage_solver_required(self) -> SimConfig:
-        """Require ``solver.damage`` for phase field with ``solver_approach='damage_solver'``."""
+        """Require ``solver.damage`` for phase field with ``solver_approach='damage_solver'``.
+
+        A monolithic run has no damage solver of its own (``solver.monolithic``).
+        """
         damage = self.physics.damage
         if (
-            damage is not None
+            self.physics.coupling_mode != "monolithic"
+            and damage is not None
             and damage.enabled
             and damage.model == "phase_field"
             and damage.solver_approach == "damage_solver"
@@ -4565,10 +6604,20 @@ class SimConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_pressure_loads_explicit(self) -> SimConfig:
-        """Pressure loads are assembled by the explicit-dynamic strategies only."""
+        """Pressure loads are assembled by the explicit-dynamic strategies only, except on a
+        wedge mesh, whose face load also carries its tangent for the quasi-static Law route."""
         analysis = self.physics.mechanics.analysis_type
+        wedge_quasi_static = (
+            analysis == "quasi_static"
+            and self.mesh.element_type == "wedge6"
+            and self.mesh.table_element is not None
+        )
         for load in self.boundary_conditions.loads:
-            if load.type == "pressure" and analysis != "explicit_dynamic":
+            if (
+                load.type == "pressure"
+                and analysis != "explicit_dynamic"
+                and not wedge_quasi_static
+            ):
                 raise ValueError(
                     f"pressure load on '{load.region}' requires analysis_type='explicit_dynamic'; "
                     f"got '{analysis}'"
@@ -4845,37 +6894,35 @@ class SimConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _warn_gtn_rate_tangent_with_implicit_solver(self) -> SimConfig:
-        """Warn on ``GTN.update_flag='rate_tangent'`` with an implicit mechanical solver.
+    def _validate_gtn_rate_tangent_route(self) -> SimConfig:
+        """Refuse ``GTN.update_flag='rate_tangent'`` on every route but explicit dynamics.
 
-        The Peirce-Needleman rate tangent is not a consistent Newton tangent; on implicit
-        paths use ``update_flag='implicit'`` (Aravas). Separate from the strategy-map combination gate.
+        The Peirce-Needleman rate tangent is a single-step explicit-dynamic update. It is not
+        the return map of a Newton step: on a quasi-static solve it lets the equivalent
+        plastic strain run far past the implicit result and gives a void fraction that does
+        not converge as the load step is refined. ``analysis_type`` alone decides the route:
+        quasi-static and implicit-dynamic runs (with or without the thermal stagger) solve
+        the mechanics with Newton, explicit dynamics steps by central difference whatever
+        ``solver.mechanical.type`` says. The integrators and builders trust this check; no
+        route reads the flag before validation. A run without mechanics reads no
+        mechanical law and is not refused.
         """
-        damage = self.physics.damage
-        if damage is None or not damage.enabled or damage.model != "gtn":
+        mechanics = self.physics.mechanics
+        if not mechanics.enabled or mechanics.analysis_type == "explicit_dynamic":
             return self
-
-        mech_type = self.solver.mechanical.type
-        if mech_type == "explicit_central_diff":
-            return self
-
-        rate_tangent_mats = [
+        rate_tangent_ids = [
             m.id
             for m in self.materials
             if m.GTN is not None and m.GTN.update_flag == "rate_tangent"
         ]
-        if rate_tangent_mats:
-            warnings.warn(
-                "GTN.update_flag='rate_tangent' is paired with an implicit "
-                f"global mechanical solver (solver.mechanical.type='{mech_type}') "
-                f"on material(s) {rate_tangent_mats}. The Peirce-Needleman rate "
-                "tangent is a single-step explicit-dynamic tangent, not a "
-                "consistent Newton tangent; the outer implicit iteration may "
-                "converge slowly or stall. Use update_flag='implicit' (Aravas "
-                "return map) for implicit/quasi-static solves, or "
-                "solver.mechanical.type='explicit_central_diff' for the rate path.",
-                UserWarning,
-                stacklevel=2,
+        if rate_tangent_ids:
+            raise ValueError(
+                "GTN.update_flag='rate_tangent' requires analysis_type='explicit_dynamic' "
+                f"(got analysis_type='{mechanics.analysis_type}', on material(s) "
+                f"{rate_tangent_ids}): the Peirce-Needleman rate tangent is an explicit-dynamic "
+                "update, and under a Newton solve its plastic strain and void fraction do not "
+                "converge with the load step. Use update_flag: implicit (the Aravas return map) "
+                "for quasi_static and implicit_dynamic runs."
             )
         return self
 
@@ -4992,12 +7039,28 @@ class SimConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_mcv_thermal_consistency(self) -> SimConfig:
-        """For ``implicit_mcv``: every active ``Thermal`` material needs ``tau_relaxation``, and
-        ``include_dsource_dt`` is forbidden under staggered coupling (the term is identically zero).
+        """For ``implicit_mcv``: not with quasi-static mechanics, every active ``Thermal`` material
+        needs ``tau_relaxation``, and ``include_dsource_dt`` is forbidden under staggered coupling
+        (the term is identically zero).
         """
         solver_thermal = self.solver.thermal
         if solver_thermal is None or solver_thermal.type != "implicit_mcv":
             return self
+
+        mechanics = self.physics.mechanics
+        if (
+            self.physics.thermal is not None
+            and self.physics.thermal.enabled
+            and mechanics.enabled
+            and mechanics.analysis_type == "quasi_static"
+        ):
+            raise ValueError(
+                "solver.thermal.type='implicit_mcv' is not available with "
+                "physics.mechanics.analysis_type='quasi_static': that thermo-mechanical stagger "
+                "steps the temperature by backward Euler and would ignore Thermal.tau_relaxation. "
+                "Use solver.thermal.type='implicit' (Fourier conduction), a dynamic analysis_type, "
+                "or a thermal-only run (physics.mechanics.enabled: false)."
+            )
 
         missing = [
             m.id
@@ -5100,12 +7163,50 @@ class SimConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _validate_no_monolithic_coupling(self) -> SimConfig:
-        """Reject monolithic coupling (not yet implemented)."""
-        if self.physics.coupling_mode == "monolithic":
-            raise NotImplementedError(
-                "Monolithic coupling is not yet implemented. Use 'staggered' coupling mode instead."
+    def _validate_explicit_dt(self) -> SimConfig:
+        """A numeric ``solver.time.dt`` of an explicit run is finite and positive.
+
+        The explicit step is ``min(dt, CFL limit)``. A value <= 0 would win that minimum and
+        leave no step to clip to the next event, and a NaN compares false against every limit.
+        """
+        dt = self.solver.time.dt
+        if (
+            self.physics.mechanics.analysis_type == "explicit_dynamic"
+            and dt != "auto"
+            and not (math.isfinite(dt) and dt > 0.0)
+        ):
+            raise ValueError(
+                f"solver.time.dt={dt!r}: an explicit_dynamic run needs a finite dt > 0, which "
+                "caps the CFL step, or 'auto' for the CFL step itself"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_fixed_dt(self) -> SimConfig:
+        """A numeric ``solver.time.dt`` that sets the step count is finite and positive.
+
+        Without ``n_steps`` the other routes run ``total / dt`` steps; zero, a negative value and
+        NaN give no count, and an infinite dt one step to infinity.
+        """
+        time = self.solver.time
+        if (
+            self.physics.mechanics.analysis_type != "explicit_dynamic"
+            and time.n_steps is None
+            and time.dt != "auto"
+            and not (math.isfinite(time.dt) and time.dt > 0.0)
+        ):
+            raise ValueError(
+                f"solver.time.dt={time.dt!r}: a run without solver.time.n_steps needs a finite "
+                "dt > 0"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_no_monolithic_coupling(self) -> SimConfig:
+        """Reject the ``coupling`` values without an implementation.
+
+        The coupled solve of displacement and damage is ``physics.coupling_mode``.
+        """
         thermal = self.physics.thermal
         if thermal is not None and thermal.coupling == "monolithic":
             raise NotImplementedError(
@@ -5125,6 +7226,10 @@ class SimConfig(BaseModel):
         formulation = self.physics.mechanics.formulation
         if formulation == "total_lagrangian":
             return self
+        if self.composite_boxel is not None:
+            # The composite-boxel route reads the anisotropic law's Pattern-2 stiffness
+            # (FE_integrator_Disp_Elastic.set_small_strain_pattern2_law), not get_Lmat.
+            return self
         for mat in self.materials:
             if mat.Elastic is not None and mat.Elastic.model == "anisotropic":
                 raise ValueError(
@@ -5139,6 +7244,31 @@ class SimConfig(BaseModel):
                     "shear-stiffness under-count. Switch to "
                     "formulation='total_lagrangian' or use an isotropic "
                     "Elastic model for small_strain/updated_lagrangian runs."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _refuse_anisotropic_elastic_with_phase_field(self) -> SimConfig:
+        """Refuse ``Elastic.model='anisotropic'`` with phase-field damage, for every solver.
+
+        The phase-field drive reads scalar moduli per card, which an anisotropic card does not
+        have (they are stored as zero, so the spall drive never grows), and the degraded
+        integrator reads the stiffness of the material frame, without the card's orientation.
+        Under ``damage.model='auto'`` only a card with its own ``PF_model`` is refused.
+        """
+        damage = self.physics.damage
+        if damage is None or not damage.enabled or damage.model not in ("phase_field", "auto"):
+            return self
+        for index, mat in enumerate(self.materials):
+            if mat.Elastic is None or mat.Elastic.model != "anisotropic":
+                continue
+            if damage.model == "phase_field" or mat.PF_model is not None:
+                raise ValueError(
+                    f"materials[{index}].Elastic.model='anisotropic' is not supported with "
+                    "phase-field damage (physics.damage): the phase-field drive needs the scalar "
+                    "moduli of an isotropic card (it would read zero and the damage would not "
+                    "grow), and the degraded stress would use the stiffness without the card's "
+                    "orientation. Use an isotropic Elastic model or disable physics.damage."
                 )
         return self
 
@@ -5309,6 +7439,110 @@ class SimConfig(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _validate_user_law_scope(self) -> SimConfig:
+        """Admit a ``type: Law`` card only on the route that runs and tests it.
+
+        The routes are one card, small strain, f64, isothermal, 3-D HEX8 with full
+        integration or a table element (HEX8 or the 6-node wedge, ``mesh.table_element``)
+        and standard kinematics, on explicit central-difference dynamics or on
+        implicit quasi-statics (Newton-Krylov with GMRES, a consistent tangent, no
+        rate dependence; see ``_user_law_quasi_static_problems``). Everything else
+        is refused by name, all problems together. Checkpoints hold the law's committed
+        state, stress and strain, and a restart checks the law's identity
+        (``CheckpointLayout``).
+        """
+        from tifem.Sim_managers.config.predicates import has_user_law, is_user_law_card
+
+        if not has_user_law(self):
+            return self
+        problems = []
+        if len(self.materials) != 1:
+            problems.append(
+                f"materials: a Law card runs as the only card (got {len(self.materials)})"
+            )
+        mech = self.physics.mechanics
+
+        def want(path, value, expected):
+            if value != expected:
+                problems.append(f"{path} must be {expected!r} with a Law card (got {value!r})")
+
+        analysis = mech.analysis_type
+        want("physics.mechanics.enabled", mech.enabled, True)
+        if analysis not in ("explicit_dynamic", "quasi_static"):
+            problems.append(
+                "physics.mechanics.analysis_type must be 'explicit_dynamic' or 'quasi_static' "
+                f"with a Law card (got {analysis!r})"
+            )
+        want("physics.mechanics.formulation", mech.formulation, "small_strain")
+        want("physics.coupling_mode", self.physics.coupling_mode, "single_physics")
+        if analysis == "explicit_dynamic":
+            want("solver.mechanical.type", self.solver.mechanical.type, "explicit_central_diff")
+            problems.extend(_user_law_explicit_problems(self))
+        elif analysis == "quasi_static":
+            problems.extend(_user_law_quasi_static_problems(self))
+        want("solver.path", self.solver.path, "none")
+        want("optimization.ti_type", self.optimization.ti_type, "f64")
+        if self.mesh.table_element is None:
+            want("mesh.element_type", self.mesh.element_type, "hex8")
+        elif self.mesh.element_type not in ("hex8", "wedge6"):
+            problems.append(
+                "mesh.element_type must be 'hex8' or 'wedge6' with a Law card on a table element "
+                f"(got {self.mesh.element_type!r})"
+            )
+        want("mesh.dim", self.mesh.dim, 3)
+        want("mesh.integration", self.mesh.integration, "full")
+        want("mesh.hourglass_control", self.mesh.hourglass_control, "none")
+        want("mesh.volumetric", self.mesh.volumetric, "standard")
+        want("parallel.decomposition", self.parallel.decomposition, "none")
+        if mech.eigenstrains:
+            problems.append("physics.mechanics.eigenstrains is refused with a Law card")
+        for path, block in (
+            ("physics.thermal", self.physics.thermal),
+            ("physics.damage", self.physics.damage),
+        ):
+            if block is not None and getattr(block, "enabled", False):
+                problems.append(f"{path} is refused with a Law card (isothermal, no damage)")
+        for path, value in (
+            ("mesh.cohesive_block", self.mesh.cohesive_block),
+            ("mesh.precrack_block", self.mesh.precrack_block),
+            ("mesh.cohesive_regions", self.mesh.cohesive_regions),
+            ("contact", self.contact),
+            ("composite_boxel", self.composite_boxel),
+            ("output.element_dump", self.output.element_dump),
+        ):
+            if value is not None:
+                problems.append(f"{path} is refused with a Law card (no tested combination)")
+        others = [card.id for card in self.materials if not is_user_law_card(card)]
+        if others and len(self.materials) > 1:
+            problems.append(f"materials: ids {others} beside the Law card are refused")
+        problems.extend(_user_law_time_problems(self.solver.time, analysis))
+        problems.extend(_user_law_boundary_problems(self.boundary_conditions))
+        problems.extend(_user_law_output_problems(self.output, self.materials, analysis))
+        if problems:
+            lines = "\n".join(f"  - {p}" for p in problems)
+            raise ValueError(
+                f"{len(problems)} problem(s) with a Law card (experimental; it runs on explicit "
+                f"small-strain dynamics and implicit small-strain quasi-statics only):\n{lines}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_table_element(self) -> SimConfig:
+        """Admit ``mesh.table_element`` only with Law cards and an installed table that runs.
+
+        The element is found by name among the installed packages and checked statically;
+        a table that fails, an unknown name, a card of another type, a cell the mesh readers
+        do not know for it and a node order other than VTK's are refused, all together.
+        """
+        from tifem.Sim_managers.config.table_elements import table_element_problems
+
+        problems = table_element_problems(self)
+        if problems:
+            lines = "\n".join(f"  - {p}" for p in problems)
+            raise ValueError(f"{len(problems)} problem(s) with mesh.table_element:\n{lines}")
+        return self
+
+    @model_validator(mode="after")
     def _validate_hourglass_tangent_route(self) -> SimConfig:
         """Restrict ``mesh.hourglass_tangent='factored'`` to the route that implements it.
 
@@ -5338,6 +7572,43 @@ class SimConfig(BaseModel):
             raise ValueError(
                 f"{prefix} is implemented for type='Elastic' materials only (got {types}): "
                 "the plastic integrator applies the stabilisation tangent in assembled form."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_log_strain_cards(self) -> SimConfig:
+        """Refuse small strain when every bulk card has a ``log_strain_*`` law.
+
+        Other limits of these cards depend on which cards own elements and are checked by
+        ``validate_domain_material_routes``.
+        """
+        from tifem.Sim_managers.config.predicates import (
+            _FINITE_STRAIN_PLASTIC_MODELS,
+            log_strain_formulation_problems,
+        )
+
+        bulk = [card for card in self.materials if card.Cohesive is None]
+        models = {getattr(card.HyperElastic, "model", None) for card in bulk}
+        if models <= _FINITE_STRAIN_PLASTIC_MODELS:
+            problems = log_strain_formulation_problems(self, bulk)
+            if problems:
+                raise ValueError(problems[0])
+        return self
+
+    @model_validator(mode="after")
+    def _validate_quadrature_tangent(self) -> SimConfig:
+        """Refuse ``physics.mechanics.element_tangent='quadrature'`` where it is not implemented."""
+        from tifem.Sim_managers.config.predicates import (
+            quadrature_tangent_problems,
+            uses_quadrature_tangent,
+        )
+
+        problems = quadrature_tangent_problems(self) if uses_quadrature_tangent(self) else []
+        if problems:
+            lines = "\n".join(f"  - {p}" for p in problems)
+            raise ValueError(
+                f"{len(problems)} problem(s) with physics.mechanics.element_tangent='quadrature' "
+                f"(experimental):\n{lines}"
             )
         return self
 
@@ -5520,5 +7791,201 @@ class SimConfig(BaseModel):
                 "integrators only — Disp_Plastic / Disp_PF_Plastic). "
                 "Elastic / PF-elastic / VPF integrators do not support "
                 "element dumps."
+            )
+        return self
+
+    # The rules below come last, so that the broader route checks above report first. The code
+    # that builds or starts the run refuses the same configurations.
+
+    @model_validator(mode="after")
+    def _validate_pf_params_given(self) -> SimConfig:
+        """A card whose ``PF_model`` is built needs its ``params``, also with damage disabled.
+
+        Law, hyperelastic and cohesive cards and the plain GTN card build no phase field.
+        """
+        for index, card in enumerate(self.materials):
+            if card.PF_model is None or card.PF_model.params is not None:
+                continue
+            plain_gtn = card.GTN is not None and getattr(card.Behaviour, "model", None) is None
+            others = (card.Law, card.HyperElastic, card.Cohesive)
+            if plain_gtn or any(block is not None for block in others):
+                continue
+            raise _error_at(
+                f"material id={card.id}: PF_model needs params (Gc, ell, ...; asb and spall "
+                "blocks for pf_type 'coupled'). Remove PF_model if the material has no phase "
+                "field.",
+                None,
+                "materials",
+                index,
+                "PF_model",
+                "params",
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_mesh_selected_damage(self) -> SimConfig:
+        """``mesh.element_type: mesh`` has no damage route."""
+        damage = self.physics.damage
+        if self.mesh.element_type == "mesh" and damage is not None and damage.enabled:
+            raise _error_at(
+                "mesh.element_type 'mesh' does not run with physics.damage.enabled: true. Use a "
+                "mesh of one element type and name it.",
+                "mesh",
+                "mesh",
+                "element_type",
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_crack_normal_route(self) -> SimConfig:
+        """Keep the ``crack_normal`` closure on the explicit phase-field mechanics.
+
+        With the thermal PDE the crack normal is not allocated
+        (``predicates.allocation_route``). The hourglass scale and an EOS pressure do not match
+        the elastic crack-opening release of the split.
+        """
+        mechanics, damage = self.physics.mechanics, self.physics.damage
+        cards = [
+            index
+            for index, card in enumerate(self.materials)
+            if card.PF_model is not None
+            and card.PF_model.deviatoric_spall_closure == "crack_normal"
+        ]
+        if not cards or not mechanics.enabled:
+            return self
+        name = "deviatoric_spall_closure='crack_normal' (experimental)"
+        phase_field = (
+            damage is not None and damage.enabled and damage.model == "phase_field"
+        ) or uses_partial_explicit_spall(self.physics)
+        if mechanics.analysis_type != "explicit_dynamic" or not phase_field:
+            raise _error_at(
+                f"{name} runs on explicit dynamics with phase-field damage only (got "
+                f"analysis_type='{mechanics.analysis_type}', damage "
+                + (f"model='{damage.model}'" if damage is not None and damage.enabled else "off")
+                + ").",
+                "crack_normal",
+                "materials",
+                cards[0],
+                "PF_model",
+                "deviatoric_spall_closure",
+            )
+        if self.physics.thermal is not None and self.physics.thermal.enabled:
+            raise _error_at(
+                f"{name} does not run with the thermal PDE: that route does not store the crack "
+                "normal.",
+                True,
+                "physics",
+                "thermal",
+                "enabled",
+            )
+        if self.mesh.hourglass_control != "none":
+            raise _error_at(
+                f"{name} does not support mesh.hourglass_control; use integration 'full'.",
+                self.mesh.hourglass_control,
+                "mesh",
+                "hourglass_control",
+            )
+        for index, card in enumerate(self.materials):
+            if card.EOS is not None:
+                raise _error_at(
+                    f"{name} needs a linear-elastic bulk response; material id={card.id} sets "
+                    "an EOS.",
+                    None,
+                    "materials",
+                    index,
+                    "EOS",
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cohesive_interface_given(self) -> SimConfig:
+        """Dissipation control and the cohesive cut-back bounds act on a cohesive interface."""
+        if has_cohesive_interface(self.mesh):
+            return self
+        needs = "needs a cohesive interface: set mesh.cohesive_block or mesh.precrack_block."
+        arc = self.solver.arc_length
+        if self.solver.path == "arc_length" and arc is not None:
+            if arc.control.type == "dissipation":
+                raise _error_at(
+                    f"solver.arc_length.control type 'dissipation' {needs}",
+                    "dissipation",
+                    "solver",
+                    "arc_length",
+                    "control",
+                    "type",
+                )
+        for key in ("max_cohesive_damage_fraction", "max_cohesive_driven_damage"):
+            value = getattr(self.solver.time.cutback, key)
+            if value is not None:
+                raise _error_at(
+                    f"solver.time.cutback.{key} {needs}", value, "solver", "time", "cutback", key
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_arc_length_drive(self) -> SimConfig:
+        """Under ``solver.path: arc_length`` lambda drives a displacement between two values.
+
+        ``BCContextFactory.driven_displacement_pairs`` reads the entries by the same rule.
+        """
+        if self.solver.path != "arc_length":
+            return self
+        for index, entry in enumerate(self.boundary_conditions.dirichlet):
+            value = entry.value
+            if entry.field != "displacement" or not isinstance(value, TimeVaryingValue):
+                continue
+            at = ("boundary_conditions", "dirichlet", index)
+            if entry.after_ramp != "hold":
+                raise _error_at(
+                    f"after_ramp '{entry.after_ramp}' (region {entry.region!r}) is refused under "
+                    "solver.path 'arc_length': lambda has no ramp end.",
+                    entry.after_ramp,
+                    *at,
+                    "after_ramp",
+                )
+            two_rows = value.type == "tabular" and len(value.table or ()) == 2
+            if value.type != "ramp" and not two_rows:
+                raise _error_at(
+                    f"under solver.path 'arc_length' a driven displacement (region "
+                    f"{entry.region!r}) is a 'ramp' or a two-row 'tabular'; got {value.type!r}.",
+                    value.type,
+                    *at,
+                    "value",
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_coupled_restart(self) -> SimConfig:
+        """The coupled solve does not continue from a checkpoint; it may write them."""
+        source = self.restart.restart_from
+        if self.physics.coupling_mode != "monolithic" or source is None:
+            return self
+        raise _error_at(
+            "physics.coupling_mode 'monolithic' does not restart from a checkpoint: the scales of "
+            "its solver come from the state the run starts with, and a continued run has not been "
+            "shown to equal an uninterrupted one. Start the run from its first step.",
+            str(source),
+            "restart",
+            "restart_from",
+        )
+
+    @model_validator(mode="after")
+    def _validate_erosion_restart(self) -> SimConfig:
+        """Only the grouped explicit spall route, which takes two cards, restarts with erosion.
+
+        Whether a run with two cards is on that route depends on the mesh; the checkpoint
+        reader checks it.
+        """
+        damage, source = self.physics.damage, self.restart.restart_from
+        if damage is None or not damage.erosion.enabled or source is None:
+            return self
+        if len(self.materials) != 2:
+            raise _error_at(
+                "a run with damage.erosion restarts only on the grouped explicit spall route, "
+                f"which takes two material cards (got {len(self.materials)}): the checkpoint "
+                "does not contain the erosion latch, reduced lumped mass and energy ledger.",
+                str(source),
+                "restart",
+                "restart_from",
             )
         return self

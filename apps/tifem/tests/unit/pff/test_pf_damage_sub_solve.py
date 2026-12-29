@@ -11,6 +11,7 @@ import pytest
 from tifem.Sim_managers.strategies._pf_helper import (
     PhaseFieldSolveError,
     _linear_history_pf_solve,
+    run_box_solve,
     solve_phase_field,
 )
 from tifem.Sim_managers.strategies.sub_solvers import SubSolveResult
@@ -287,6 +288,34 @@ def test_single_box_retry_starts_from_the_same_seeded_field():
     np.testing.assert_array_equal(solver.starts[1], solver.starts[0])
 
 
+def test_a_piece_without_damage_starts_and_reports_as_the_whole_mesh():
+    """This rank holds no damage while another one does: its zero start is kept, as in a serial
+    run, the change is that of the whole mesh, and the solved field is published."""
+    sim = _make_mock_sim(nnodes=4)
+    starts, published = [], []
+
+    class Piece(SimpleNamespace):
+        publishes_phase = True
+
+        def largest(self, value):
+            return max(value, 0.5)
+
+        def publish_phase(self, phi):
+            published.append(phi.to_numpy().copy())
+
+    def solve(d, d_old, **kwargs):
+        starts.append(d.to_numpy().copy())
+        d.fill(0.2)
+        return {"converged": True, "iterations": 1}
+
+    solver = SimpleNamespace(set_operator=lambda fn: None, set_rhs=lambda rhs: None, solve=solve)
+    piece = Piece(**vars(_make_mock_operator(sim)))
+    change = solve_phase_field(sim, solver, piece, return_phi_change=True)
+    np.testing.assert_array_equal(starts, np.zeros((1, 4)))
+    np.testing.assert_array_equal(published, np.full((1, 4), 0.2))
+    assert change == 0.5
+
+
 def test_failure_in_the_change_norm_restores_phi():
     """An invalid history-CG result is rejected by the change check; Phi goes back to entry."""
     sim = _make_mock_sim(nnodes=4)
@@ -394,3 +423,139 @@ def test_box_solve_count_includes_the_retry_and_a_zero_count_stays_zero():
 
     solvers.damage = _scripted_box_solver([{"converged": True, "iterations": 0}])
     assert sub._damage_solver_step(t=0.0, dt=1e-5).iterations == 0
+
+
+class _EnergyOperator(SimpleNamespace):
+    """Mock operator with the energy report hooks; ``change`` is what each solve measures."""
+
+    reports_energy_change = True
+
+    def __init__(self, sim, change, scale=1.0):
+        base = _make_mock_operator(sim)
+        super().__init__(**vars(base))
+        self.change, self.scale, self.references = change, scale, []
+
+    def energy_reference(self, phi):
+        self.references.append(phi.to_numpy().copy())
+        return "reference"
+
+    def energy_change(self, phi_new, reference):
+        assert reference == "reference"
+        return {"change": self.change, "scale": self.scale, "nonfinite": 0}
+
+
+def _box_solver_setting(value):
+    def solve(d, d_old, **kwargs):
+        d.fill(value)
+        return {"converged": True, "iterations": 3}
+
+    return SimpleNamespace(set_operator=lambda fn: None, set_rhs=lambda rhs: None, solve=solve)
+
+
+def test_energy_rise_of_a_box_solve_is_reported_and_kept(caplog):
+    """A rise above round-off is logged at WARNING on occurrences 1, 10, 100; Phi is kept."""
+    import logging
+
+    from tifem.Sim_managers.strategies import _pf_helper
+
+    _pf_helper._energy_rise_counts.pop("Phi", None)
+    sim = _make_mock_sim(nnodes=4)
+    sim.Phi.from_numpy(np.full(4, 0.25))
+    op = _EnergyOperator(sim, change=1e-3)
+    report: dict[str, Any] = {}
+    with caplog.at_level(logging.WARNING):
+        for _ in range(10):
+            solve_phase_field(sim, _box_solver_setting(0.5), op, seed=False, report=report)
+    import re
+
+    rises = [
+        re.search(r"occurrence (\d+)", r.getMessage()).group(1)
+        for r in caplog.records
+        if "raised the phase-field energy" in r.getMessage()
+    ]
+    assert rises == ["1", "10"]
+    np.testing.assert_array_equal(sim.Phi.to_numpy(), 0.5)
+    np.testing.assert_array_equal(op.references[0], 0.25)  # taken before the solve
+    assert report["energy_change"] == 1e-3 and report["energy_roundoff"] > 0.0
+    _pf_helper._energy_rise_counts.pop("Phi", None)
+
+
+@pytest.mark.parametrize("change", [-1e-3, 1e-15])
+def test_energy_decrease_or_round_off_rise_is_not_reported(caplog, change):
+    import logging
+
+    from tifem.Sim_managers.strategies import _pf_helper
+
+    _pf_helper._energy_rise_counts.pop("Phi", None)
+    sim = _make_mock_sim(nnodes=4)
+    op = _EnergyOperator(sim, change=change, scale=1.0)
+    with caplog.at_level(logging.WARNING):
+        solve_phase_field(sim, _box_solver_setting(0.5), op, seed=False)
+    assert not [r for r in caplog.records if "raised the phase-field energy" in r.getMessage()]
+    assert "Phi" not in _pf_helper._energy_rise_counts
+
+
+def test_operator_without_the_declared_hooks_is_not_asked_for_an_energy():
+    """A stand-in whose attributes all exist (``MagicMock``) does not declare the report."""
+    from unittest.mock import MagicMock
+
+    sim = _make_mock_sim(nnodes=4)
+    base = _make_mock_operator(sim)
+    op = MagicMock()
+    op.apply_A.side_effect = base.apply_A
+    op.assemble_residual.side_effect = base.assemble_residual
+    report: dict[str, Any] = {}
+    solve_phase_field(sim, _box_solver_setting(0.5), op, seed=False, report=report)
+    assert "energy_change" not in report
+    op.energy_reference.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"converged": False, "stop_reason": "nonfinite", "iterations": 0},
+        {"status": "nonfinite", "pdas_iters": 0},
+    ],
+    ids=["fista", "pdas_vi"],
+)
+def test_nonfinite_box_solve_fails_without_retry_and_restores_phi(report):
+    """A non-finite report is a failed solve; a retry from the same state cannot cure it."""
+    sim = _make_mock_sim(nnodes=4)
+    sim.Phi.from_numpy(np.full(4, 0.25))
+    calls = []
+
+    def solve(d, d_old, **kwargs):
+        calls.append(kwargs)
+        d.fill(1.0)
+        return dict(report)
+
+    solver = SimpleNamespace(set_operator=lambda fn: None, set_rhs=lambda rhs: None, solve=solve)
+    with pytest.raises(PhaseFieldSolveError, match="non-finite"):
+        solve_phase_field(sim, solver, _make_mock_operator(sim))
+    assert len(calls) == 1
+    np.testing.assert_array_equal(sim.Phi.to_numpy(), 0.25)
+
+
+def test_fista_nan_in_the_lower_bound_fails_the_box_solve_and_leaves_phi():
+    """Real FISTA: a NaN in Phi0 is reported, not projected away into a converged solve."""
+    import taichi as ti
+
+    from tisolvers.damage import DamageLayout, FISTASolver
+
+    n = 8
+    phi, phi0, rhs = (ti.field(ti.f64, shape=n) for _ in range(3))
+    start = np.full(n, 0.1)
+    lower = np.zeros(n)
+    lower[3] = np.nan
+    phi.from_numpy(start)
+    phi0.from_numpy(lower)
+    rhs.fill(0.5)
+    solver = FISTASolver(DamageLayout(ndim=1, dims=(n,), kind="scalar"), dtype=ti.f64)
+    solver.finalize()
+    solver.set_operator(solver.copy)  # A = I: the solution is 0.5 everywhere
+    solver.set_rhs(rhs)
+    attempts: list = []
+    with pytest.raises(PhaseFieldSolveError, match="non-finite"):
+        run_box_solve(solver, phi, phi0, {"max_iter": 50}, attempts=attempts)
+    assert [a["stop_reason"] for a in attempts] == ["nonfinite"]
+    np.testing.assert_array_equal(phi.to_numpy(), start)

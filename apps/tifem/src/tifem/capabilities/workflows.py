@@ -30,6 +30,7 @@ from .authoring import (
     with_experimental_opt_in,
 )
 from .documents import APP_ID, DOCUMENT_VERSION, schema_bundle
+from .guided_setup import SETUPS, GuidedSetup
 
 _SEGMENT = re.compile(r"^(?P<name>[^\[\]]+)(?:\[(?P<index>\d*)\])?$")
 _NON_IDENTITY_PATHS = frozenset(
@@ -104,13 +105,13 @@ _GUIDED_STEPS: tuple[tuple[str, str, str, tuple[CompletionHint, ...]], ...] = (
         "tifem-mesh",
         (CompletionHint(pointer="/mesh/file", message="Choose a mesh file."),),
     ),
-    ("physics", "Physics", "tifem-physics", ()),
     (
         "materials",
         "Materials",
         "tifem-materials",
         (CompletionHint(pointer="/materials", message="Define at least one material."),),
     ),
+    ("physics", "Physics", "tifem-physics", ()),
     ("regions-bcs", "Regions/BCs", "tifem-regions-bcs", ()),
     (
         "solver",
@@ -144,6 +145,28 @@ def _steps_for(card: Any) -> tuple[WorkflowStep, ...]:
     )
 
 
+# The part of a card's patch that starts a document and does not make the workflow.
+_CARD_STARTING_PATHS = ("name", "solver.time.total", "solver.time.dt")
+
+
+def _seed_groups(card: Any, schema: Mapping[str, Any]) -> dict[str, Any]:
+    """The answers that lead to ``card`` and the two groups that turn a document into it."""
+    setup = SETUPS.get(card.id, GuidedSetup())
+    starting_values = {
+        path: value for path, value in card.default_patch if path in _CARD_STARTING_PATHS
+    }
+    groups: dict[str, Any] = {
+        "answers": dict(setup.answers),
+        "identity": typed_json_patch(setup.identity, schema=schema),
+        "starting_values": typed_json_patch(
+            {**starting_values, **setup.starting_values}, schema=schema
+        ),
+    }
+    if setup.no_answers_reason:
+        groups["no_answers_reason"] = setup.no_answers_reason
+    return groups
+
+
 def build_workflows(*, cards: Sequence[Any] | None = None) -> tuple[Workflow, ...]:
     """Translate current cards while retaining their evidence and exposure data."""
     current = tuple(cards) if cards is not None else load_workflow_cards()
@@ -167,6 +190,7 @@ def build_workflows(*, cards: Sequence[Any] | None = None) -> tuple[Workflow, ..
                 applies_to=_compatibility(),
                 seed=seed,
                 evidence=_evidence_for(card),
+                **_seed_groups(card, schema),
                 ui_status=card.ui_status,
                 confidence=card.confidence.slug,
                 strongest_evidence=(

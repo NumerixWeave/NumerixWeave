@@ -1,0 +1,30 @@
+{
+  "id": "L20261228-c4rd",
+  "date_found": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.operator_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/operator_factory.py",
+    "symbol": "select_mechanical_route, _require_one_bound_law",
+    "line_hint": "where MechanicalRoute.SINGLE and VPF_PHASE_FIELD are chosen"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "reading the route selection for log_strain_* cards beside cards of another model"
+  },
+  "symptom": "A total-Lagrangian deck with a log_strain_j2 or log_strain_hill card beside an Elastic card, the other model or other parameters ran without a message, and every element used the law of the first HyperElastic card.",
+  "root_cause": "The single-law route was the fall-through of the selection. Each grouped route tested only for the card families it knows, and none knows a law whose history lives in the elastic integrator, so the mix fell through to Sim.Constit. The configuration refused the mix for element_tangent=quadrature only.",
+  "fix": "The mix is refused by name once the elements of each card are known, for both tangent forms (log_strain_card_problems in validate_domain_material_routes). Every route that binds one law ends in _require_one_bound_law, which compares the effective values the integrator takes from each card (bound_law).",
+  "prevention": "A default route must check its own precondition instead of relying on the other routes to have claimed every case they should. A refusal written for one option must be asked for the default as well. Compare only cards that own elements, and compare values after defaults, or decks that ran correctly are refused.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": []
+}

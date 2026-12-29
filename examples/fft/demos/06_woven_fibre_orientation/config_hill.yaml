@@ -8,12 +8,12 @@ name: sim06_woven_hill_orientation
 # weft tows are a finite-strain LogStrainHill (history-dependent anisotropic
 # plasticity on the Hencky substrate) instead of the stateless HGO. The two tow
 # families share ONE material-frame Hill metric and differ only by orientation
-# (the warp R vs the weft R). This exercises the P4-3 oriented HISTORY route
+# (the warp R vs the weft R). This exercises the oriented HISTORY route
 # (be_t / ep_t kept material-frame; rotate F/F_t in, P/K4 out) end-to-end through
 # the FFT solve.
 #
 # The plastic consistent tangent is symmetric-INDEFINITE, so the linear solver is
-# MINRES (CG stalls on indefinite systems — Phase-2 P2-4 / cross-phase note).
+# MINRES (CG stalls on indefinite systems).
 
 grid:
   dims: [24, 24, 24]

@@ -6,10 +6,11 @@ rotation and stretch, a non-coaxial carried stress, plastic flow at every Gauss 
 porosity (0.02 to 0.10) and matrix strain that differ from point to point. The matrix is
 rate dependent and strain nucleation is active; a second card adds stress nucleation, with
 the threshold set by the start-of-step stress or out of reach (the increment cut). Elastic
-and coalesced (frozen) points are covered as well. With the local return converged to 1e-13
+and coalesced points are covered as well. With the local return converged to 1e-13
 the error falls as h^2 to a round-off plateau below 1e-9. The default tangent of the same
 integrator, which holds the rotations and the midpoint kinematics constant and symmetrizes
-the algorithmic modulus, stops near 1e-2 on the same state and is pinned unchanged.
+the algorithmic modulus, stops near 1e-2 on the same state. It is compared with element
+matrices formed in NumPy from central differences of the law's stress update.
 """
 
 import gc
@@ -77,14 +78,14 @@ def _frozen_step(key, tmp_path_factory):
     return _ACTIVE["step"]
 
 
-def _state(step, sign, *, elastic=False, running_maximum=None, frozen_fraction=0.0, dt=1.0e-3):
+def _state(step, sign, *, elastic=False, running_maximum=None, coalesced_fraction=0.0, dt=1.0e-3):
     """Set the committed state and return ``(u, peeq0, f0)`` for a step in tension (+1) or compression (-1).
 
     The committed configuration is a rotated, strained body with nodal noise; the carried
     stress, the porosity and the matrix strain vary between Gauss points. The trial adds a
     rotation and a strain increment whose volumetric part has the sign asked for.
     ``running_maximum`` is the committed stress-nucleation maximum (stress-nucleation builds
-    only); ``frozen_fraction`` of the points start beyond the coalescence freeze.
+    only); ``coalesced_fraction`` of the points start coalesced.
     """
     rng = np.random.default_rng(7)
     points = step.points
@@ -112,9 +113,9 @@ def _state(step, sign, *, elastic=False, running_maximum=None, frozen_fraction=0
     if elastic:
         # Harder matrix: the carried stress and the small increment stay inside the surface.
         peeq0 = peeq0 + 0.05
-    if frozen_fraction:
-        # f = 0.24 is beyond the freeze (f* = 0.61 against 0.9 / q1 = 0.6).
-        f0 = np.where(rng.random(gp_shape[:2]) < frozen_fraction, 0.24, f0)
+    if coalesced_fraction:
+        # f = 0.24 is beyond coalescence (f* = 0.61 against 0.9 / q1 = 0.6).
+        f0 = np.where(rng.random(gp_shape[:2]) < coalesced_fraction, 0.24, f0)
     step.set_start(u0, stress0, peeq0, dt)
     step.set_gtn_start(f0, running_maximum)
     return u, peeq0, f0
@@ -236,17 +237,23 @@ def test_elastic_step_matches_central_differences(tmp_path_factory):
     print(f"gtn elastic: best relative error {worst:.1e}")
 
 
-def test_coalesced_points_are_differentiated_as_their_trial_stress(tmp_path_factory):
-    """A point beyond the coalescence freeze returns its trial stress and raises the law's flag."""
+def test_coalesced_points_are_differentiated_on_the_limit_surface(tmp_path_factory):
+    """A point that starts coalesced flows at its small rest strength and is no failed return."""
     step = _frozen_step("gtn", tmp_path_factory)
-    u, peeq0, f0 = _state(step, 1.0, frozen_fraction=0.4)
-    frozen = f0 == 0.24
-    assert 0.2 < frozen.mean() < 0.6
-    _check_flow(step, u, peeq0, 1.0, ~frozen)
-    np.testing.assert_array_equal(step.sim.VolFrc.to_numpy()[frozen], 0.24)
-    worst = _assert_derivative(step, u)
-    assert step.failed()
-    print(f"gtn with coalesced points: best relative error {worst:.1e}")
+    u, peeq0, f0 = _state(step, 1.0, coalesced_fraction=0.4)
+    coalesced = f0 == 0.24
+    assert 0.2 < coalesced.mean() < 0.6
+    step.internal_force(u)
+    assert (step.sim.PEEQ.to_numpy() > peeq0).all()
+    mean = step.sim.Hydro.to_numpy()
+    assert mean[~coalesced].min() > 5.0e7
+    assert mean[coalesced].min() > 0.0 and mean[coalesced].max() < 5.0e7
+    np.testing.assert_array_equal(step.sim.VolFrc.to_numpy()[coalesced], 0.24)
+    # The tangent of these points holds 1e-6 of the elastic stiffness that the stress lacks.
+    for name, direction in _directions(step).items():
+        errors = hw.directional_errors(step, u, direction, _SIZES)
+        assert errors.min() < 5e-6, (name, errors)
+    assert not step.failed()
 
 
 @pytest.mark.parametrize("sign", [1.0, -1.0], ids=["tension", "compression"])
@@ -299,47 +306,155 @@ def test_tangent_assembly_reads_the_archive_and_writes_no_state(tmp_path_factory
     assert np.abs(step.tangent_action(direction) - action).max() > 1e-3 * np.abs(action).max()
 
 
-# Element tangents of the default mode at the fixed state of ``_state(step, 1.0)`` (with
-# ``running_maximum=0`` on the stress-nucleation card): Frobenius norm of ``Ktangent`` [N/m],
-# sum of ``GlobalDiag`` [N/m] and ``d . K d`` [N m] for the random direction scaled to unit
-# maximum component. The default-mode kernels are those from before the consistent mode
-# existed on this integrator; the law uses the smooth rate factor ``(1 + edot/edot0)^m``,
-# which also sets the zero-rate start-of-step value in the stress-nucleation threshold.
-_DEFAULT_TANGENT_REFERENCE = {
-    "gtn_symmetric": {
-        "frobenius": 5.249285014723e09,
-        "diagonal_sum": 3.579606151417e10,
-        "quadratic_form": 4.324517063766e09,
-    },
-    "stress_nucleation_symmetric": {
-        "frobenius": 4.831457866099e09,
-        "diagonal_sum": 3.359336610679e10,
-        "quadratic_form": 4.120537504517e09,
-    },
-}
+@ti.data_oriented
+class _LawPoints:
+    """The law's stress update at every Gauss point of a HEX8 step, from its committed state.
+
+    Also gives the reference shape-function gradients ``dN/dX`` [1/m] and weights [m^3].
+    """
+
+    def __init__(self, step):
+        self.sim = step.sim
+        (self.law,) = step.laws
+        shape = step.sim.Stress0.shape
+        self.rate = ti.Vector.field(6, ti.f64, shape=shape)
+        self.carried = ti.Vector.field(6, ti.f64, shape=shape)
+        self.stress = ti.Vector.field(6, ti.f64, shape=shape)
+        self.converged = ti.field(ti.i32, shape=shape)
+        self.grad = ti.Matrix.field(8, 3, ti.f64, shape=shape)
+        self.weight = ti.field(ti.f64, shape=shape)
+
+    @ti.kernel
+    def read_geometry(self):
+        for e, g in self.weight:
+            _J, grad = self.sim.element.Jacobian_mat(g, self.sim.get_el_pos(e))
+            self.grad[e, g] = grad
+            self.weight[e, g] = self.sim.Vol0[e, g] * self.sim.element.GPs[g][3]
+
+    @ti.kernel
+    def _update(self, dt: ti.f64):
+        for e, g in self.weight:
+            inp = self.law._make_input(
+                self.rate[e, g],
+                self.carried[e, g],
+                self.sim.PEEQ0[e, g],
+                self.sim.VolFrc0[e, g],
+                self.sim.El_Temp0[e, g],
+                dt,
+            )
+            if ti.static(self.law.stress_nucleation):
+                inp.chi_n = self.sim.SNUMX0[e, g]
+                inp.isnuc = 1
+            out = self.law.Stress_Update_elem(inp, e)
+            self.stress[e, g] = out.stress
+            self.converged[e, g] = out.converged
+
+    def update(self, strain, dt):
+        """Stress [Pa] (Voigt) for the strain increments ``strain`` on the carried stress."""
+        self.rate.from_numpy(np.ascontiguousarray(strain / dt))
+        self._update(dt)
+        assert (self.converged.to_numpy() == 1).all()
+        return self.stress.to_numpy()
 
 
-@pytest.mark.parametrize("key", list(_DEFAULT_TANGENT_REFERENCE))
-def test_default_tangent_is_unchanged_and_is_not_the_derivative(tmp_path_factory, key):
+def _to_voigt(tensor):
+    return np.stack([tensor[..., i, j] for i, j in _VOIGT], axis=-1)
+
+
+def _from_voigt(vector):
+    tensor = np.zeros((*vector.shape[:-1], 3, 3))
+    for k, (i, j) in enumerate(_VOIGT):
+        tensor[..., i, j] = tensor[..., j, i] = vector[..., k]
+    return tensor
+
+
+_VOIGT = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
+
+
+def _reference_default_tangent(step, u, dt):
+    """Element matrices ``(NELM, 24, 24)`` [N/m] of the default tangent, formed in NumPy.
+
+    The derivative of the law's mid-frame stress in the strain increment, by central differences,
+    is symmetrized, rotated to the end frame, pulled back with ``F`` and contracted; the stress
+    of the step gives the geometric term.
+    """
+    points = _LawPoints(step)
+    points.read_geometry()
+    grad, weight = points.grad.to_numpy(), points.weight.to_numpy()
+    nodes = step.sim.ICON.to_numpy()
+    identity = np.eye(3)
+    u0 = step.sim.Displacement0.to_numpy().reshape(-1, 3)
+    F, F0 = (
+        identity + np.einsum("eai,egaj->egij", np.reshape(field, (-1, 3))[nodes], grad)
+        for field in (u, u0)
+    )
+    H = (F - F0) @ np.linalg.inv(0.5 * (F + F0))
+    H_t = np.swapaxes(H, -1, -2)
+    strain, spin = _to_voigt(0.5 * (H + H_t)), 0.5 * (H - H_t)
+    R = np.linalg.inv(identity - 0.25 * spin) @ (identity + 0.25 * spin)
+    R_t = np.swapaxes(R, -1, -2)
+    carried = R @ _from_voigt(step.sim.Stress0.to_numpy()) @ R_t
+    points.carried.from_numpy(np.ascontiguousarray(_to_voigt(carried)))
+
+    stress = R @ _from_voigt(points.update(strain, dt)) @ R_t
+    modulus = np.zeros((*weight.shape, 6, 6))
+    h = 1.0e-7
+    for k in range(6):
+        delta = h * np.eye(6)[k]
+        plus, minus = points.update(strain + delta, dt), points.update(strain - delta, dt)
+        modulus[..., k] = (plus - minus) / (2.0 * h)
+
+    # An orthonormal basis of the symmetric tensors: there the symmetric part is that of the
+    # matrix, and the fourth-order tensor is the sum over pairs of basis tensors.
+    scale = np.sqrt([1.0, 1.0, 1.0, 2.0, 2.0, 2.0])
+    modulus = scale[:, None] * modulus / scale
+    modulus = 0.5 * (modulus + np.swapaxes(modulus, -1, -2))
+    basis = _from_voigt(np.eye(6) / scale)
+    spatial = np.einsum("aij,egab,bkl->egijkl", basis, modulus, basis, optimize=True)
+    det, inverse = np.linalg.det(F), np.linalg.inv(F)
+    pull = inverse @ R
+    material = np.einsum(
+        "eg,egai,egbj,egck,egdl,egijkl->egabcd", det, pull, pull, pull, pull, spatial, optimize=True
+    )
+    second_piola = det[..., None, None] * (inverse @ stress @ np.swapaxes(inverse, -1, -2))
+    tangent = np.einsum(
+        "eg,egip,egaq,egpqrs,egkr,egbs->eaibk", weight, F, grad, material, F, grad, optimize=True
+    )
+    tangent += np.einsum(
+        "eg,egap,egpq,egbq,ik->eaibk", weight, grad, second_piola, grad, identity, optimize=True
+    )
+    return tangent.reshape(len(nodes), 24, 24)
+
+
+@pytest.mark.parametrize("key", ["gtn_symmetric", "stress_nucleation_symmetric"])
+def test_default_tangent_is_the_pushed_law_derivative_not_that_of_the_step(tmp_path_factory, key):
     step = _frozen_step(key, tmp_path_factory)
     (integrator,) = step.integrators
     assert integrator._tl_tangent_consistent is False
     assert integrator._tl_Apk1 is None
     stress_nucleation = _BUILDS[key][0]
-    u, peeq0, _f0 = _state(step, 1.0, running_maximum=0.0 if stress_nucleation else None)
+    # With stress nucleation the 1 us step keeps every point away from the cut of the increment,
+    # where the law has a kink (see test_stress_nucleation_tangent_matches_central_differences).
+    dt = 1.0e-6 if stress_nucleation else 1.0e-3  # [s]
+    u, peeq0, _f0 = _state(step, 1.0, running_maximum=0.0 if stress_nucleation else None, dt=dt)
     _check_flow(step, u, peeq0, 1.0, True)
     direction = _directions(step)["random"]
     direction = direction / np.abs(direction).max()
 
     step.assemble_tangent(u)
-    measured = {
-        "frobenius": float(np.linalg.norm(step.sim.Ktangent.to_numpy())),
-        "diagonal_sum": float(step.sim.GlobalDiag.to_numpy().sum()),
-        "quadratic_form": float(np.sum(direction * step.tangent_action(direction))),
-    }
-    print("default tangent:", {name: f"{value:.12e}" for name, value in measured.items()})
-    for name, value in _DEFAULT_TANGENT_REFERENCE[key].items():
-        assert measured[name] == pytest.approx(value, rel=1e-9), name
+    observed = step.sim.Ktangent.to_numpy()
+    expected = _reference_default_tangent(step, u, dt)
+    error = np.linalg.norm(observed - expected) / np.linalg.norm(expected)
+    print(f"default tangent against the NumPy element matrices: {error:.1e}")
+    # The error of the central differences of the law, not of the assembly.
+    assert error < 1e-6
+    dofs = (3 * step.sim.ICON.to_numpy()[:, :, None] + np.arange(3)).reshape(len(expected), 24)
+    diagonal, action = np.zeros(direction.size), np.zeros(direction.size)
+    np.add.at(diagonal, dofs, np.einsum("eii->ei", expected))
+    np.add.at(action, dofs, np.einsum("eij,ej->ei", expected, direction.ravel()[dofs]))
+    np.testing.assert_allclose(step.sim.GlobalDiag.to_numpy().ravel(), diagonal, rtol=1e-6)
+    difference = step.tangent_action(direction).ravel() - action
+    assert np.linalg.norm(difference) < 1e-6 * np.linalg.norm(action)
 
     errors = hw.directional_errors(step, u, direction, _SIZES)
     print(f"default tangent against central differences: {errors.min():.1e}")

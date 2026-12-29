@@ -1,0 +1,88 @@
+version: "1.0"
+name: sim04_linear_elasticity_spheres
+
+# Pure-elastic FFT-Galerkin homogenization on an EVEN grid, matched to the
+# GooseFFT reference small-strain/spherical-inclusions/linear_elasticity_even.py
+# (tdegeus/GooseFFT, MIT). 32^3 (even) grid, random spherical inclusions
+# (volume fraction ~0.20), applied macroscopic shear. The even grid exercises
+# the Nyquist-handling FFT path; the spheres give an anisotropic homogenized
+# response. Golden E2E test:
+# apps/tifft/tests/regression/goose/test_goose_linear_elasticity_spheres.py.
+
+grid:
+  dims: [32, 32, 32]
+  spacing: 1.0
+  dim: 3
+  periodic: true
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: small_strain
+    analysis_type: quasi_static
+  # No damage section -> pure-elastic mechanical solve.
+
+materials:
+  - id: 0
+    phase: matrix
+    type: Elastic
+    Elastic: { K: 0.833, G: 0.386 }
+  - id: 1
+    phase: inclusion
+    type: Elastic
+    Elastic: { K: 8.33, G: 3.86 }
+
+microstructure:
+  # Deterministic snapshot of the GooseFFT seeded random-spheres
+  # microstructure (np.random.seed=42, volume fraction ~0.20). Persisted to
+  # microstructure.npz so the run is exactly reproducible and golden-comparable
+  # (tifft's own random_spheres generator uses a different algorithm/RNG, so it
+  # would not match the GooseFFT golden). Path resolved relative to this config.
+  type: voxel_file
+  params:
+    type: voxel_file
+    path: ./microstructure.npz
+
+loading:
+  control: strain
+  components:
+    - { field: eps_xx, value: 0.0 }
+    - { field: eps_yy, value: 0.0 }
+    - { field: eps_zz, value: 0.0 }
+    - { field: eps_xy, value: 0.01 }
+    - { field: eps_yz, value: 0.0 }
+    - { field: eps_zx, value: 0.0 }
+
+solver:
+  time:
+    total: 1.0
+    n_steps: 1
+    dt: 1.0
+  fft:
+    backend: pytorch
+    mechanical_scheme: standard
+    phase_field_scheme: standard
+    # Even grid: use the GooseFFT / Moulinec-Suquet Nyquist convention (zero the
+    # whole Nyquist planes) so this demo reproduces the GooseFFT golden exactly.
+    # tifft's default is "component" (zeroes only the Nyquist component per axis);
+    # the two differ by ~1% on heterogeneous even grids, agree on odd grids.
+    nyquist: plane
+  mechanical:
+    type: implicit_stag
+    linear_solver: cg
+    preconditioner: none
+    rtol: 1.0e-8
+    atol: 1.0e-10
+    maxiter: 1000
+
+output:
+  directory: results/sim04_linear_elasticity_spheres
+  frequency: 1
+  format: vti
+  fields: [stress, strain, phase_indicator]
+
+optimization:
+  ti_type: f64
+
+debug:
+  print_solver_diagnostics: false

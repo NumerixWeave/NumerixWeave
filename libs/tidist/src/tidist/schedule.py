@@ -30,8 +30,8 @@ Building and validation
     shape (for slabs the storage shape; for rows everything but the local row count), cut
     axis, passes and operations, the debug flag, and for each message its element count and a
     hash of the global IDs (node IDs or global plane indices) in wire order. Any disagreement,
-    and any exception a rank raises while planning, raises the same :class:`ScheduleError` on
-    every rank. Exchanges never validate again.
+    and any exception a rank raises while planning or while it allocates its staging buffers,
+    raises the same :class:`ScheduleError` on every rank. Exchanges never validate again.
 
 Wire format
     A message is the listed rows (or the plane block) one after the other, each row's
@@ -47,7 +47,14 @@ Field and host paths
     initialised by then. :meth:`~ExchangeSchedule.refresh_ghosts` and
     :meth:`~ExchangeSchedule.reduce_to_owners` take NumPy arrays of shape
     ``(rows, *components)`` (or the slab storage shape plus components), for one-time setup
-    work, and need no Taichi.
+    work, and need no Taichi. :meth:`~ExchangeSchedule.poison` and
+    :meth:`~ExchangeSchedule.poison_host` fill the entries a refresh will overwrite with the
+    poison value below, so an entry it fails to deliver stays visibly wrong.
+
+Layouts
+    :meth:`ScheduleFactory.layout` builds the schedule of a :class:`tidist.layout.FieldLayout`
+    (the slab or node plan of that layout); :class:`tidist.field.SchedulePool` shares such
+    schedules between fields.
 
 Debug sequence word
     With ``check=True`` every message ends with the schedule's exchange count (both passes,
@@ -494,19 +501,19 @@ def check_descriptors(descriptors: Sequence[Mapping[str, Any]]) -> None:
     """Check every rank's schedule description against the others.
 
     ``descriptors[r]`` is :meth:`SchedulePlan.descriptor` of rank ``r`` (or a dict with an
-    ``error`` string when rank ``r`` could not plan). The check is a pure function of the list,
-    so every rank that runs it on the same gathered list raises the same error.
+    ``error`` string when rank ``r`` could not build it). The check is a pure function
+    of the list, so every rank that runs it on the same gathered list raises the same error.
 
     Raises:
-        ScheduleError: a rank failed to plan; the ranks disagree on a schedule-wide property;
-            or a send has no matching receive (or the reverse), or the two differ in element
+        ScheduleError: a rank failed to build its part; the ranks disagree on a schedule-wide
+            property; or a send has no matching receive (or the reverse), or the two differ in element
             count or in the global IDs they carry.
     """
     size = len(descriptors)
     failed = [(r, d["error"]) for r, d in enumerate(descriptors) if d.get("error")]
     if failed:
         detail = "; ".join(f"rank {r}: {msg}" for r, msg in failed)
-        raise ScheduleError(f"schedule planning failed on {len(failed)} rank(s): {detail}")
+        raise ScheduleError(f"schedule could not be built on {len(failed)} rank(s): {detail}")
     for r, d in enumerate(descriptors):
         if d["rank"] != r or d["size"] != size:
             raise ScheduleError(
@@ -619,7 +626,8 @@ class ExchangeSchedule:
         profile: ``off``, ``host`` or ``sync`` (:mod:`tidist.profile`).
 
     Raises:
-        ScheduleError: validation failed (on every rank alike).
+        ScheduleError: validation failed, or a rank had no room for its staging buffers (on
+            every rank alike).
     """
 
     def __init__(
@@ -640,13 +648,29 @@ class ExchangeSchedule:
                 f"plan for rank {plan.rank} of {plan.size} on a transport of rank "
                 f"{transport.rank()} of {transport.size()}"
             )
+        cause: Exception | None = None
+        if plan is not None and not error:
+            # Before the gather, so that a rank without room for its buffers fails every rank
+            # instead of leaving its peers in the first exchange.
+            try:
+                self._construct(transport, plan, label, profile)
+            except Exception as exc:
+                error, cause = f"{type(exc).__name__}: {exc}", exc
         if error:
             descriptor = {"error": error, "rank": transport.rank(), "size": transport.size()}
         else:
+            assert plan is not None
             descriptor = plan.descriptor()
-        check_descriptors(transport.allgather_object(descriptor, timeout))
-        if plan is None:  # unreachable: an error on this rank makes check_descriptors raise
-            raise ScheduleError(error or "no plan")
+        gathered = transport.allgather_object(descriptor, timeout)
+        try:
+            check_descriptors(gathered)
+        except ScheduleError as exc:
+            raise exc from cause
+
+    def _construct(
+        self, transport: Transport, plan: SchedulePlan, label: str | None, profile: str
+    ) -> None:
+        """The rank-local part of construction. It must not communicate."""
         self._transport = transport
         self._plan = plan
         self._label = label
@@ -654,6 +678,10 @@ class ExchangeSchedule:
         self._sequence = 0
         self._in_flight: _InFlight | None = None
         self._device_maps: dict[str, dict[str, Any]] | None = None
+        self._poison_sources: dict[str, Any] = {}
+        # The label-to-rank map a node schedule was built with (ScheduleFactory.nodes and
+        # .layout); None for schedules built from rank-keyed row lists or slabs.
+        self.rank_of_label: dict[int, int] | None = None
         self._modulus = _SEQUENCE_MODULUS[plan.dtype]
         self._profile: ExchangeProfile | None = None
         if profile != "off":
@@ -675,6 +703,11 @@ class ExchangeSchedule:
     @property
     def schedule_id(self) -> int:
         return self._plan.schedule_id
+
+    @property
+    def transport(self) -> Transport:
+        """The transport the schedule exchanges over."""
+        return self._transport
 
     @property
     def label(self) -> str | None:
@@ -746,8 +779,10 @@ class ExchangeSchedule:
     def start(self, field: Any, name: str = REFRESH) -> None:
         """Pack ``field`` and post the messages of pass ``name``; complete with :meth:`finish`.
 
-        Until :meth:`finish` returns, the rows (or planes) this pass writes must not be read,
-        and those it sends must not be written.
+        The rows (or planes) it sends are packed into the staging buffer here, in stream
+        order with the field's other kernels, so writing them afterwards does not change what
+        is sent. Until :meth:`finish` returns, the rows (or planes) this pass writes must not
+        be read.
 
         Raises:
             ScheduleError: an exchange of this schedule is in flight, or ``field`` does not
@@ -837,6 +872,79 @@ class ExchangeSchedule:
             if profile.sync:
                 device_sync()
             profile.add("unpack", time.perf_counter() - started)
+
+    def poison(self, field: Any, name: str = REFRESH) -> None:
+        """Fill the rows (or planes) pass ``name`` overwrites with NaN, or the most negative
+        integer, so an entry the next exchange fails to deliver stays visibly wrong.
+
+        Only the received entries are written: owned rows, ghost planes beyond a bounded
+        domain edge and slab padding keep their values. The assemble pass adds into owned
+        rows and is never poisoned.
+
+        Raises:
+            ScheduleError: an exchange of this schedule is in flight, or ``field`` does not
+                fit the schedule.
+            ValueError: unknown pass name, or ``name`` is an adding pass.
+        """
+        self._check_idle()
+        p = self._pass(name)
+        if p.op != OVERWRITE:
+            raise ValueError(f"pass {name!r} adds into owned rows; only overwrites are poisoned")
+        self._check_field(field)
+        from . import pack
+
+        source = self._poison_source(name)
+        if self._plan.kind == "planes":
+            for t in p.recvs:
+                pack.scatter_planes(field, self._plan.axis, t.planes[0], t.count, source, 0)
+        else:
+            staging = self._staging[name]
+            maps = self._maps()[name]
+            pack.scatter_rows(
+                field, maps["recv_rows"], maps["recv_positions"], source, len(staging.recv_rows)
+            )
+
+    def poison_host(self, values: np.ndarray, name: str = REFRESH) -> None:
+        """:meth:`poison` for a host array of shape ``(*field_shape, *components)``."""
+        self._check_idle()
+        p = self._pass(name)
+        if p.op != OVERWRITE:
+            raise ValueError(f"pass {name!r} adds into owned rows; only overwrites are poisoned")
+        self._check_values(values)
+        value = _poison(self._plan.dtype)
+        for t in p.recvs:
+            if self._plan.kind == "planes":
+                values[self._plane_slice(t)] = value
+            else:
+                values[t.rows] = value
+
+    def bind_field(self, field: Any) -> FieldExchange:
+        """A :class:`FieldExchange` of ``field`` on this schedule: the field is checked once
+        and every pass is resolved, so its calls do no lookup or validation.
+
+        Raises:
+            ScheduleError: ``field`` does not fit the schedule.
+        """
+        return FieldExchange(self, field)
+
+    def _poison_source(self, name: str) -> Any:
+        """A Taichi ndarray of poison values long enough for every receive of pass ``name``,
+        allocated on first use and kept."""
+        source = self._poison_sources.get(name)
+        if source is None:
+            import taichi as ti
+
+            staging = self._staging[name]
+            length = max(1, _length(staging.recv))
+            dtype = {"f4": ti.f32, "f8": ti.f64, "i4": ti.i32, "i8": ti.i64}[
+                self._plan.dtype.str[1:]
+            ]
+            source = ti.ndarray(dtype, shape=length)
+            # from_numpy, not fill: fill passes the value as a literal of the default integer
+            # type, which cannot hold the int64 poison.
+            source.from_numpy(np.full(length, _poison(self._plan.dtype), dtype=self._plan.dtype))
+            self._poison_sources[name] = source
+        return source
 
     def exchange(self, field: Any, name: str = REFRESH, timeout: float | None = None) -> None:
         """:meth:`start` then :meth:`finish`."""
@@ -1059,6 +1167,236 @@ class ExchangeSchedule:
         return self._device_maps
 
 
+class _PassEntry:
+    """One pass of a schedule resolved for one field: messages, maps, plane blocks, the
+    reusable in-flight record and the poison source of an overwriting pass."""
+
+    __slots__ = (
+        "add",
+        "check_recvs",
+        "flight",
+        "name",
+        "poison_source",
+        "recv_blocks",
+        "recv_buffer",
+        "recv_kernel",
+        "recv_messages",
+        "recv_rows",
+        "send_blocks",
+        "send_kernel",
+        "send_messages",
+        "send_rows",
+    )
+
+
+class FieldExchange:
+    """A field bound to an :class:`ExchangeSchedule` for repeated exchanges.
+
+    The field is checked against the schedule once, the row maps are uploaded once, and
+    each pass's messages, maps, plane blocks and Taichi kernels are resolved here. A call
+    then reads attributes and launches kernels: no pass lookup by name, no field
+    validation, no new records. It shares the schedule's sequence count, in-flight state
+    and debug words with the schedule's public methods, so the two can be mixed, one
+    exchange at a time.
+
+    The pack kernels are taken from :mod:`tidist.pack` when the entry is made; replacing
+    them there afterwards (for fault injection, say) takes effect for an entry made after
+    the replacement. With profiling on, every call runs the schedule's public, profiled
+    methods instead.
+    """
+
+    def __init__(self, schedule: ExchangeSchedule, field: Any) -> None:
+        from . import pack
+
+        schedule._check_field(field)
+        plan = schedule._plan
+        self.schedule = schedule
+        self.field = field
+        self._profiled = schedule._profile is not None
+        self._check = plan.check
+        self._planes = plan.kind == "planes"
+        self._axis = plan.axis
+        n, m = pack._nm(field)
+        self._n, self._m = n, m
+        self._inner = pack._inner_size(field, plan.axis) if self._planes else 0
+        self._gather_rows = pack._gather_rows
+        self._scatter_rows = pack._scatter_rows
+        self._add_rows_csr = pack._add_rows_csr
+        self._gather_planes = pack._gather_planes
+        self._scatter_planes = pack._scatter_planes
+        self._poison_value = _poison(plan.dtype)
+        maps = schedule._maps()
+        self._entries: dict[str, _PassEntry] = {}
+        for name, p in plan.passes.items():
+            staging = schedule._staging[name]
+            entry = _PassEntry()
+            entry.name = name
+            entry.send_messages = staging.send_messages
+            entry.recv_messages = staging.recv_messages
+            entry.send_kernel = _kernel_array(staging.send)
+            entry.recv_kernel = _kernel_array(staging.recv)
+            entry.recv_buffer = staging.recv
+            entry.flight = _InFlight(name, None, 0, field=field)
+            entry.flight.entry = entry
+            entry.check_recvs = tuple(
+                (t.peer, t.tag, message)
+                for t, message in zip(p.recvs, staging.recv_messages, strict=True)
+            )
+            entry.add = p.op == ADD
+            # The poison source is only needed in check mode; it costs one receive buffer.
+            entry.poison_source = (
+                schedule._poison_source(name) if p.op == OVERWRITE and plan.check else None
+            )
+            if self._planes:
+                entry.send_blocks = tuple(
+                    (t.planes[0], t.count, o)
+                    for t, o in zip(p.sends, staging.send_offsets, strict=True)
+                    if t.count
+                )
+                entry.recv_blocks = tuple(
+                    (t.planes[0], t.count, o)
+                    for t, o in zip(p.recvs, staging.recv_offsets, strict=True)
+                    if t.count
+                )
+                entry.send_rows = entry.recv_rows = None
+            else:
+                pass_maps = maps[name]
+                entry.send_blocks = entry.recv_blocks = ()
+                entry.send_rows = (
+                    pass_maps["send_rows"],
+                    pass_maps["send_positions"],
+                    len(staging.send_rows),
+                )
+                if entry.add:
+                    entry.recv_rows = (
+                        pass_maps["add_targets"],
+                        pass_maps["add_offsets"],
+                        pass_maps["add_positions"],
+                        len(staging.add_targets),
+                    )
+                else:
+                    entry.recv_rows = (
+                        pass_maps["recv_rows"],
+                        pass_maps["recv_positions"],
+                        len(staging.recv_rows),
+                    )
+            self._entries[name] = entry
+        self.refresh_entry = self._entries[REFRESH]
+        self.assemble_entry = self._entries.get(ASSEMBLE)
+
+    # -- calls ----------------------------------------------------------------------------------
+
+    def start(self, entry: _PassEntry) -> None:
+        """Pack and post pass ``entry``; complete it with :meth:`finish`."""
+        schedule = self.schedule
+        if self._profiled:
+            schedule.start(self.field, entry.name)
+            return
+        if schedule._in_flight is not None:
+            schedule._check_idle()
+        field, n, m = self.field, self._n, self._m
+        if self._planes:
+            gather, axis, inner, buffer = (
+                self._gather_planes,
+                self._axis,
+                self._inner,
+                entry.send_kernel,
+            )
+            for begin, count, offset in entry.send_blocks:
+                gather(field, buffer, offset, begin, count, axis, inner, n, m)
+        else:
+            rows, positions, count = entry.send_rows
+            if count:
+                self._gather_rows(field, rows, positions, entry.send_kernel, count, n, m)
+        schedule._sequence += 1
+        sequence = schedule._sequence
+        if self._check:
+            word = sequence % schedule._modulus
+            for message in entry.send_messages:
+                message.buffer[-1] = word
+            _fill(entry.recv_buffer, self._poison_value)
+        flight = entry.flight
+        flight.pending = schedule._transport.post(entry.send_messages, entry.recv_messages)
+        flight.sequence = sequence
+        schedule._in_flight = flight
+
+    def finish(self, timeout: float | None = None) -> None:
+        """Wait for the pass :meth:`start` posted and unpack it into the field."""
+        schedule = self.schedule
+        if self._profiled:
+            schedule.finish(timeout)
+            return
+        flight = schedule._in_flight
+        entry = getattr(flight, "entry", None)
+        if entry is None or flight.field is not self.field:
+            # Not started through this entry: the public path completes it (or raises when
+            # nothing is in flight).
+            schedule.finish(timeout)
+            return
+        schedule._in_flight = None
+        pending, flight.pending = flight.pending, None
+        schedule._transport.wait(pending, timeout)
+        if self._check:
+            want = flight.sequence % schedule._modulus
+            for peer, tag, message in entry.check_recvs:
+                got = message.buffer[-1].item()
+                if not got == want:
+                    raise SequenceMismatch(
+                        f"rank {schedule._plan.rank}, schedule {schedule.schedule_id}, "
+                        f"{entry.name}: the message from rank {peer} (tag {tag}) carries "
+                        f"exchange {got!r}, but this rank is at exchange {want}; the ranks ran "
+                        "different numbers of exchanges of this schedule"
+                    )
+        field, n, m = self.field, self._n, self._m
+        if self._planes:
+            scatter, axis, inner, buffer = (
+                self._scatter_planes,
+                self._axis,
+                self._inner,
+                entry.recv_kernel,
+            )
+            for begin, count, offset in entry.recv_blocks:
+                scatter(field, buffer, offset, begin, count, axis, inner, n, m)
+        elif entry.add:
+            targets, offsets, positions, count = entry.recv_rows
+            if count:
+                self._add_rows_csr(
+                    field, targets, offsets, positions, entry.recv_kernel, count, n, m
+                )
+        else:
+            rows, positions, count = entry.recv_rows
+            if count:
+                self._scatter_rows(field, rows, positions, entry.recv_kernel, count, n, m)
+
+    def exchange(self, entry: _PassEntry, timeout: float | None = None) -> None:
+        """:meth:`start` then :meth:`finish`."""
+        self.start(entry)
+        self.finish(timeout)
+
+    def poison(self, entry: _PassEntry) -> None:
+        """:meth:`ExchangeSchedule.poison` of pass ``entry``, for this field."""
+        schedule = self.schedule
+        if entry.add:
+            raise ScheduleError(
+                f"schedule {schedule.schedule_id}: the {entry.name} pass adds into owned "
+                "entries; only an overwriting pass can be poisoned"
+            )
+        if entry.poison_source is None:
+            entry.poison_source = schedule._poison_source(entry.name)
+        if schedule._in_flight is not None:
+            schedule._check_idle()
+        source = entry.poison_source
+        field, n, m = self.field, self._n, self._m
+        if self._planes:
+            scatter, axis, inner = self._scatter_planes, self._axis, self._inner
+            for begin, count, _ in entry.recv_blocks:
+                scatter(field, source, 0, begin, count, axis, inner, n, m)
+        else:
+            rows, positions, count = entry.recv_rows
+            if count:
+                self._scatter_rows(field, rows, positions, source, count, n, m)
+
+
 class ScheduleFactory:
     """Builds :class:`ExchangeSchedule` objects and numbers them in program order.
 
@@ -1096,7 +1434,8 @@ class ScheduleFactory:
 
         Each entry: ``schedule_id``, ``label``, ``kind``, ``dtype``, ``components``,
         ``peers``, ``check``, ``staging_bytes`` (send and receive buffers of every pass) and
-        ``staging_location`` (``host``, or the Torch device of a device transport).
+        ``staging_location`` (``host``, the Torch device of a device transport, or ``none``
+        for a redistribution on one rank).
         """
         return [dict(record) for record in self._records]
 
@@ -1150,27 +1489,15 @@ class ScheduleFactory:
         """
         t = self._transport
         if rank_of_label is None:
-            # A label that is not an integer travels as an error string, so that every rank
-            # leaves the gather and raises the same error.
-            try:
-                mine: int | str = int(partition.label)
-            except Exception as exc:
-                mine = f"{type(exc).__name__}: {exc}"
-            labels = t.allgather_object(mine, timeout)
-            bad = [f"rank {r}: {label}" for r, label in enumerate(labels) if isinstance(label, str)]
-            if bad:
-                raise ScheduleError(f"partition labels could not be read: {'; '.join(bad)}")
-            try:
-                rank_of_label = rank_of_labels(labels)
-            except ValueError as exc:  # same list on every rank: every rank raises
-                raise ScheduleError(str(exc)) from None
-        return self._build(
+            rank_of_label = self._gather_labels(lambda: partition.label, timeout)
+        rank_of_label = dict(rank_of_label)
+        schedule = self._build(
             lambda sid: plan_nodes(
                 partition,
                 t.rank(),
                 t.size(),
                 sid,
-                dict(rank_of_label),
+                rank_of_label,
                 components=components,
                 dtype=dtype,
                 check=check,
@@ -1178,6 +1505,8 @@ class ScheduleFactory:
             timeout,
             label,
         )
+        schedule.rank_of_label = rank_of_label
+        return schedule
 
     def slab(
         self,
@@ -1199,18 +1528,168 @@ class ScheduleFactory:
             label,
         )
 
-    def _build(
+    def redistribution(
         self,
-        planner: Callable[[int], SchedulePlan],
-        timeout: float | None,
+        source: Any,
+        destination: Any,
+        *,
+        lead: int = 1,
+        trail: int = 1,
+        dtype: Any = np.float64,
+        check: bool = False,
+        max_staging_elements: int = _INT32_MAX,
+        max_message_bytes: int = 1 << 30,
+        timeout: float | None = None,
+        label: str | None = None,
+    ) -> Any:
+        """A :class:`~tidist.redistribution.Redistribution` between two
+        :class:`~tidist.redistribution.BoxLayout` decompositions of one grid; arguments as
+        :func:`~tidist.redistribution.plan_redistribution`.
+
+        It takes the next schedule number, so its tags differ from every other schedule's, and
+        appears in :meth:`records` with kind ``redistribution`` and components
+        ``[lead, trail]``. Collective, like every build. It is not profiled; see
+        :meth:`~tidist.redistribution.BoundRedistribution.counters`.
+
+        Raises:
+            RedistributionError: on every rank alike.
+        """
+        from .redistribution import Redistribution, plan_redistribution
+
+        t = self._transport
+        sid = self._take_id()
+        built = Redistribution(
+            t,
+            sid,
+            lambda: plan_redistribution(
+                source,
+                destination,
+                t.rank(),
+                lead=lead,
+                trail=trail,
+                dtype=dtype,
+                check=check,
+                max_staging_elements=max_staging_elements,
+                max_message_bytes=max_message_bytes,
+            ),
+            timeout=timeout,
+            label=label,
+        )
+        plan = built.plan
+        peers = {b.peer for b in (*plan.forward_sends, *plan.forward_recvs)}
+        self._records.append(
+            {
+                "schedule_id": sid,
+                "label": label,
+                "kind": "redistribution",
+                "dtype": str(plan.dtype),
+                "components": [plan.lead, plan.trail],
+                "peers": sorted(peers),
+                "check": plan.check,
+                "staging_bytes": built.staging_bytes(),
+                "staging_location": built.staging_location(),
+            }
+        )
+        return built
+
+    def layout(
+        self,
+        layout: Any,
+        *,
+        check: bool = False,
+        timeout: float | None = None,
         label: str | None = None,
     ) -> ExchangeSchedule:
+        """The schedule of a :class:`~tidist.layout.FieldLayout` on this rank.
+
+        Every rank first gathers the layout kind and, for node layouts, the piece label (as
+        :meth:`nodes` does), so that ranks holding layouts of different kinds all raise the
+        same :class:`ScheduleError`. A slab layout must be the layout of this rank.
+        Collective, like every build.
+        """
+        t = self._transport
+        try:
+            kind = str(layout.kind)
+            mine: tuple[str, int] | str = (kind, int(layout.label) if kind == "rows" else -1)
+        except Exception as exc:
+            mine = f"{type(exc).__name__}: {exc}"
+        gathered = t.allgather_object(mine, timeout)
+        bad = [f"rank {r}: {item}" for r, item in enumerate(gathered) if isinstance(item, str)]
+        if bad:
+            raise ScheduleError(f"layouts could not be read: {'; '.join(bad)}")
+        kinds = {item[0] for item in gathered}
+        if len(kinds) != 1:
+            detail = ", ".join(f"rank {r}: {item[0]}" for r, item in enumerate(gathered))
+            raise ScheduleError(f"ranks build schedules of different layout kinds ({detail})")
+        rank_of_label = None
+        if kinds == {"rows"}:
+            try:
+                rank_of_label = rank_of_labels([item[1] for item in gathered])
+            except ValueError as exc:  # same list on every rank: every rank raises
+                raise ScheduleError(str(exc)) from None
+        return self._build_layout(layout, rank_of_label, check, timeout, label)
+
+    def _build_layout(
+        self,
+        layout: Any,
+        rank_of_label: Mapping[int, int] | None,
+        check: bool,
+        timeout: float | None,
+        label: str | None,
+    ) -> ExchangeSchedule:
+        """Build the schedule of ``layout`` once the ranks have agreed on the layout kind and,
+        for node layouts, on ``rank_of_label`` (collective: one validation gather)."""
+        t = self._transport
+        schedule = self._build(
+            lambda sid: layout.plan(
+                sid, rank=t.rank(), size=t.size(), rank_of_label=rank_of_label, check=check
+            ),
+            timeout,
+            label,
+        )
+        if rank_of_label is not None:
+            schedule.rank_of_label = dict(rank_of_label)
+        return schedule
+
+    def _gather_labels(
+        self, read_label: Callable[[], Any], timeout: float | None
+    ) -> dict[int, int]:
+        """Gather every rank's piece label and map labels to ranks (collective).
+
+        ``read_label`` is called inside the guarded part: a label that cannot be read or is
+        not an integer travels as an error string, so that every rank leaves the gather and
+        raises the same :class:`ScheduleError`.
+        """
+        try:
+            mine: int | str = int(read_label())
+        except Exception as exc:
+            mine = f"{type(exc).__name__}: {exc}"
+        labels = self._transport.allgather_object(mine, timeout)
+        bad = [f"rank {r}: {item}" for r, item in enumerate(labels) if isinstance(item, str)]
+        if bad:
+            raise ScheduleError(f"partition labels could not be read: {'; '.join(bad)}")
+        try:
+            return rank_of_labels(labels)
+        except ValueError as exc:  # same list on every rank: every rank raises
+            raise ScheduleError(str(exc)) from None
+
+    def _take_id(self) -> int:
+        """The next schedule number; every rank takes the same numbers in the same order."""
         if self._next_id > MAX_SCHEDULE_ID:
             raise ScheduleError(
                 f"more than {MAX_SCHEDULE_ID + 1} schedules; the tag layout has no room for more"
             )
         sid = self._next_id
         self._next_id += 1
+        return sid
+
+    def _build(
+        self,
+        planner: Callable[[int], SchedulePlan],
+        timeout: float | None,
+        label: str | None = None,
+    ) -> ExchangeSchedule:
+        sid = self._take_id()
         # Any planning exception is reported through the validation collective, so the peers
         # raise the same ScheduleError instead of waiting in the gather. KeyboardInterrupt and
         # SystemExit are not Exceptions and propagate as they are.
@@ -1436,7 +1915,10 @@ def _row_lists(
         array = np.asarray(rows)
         if array.ndim != 1 or not (array.size == 0 or np.issubdtype(array.dtype, np.integer)):
             raise ValueError(f"{what} {peer} must be a one-dimensional integer array")
-        array = array.astype(np.int64, copy=False)
+        # A private, read-only copy: the plan's rows feed both its staging maps and its
+        # signature, so a later in-place change of the caller's arrays must not reach either.
+        array = np.array(array, dtype=np.int64, copy=True)
+        array.setflags(write=False)
         if array.size and (array.min() < 0 or array.max() >= num_rows):
             raise ValueError(f"{what} {peer} fall outside the {num_rows} local rows")
         if np.unique(array).size != array.size:

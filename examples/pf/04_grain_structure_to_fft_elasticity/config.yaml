@@ -52,8 +52,8 @@ solver:
     dt: 1.0
   fft:
     backend: pytorch
-    scheme: standard
-    laplacian_scheme: standard
+    mechanical_scheme: standard
+    phase_field_scheme: standard
   mechanical:
     type: implicit_stag
     linear_solver: cg

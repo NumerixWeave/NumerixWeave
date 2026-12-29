@@ -1,0 +1,127 @@
+# =============================================================================
+# demo_RMT — locally adiabatic explicit variant (7500 /s, 80 us)
+# -----------------------------------------------------------------------------
+# A 12 x 4 x 0.05 mm Johnson-Cook bar (one element through the thickness,
+# v_z pinned: plane strain) pulled apart at +/- 45 m/s, i.e. a nominal strain
+# rate of 7500 /s. physics.thermal is off, so the Taylor-Quinney heat of the
+# plastic work stays at the Gauss point that produced it (local adiabatic
+# heating inside the JC return map); there is no heat conduction.
+#
+# Every variant of this demo shares the loading, the start temperature
+# (298 K = JC T_ref) and the mesh, whose width is narrowed by 2 % at midspan
+# (_gen_mesh.py). Without that seed the bar stays uniform; with it a neck
+# forms at midspan and collapses into a narrow localized band by ~70 us
+# (README "What the runs show").
+#
+# run.py sets the start velocity v_x(x) = epsdot * (x - L/2), with epsdot
+# taken from the two end-face velocity entries below, so the bar starts in
+# uniform stretching (the YAML schema's initial_velocity is constant per
+# region only).
+#
+# Cost: about 24,500 explicit steps (dt = CFL limit, 3.6 ns, falling to
+# 1.5 ns in the band); 8 min on a 12-thread CPU.
+# =============================================================================
+
+name: demo_RMT_adiabatic_75k
+
+# Demo-side metadata block, popped by run.py before SimConfig (extra='forbid').
+# The strain rate is not set here: run.py derives it from the end velocities.
+demo_RMT:
+  bar_length_m: 12.0e-3                # [m]   specimen length
+  bar_center_m: 6.0e-3                 # [m]   midspan x_c
+
+mesh:
+  file: meshes/bar_12x4x0p05.inp       # width-seeded at midspan (_gen_mesh.py)
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3                 # mm -> m
+  integration: full                    # 2x2x2 = 8 GP (vs 1 GP reduced default)
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+    geometric_stiffness: false         # explicit: no K_geo assembly anyway
+  thermal:
+    enabled: false                     # no heat equation: local adiabatic heating
+    initial_temperature: 298.0         # start temperature [K] = JC T_ref
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 320.0e9                       # tungsten-heavy-alloy reference
+      nu: 0.29
+      rho: 14250.0
+    Plastic:
+      A: 670.0e6                       # initial yield [Pa]
+      B: 1129.0e6                      # hardening modulus [Pa]
+      n: 0.427                         # hardening exponent
+      C: 0.0167                        # rate sensitivity
+      m: 0.85                          # thermal-softening exponent
+      edot0: 550.0                     # reference strain rate [1/s]
+      T_ref: 298.0                     # [K]
+      T_melt: 1700.0                   # [K]  (homogenized for WHA)
+    Thermal:
+      thermal_expansion: 5.0e-6        # not used without global thermal PDE
+      specific_heat: 285.0             # c_p [J/(kg*K)]  - feeds local El_Temp
+      QT_factor: 0.9                   # Taylor-Quinney beta (beta*W_p -> dT)
+      conductivity: 173.0              # [W/(m*K)] read but no heat PDE solved
+
+boundary_conditions:
+  # initial_velocity is not set: run.py writes the linear ramp node-wise.
+  dirichlet:
+    # Pull the ends apart at +/- 45 m/s -> epsdot = 90 m/s / 12 mm = 7500 /s.
+    - field: velocity
+      region: end_x_neg
+      components: [x]
+      value: -45.0
+    - field: velocity
+      region: end_x_pos
+      components: [x]
+      value: 45.0
+    # No out-of-plane motion (plane strain). With one element through the
+    # thickness both faces hold every node.
+    - field: velocity
+      region: thickness_low
+      components: [z]
+      value: 0.0
+    - field: velocity
+      region: thickness_high
+      components: [z]
+      value: 0.0
+
+solver:
+  time:
+    total: 80.0e-6                     # 80 us
+    dt: auto                           # CFL limit, refreshed on the deformed mesh
+    cfl_factor: 0.4
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+
+output:
+  directory: results/adiabatic_75k_80us
+  mode: time_interval
+  time_interval: 5.0e-7                # 0.5 us cadence
+  frequency: 50                        # ignored in time_interval mode
+  format: vtu
+  fields: [displacement, velocity, stress, strain, peeq, temperature]
+  # Element-level F + PK2 + C_PK2 every 554 steps: about every 2 us while
+  # dt = 3.6 ns, denser once dt falls in the band. ~45 dumps of 66 MB each;
+  # each dump's meta records its time.
+  element_dump:
+    enabled: true
+    tangent_kind: continuum            # dS/dE from get_Cep_cpp (end-state)
+    quantities: [F, PK2, C_PK2]
+    directory: element_dumps
+    every: 554
+
+debug:
+  step_diagnostics_csv: results/adiabatic_75k_80us/step_diagnostics.csv
+
+optimization:
+  ti_type: f64                         # f64 for the high-rate constitutive math

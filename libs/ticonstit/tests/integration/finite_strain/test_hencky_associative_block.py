@@ -165,6 +165,21 @@ def _ep_route_ulps(F, coeffs):
     return offset / ep
 
 
+def _stress_route_rtol(tau):
+    """Relative budget for a stress and its tangent from two compiled kernels (``be_t = I``).
+
+    ``be_tr`` has entries near one, so its logarithm carries an absolute error of about
+    ``8 eps`` (the premise of ``_be_route_ulps``), and ``C_bar`` turns that into a stress error
+    of ``8 eps max|C_bar|`` however small the stress is. The flow direction, which enters the
+    tangent, follows from the deviator of ``tau``, so the error is taken relative to that: it is
+    about a hundredth of the modulus or less here. A wrong measure or update is off by more
+    than 1e-3.
+    """
+    deviator = tau - np.trace(tau) / 3.0 * _I
+    ratio = np.max(np.abs(_cbar(_K, _MU))) / np.max(np.abs(deviator))
+    return 8.0 * np.finfo(np.float64).eps * float(ratio)
+
+
 _A_TRAJ_TOL = 1.0e-8
 _FD_STEP = 2.0e-6
 _FD_TOL = 3.0e-5
@@ -1261,16 +1276,14 @@ class TestHenckyAssociativeBlock:
 
     def test_state_and_compatibility_entries_agree(self):
         block = _shared_block("hill")
-        worst = 0.0
+        worst = 0.0  # of the history (be, ep), whose scale is one
         for F in (_F_ELASTIC, _F_PLASTIC):
             state = _run(block, F, _I, _I, 0.0)
+            worst_stress = 0.0  # of the stress and the tangent
             compat = _run_compat(block, "pk1", F, _I, _I, 0.0)
-            for observed, expected in (
-                (compat["stress"], state["P"]),
-                (compat["A"], state["A"]),
-                (compat["be"], state["be"]),
-            ):
-                worst = max(worst, _rel_inf(observed, expected))
+            for observed, expected in ((compat["stress"], state["P"]), (compat["A"], state["A"])):
+                worst_stress = max(worst_stress, _rel_inf(observed, expected))
+            worst = max(worst, _rel_inf(compat["be"], state["be"]))
             worst = max(worst, abs(compat["ep"] - state["ep"]) / max(state["ep"], 1.0))
 
             state2 = _run_pk2(block, F, _I, _I, 0.0)
@@ -1278,9 +1291,9 @@ class TestHenckyAssociativeBlock:
             for observed, expected in (
                 (compat2["stress"], state2["S"]),
                 (compat2["A"], state2["A"]),
-                (compat2["be"], state2["be"]),
             ):
-                worst = max(worst, _rel_inf(observed, expected))
+                worst_stress = max(worst_stress, _rel_inf(observed, expected))
+            worst = max(worst, _rel_inf(compat2["be"], state2["be"]))
             worst = max(worst, abs(compat2["ep"] - state2["ep"]) / max(state2["ep"], 1.0))
             # The state entries agree with each other on the history: PK1 and PK2
             # destructure ONE converged update, but they are two compiled kernels
@@ -1296,31 +1309,35 @@ class TestHenckyAssociativeBlock:
                 ("eval_pk1", compat),
                 ("eval", compat),
             ):
-                worst = max(worst, _rel_inf(four[name]["stress"], reference["stress"]))
-                worst = max(worst, _rel_inf(four[name]["A"], reference["A"]))
+                for key in ("stress", "A"):
+                    worst_stress = max(worst_stress, _rel_inf(four[name][key], reference[key]))
                 worst = max(worst, _rel_inf(four[name]["be"], reference["be"]))
                 worst = max(
                     worst,
                     abs(four[name]["ep"] - reference["ep"]) / max(reference["ep"], 1.0),
                 )
-            worst = max(worst, _rel_inf(four["eval_pk2"]["stress"], compat2["stress"]))
-            worst = max(worst, _rel_inf(four["eval_pk2"]["A"], compat2["A"]))
+            for key in ("stress", "A"):
+                worst_stress = max(worst_stress, _rel_inf(four["eval_pk2"][key], compat2[key]))
             worst = max(worst, _rel_inf(four["eval_pk2"]["be"], compat2["be"]))
             worst = max(
                 worst,
                 abs(four["eval_pk2"]["ep"] - compat2["ep"]) / max(compat2["ep"], 1.0),
             )
-            worst = max(worst, _rel_inf(four["eval_pk1_stress"]["stress"], stress_state["P"]))
+            worst_stress = max(
+                worst_stress, _rel_inf(four["eval_pk1_stress"]["stress"], stress_state["P"])
+            )
             worst = max(worst, _rel_inf(four["eval_pk1_stress"]["be"], stress_state["be"]))
             # ``eval`` is the pk1 arm for this block's stress_measure, and the
             # tangent-free entry commits the SAME history as the tangent one.
-            # (Compared through ``worst`` rather than exactly: these are four
+            # (Compared by tolerance rather than exactly: these are four
             # separately compiled kernels, so Taichi may fuse the identical
             # arithmetic differently -- the same caveat as the 5-arg comparison.)
             assert block.is_pk1 is True
-            worst = max(worst, _rel_inf(four["eval"]["stress"], four["eval_pk1"]["stress"]))
-            worst = max(worst, _rel_inf(four["eval"]["A"], four["eval_pk1"]["A"]))
+            for key in ("stress", "A"):
+                worst_stress = max(worst_stress, _rel_inf(four["eval"][key], four["eval_pk1"][key]))
             worst = max(worst, _rel_inf(four["eval_pk1_stress"]["be"], four["eval_pk1"]["be"]))
+            # Not 1e-14: round-off of the stress is on the scale of the modulus.
+            assert worst_stress < _stress_route_rtol(state["tau"]), (worst_stress, state["tau"])
         assert worst < 1.0e-14
 
     def test_pk1_and_pk2_outputs_are_conversion_consistent(self):

@@ -19,7 +19,7 @@ from tifem.Sim_managers.config.predicates import (
 )
 
 if TYPE_CHECKING:
-    from tifem.Sim_managers.config.schema import PhysicsConfig
+    from tifem.Sim_managers.config.schema import PhysicsConfig, SimConfig
 
 
 class FieldLevel(str, Enum):
@@ -64,10 +64,12 @@ class FieldDescriptor:
 class AllocationRoute:
     """Operator storage the selected solve route reads; the default (all True) allocates all of it.
 
-    ``mech_tangent``: the element tangent ``Ktangent``, its diagonal ``GlobalDiag`` and the Newton
-    increment ``dU`` (implicit Newton, element dump). ``pf_matrix``: the PF element matrices
-    ``KPF(_shear)`` and their diagonals ``PF_GlobalDiag(_shear)`` (every PF route except the
-    forward-Euler sweep). ``small_strain_archive``: ``Stress0`` / ``Strain0`` (every route except
+    ``mech_tangent``: the tangent diagonal ``GlobalDiag`` and the Newton increment ``dU``
+    (implicit Newton, element dump). ``element_tangent``: the dense element tangent ``Ktangent``
+    (the same routes, except when the tangent is applied at the quadrature points).
+    ``pf_matrix``: the PF element matrices ``KPF(_shear)`` and their diagonals
+    ``PF_GlobalDiag(_shear)`` (every PF route except the forward-Euler sweep).
+    ``small_strain_archive``: ``Stress0`` / ``Strain0`` (every route except
     the explicit TL phase-field mechanics, which starts from ``Stress_eff0`` and ``U_n``).
     ``eprate``: the GP strain rate (read by the generalized GTN return and the thermal output;
     write-only on the explicit phase-field mechanics). ``material``: the GP material id (thermal).
@@ -79,9 +81,12 @@ class AllocationRoute:
     no stagger rollback re-reads them).
     ``pf_increment``: the PF trial increments ``dPhi(_shear)``; off on the forward-Euler sweep,
     where they are always zero (``PF_R`` / ``PF_K`` skip the read at JIT).
+    ``gtn_strength_drop``: the plastic strain since coalescence ``CoalStrain(0)`` (implicit
+    mechanics with a classical GTN card).
     """
 
     mech_tangent: bool = True
+    element_tangent: bool = True
     pf_matrix: bool = True
     small_strain_archive: bool = True
     eprate: bool = True
@@ -89,6 +94,7 @@ class AllocationRoute:
     crack_normal: bool = True
     step_archive: bool = True
     pf_increment: bool = True
+    gtn_strength_drop: bool = True
 
 
 GENERALIZED_GTN_STATE = {
@@ -130,7 +136,7 @@ FIELD_REGISTRY: dict[str, list[FieldDescriptor]] = {
         # assembled K diagonal: atomic_add of element diagonals, so shared nodes are summed correctly
         FieldDescriptor("GlobalDiag", FieldLevel.NODAL, FieldShape.VECTOR3, route="mech_tangent"),
         # element tangent, (nverts dim) x (nverts dim)
-        FieldDescriptor("Ktangent", FieldLevel.ELEMENT, FieldShape.SCALAR, route="mech_tangent"),
+        FieldDescriptor("Ktangent", FieldLevel.ELEMENT, FieldShape.SCALAR, route="element_tangent"),
         FieldDescriptor("Stress", FieldLevel.GP, FieldShape.VOIGT6),
         FieldDescriptor("Strain", FieldLevel.GP, FieldShape.VOIGT6),
         FieldDescriptor(
@@ -364,6 +370,23 @@ FIELD_REGISTRY: dict[str, list[FieldDescriptor]] = {
             is_old_state=True,
             implicit_only=True,
         ),
+        # Plastic strain since coalescence, which sets the strength a failed point has left, and
+        # its committed start-of-step value. Read by the implicit return of the classical law only.
+        FieldDescriptor(
+            "CoalStrain",
+            FieldLevel.GP,
+            FieldShape.SCALAR,
+            implicit_only=True,
+            route="gtn_strength_drop",
+        ),
+        FieldDescriptor(
+            "CoalStrain0",
+            FieldLevel.GP,
+            FieldShape.SCALAR,
+            is_old_state=True,
+            implicit_only=True,
+            route="gtn_strength_drop",
+        ),
         FieldDescriptor("IsNuc", FieldLevel.GP, FieldShape.I8),
         # Element deletion (#537): Fstar = committed f*; is_vanished = 0 live / 1 just vanished /
         # 2 ramping; ramp_counter counts the 50-step nodal-force ramp down to 0.
@@ -410,6 +433,30 @@ FIELD_TYPES: dict[str, FieldDescriptor] = {}
 for _fields in FIELD_REGISTRY.values():
     for _fd in _fields:
         FIELD_TYPES[_fd.name] = _fd
+
+
+#: The physics whose update writes each category's old-state pairs, and so archives them when a
+#: sub-solver archives only its own physics (``get_old_state_pairs(owner=...)``). The effective
+#: stress, the PF drive accumulators and the GTN state are written by the mechanical return
+#: maps; the phase field, its crack-driving history and the temperature by their own solves.
+#: Every category holding an old-state descriptor must be listed: an unlisted one raises in
+#: ``get_old_state_pairs(owner=...)`` instead of being left out of every archive.
+ARCHIVE_OWNERS: dict[str, str] = {
+    "mechanics_core": "mechanics",
+    "mechanics_dynamic": "mechanics",
+    "plasticity": "mechanics",
+    "eigenstrain_rate_form": "mechanics",
+    "eigenstrain_rate_rotation": "mechanics",
+    "finite_strain_plasticity": "mechanics",
+    "phase_field_effective_stress": "mechanics",
+    "phase_field_drive": "mechanics",
+    "gtn_damage": "mechanics",
+    "phase_field": "phase_field",
+    "phase_field_history": "phase_field",
+    "phase_field_coupled": "phase_field",
+    "phase_field_history_coupled": "phase_field",
+    "thermal": "thermal",
+}
 
 
 COMPACT_THERMAL_ELEMENT_FIELDS = frozenset(
@@ -552,11 +599,16 @@ def get_old_state_pairs(
     has_finite_strain_plasticity: bool = False,
     pf_drive_fields: frozenset[str] = frozenset(),
     eigenstrain_rotation: bool = False,
+    owner: str | None = None,
 ) -> list[tuple[str, str]]:
     """Return ``(current, old)`` field-name pairs archived at step acceptance.
 
-    ``pf_drive_fields`` (``predicates.pf_drive_field_names``) adds the implicit PF drive
-    archives; physics-only callers (explicit route, sub-solvers) leave it empty.
+    The flags are those of ``compute_required_fields``; ``config_old_state_pairs`` derives
+    them from a full ``SimConfig`` as the allocator does. ``owner`` keeps only the pairs of the
+    categories ``ARCHIVE_OWNERS`` gives that physics.
+
+    Raises:
+        KeyError: ``owner`` is given and a category with a required archive has no owner.
     """
     required = compute_required_fields(
         config,
@@ -567,14 +619,30 @@ def get_old_state_pairs(
     )
     pairs: list[tuple[str, str]] = []
 
-    for category_fields in FIELD_REGISTRY.values():
+    for category, category_fields in FIELD_REGISTRY.items():
         for fd in category_fields:
             if fd.is_old_state and fd.name in required:
                 current_name = current_field_name(fd.name)
-                if current_name in required:
-                    pairs.append((current_name, fd.name))
+                if current_name not in required:
+                    continue
+                if owner is not None and ARCHIVE_OWNERS[category] != owner:
+                    continue
+                pairs.append((current_name, fd.name))
 
     return pairs
+
+
+def config_old_state_pairs(config: SimConfig, *, owner: str | None = None) -> list[tuple[str, str]]:
+    """``get_old_state_pairs`` of a full ``SimConfig``, with the flags the allocator uses.
+
+    The step archives, the step-rollback sets and the element-block state all derive their
+    pairs here, so a pair the allocator allocates is archived on every route that allocates it.
+    The physics decides the pairs, not the solve route: a pair whose archive the route drops or
+    aliases to its live field is listed too, and the copies skip it.
+    """
+    from tifem.Sim_managers.config.predicates import field_registry_flags
+
+    return get_old_state_pairs(config.physics, owner=owner, **field_registry_flags(config))
 
 
 def current_field_name(old_name: str) -> str:

@@ -17,7 +17,6 @@ from ticonstit import _nw_engine
 from ticonstit.GTN import generalized_stress_return as gsr
 from ticonstit.GTN.generalized_stress_return import (
     _LU_FACTOR_OPERATION,
-    _LU_QUALIFIED,
     _LU_SOLVE_OPERATION,
     _lu9_path,
     lu9_factor,
@@ -33,7 +32,11 @@ _TI_CACHE = {} if os.environ.get("TI_OFFLINE_CACHE") else {"offline_cache": Fals
 def _taichi_cpu_runtime():
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE)
+    ti.init(
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
+        default_fp=ti.f64,
+        **_TI_CACHE,
+    )
     yield
     gc.collect()
     ti.reset()
@@ -141,21 +144,32 @@ def test_native_matches_reference(dtype_name):
         assert np.isfinite(piv_nat[k]) and piv_nat[k] <= 16 * eps
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == _LU_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype_name", list(_DTYPES))
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype_name):
+    """On an engine that provides the LU pair the default is native in f32 and f64 on x64,
+    arm64 and CUDA and the reference elsewhere; the reference override and upstream Taichi
+    always give the reference."""
+    dtype = _DTYPES[dtype_name][0]
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(gsr._LU_MIN_CAPABILITIES_VERSION))
     previous = _nw_engine.set_path_override(None)
     try:
-        arch = _nw_engine.current_arch_name()
-        for dtype_name in _DTYPES:
-            for operation in (_LU_FACTOR_OPERATION, _LU_SOLVE_OPERATION):
-                path = _nw_engine.select_path(operation, _LU_QUALIFIED, dtype=dtype_name, arch=arch)
-                assert path == _nw_engine.REFERENCE
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert gsr._lu9_selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert gsr._lu9_selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert gsr._lu9_selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 
 
-def test_default_kernel_compiles_the_reference():
-    """With no override a compiled kernel records the reference for the factor/solve pair."""
+def test_default_kernel_compiles_the_selected_path():
+    """With no override a compiled kernel records the path the selection picks for the
+    factor/solve pair; with the reference override it records the reference."""
     paths = ti.field(ti.i32, shape=1)
 
     @ti.kernel
@@ -165,10 +179,11 @@ def test_default_kernel_compiles_the_reference():
 
     previous = _nw_engine.set_path_override(None)
     try:
+        expected = 1 if gsr._lu9_selected_path(ti.f64) == _nw_engine.NATIVE else 0
         probe()
     finally:
         _nw_engine.set_path_override(previous)
-    assert not paths.to_numpy().any()
+    assert paths.to_numpy()[0] == expected
 
 
 class _FakeEngine:
@@ -218,7 +233,7 @@ def test_opt_in_selects_the_native_pair_without_qualification(monkeypatch):
 def test_opt_in_falls_back_without_the_engine_capability(monkeypatch):
     previous = _nw_engine.set_path_override(None)
     try:
-        monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(6))
+        monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(7))
         assert gsr._lu9_selected_path(ti.f64, True) == _nw_engine.REFERENCE
         monkeypatch.setattr(_nw_engine, "engine", lambda: None)
         assert gsr._lu9_selected_path(ti.f64, True) == _nw_engine.REFERENCE
@@ -231,8 +246,8 @@ def test_native_lu9_must_be_a_bool():
         gsr.GeneralizedGTNReturn(None, None, None, native_lu9=1)
 
 
-def test_engine_before_version_7_takes_the_reference(monkeypatch):
-    monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(6))
+def test_engine_before_version_8_takes_the_reference(monkeypatch):
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(7))
     _qualify(monkeypatch, _LU_FACTOR_OPERATION, _LU_SOLVE_OPERATION)
     previous = _nw_engine.set_path_override(None)
     try:

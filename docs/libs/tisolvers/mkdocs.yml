@@ -61,8 +61,10 @@ nav:
   - Workflows:
       - Entry Points: workflows/entrypoints.md
       - Flexible GMRES: fgmres.md
+      - Sparse Direct Solve (experimental): sparse_direct.md
       - Diagonal-Majorized Damage FISTA: diagonal_damage_fista.md
       - Arc-length path following: arc_length.md
+      - Block Systems and Bounded Newton (experimental): block_newton.md
       - Device Symmetric Eigenpairs: device-eigensolvers.md
       - Distributed Reductions (experimental): reduction-provider.md
   - Architecture:

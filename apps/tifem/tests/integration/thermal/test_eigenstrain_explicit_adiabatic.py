@@ -411,11 +411,7 @@ RESTART_NAMES = ("Stress", "Strain", "PEEQ", "El_Temp", "EigTemp", "EigTemp0")
 
 
 def _constant_pull_bcs(v_x):
-    """Laterally clamped bar, ``x0`` held, ``x1`` moving at the constant velocity ``v_x``.
-
-    A single-material explicit run restarts only from constant prescribed values (a table or
-    ramp is time-varying history its checkpoint does not carry).
-    """
+    """Laterally clamped bar, ``x0`` held, ``x1`` moving at the constant velocity ``v_x``."""
     return [
         {"field": "displacement", "region": "all", "components": ["y", "z"], "value": 0.0},
         {"field": "displacement", "region": "x0", "components": ["x"], "value": 0.0},

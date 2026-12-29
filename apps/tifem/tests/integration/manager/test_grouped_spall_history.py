@@ -489,8 +489,10 @@ def test_grouped_spall_history_refuses_additive_schwarz_mechanics(tmp_path):
             "additive_schwarz": {"mode": "weighted", "local_solver": "block_diagonal"},
         },
     )
-    with pytest.raises(RuntimeError, match="Distinct elastic phase-field laws"):
+    with pytest.raises(RuntimeError, match="Distinct elastic phase-field laws") as err:
         UnifiedSimManager(config_path=config)
+    # Only the mesh tells which cards own elements, so the message names the card fields.
+    assert "materials[].Elastic or materials[].PF_model" in str(err.value)
 
 
 def test_distinct_spall_refuses_unverified_phase_preconditioner(tmp_path):

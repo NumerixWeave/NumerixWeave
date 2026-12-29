@@ -21,7 +21,7 @@ def test_mock_provider_is_registered_by_distribution_metadata_only() -> None:
     assert project["project"]["entry-points"] == {
         PROVIDER_ENTRY_POINT_GROUP: {"mockapp": "nw_mock_provider:registration"}
     }
-    assert project["project"]["dependencies"] == ["nw-capabilities>=0.1.0"]
+    assert project["project"]["dependencies"] == ["nw-capabilities>=0.3.0,<0.4"]
 
 
 def test_descriptor_discovery_does_not_initialize_heavy_runtimes() -> None:

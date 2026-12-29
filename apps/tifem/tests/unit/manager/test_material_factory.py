@@ -4,6 +4,7 @@ material id, routing bulk, hyperelastic and cohesive materials to their builders
 import gc
 import os
 import warnings
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,6 +27,7 @@ from tifem.Sim_managers.config.schema import (
 from tifem.Sim_managers.factories.material_factory import (
     MaterialFactory,
     _material_config_to_dict,
+    gtn_material_options,
 )
 
 # Taichi's offline cache stays off unless the environment sets TI_OFFLINE_CACHE:
@@ -104,8 +106,8 @@ def cohesive_material():
             sigma_s=80e6,
             G_Ic=1e3,
             G_IIc=1e3,
-            K_n=1e12,
-            K_s=1e12,
+            K_n=1e14,
+            K_s=1e14,
             law="bilinear",
         ),
     )
@@ -139,6 +141,43 @@ class TestMaterialConfigToDict:
         assert d["PF_model"]["pf_type"] == "asb"
         assert d["PF_model"]["params"]["Gc"] == 0.05
         assert d["PF_model"]["params"]["ell"] == 0.05
+
+    @pytest.mark.parametrize("value", [None, 0.2])
+    @pytest.mark.parametrize("generalized", [False, True])
+    def test_the_drop_strain_of_a_generalized_gtn_card_is_dumped_only_when_changed(
+        self, generalized, value
+    ):
+        """The generalized law refuses the key, which the schema fills in on every card."""
+        card = {
+            "id": 1,
+            "regions": [1],
+            "type": "VoceHardening",
+            "Elastic": {"E": 2e5, "nu": 0.3, "rho": 7800.0},
+            "Thermal": {"specific_heat": 1.0e-4, "QT_factor": 0.9},
+            "Plastic": {
+                "sigma0": 300.0,
+                "Q_inf": 0.0,
+                "b": 6.0,
+                "edot0": 0.001,
+                "m": 0.0,
+                "alpha": 0.0,
+                "T_ref": 293.0,
+            },
+            "GTN": {"q1": 1.5, "q2": 1.0, "fc": 0.15, "ff": 0.25, "f_N": 0.0},
+        }
+        if generalized:
+            card["Criterion"] = {
+                "model": "hill48",
+                "params": dict(zip("FGHLMN", (0.4, 0.55, 0.5, 1.4, 1.6, 1.5), strict=True)),
+            }
+            card["Behaviour"] = {"model": "GeneralizedAnisotropicGTN"}
+        if value is not None:
+            card["GTN"]["coalescence_drop_strain"] = value
+        dumped = _material_config_to_dict(MaterialConfig(**card))["GTN"]
+        if generalized and value is None:
+            assert "coalescence_drop_strain" not in dumped
+        else:
+            assert dumped["coalescence_drop_strain"] == (value or 0.05)
 
 
 class TestBulkMaterialBuild:
@@ -195,6 +234,24 @@ class TestBulkMaterialBuild:
             and ("Elastic" in str(w.message) or "PowerLawSimp" in str(w.message))
         ]
         assert not offenders, "\n".join(str(w.message) for w in offenders)
+
+
+@pytest.mark.parametrize(
+    "analysis, porous, expected",
+    [
+        ("quasi_static", True, {"gtn_coalesced_response": "limit_surface"}),
+        ("implicit_dynamic", True, {"gtn_coalesced_response": "limit_surface"}),
+        ("explicit_dynamic", True, {}),
+        ("quasi_static", False, {}),
+    ],
+)
+def test_coalesced_points_flow_on_the_implicit_routes_only(analysis, porous, expected):
+    """Explicit dynamics removes a coalesced point itself and keeps the law's default."""
+    config = SimpleNamespace(
+        materials=[SimpleNamespace(GTN=None), SimpleNamespace(GTN={} if porous else None)],
+        physics=SimpleNamespace(mechanics=SimpleNamespace(analysis_type=analysis)),
+    )
+    assert gtn_material_options(config) == expected
 
 
 def _hyperelastic(he: dict) -> MaterialConfig:

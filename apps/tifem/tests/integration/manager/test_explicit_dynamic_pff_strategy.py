@@ -2,7 +2,8 @@
 
 History update, irreversibility, PF solve and stagger loop (single and coupled spall/shear
 drivers) on mocked sims, plus one forward-Euler nodal damage sweep per step that matches the
-analytic update, stays in [0, 1] and never heals.
+analytic update, stays in [0, 1] and never heals; a nonfinite damage residual, drive or
+internal force stops the step.
 """
 
 from __future__ import annotations
@@ -1130,3 +1131,90 @@ def test_step_advances_damage_via_forward_euler():
     got = sim.Phi.to_numpy()
     expected = np.minimum(np.maximum(phi0 - 0.1 * (R / mass), 0.0), 1.0)  # 0.3
     np.testing.assert_allclose(got, expected, rtol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# nonfinite values stop the step
+# ---------------------------------------------------------------------------
+def _stub_step(strategy) -> None:
+    """Leave only the damage update of ``_step`` real."""
+    strategy._resolve_explicit_dt = MagicMock(return_value=strategy._dt)
+    for name in (
+        "_update_bcs",
+        "_mechanical_step",
+        "_update_history",
+        "_enforce_irreversibility",
+        "_apply_damage_dirichlet",
+        "_swap_state",
+    ):
+        setattr(strategy, name, MagicMock())
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "minus_inf"])
+@pytest.mark.parametrize("driver", ["spall", "shear"])
+def test_nonfinite_residual_stops_the_forward_euler_step(driver, invalid):
+    """Either driver's residual, NaN or infinite, raises before the state is accepted."""
+    n = _NN
+    phi0, mass = np.full(n, 0.2), np.full(n, 1.0)
+    clean = np.full(n, -1.0)
+    bad = clean.copy()
+    bad[3] = invalid
+    strategy, sim = _make_strategy_with_fields(
+        R=bad if driver == "spall" else clean, mass=mass, phi0=phi0, dt=0.1
+    )
+    other, shear = _make_strategy_with_fields(
+        R=bad if driver == "shear" else clean, mass=mass, phi0=phi0, dt=0.1
+    )
+    sim.Phi_shear, sim.Phi0_shear = shear.Phi, shear.Phi0
+    sim.Force_phi_shear, sim.Mass_phi_shear = shear.Force_phi, shear.Mass_phi
+    strategy._pf_op_shear, strategy._coupled_pf = other._pf_op, True
+    _stub_step(strategy)
+
+    named, clean_name = "Phi (Force_phi)", "Phi_shear (Force_phi_shear)"
+    if driver == "shear":
+        named, clean_name = clean_name, named
+    with pytest.raises(RuntimeError, match="nonfinite") as error:
+        strategy._step()
+    assert named in str(error.value) and clean_name not in str(error.value)
+    strategy._swap_state.assert_not_called()
+
+
+def test_nonfinite_residual_stops_the_staggered_step():
+    """The staggered solve leaves its residual in ``Force_phi``, where the same check reads it."""
+    n = _NN
+    residual = np.zeros(n)
+    residual[3] = np.nan
+    forward_euler, _sim = _make_strategy_with_fields(
+        R=residual, mass=np.ones(n), phi0=np.zeros(n), dt=0.1
+    )
+    strategy = ExplicitDynamicPFFStrategy.__new__(ExplicitDynamicPFFStrategy)
+    strategy.__dict__.update(forward_euler.__dict__)
+    strategy._max_stagger, strategy._stagger_tol = 1, 1.0e-6
+    strategy._on_stagger_failure = "accept_last"
+    strategy._solve_phase_field = lambda _tag: strategy._pf_op.assemble_residual() or 0.0
+    _stub_step(strategy)
+    with pytest.raises(RuntimeError, match=r"nonfinite.*Phi \(Force_phi\)"):
+        strategy._step()
+
+
+def test_nonfinite_drive_is_read_behind_the_history_maximum():
+    """``max(H, H0)`` drops a NaN drive, so the history route checks the accumulated drives.
+
+    Eroded elements are left out, as in the residual assembly.
+    """
+    n = _NN
+    strategy, sim = _make_strategy_with_fields(
+        R=np.zeros(n), mass=np.ones(n), phi0=np.zeros(n), dt=0.1
+    )
+    sim.W_p_dev = ti.field(ti.f64, shape=(2, 8))
+    sim.W_p_dev[1, 5] = np.nan
+    strategy._uses_history = True
+    _stub_step(strategy)
+    with pytest.raises(RuntimeError, match=r"nonfinite.*damage drive \(W_p_dev\)"):
+        strategy._step()
+
+    eroded = ti.field(ti.i8, shape=2)
+    eroded[1] = 1
+    strategy._pf_op.integrator._erosion = True
+    strategy._pf_op.integrator._f_eroded = eroded
+    strategy._step()

@@ -83,6 +83,7 @@ nav:
   - Home: index.md
   - Installation: installation.md
   - Capability Service and Studio: capabilities/studio-setup.md
+  - AI Assistants and Case Tools: capabilities/assistant.md
   - Testing Strategy: testing_strategy.md
   - Backend Support: backend_support.md
   - f32 Production Profile: performance/f32_production_profile.md

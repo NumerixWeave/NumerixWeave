@@ -21,7 +21,11 @@ import os
 import numpy as np
 import taichi as ti
 
-from ticonstit.Microstructure.anisotropy import AnisotropyKernel, IsotropicAnisotropy
+from ticonstit.Microstructure.anisotropy import (
+    AnisotropyKernel,
+    CubicAnisotropy,
+    IsotropicAnisotropy,
+)
 from ticonstit.Microstructure.multiphase.kks_coupling import KKSCouplingPhysics
 from tipf.bcs.runtime import BoundaryPlan
 from tipf.grid.slab_grid import is_slab_grid
@@ -30,10 +34,12 @@ from tipf.Models.contracts import ExplicitFDStepPlan, MechanicalDrivingForce
 from tipf.stencils.divergence import (
     antitrapping_face_divergence_2d_row,
     antitrapping_face_divergence_3d_row,
-    divergence_3pt_2d,
-    divergence_3pt_3d_row,
 )
-from tipf.stencils.gradient import gradient_3pt_2d, gradient_3pt_3d_component
+from tipf.stencils.gradient import (
+    gradient_3pt_2d,
+    gradient_3pt_2d_one_sided_on_dirichlet,
+    gradient_3pt_3d_component,
+)
 from tipf.stencils.iso_divergence import (
     iso_divergence_on_gradient_19pt_3d,
     iso_divergence_on_gradient_compact_karma,
@@ -252,6 +258,10 @@ class KKSModel:
                 self.Antitrapping_correction_phases_ij[i, j] = antitrapping_cor_ij
                 self.Antitrapping_correction_phases_ij[j, i] = antitrapping_cor_ij
 
+        # Axes with a Dirichlet face of phis; the pair fields need the true gradient there.
+        kinds = self.compiled_boundary_plan.face_codes("phis")
+        self._phis_x_dirichlet = "dirichlet" in kinds[:2]
+        self._phis_y_dirichlet = "dirichlet" in kinds[2:4]
         # Phase gradient/divergence callables for the cubic-anisotropy path; both read the phis map.
         self.multiphase_fun = KKSCouplingPhysics(
             Driving_force_function=None,  # built-in binary-dilute form
@@ -359,12 +369,43 @@ class KKSModel:
         return grad
 
     @ti.func
+    def _pair_field_gradient(self, input_var: ti.template(), I, i: ti.template()):
+        """Phase gradient of the pair fields: :meth:`_phase_gradient` except on Dirichlet planes.
+
+        The map reflects past a Dirichlet plane, so the centred normal derivative is 0 on it.
+        The rates of that plane are overwritten, but the next plane differentiates its pair
+        fields. ``phis`` is uniform along the plane, so the gradient is normal to it: any nonzero
+        difference gives the exact ``a_ab``, and the normal part of ``anisotropy_term``, the only
+        one read, is 0. A first-order difference is therefore enough and needs no second plane.
+        """
+        grad = ti.Vector.zero(self.dtype, self.dims)
+        if ti.static(self.dims == 2):
+            grad = gradient_3pt_2d_one_sided_on_dirichlet(
+                input_var,
+                I,
+                self._phis_map,
+                self.dx,
+                i,
+                self._phis_x_dirichlet,
+                self._phis_y_dirichlet,
+            )
+        else:
+            grad = self._phase_gradient(input_var, I, i)
+        return grad
+
+    @ti.func
     def _phase_divergence(self, input_var: ti.template(), I, i: ti.template()):
+        """Divergence of ``anisotropy_term``, with no flux through a Neumann face of phis.
+
+        The wall is a mirror: the normal component of the flux changes sign across it, and the
+        crystal behind it is the mirrored one (angle ``-angle_deg``). ``a_ab`` is even, so the
+        clamped map is right for its gradient.
+        """
         div = ti.cast(0.0, self.dtype)
         if ti.static(self.dims == 2):
-            div = divergence_3pt_2d(input_var, I, self._phis_map, self.dx, i)
+            div = antitrapping_face_divergence_2d_row(input_var, I, self._phis_map, self.dx, i)
         else:
-            div = divergence_3pt_3d_row(input_var, I, self._phis_map, self.dx, i)
+            div = antitrapping_face_divergence_3d_row(input_var, I, self._phis_map, self.dx, i)
         return div
 
     def initialize(self):
@@ -414,29 +455,33 @@ class KKSModel:
             self.T[I] = self.T0
             c_i_eq = self.multiphase_fun.Equilibrium_concentration(self.T[I])
 
-            self.phis[I][0], self.phis[I][1], self.phis[I][2], self.c[I][0] = (
-                self.initial_case_function(self.phis[I], self.c[I], c_i_eq, gI)
-            )
+            # Local copies of the matrix cells; each cell is stored once, as a whole.
+            phi = self.phis[I]
+            c = self.c[I]
+            c_i = self.c_i[I]
+            phi[0], phi[1], phi[2], c[0] = self.initial_case_function(phi, c, c_i_eq, gI)
             # A case's closure phase ``1 - (phi_0 + phi_1)`` comes out -ulp where the tanh
             # profiles saturate and the backend reassociates the sum (CUDA, CASE_5), and the
             # pair weights take sqrt(phi_a * phi_b). Clamp every phase at 0; no renormalisation:
             # the clamped amount (2**-54 seen) is below half an ulp of 1, so the f64 sum stays 1.
             # see lesson L20261105-behz.
             for i in ti.static(range(self.phases)):
-                self.phis[I][i] = ti.max(self.phis[I][i], 0.0)
+                phi[i] = ti.max(phi[i], 0.0)
 
-            self.c_i[I][2, 0] = c_i_eq[2, 0] + 0.002
-            self.c_i[I][0, 0] = c_i_eq[0, 0] - 0.001
-            self.c_i[I][1, 0] = c_i_eq[1, 0] - 0.001
+            c_i[2, 0] = c_i_eq[2, 0] + 0.002
+            c_i[0, 0] = c_i_eq[0, 0] - 0.001
+            c_i[1, 0] = c_i_eq[1, 0] - 0.001
 
-            for i in ti.static(range(self.phases)):
-                self.phis_rates[I][i] = 0.0
+            self.phis[I] = phi
+            self.c[I] = c
+            self.c_i[I] = c_i
+            self.phis_rates[I] = self.vector_type_phases(0.0)
 
             # Typed seed: a bare 0.0 is default_fp-typed.
             M_times_D_max = ti.cast(0.0, self.dtype)
             for alpha in ti.static(range(self.phases)):
                 for beta in ti.static(range(alpha + 1, self.phases)):
-                    driving_force = self.Driving_force(self.T[I], self.c_i[I], c_i_eq, alpha, beta)
+                    driving_force = self.Driving_force(self.T[I], c_i, c_i_eq, alpha, beta)
                     if ti.static(self.has_mechanical_driving_force):
                         driving_force += ti.static(
                             self.mechanical_driving_force.delta_f(alpha, beta)
@@ -454,13 +499,32 @@ class KKSModel:
         """Per-cell KKS partition Newton of every species: ``c_i[I]`` from ``(T, c, phis)``."""
         c_i_eq = self.multiphase_fun.Equilibrium_concentration(self.T[I])
 
+        # Local copies: a kernel reads and writes a matrix cell as a whole, never one component
+        # of it beside the whole. The solve of a species sees the update of the ones before it.
+        m = self.c_i[I]
+        c = self.c[I]
         newton_concentrations = self.vector_type_phases(0.0)
         for j in range(self.species):
-            newton_concentrations = self.Newton(
-                self.T[I], self.c[I][j], self.phis[I], c_i_eq, self.c_i[I], j
-            )
+            newton_concentrations = self.Newton(self.T[I], c[j], self.phis[I], c_i_eq, m, j)
             for i in range(self.phases):
-                self.c_i[I][i, j] = newton_concentrations[i]
+                m[i, j] = newton_concentrations[i]
+        self.c_i[I] = m
+
+    def compute_phase_diffusivity(self):
+        """``D_phi_i = D_alpha phi_alpha`` at the current ``phis``, and nothing else."""
+        self._compute_phase_diffusivity(*self._owned)
+
+    @ti.kernel
+    def _compute_phase_diffusivity(self, x_lo: ti.i32, x_hi: ti.i32):
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
+            self._phase_diffusivity_cell(I)
+
+    @ti.func
+    def _phase_diffusivity_cell(self, I):
+        for alpha, row, col in ti.static(ti.ndrange(self.phases, self.species, self.species)):
+            self.D_phi_i[I, alpha][row, col] = (
+                self.D_alpha_ij[row, alpha * self.species + col] * self.phis[I][alpha]
+            )
 
     def repartition(self):
         """Refresh ``D_alpha phi_alpha`` and re-solve the per-cell partition at the current state.
@@ -474,27 +538,24 @@ class KKSModel:
     @ti.kernel
     def _repartition(self, x_lo: ti.i32, x_hi: ti.i32):
         for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
-            for alpha, row, col in ti.static(ti.ndrange(self.phases, self.species, self.species)):
-                self.D_phi_i[I, alpha][row, col] = (
-                    self.D_alpha_ij[row, alpha * self.species + col] * self.phis[I][alpha]
-                )
+            self._phase_diffusivity_cell(I)
             self._partition_cell(I)
 
     def compute_primary_terms(self):
         """Stage 1: ``D_phi_i = D_alpha phi_alpha`` and the per-cell partition Newton for ``c_i``.
 
-        Pointwise for isotropic models (the partition Newton runs on owned cells only); a
-        cubic anisotropy kernel also reads phase gradients here.
+        Pointwise for isotropic models (the partition Newton runs on owned cells only). A
+        cubic anisotropy kernel also reads ``phis`` at the axial neighbours here (phis topology)
+        and writes its two pair fields, which stage 2 differentiates.
         """
-        self._compute_primary_terms(*self._owned)
+        self._compute_primary_terms(False, *self._owned)
 
     @ti.kernel
-    def _compute_primary_terms(self, x_lo: ti.i32, x_hi: ti.i32):
+    def _compute_primary_terms(self, rates_only: ti.template(), x_lo: ti.i32, x_hi: ti.i32):
+        # rates_only: leave out D_phi_i, which only the concentration update reads.
         for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
-            for alpha, row, col in ti.static(ti.ndrange(self.phases, self.species, self.species)):
-                self.D_phi_i[I, alpha][row, col] = (
-                    self.D_alpha_ij[row, alpha * self.species + col] * self.phis[I][alpha]
-                )
+            if ti.static(not rates_only):
+                self._phase_diffusivity_cell(I)
 
             # Directional-solidification cooling, only for anisotropy kernels with cool_temperature.
             if ti.static(not isinstance(self.anisotropy, IsotropicAnisotropy)):
@@ -506,7 +567,7 @@ class KKSModel:
             if ti.static(not isinstance(self.anisotropy, IsotropicAnisotropy)):
                 grad_phi_i_aniso = self.matrix_type_phases_gradient(0.0)
                 for i in ti.static(range(self.phases)):
-                    grad_phi_i_aniso[i, :] = self._phase_gradient(self.phis, I, i)
+                    grad_phi_i_aniso[i, :] = self._pair_field_gradient(self.phis, I, i)
                 self.anisotropy.precompute(self.phis[I], grad_phi_i_aniso, I)
 
     @ti.func
@@ -523,12 +584,21 @@ class KKSModel:
         return count
 
     @ti.func
-    def _phi_rate_cell(self, I, active, pref_phis: ti.template()):
+    def _mobility_cell(self, I, c_i_eq):
+        """Corrected pair mobility of cell ``I``, modulated by an anisotropy kernel."""
+        M = self.multiphase_fun.Mobility_correction(self.T[I], self.c_i[I], c_i_eq)
+        if ti.static(not isinstance(self.anisotropy, IsotropicAnisotropy)):
+            M = self.anisotropy.modulate_mobility(M, I)
+        return M
+
+    @ti.func
+    def _phi_rate_cell(self, I, active, pref_phis: ti.template(), rates_only: ti.template()):
         """Rates, energy density, mobility and antitrapping current of cell ``I``.
 
         ``active``: the gate count, or ``-1`` to evaluate the gate on the current ``phis``.
         ``pref_phis``: the field the pair prefactor ``sqrt(phi_a phi_b)`` reads (``phis``, or the
         step-start snapshot ``_phi_ref`` for the lagged prefactor of the implicit residual).
+        ``rates_only``: write ``phis_rates`` and none of the other three.
         """
         lap_i = self.vector_type_phases(0.0)
         grad_phi_i = self.matrix_type_phases_gradient(0.0)
@@ -538,19 +608,22 @@ class KKSModel:
                 lap_i[i] = iso_laplacian_compact_karma(self.phis, I, self._phis_map, self.dx, i)
             else:
                 lap_i[i] = iso_laplacian_19pt_3d(self.phis, I, self._phis_map, self.dx, i)
-            grad_phi_i[i, :] = self._phase_gradient(self.phis, I, i)
+            # An isotropic rate has no gradient term.
+            if ti.static(not rates_only or not isinstance(self.anisotropy, IsotropicAnisotropy)):
+                grad_phi_i[i, :] = self._phase_gradient(self.phis, I, i)
 
         c_i_eq = self.multiphase_fun.Equilibrium_concentration(self.T[I])
 
-        self.energy_density[I] = self.Energy_density(
-            self.T[I], self.phis[I], grad_phi_i, self.c_i[I], c_i_eq
-        )
+        if ti.static(not rates_only):
+            self.energy_density[I] = self.Energy_density(
+                self.T[I], self.phis[I], grad_phi_i, self.c_i[I], c_i_eq
+            )
 
-        M = self.multiphase_fun.Mobility_correction(self.T[I], self.c_i[I], c_i_eq)
-        if ti.static(not isinstance(self.anisotropy, IsotropicAnisotropy)):
-            M = self.anisotropy.modulate_mobility(M, I)
-        if ti.static(self.Mob_flag):
-            self.M_field[I] = M
+        M = self.matrix_type(0.0)
+        if ti.static(not rates_only):
+            M = self._mobility_cell(I, c_i_eq)
+            if ti.static(self.Mob_flag):
+                self.M_field[I] = M
 
         # active < 0: evaluate the gate here (explicit path); otherwise it is the count the
         # caller froze at the step start (implicit path, issue #977 item 6).
@@ -559,6 +632,17 @@ class KKSModel:
             count = self._gate_count(I, lap_i)
 
         if count > 0:
+            pair_forces = self.matrix_type(0.0)
+            if ti.static(rates_only):
+                # A rate reads the mobility of active cells only. The driving forces come first:
+                # the compiler then reuses their logarithms in the branches of the mobility, as
+                # it reuses those of the energy density in the full stage.
+                for alpha, beta in ti.static(ti.ndrange(self.phases, self.phases)):
+                    if ti.static(alpha != beta):
+                        pair_forces[alpha, beta] = self.Driving_force(
+                            self.T[I], self.c_i[I], c_i_eq, alpha, beta
+                        )
+                M = self._mobility_cell(I, c_i_eq)
             # Accumulate the rates in a local and store the element once, not
             # `self.phis_rates[I][alpha] +=`: see lesson L502.
             rates = self.vector_type_phases(0.0)
@@ -567,9 +651,12 @@ class KKSModel:
                     cond = alpha == beta
                     driving_force = 0.0
                     if ti.static(alpha != beta):
-                        driving_force = self.Driving_force(
-                            self.T[I], self.c_i[I], c_i_eq, alpha, beta
-                        )
+                        if ti.static(rates_only):
+                            driving_force = pair_forces[alpha, beta]
+                        else:
+                            driving_force = self.Driving_force(
+                                self.T[I], self.c_i[I], c_i_eq, alpha, beta
+                            )
                         if ti.static(self.has_mechanical_driving_force):
                             driving_force += ti.static(
                                 self.mechanical_driving_force.delta_f(alpha, beta)
@@ -617,26 +704,28 @@ class KKSModel:
                         )
             self.phis_rates[I] = rates
 
-            self.antitrapping_current[I] = self.multiphase_fun.Antitrapping(
-                self.phis[I], self.c_i[I], rates, grad_phi_i
-            )
+            if ti.static(not rates_only):
+                self.antitrapping_current[I] = self.multiphase_fun.Antitrapping(
+                    self.phis[I], self.c_i[I], rates, grad_phi_i
+                )
 
         else:
-            for alpha in range(self.phases):
-                self.phis_rates[I][alpha] = 0.0
-            self.antitrapping_current[I] = 0
+            self.phis_rates[I] = self.vector_type_phases(0.0)
+            if ti.static(not rates_only):
+                self.antitrapping_current[I] = 0
 
     def compute_phi_rate(self):
         """Stage 2: phase rates, energy density, mobility and antitrapping current.
 
-        Reads ``phis`` at neighbouring cells (phis topology); ``T`` and ``c_i`` locally.
+        Reads ``phis`` at neighbouring cells (phis topology); ``T`` and ``c_i`` locally. With a
+        cubic anisotropy kernel it also reads the pair fields of stage 1 at the axial neighbours.
         """
         self._compute_phi_rate(*self._owned)
 
     @ti.kernel
     def _compute_phi_rate(self, x_lo: ti.i32, x_hi: ti.i32):
         for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
-            self._phi_rate_cell(I, -1, self.phis)
+            self._phi_rate_cell(I, -1, self.phis, False)
 
     def freeze_phi_gate(self):
         """Store the activity gate and a copy of ``phis`` for :meth:`compute_phi_rate_implicit`.
@@ -657,7 +746,9 @@ class KKSModel:
             self._phi_gate[I] = self._gate_count(I, lap_i)
             self._phi_ref[I] = self.phis[I]
 
-    def compute_phi_rate_implicit(self, frozen_gate: bool, lagged_prefactor: bool):
+    def compute_phi_rate_implicit(
+        self, frozen_gate: bool, lagged_prefactor: bool, rates_only: bool = False
+    ):
         """``compute_phi_rate`` for the backward-Euler residual (issue #977 item 6).
 
         ``frozen_gate``: use the gate stored by :meth:`freeze_phi_gate` instead of re-evaluating
@@ -666,15 +757,19 @@ class KKSModel:
         action carries an O(1/eps) error. ``lagged_prefactor``: read ``sqrt(phi_a phi_b)`` from
         the step-start ``phis``; its derivative is unbounded as a phase vanishes, which makes the
         backward-Euler Jacobian singular inside a large step. Both flags off reproduce
-        ``compute_phi_rate`` exactly.
+        ``compute_phi_rate`` exactly. ``rates_only``: write ``phis_rates`` alone and leave the
+        energy density, the stored mobility and the antitrapping current as they are.
         """
-        self._compute_phi_rate_implicit(bool(frozen_gate), bool(lagged_prefactor), *self._owned)
+        self._compute_phi_rate_implicit(
+            bool(frozen_gate), bool(lagged_prefactor), bool(rates_only), *self._owned
+        )
 
     @ti.kernel
     def _compute_phi_rate_implicit(
         self,
         frozen_gate: ti.template(),
         lagged_prefactor: ti.template(),
+        rates_only: ti.template(),
         x_lo: ti.i32,
         x_hi: ti.i32,
     ):
@@ -683,14 +778,19 @@ class KKSModel:
             if ti.static(frozen_gate):
                 active = self._phi_gate[I]
             if ti.static(lagged_prefactor):
-                self._phi_rate_cell(I, active, self._phi_ref)
+                self._phi_rate_cell(I, active, self._phi_ref, rates_only)
             else:
-                self._phi_rate_cell(I, active, self.phis)
+                self._phi_rate_cell(I, active, self.phis, rates_only)
 
-    def phi_rate_stage(self, *, frozen_gate: bool, lagged_prefactor: bool):
-        """Zero-argument stage that replaces ``compute_phi_rate`` in an implicit residual."""
+    def phi_rate_stage(
+        self, *, frozen_gate: bool, lagged_prefactor: bool, rates_only: bool = False
+    ):
+        """Zero-argument stage that replaces ``compute_phi_rate`` in an implicit step."""
         return functools.partial(
-            self.compute_phi_rate_implicit, bool(frozen_gate), bool(lagged_prefactor)
+            self.compute_phi_rate_implicit,
+            bool(frozen_gate),
+            bool(lagged_prefactor),
+            rates_only=bool(rates_only),
         )
 
     def advance_phi(self):
@@ -700,22 +800,21 @@ class KKSModel:
     @ti.kernel
     def _advance_phi(self, x_lo: ti.i32, x_hi: ti.i32):
         for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self._transverse)):
+            # Advance and project a local copy and store the cell once.
+            phi = self.phis[I]
+            rates = self.phis_rates[I]
             for i in range(self.phases):
                 # apply_inline is inlined at compile time; see lesson L026.
-                self.phis[I][i] = self._integrator.apply_inline(
-                    self.phis[I][i], self.phis_rates[I][i], self.dt[None]
-                )
+                phi[i] = self._integrator.apply_inline(phi[i], rates[i], self.dt[None])
 
             c_i_eq = self.multiphase_fun.Equilibrium_concentration(self.T[I])
             M = self.matrix_type(0.0)
             if ti.static(self.Mob_flag):
                 M = self.M_field[I]
             else:
-                M = self.multiphase_fun.Mobility_correction(self.T[I], self.c_i[I], c_i_eq)
-                if ti.static(not isinstance(self.anisotropy, IsotropicAnisotropy)):
-                    M = self.anisotropy.modulate_mobility(M, I)
+                M = self._mobility_cell(I, c_i_eq)
 
-            self.phis[I] = self.multiphase_fun.M_weighted_gibbs_simplex_multiphase(self.phis[I], M)
+            self.phis[I] = self.multiphase_fun.M_weighted_gibbs_simplex_multiphase(phi, M)
 
     @ti.func
     def _c_rate_cell(self, I):
@@ -952,7 +1051,8 @@ class KKSModel:
     def storage_fields(self) -> dict[str, object]:
         """Every field allocated at the grid's storage shape, by attribute name.
 
-        ``D_phi_i`` carries one more axis (the phase) after the grid axes.
+        ``D_phi_i`` carries one more axis (the phase) after the grid axes. A cubic anisotropy
+        kernel adds its two pair fields under the names they have on the kernel.
         """
         names = (
             "phis",
@@ -969,7 +1069,19 @@ class KKSModel:
             "_phi_gate",
             "_phi_ref",
         )
-        return {name: getattr(self, name) for name in names if hasattr(self, name)}
+        fields = {name: getattr(self, name) for name in names if hasattr(self, name)}
+        return {**fields, **self._pair_fields()}
+
+    def _pair_fields(self) -> dict[str, object]:
+        """The per-cell pair fields of a cubic anisotropy kernel; empty for any other kernel.
+
+        ``anisotropy`` holds ``a_ab`` and ``anisotropy_term`` its derivative with respect to the
+        phase gradient times the pair energy, one component or row per ordered phase pair.
+        """
+        if not isinstance(self.anisotropy, CubicAnisotropy):
+            return {}
+        kernel = self.anisotropy
+        return {"anisotropy": kernel.anisotropy, "anisotropy_term": kernel.anisotropy_term}
 
     def explicit_fd_step_plan(self) -> ExplicitFDStepPlan:
         """Return the KKS stage order for one explicit step, with its neighbour reads.
@@ -985,32 +1097,61 @@ class KKSModel:
            values; they are never recomputed from the projected phase. ``T``, ``c``,
            ``M_field`` and the rates are never read at a neighbour.
 
-        A cubic anisotropy kernel reads phase gradients in stage 1 and its own intermediates
-        in stage 2, which this schedule does not cover, so its plan declares no halos and a
+        Every exchanged field is read one plane away (``halo_depths``).
+
+        A cubic anisotropy kernel changes the first two stages: stage 1 reads the old ``phis``
+        at neighbours, and stage 2 takes the gradient of ``anisotropy`` and the divergence of
+        ``anisotropy_term``, which stage 1 wrote, both under the phis topology. Stage 2 still
+        reads ``phis`` at neighbours, but nothing writes it after stage 1, so its ghost planes
+        are current and it is exchanged once.
+
+        The reads of any other kernel are unknown here: its plan declares no halos and a
         distributed strategy refuses it.
+
+        ``residual_stages`` are the first two stages without ``D_phi_i``, the energy density,
+        ``M_field`` and the antitrapping current: a residual reads the rates alone, and stage 2
+        reads ``T``, ``c_i``, ``phis`` and the pair fields. The neighbour reads stay the same.
         """
         stages = {
             "pre_advance": (self.compute_primary_terms, self.compute_phi_rate),
             "advance": self.advance_phi,
             "post_advance": (self.compute_c,),
+            "residual_stages": (
+                functools.partial(self._compute_primary_terms, True, *self._owned),
+                self.phi_rate_stage(frozen_gate=False, lagged_prefactor=False, rates_only=True),
+            ),
         }
-        if not isinstance(self.anisotropy, IsotropicAnisotropy):
+        pair_fields = self._pair_fields()
+        if pair_fields:
+            pre_advance_halos = (("phis",), tuple(pair_fields))
+        elif isinstance(self.anisotropy, IsotropicAnisotropy):
+            pre_advance_halos = ((), ("phis",))
+        else:
             return ExplicitFDStepPlan(**stages)
         intermediates = ("D_phi_i", "c_i", "antitrapping_current")
         return ExplicitFDStepPlan(
             **stages,
-            pre_advance_halos=((), ("phis",)),
+            pre_advance_halos=pre_advance_halos,
             pre_advance_sends=(("D_phi_i", "c_i"), ("antitrapping_current",)),
             post_advance_halos=(intermediates,),
             halo_fields={
                 "phis": (self.phis, "phis"),
+                **{name: (field, "phis") for name, field in pair_fields.items()},
                 **{name: (getattr(self, name), "c") for name in intermediates},
             },
+            halo_depths=dict.fromkeys(("phis", *pair_fields, *intermediates), 1),
         )
 
     def boundary_state_fields(self) -> dict[str, object]:
         """Return the physical model fields addressable by boundary plans."""
         return {"phis": self.phis, "c": self.c}
+
+    def restart_fields(self) -> dict[str, object]:
+        """The state a step starts from; every other field is computed from it in the step.
+
+        ``c_i`` belongs to it: the partition Newton of the next step starts from it.
+        """
+        return {"phis": self.phis, "c": self.c, "c_i": self.c_i, "T": self.T}
 
     def _ensure_eval_fields(self) -> None:
         """Lazily allocate the single-cell protocol scratch buffers in their own SNode tree.

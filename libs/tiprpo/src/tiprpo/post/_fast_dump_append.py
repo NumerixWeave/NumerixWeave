@@ -82,8 +82,12 @@ def _check_step(path: Path, number: int) -> None:
         _check_size(path / f"{name}.bin", math.prod(shape) * kind.itemsize)
 
 
-def load_manifest(root: Path, n_gp: int) -> dict[str, Any] | None:
-    """Read and check a complete raw-v1 run without changing its bytes."""
+def load_manifest(root: Path, n_gp: int, replace_from: int | None = None) -> dict[str, Any] | None:
+    """Read and check a complete raw-v1 run without changing its bytes.
+
+    A step an interrupted writer left unfinished is refused, unless its number is at least
+    ``replace_from``, where the caller may write the steps again.
+    """
     manifest_path = root / "manifest.json"
     manifest = _json_object(manifest_path) if present(manifest_path) else None
     steps: list[int] = []
@@ -122,6 +126,8 @@ def load_manifest(root: Path, n_gp: int) -> dict[str, Any] | None:
             raise ValueError(
                 f"Existing NumPy output in {root}. Use output.format='npz' or a new output directory."
             )
+        if replace_from is not None and int(path.name.removeprefix("step_")) >= replace_from:
+            continue
         if path.name not in committed and (
             present(path / "meta.json") or any(path.glob("*.bin")) or any(path.glob("*.bin.tmp"))
         ):

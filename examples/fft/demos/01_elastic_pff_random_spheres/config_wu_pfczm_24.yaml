@@ -109,7 +109,8 @@ solver:
   damage:
     type: staggered_iteration
     max_stagger: 1
-    stagger_tol: 1.0e-4
+    stagger_phi_tol: 1.0e-4
+    stagger_strain_tol: 1.0e-4
     phi_solver:
       type: fista
       rtol: 1.0e-3

@@ -20,6 +20,9 @@ rate ``D_mid`` the law receives, ``R_half Q_n``. The ``symmetric`` and ``exact``
 the derivative of ``R_half`` in that rotated increment, as they omit it for the rotated stress
 carry; ``tl_tangent='consistent'`` (``_tl_store_pk1_range_kernel``) keeps both. The
 finite-strain-state and hourglass routes refuse an eigenstrain.
+
+With ``enable_quadrature_tangent`` no element matrix is stored. The same point tangents are
+evaluated once per update, kept per point and applied by ``_quadrature_tangent.py``.
 """
 
 import taichi as ti
@@ -43,6 +46,7 @@ from ._consistent_tl_tangent import (
 from ._eigenstrain import EigenstrainKinematicsMixin
 from ._hourglass_assembly import HourglassAssemblerMixin
 from ._plastic_heat_source import PlasticHeatSourceMixin
+from ._quadrature_tangent import POINT_VALUES, QuadratureTangentMixin
 from ._tl_assembly import TLAssemblerMixin
 from ._tl_dump_mixin import _TLDumpMixin
 
@@ -86,6 +90,7 @@ _UNIMPLEMENTED_FORMULATIONS = frozenset({"updated_lagrangian"})
 @ti.data_oriented
 class MechanicalIntegrator(
     AbsForceMixin,
+    QuadratureTangentMixin,
     BlockJacobiAssemblerMixin,
     DiagonalJacobiPreconditionerMixin,
     TLAssemblerMixin,
@@ -479,20 +484,23 @@ class MechanicalIntegrator(
             # PK1 -> PK2 pull-back, delegated to the brick.
             Finv = F_mat.inverse()
             S_mat, dSdF_mat = self._constit._pk2_from_pk1(P_mat, dPdF_mat, Finv)
-            # Strain-measure chain rule (kinematics): dS_ij/dF_kl = C_ij,lN F_kN with C minor-symmetric,
-            # so C_ij,lM = sum_k dS_ij/dF_kl Finv_Mk. Free indices stay dynamic and only the k-sum is
-            # ti.static, since a full unroll blows up HEX8 compile time. This dynamically indexed R4 loop
-            # is also the surface of the CFG miscompile in lesson L126. s is f64
-            # because R4 and r4_to_voigt6 are hard-coded f64.
-            C4_mat = R4(0.0)
-            for i, j, ll, M in ti.ndrange(3, 3, 3, 3):
-                s = ti.cast(0.0, ti.f64)
-                for k in ti.static(range(3)):
-                    s += Finv[M, k] * dSdF_mat[_idx(i, j, k, ll)]
-                C4_mat[_idx(i, j, ll, M)] = s
             # Rotate out: stress by congruence, tangent as a 4-tensor, then project once to 6x6.
             S = R @ S_mat @ R.transpose()
-            C6 = r4_to_voigt6(R4_rotate(C4_mat, R))
+            # The residual of the quadrature-point tangent has no use for the moduli.
+            if ti.static(not (write_back and self._quadrature_tangent)):
+                # Strain-measure chain rule (kinematics): dS_ij/dF_kl = C_ij,lN F_kN with C
+                # minor-symmetric, so C_ij,lM = sum_k dS_ij/dF_kl Finv_Mk. Free indices stay
+                # dynamic and only the k-sum is ti.static, since a full unroll blows up HEX8
+                # compile time. This dynamically indexed R4 loop is also the surface of the CFG
+                # miscompile in lesson L126. s is f64 because R4 and r4_to_voigt6 are hard-coded
+                # f64.
+                C4_mat = R4(0.0)
+                for i, j, ll, M in ti.ndrange(3, 3, 3, 3):
+                    s = ti.cast(0.0, ti.f64)
+                    for k in ti.static(range(3)):
+                        s += Finv[M, k] * dSdF_mat[_idx(i, j, k, ll)]
+                    C4_mat[_idx(i, j, ll, M)] = s
+                C6 = r4_to_voigt6(R4_rotate(C4_mat, R))
         if ti.static(write_back):
             if converged == 1:
                 self.Sim.be_t[element, GPi] = self.Sim.element.to_voigt(be_new_mat)
@@ -516,6 +524,9 @@ class MechanicalIntegrator(
         be_t / ep_t and writes ``Sim.Stress`` (Cauchy) / ``Sim.Strain`` (Green-Lagrange);
         ``write_back=False`` writes the scratch only. A failed point restores its history and
         increments the status counter. Deferred trials clear its scratch before rejecting the group.
+        With the quadrature-point tangent the scratch holds the residual's stress alone, and the
+        tangent pass writes the response to the values kept per point instead (zero at a failed
+        point), so a residual at another state leaves the held tangent as it is.
         """
         # block_dim=256 is unmeasured for this heavy kernel (large per-thread footprint; may spill on CUDA).
         ti.loop_config(block_dim=256)
@@ -530,8 +541,12 @@ class MechanicalIntegrator(
             _Jt, _dNt, F_t, _dFt = self.Sim.element.get_DefGrad(GPi, Nodes_xyz, dU0)
             S_pk2, C6, converged = self._fs_pk2_state(element, GPi, F, F_t, write_back)
             if converged == 1:
-                self._tl_Cmat[element, GPi] = C6
-                self._tl_Spk2[element, GPi] = S_pk2
+                if ti.static(self._quadrature_tangent and not write_back):
+                    self._qt_keep_point(_k, GPi, S_pk2, C6)
+                else:
+                    if ti.static(not self._quadrature_tangent):
+                        self._tl_Cmat[element, GPi] = C6
+                    self._tl_Spk2[element, GPi] = S_pk2
                 if ti.static(write_back):
                     # Cauchy stress in Sim.Stress, Green-Lagrange strain in Sim.Strain.
                     Jf = F.determinant()
@@ -539,8 +554,13 @@ class MechanicalIntegrator(
                     self.Sim.Stress[element, GPi] = self.Sim.element.to_voigt(sigma)
                     self.Sim.Strain[element, GPi] = self.Sim.element.green_strain_from_F(F)
             else:
-                if ti.static(self._defer_finite_strain_failure):
-                    self._tl_Cmat[element, GPi] = ti.Matrix.zero(self.float_ti, 6, 6)
+                if ti.static(self._quadrature_tangent and not write_back):
+                    self._qt_points[_k, GPi] = ti.Vector.zero(
+                        self.float_ti, POINT_VALUES[self._qt_form]
+                    )
+                elif ti.static(self._defer_finite_strain_failure):
+                    if ti.static(not self._quadrature_tangent):
+                        self._tl_Cmat[element, GPi] = ti.Matrix.zero(self.float_ti, 6, 6)
                     self._tl_Spk2[element, GPi] = ti.Matrix.zero(self.float_ti, 3, 3)
                 ti.atomic_add(self._tl_fs_status[None], 1)
 
@@ -623,10 +643,13 @@ class MechanicalIntegrator(
         """
         if not self._grouped:
             self.Sim.GlobalDiag.fill(0.0)
+        if self._quadrature_tangent:
+            self._qt_update()
+            return
         # TL uses the two-kernel assembly so HEX8/HEX20 compile; small strain keeps the fused kernel.
         if self._formulation == "total_lagrangian" and self._tl_tangent_consistent:
             self._launch_state_ranges(self._tl_store_pk1_range_kernel)
-            self._launch_ranges(self._tl_contract_pk1_range_kernel)
+            self._launch_ranges(self._tl_contract_pk1_range)
         elif self._formulation == "total_lagrangian":
             self._tl_store_cmat_kernel()
             self._tl_contract_kernel()
@@ -635,6 +658,64 @@ class MechanicalIntegrator(
             self._calc_element_stiffness_kernel(False)
         else:
             self._calc_element_stiffness_kernel(True)
+
+    def _qt_point_form(self) -> str:
+        """The form of the point tangent the stored route assembles.
+
+        Small strain and the default tangent under total Lagrangian are symmetric. The stretch
+        term of ``tl_tangent='exact'`` is not, and ``'consistent'`` is a ``dP/dF``.
+        """
+        if type(self) is not MechanicalIntegrator:
+            # A subclass brings its own point response and residual.
+            return super()._qt_point_form()
+        if self._tl_tangent_consistent:
+            return "pk1"
+        exact = not self._tl_tangent_symmetric and self._geometric_stiffness
+        if self._formulation == "total_lagrangian" and exact:
+            return "unsymmetric"
+        return "symmetric"
+
+    def _qt_store_points(self):
+        """Evaluate the point tangents of the stored route, one return map per point."""
+        if self._qt_form == "pk1":
+            self._launch_state_ranges(self._tl_store_pk1_range_kernel)
+        elif self._formulation == "total_lagrangian":
+            self._tl_store_cmat_kernel()
+        else:
+            self._launch_state_ranges(self._qt_small_strain_range_kernel)
+
+    @ti.kernel
+    def _qt_small_strain_range_kernel(self, stop: ti.i32, base: ti.i32):
+        """Keep the small-strain algorithmic tangent of every owned point; no stress enters it."""
+        ti.loop_config(block_dim=256)
+        for _k, GPi in ti.ndrange(stop, self.Sim.element.nGP):
+            element = self._element_from_range(_k)
+            dU = self.Sim.getU(element)
+            total_strain = ti.Vector.zero(self.float_ti, 6)
+            if ti.static(self._hourglass_control):
+                B = self.Sim.element.get_B_from_grad(self._hg_gbar[element])
+                total_strain = B @ self._hg_nodal_vector(dU)
+            else:
+                _B, total_strain = self.Sim.element.get_small_strain(
+                    GPi, self.Sim.get_el_pos(element), dU
+                )
+            Cep = self._small_strain_cep(
+                element, GPi, total_strain, self._plastic_state_index(element, _k, base)
+            )
+            S = ti.Matrix.zero(self.float_ti, 3, 3)
+            self._qt_keep_point(_k, GPi, S, Cep)
+
+    @ti.func
+    def _tl_store_point(self, index, element, GPi, C: ti.template(), S: ti.template()):
+        """Hand over the tangent and PK2 stress of one point of the ``index``-th element.
+
+        They go to the scratch of the contraction pass, or are kept for the applications.
+        """
+        if ti.static(self._quadrature_tangent):
+            self._qt_keep_point(index, GPi, S, C)
+        else:
+            self._tl_Cmat[element, GPi] = C
+            self._tl_Spk2[element, GPi] = S
 
     def _calc_element_stiffness_kernel(self, mirror):
         """Assemble the small-strain tangents over the bound elements."""
@@ -717,8 +798,7 @@ class MechanicalIntegrator(
                 C_mat = C_mat + self._kinematics.pullback_stress_modulus(
                     S_pk2, F, self._tl_tangent_symmetric
                 )
-            self._tl_Cmat[element, GPi] = C_mat
-            self._tl_Spk2[element, GPi] = S_pk2
+            self._tl_store_point(_k, element, GPi, C_mat, S_pk2)
 
     def _tl_store_cmat_continuum_kernel(self):
         """Store continuum tangents over the bound elements."""
@@ -788,14 +868,26 @@ class MechanicalIntegrator(
 
     def _tl_contract_kernel(self):
         """Contract the TL tangents over the bound elements."""
-        self._launch_ranges(self._tl_contract_range_kernel)
+        self._launch_ranges(self._tl_contract_range)
+
+    def _tl_contract_range(self, stop):
+        """TL tangent pass 2 over range entries ``[0, stop)``, in the split form where selected."""
+        if self._split_selected(pk1=False):
+            self._tl_assemble_split(stop, pk1=False)
+        else:
+            self._tl_contract_range_kernel(stop)
+
+    @ti.func
+    def _tl_assembly_rejected(self):
+        """The deferred finite-strain failure count; ``_tl_contract_range_kernel`` skips on it too."""
+        rejected = 0
+        if ti.static(self._defer_finite_strain_failure):
+            rejected = self._tl_fs_status[None]
+        return rejected
 
     @ti.kernel
     def _tl_contract_range_kernel(self, stop: ti.i32):
-        """TL tangent pass 2: contract the cached C_mat / S_pk2 into ``Sim.Ktangent`` and the diagonal.
-
-        Uses the two-stage mixin ``_tl_accumulate_tangent`` (no ndof x ndof local, so HEX20 compiles).
-        """
+        """TL tangent pass 2: contract the cached C_mat / S_pk2 into ``Sim.Ktangent`` and the diagonal."""
         ti.loop_config(block_dim=256)
         for _k in ti.ndrange(stop):
             if ti.static(self._defer_finite_strain_failure):
@@ -806,19 +898,16 @@ class MechanicalIntegrator(
                 element = self._group_elem[_k]
             Nodes_xyz = self.Sim.get_el_pos(element)
             D2 = self.Sim.getU(element)
-            for _zi, _zj in ti.ndrange(self.nverts * self.dim, self.nverts * self.dim):
-                self.Sim.Ktangent[element, _zi, _zj] = 0.0
+            K_local = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, self.nverts * self.dim)
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 vol0 = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
-                B = self.Sim.element.get_B(GPi, Nodes_xyz)
-                BNL = self.Sim.element.get_BNL(GPi, Nodes_xyz, D2)
+                _J, grad = self.Sim.element.Jacobian_mat(GPi, Nodes_xyz)
                 C_mat = self._tl_Cmat[element, GPi]
-                self._tl_accumulate_material(element, C_mat, B, BNL, vol0)
+                self._tl_accumulate_material(K_local, C_mat, grad, D2, vol0)
                 if ti.static(self._geometric_stiffness):
-                    # Off-toggle path pays for neither the G gradient operator nor S_pk2 (#338).
-                    G = self.Sim.element.get_G(GPi, Nodes_xyz)
                     S_pk2 = self._tl_Spk2[element, GPi]
-                    self._tl_accumulate_geometric(element, S_pk2, G, vol0)
+                    self._tl_accumulate_geometric(K_local, S_pk2, grad, vol0)
+            self._store_tangent(element, K_local)
             for v in range(self.nverts):
                 node = self.Sim.ICON[element, v]
                 for c in ti.static(range(self.dim)):
@@ -834,8 +923,7 @@ class MechanicalIntegrator(
         Repeats the residual's step from the archived state (U0, Stress0, PEEQ0, El_Temp0, and
         with an eigenstrain EigTemp0 / EigRot0) at the current displacement, with one return
         solve, and differentiates it along the nine ``dF`` basis directions. Reads no trial
-        field and writes only the ``_tl_Apk1`` scratch, flat
-        ``[i*27 + j*9 + k*3 + l] = dP_ij/dF_kl``.
+        field and writes only the point's ``dP/dF`` (``_tl_store_pk1_directions``).
         """
         ti.loop_config(block_dim=256)
         for _k, GPi in ti.ndrange(stop, self.Sim.element.nGP):
@@ -875,6 +963,7 @@ class MechanicalIntegrator(
             sigma_mid = self._kinematics.from_voigt_tensorial_2nd(sigv_mid)
             sigma_end = R @ sigma_mid @ R.transpose()
             self._tl_store_pk1_directions(
+                _k,
                 element,
                 GPi,
                 F,
@@ -1056,7 +1145,10 @@ class MechanicalIntegrator(
                         ti.atomic_add(self._abs_force[node][c], ti.abs(Forc_mat[i * self.dim + c]))
 
     def Mat_Vec_Ku(self, x, Ax):
-        """Apply the assembled tangent to x."""
+        """Apply the tangent to ``x``, from the element matrices or at the quadrature points."""
+        if self._quadrature_tangent:
+            self._qt_matvec_range(self._qt_count, x, Ax)
+            return
         self._launch_ranges(self._mat_vec_ku_range_kernel, x, Ax)
 
     @ti.kernel
@@ -1082,8 +1174,44 @@ class MechanicalIntegrator(
 
             ti.atomic_add(Ax[node_i][comp_i], temp_res)
 
-    # Precon_Ku and assemble_block_jacobi are inherited from the Jacobi mixins (tisolvers
-    # DiagonalPreconditioner over Sim.GlobalDiag).
+    # Precon_Ku is inherited (tisolvers DiagonalPreconditioner over Sim.GlobalDiag).
+
+    def assemble_block_jacobi(self, D):
+        """Add the nodal 3x3 diagonal blocks of the tangent to ``D`` (zeroed by the caller).
+
+        At the quadrature points each group adds the blocks of its own elements only.
+        """
+        if self._quadrature_tangent:
+            self._qt_diagonal_range(self._qt_count, D, True)
+            return
+        super().assemble_block_jacobi(D)
+
+    @ti.func
+    def _small_strain_cep(self, element, GPi, total_strain, state_element):
+        """Algorithmic closest-point tangent of one small-strain point, from the archived state.
+
+        The deviatoric block is scaled by the return-mapping shrink factor. The history source
+        is that of the small-strain branch of ``Calc_Inner_Force``.
+        """
+        peeq_in = self.Sim.PEEQ[state_element, GPi]
+        temp_in = self.Sim.El_Temp[state_element, GPi]
+        # Strain rate, as in Calc_Inner_Force (the return map multiplies it by dt).
+        cpp_arg = self._eig_mech_rate(
+            element,
+            GPi,
+            (total_strain - self.Sim.Strain0[element, GPi]) / self.Sim.dt_field[None],
+            self._kinematics.I3,
+        )
+        if ti.static(self.has_plastic_archive):
+            peeq_in = self.Sim.PEEQ0[state_element, GPi]
+            temp_in = self.Sim.El_Temp0[state_element, GPi]
+        return self._constit.get_Cep_cpp_alg(
+            cpp_arg,
+            self.Sim.Stress0[element, GPi],
+            peeq_in,
+            temp_in,
+            self.Sim.dt_field[None],
+        )
 
     @ti.func
     def get_E_tangent(self, element, Nodes_xyz, mirror: ti.template(), state_element):
@@ -1126,25 +1254,20 @@ class MechanicalIntegrator(
                 Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
                 C_mat = self._push_store_tangent(Cep_end, F)
 
-                B = self.Sim.element.get_B(GPi, Nodes_xyz)
-                BNL = self.Sim.element.get_BNL(GPi, Nodes_xyz, D2)
                 if ti.static(self._geometric_stiffness):
                     # PK2 for the stress terms from the Sim.Stress of the last residual (Newton-Krylov
-                    # evaluates the residual before rebuilding the tangent). Off-toggle path skips the
-                    # PK2 conversion and get_G (#338). The pull-back stress modulus joins C_mat (#929).
+                    # evaluates the residual before rebuilding the tangent).
                     sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
                     S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
                     C_mat = C_mat + self._kinematics.pullback_stress_modulus(
                         S_pk2, F, self._tl_tangent_symmetric
                     )
-                    G = self.Sim.element.get_G(GPi, Nodes_xyz)
-                    K_local += self._tl_geometric_tangent(S_pk2, G, vol0)
-                K_local += self._tl_material_tangent(C_mat, B, BNL, vol0)
+                    self._tl_accumulate_geometric(K_local, S_pk2, _dN, vol0)
+                self._tl_accumulate_material(K_local, C_mat, _dN, D2, vol0)
         else:
             dU = self.Sim.getU(element)
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 Vwgt = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
-                # Same strain increment and history source as Calc_Inner_Force's small-strain branch.
                 B = self.Sim.element.Btype(0.0)
                 total_strain = ti.Vector.zero(self.float_ti, 6)
                 if ti.static(self._hourglass_control):
@@ -1153,60 +1276,8 @@ class MechanicalIntegrator(
                     total_strain = B @ self._hg_nodal_vector(dU)
                 else:
                     B, total_strain = self.Sim.element.get_small_strain(GPi, Nodes_xyz, dU)
-                peeq_in = self.Sim.PEEQ[state_element, GPi]
-                temp_in = self.Sim.El_Temp[state_element, GPi]
-                # Strain rate, as in Calc_Inner_Force (the return map multiplies it by dt).
-                cpp_arg = self._eig_mech_rate(
-                    element,
-                    GPi,
-                    (total_strain - self.Sim.Strain0[element, GPi]) / self.Sim.dt_field[None],
-                    self._kinematics.I3,
-                )
-                if ti.static(self.has_plastic_archive):
-                    peeq_in = self.Sim.PEEQ0[state_element, GPi]
-                    temp_in = self.Sim.El_Temp0[state_element, GPi]
-                # Algorithmic CPP tangent (deviatoric block scaled by the return-mapping shrink factor).
-                Cep = self._constit.get_Cep_cpp_alg(
-                    cpp_arg,
-                    self.Sim.Stress0[element, GPi],
-                    peeq_in,
-                    temp_in,
-                    self.Sim.dt_field[None],
-                )
-
-                # Fold the Voigt metric G into C_ep so K is work-conjugate under tensorial-Voigt strain;
-                # G C_ep stays symmetric (CG-safe).
-                GCep = self._constit._voigt_metric() @ Cep
-
-                BTC = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, 6)
-                for i in range(self.nverts * self.dim):
-                    for k in ti.static(range(6)):
-                        for l in ti.static(range(6)):
-                            BTC[i, l] += B[k, i] * GCep[k, l]
-
-                if ti.static(mirror):
-                    for i in range(self.nverts * self.dim):
-                        for j in range(i):
-                            temp_sum = 0.0
-                            for l in ti.static(range(6)):
-                                temp_sum += BTC[i, l] * B[l, j]
-
-                            val = temp_sum * Vwgt
-                            K_local[i, j] += val
-                            K_local[j, i] += val
-
-                        diag_sum = 0.0
-                        for l in ti.static(range(6)):
-                            diag_sum += BTC[i, l] * B[l, i]
-                        K_local[i, i] += diag_sum * Vwgt
-                else:
-                    # Full pair iteration (debug).
-                    for i in range(self.nverts * self.dim):
-                        for j in range(self.nverts * self.dim):
-                            temp_sum = 0.0
-                            for l in ti.static(range(6)):
-                                temp_sum += BTC[i, l] * B[l, j]
-                            K_local[i, j] += temp_sum * Vwgt
+                Cep = self._small_strain_cep(element, GPi, total_strain, state_element)
+                self._small_strain_point(K_local, Cep, B, Vwgt, mirror)
             # Elastic stabilisation stiffness, once per element, formed in registers.
             if ti.static(self._hourglass_control):
                 H = self._hg_H[element]
@@ -1214,9 +1285,7 @@ class MechanicalIntegrator(
                     for _j in range(self.nverts * self.dim):
                         K_local[_i, _j] += self._hg_stiffness_entry(element, H, _i, _j)
 
-        for _i in range(self.nverts * self.dim):
-            for _j in range(self.nverts * self.dim):
-                self.Sim.Ktangent[element, _i, _j] = K_local[_i, _j]
+        self._store_tangent(element, K_local)
 
     def _hourglass_route_error(self):
         """Hourglass control on this integrator: small-strain, ungrouped, J2 return map only."""
@@ -1392,12 +1461,28 @@ class FiniteStrainMechanicalIntegrator(MechanicalIntegrator):
     def Calc_Element_Stiffness(self):
         """Pure store pass (``write_back=False``, from the archived history), then the shared TL contraction.
 
-        ``GlobalDiag`` is zeroed here only when ungrouped, as in the base class.
+        ``GlobalDiag`` is zeroed here only when ungrouped, as in the base class, which also
+        runs the quadrature-point tangent.
         """
-        if not (self._formulation == "total_lagrangian" and self._finite_strain_state_hist):
+        if self._quadrature_tangent or not (
+            self._formulation == "total_lagrangian" and self._finite_strain_state_hist
+        ):
             super().Calc_Element_Stiffness()
             return
         if not self._grouped:
             self.Sim.GlobalDiag.fill(0.0)
         self._run_fs_store(False)
         self._tl_contract_kernel()
+
+    def _qt_point_form(self) -> str:
+        """The stress and the whole ``dS/dE`` of the behaviour, which need not be symmetric."""
+        if not (self._formulation == "total_lagrangian" and self._finite_strain_state_hist):
+            raise NotImplementedError(
+                "FiniteStrainMechanicalIntegrator has a quadrature-point tangent on its registered "
+                "total-Lagrangian route only; call enable_finite_strain_state_route first"
+            )
+        return "unsymmetric"
+
+    def _qt_store_points(self):
+        """Evaluate the behaviour from the archived history; no history or stress is written."""
+        self._run_fs_store(False)

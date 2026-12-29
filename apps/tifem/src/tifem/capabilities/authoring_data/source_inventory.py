@@ -3,6 +3,8 @@
 Entry point: :func:`build_source_inventory` (demos, root guidance documents,
 regression cross-refs, recipe drift, strategy and axis listings). Every input lives
 in the public workspace tree; nothing here looks at agent or maintainer files.
+An installed package has no such tree: the demos are then the copies shipped with it,
+and the regression files the names in :data:`REGRESSION_FILES_NAMING_A_DEMO`.
 Demos are found by scanning for ``config*.yaml``, never by an assumed numeric range.
 """
 
@@ -13,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tifem.capabilities.authoring_data.evidence import EvidenceLevel
+from tifem.capabilities.demo_sources import PACKAGED_DEMOS
 
 #: The authority-ladder root guidance documents (any may be absent in a distribution checkout).
 ROOT_GUIDANCE_FILES: tuple[str, ...] = ("INVARIANTS.md", "MONOREPO_LAYOUT.md")
@@ -27,6 +30,22 @@ DEMOS_DIR_REL = "examples/fem/demos"
 CONFIG_GLOB = "config*.yaml"
 
 REGRESSION_DIR_REL = "apps/tifem/tests/regression"
+
+#: The files of that folder whose name names a demo, for a package without the tests.
+REGRESSION_FILES_NAMING_A_DEMO: tuple[str, ...] = (
+    "test_block_jacobi_demo10.py",
+    "test_demo02_plate_hole_newton.py",
+    "test_demo11_implicit_start.py",
+    "test_demo12_coupled.py",
+    "test_demo12_erosion_off_digest.py",
+    "test_demo15_18_ring_seed.py",
+    "test_demo20_spall_explicit.py",
+    "test_demo21_coupled_explicit.py",
+    "test_demo25_zhang2023_plate_impact.py",
+    "test_demo26_postprocess_band_count.py",
+    "test_demo26_zhang2023_expanding_shell.py",
+    "test_demo28_composite_boxel_chen.py",
+)
 
 #: The top-level *dispatch* axis paths (names only).
 DISPATCH_AXIS_PATHS: tuple[str, ...] = (
@@ -110,6 +129,27 @@ def find_repo_root(start: Path | None = None) -> Path:
     )
 
 
+def source_root() -> Path:
+    """The workspace root, or :data:`PACKAGED_DEMOS` for a package installed outside a checkout."""
+    try:
+        return find_repo_root()
+    except RuntimeError:
+        if PACKAGED_DEMOS.is_dir():
+            return PACKAGED_DEMOS
+        raise
+
+
+def logical_path(root: Path, path: Path) -> str:
+    """``path`` as it is named in the repository (POSIX); unchanged when outside ``root``."""
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return path.as_posix()
+    if root == PACKAGED_DEMOS:
+        relative = Path(DEMOS_DIR_REL) / relative
+    return relative.as_posix()
+
+
 def discover_root_guidance(repo_root: Path) -> tuple[RootGuidanceRecord, ...]:
     """Record which root guidance documents exist."""
     records = []
@@ -121,7 +161,7 @@ def discover_root_guidance(repo_root: Path) -> tuple[RootGuidanceRecord, ...]:
 
 def discover_demos(repo_root: Path) -> tuple[DemoRecord, ...]:
     """Enumerate every demo directory: any dir with a ``config*.yaml`` anywhere beneath it."""
-    demos_dir = repo_root / DEMOS_DIR_REL
+    demos_dir = repo_root if repo_root == PACKAGED_DEMOS else repo_root / DEMOS_DIR_REL
     if not demos_dir.is_dir():
         return ()
     records = []
@@ -258,8 +298,8 @@ def list_schema_axes() -> tuple[str, ...]:
 
 
 def build_source_inventory(repo_root: Path | None = None) -> SourceInventory:
-    """Build the full :class:`SourceInventory` for ``repo_root`` (default: real workspace root)."""
-    root = repo_root if repo_root is not None else find_repo_root()
+    """Build the full :class:`SourceInventory` for ``repo_root`` (default: :func:`source_root`)."""
+    root = repo_root if repo_root is not None else source_root()
     demos = discover_demos(root)
     return SourceInventory(
         repo_root=root,
@@ -277,6 +317,7 @@ __all__ = [
     "DEMOS_DIR_REL",
     "DISPATCH_AXIS_PATHS",
     "REGRESSION_DIR_REL",
+    "REGRESSION_FILES_NAMING_A_DEMO",
     "ROOT_GUIDANCE_FILES",
     "DemoRecord",
     "RegressionCrossRef",
@@ -291,4 +332,6 @@ __all__ = [
     "find_repo_root",
     "list_schema_axes",
     "list_strategies",
+    "logical_path",
+    "source_root",
 ]

@@ -2,8 +2,11 @@
 
 Quasi-static mechanics iterates Gauss-Seidel (mechanics, phase field, thermal)
 until every active field change is below its tolerance, each thermal pass a
-backward-Euler correction from the step-start temperature. A step that runs out of passes
-stops the run or is committed as it stands, per ``solver.thermal.on_stagger_failure``.
+backward-Euler correction from the step-start temperature. With ``solver.time.cutback`` on, a
+step whose stagger, linear solve or local return fails is rolled back and retried with a
+smaller dt by the loop of the other implicit routes (``SolveStrategyBase._step_with_cutback``).
+``solver.thermal.on_stagger_failure`` says whether a step that merely runs out of passes is a
+failure or is committed as it stands.
 Transient mechanics and a thermal-only run (mechanics disabled) take one pass per step so the
 dynamic / thermal state is advanced once. ``n_phi_skip`` / ``n_T_skip`` subcycle the
 phase-field and thermal solves.
@@ -36,6 +39,11 @@ import numpy as np
 
 from tifem.Sim_managers.allocation.thermal_support import ThermalSupport
 from tifem.Sim_managers.config.predicates import mechanical_tangent_policy
+from tifem.Sim_managers.strategies._material_trial import (
+    ACCEPTED_RETURN_FAILURE,
+    accepted_return_failed,
+    grouped_failure_flags,
+)
 from tifem.Sim_managers.strategies._output_fields import (
     GTN_EXPLICIT_OUTPUT_NAMES,
     MECHANICS_OUTPUT_NAMES,
@@ -48,6 +56,7 @@ from tifem.Sim_managers.strategies._pf_helper import (
     SHEAR,
     SPALL,
     FieldTriplet,
+    PhaseFieldSolveError,
     damage_solve_kwargs_of,
     solve_phase_field,
     update_history,
@@ -56,17 +65,21 @@ from tifem.Sim_managers.strategies.base import (
     SolveStrategyBase,
     StepResult,
     _DumpMeshView,
+    is_device_field,
     newton_failed,
 )
 from tifem.Sim_managers.strategies.explicit_dynamic import _EVENT_ABSORB_RTOL
 from tifem.Sim_managers.strategies.sub_solvers.mechanical import MechanicalSubSolver
 from tifem.Sim_managers.strategies.sub_solvers.phase_field import PFFSubSolver
 from tifem.Sim_managers.strategies.sub_solvers.thermal import (
+    ThermalSolveError,
     ThermalSubSolver,
+    implicit_solve_kwargs,
     linear_solve_failed,
     raise_on_failed_linear_solve,
 )
 from tifem.utils.field_ops import elementwise_max_field, negate_field
+from tisolvers.linear.base import PreconditionerBase
 
 if TYPE_CHECKING:
     from tifem.Sim_managers.config.schema import SimConfig
@@ -89,6 +102,104 @@ _STAGGER_TOL_KEYS = {
 
 # Checkpoint-control names of the explicit mechanics stepper carry this prefix.
 _EXPLICIT_CONTROL_PREFIX = "_explicit"
+
+# The defaults of the tisolvers Krylov ``solve``, used where the deck sets nothing.
+_KRYLOV_RTOL = 1.0e-8
+_KRYLOV_ATOL = 1.0e-12
+_KRYLOV_MAXITER = 500
+
+# Ends the message of a failure that stops the run with the cut-back off.
+_CUTBACK_HINT = "Set solver.time.cutback.enabled: true to retry a failed step with a smaller dt."
+
+
+class MechanicalSolveError(RuntimeError):
+    """The direct mechanical solve of a stagger pass did not return a usable increment."""
+
+
+# Errors of a field solve that reject the trial; anything else is a fault of the run.
+_FIELD_SOLVE_ERRORS = (MechanicalSolveError, PhaseFieldSolveError, ThermalSolveError)
+
+
+class _ProjectedPreconditioner(PreconditionerBase):
+    """``z = P M^-1 r``, with ``P`` the projection onto the free displacement components.
+
+    The nodal blocks of block Jacobi couple the held and free components of a node. The matvec
+    projects its argument in place, so an unprojected ``z`` would change a normalised GMRES
+    basis vector.
+    """
+
+    def __init__(self, inner: Any, constraints: Any) -> None:
+        self._inner = inner
+        self._constraints = constraints
+
+    def assemble(self) -> None:
+        self._inner.assemble()
+
+    def apply(self, z: Any, r: Any) -> None:
+        self._inner.apply(z, r)
+        self._constraints.project_free(z, z)
+
+
+def _mechanical_solver_config(strategy: Any) -> Any:
+    """``config.solver.mechanical`` of ``strategy``, or ``None``."""
+    solver = getattr(getattr(strategy, "config", None), "solver", None)
+    return getattr(solver, "mechanical", None)
+
+
+def _projected_preconditioner(solver_set: Any, mech_cfg: Any, constraints: Any) -> Any | None:
+    """The deck's mechanical preconditioner for the projected system, or ``None``.
+
+    The diagonal keeps a zero residual zero on the held components and hp_multigrid masks them
+    itself; block Jacobi is projected here.
+    """
+    precond = getattr(solver_set, "preconditioner", None)
+    if not isinstance(precond, PreconditionerBase):
+        return None
+    if constraints is not None and getattr(mech_cfg, "preconditioner", None) == "block_jacobi":
+        return _ProjectedPreconditioner(precond, constraints)
+    return precond
+
+
+def _krylov_solve_kwargs(mech_cfg: Any, precond: Any | None) -> dict[str, Any]:
+    """Keywords of the quasi-static mechanical Krylov solve.
+
+    ``nk_krylov_maxiter`` and ``atol`` are passed only when the deck sets them: their schema
+    defaults are meant for Newton. ``mechanical.rtol`` is Newton's tolerance and is not used.
+    """
+    set_by_deck = getattr(mech_cfg, "model_fields_set", ())
+    kwargs: dict[str, Any] = {}
+    if "nk_krylov_maxiter" in set_by_deck:
+        kwargs["maxiter"] = int(mech_cfg.nk_krylov_maxiter)
+    if "atol" in set_by_deck:
+        kwargs["atol"] = float(mech_cfg.atol)
+    if precond is not None:
+        kwargs["precond"] = precond
+    return kwargs
+
+
+def _krylov_failure_detail(
+    mech_cfg: Any, solve_kwargs: dict[str, Any], result: tuple, rhs_norm: float
+) -> str:
+    """Solver, preconditioner, iterations, residual, tolerance and remedy of a failed solve."""
+    info, iterations, residual = result[:3]
+    # The solve starts from zero, so the right-hand side is also the first residual.
+    tolerance = max(solve_kwargs.get("atol", _KRYLOV_ATOL), _KRYLOV_RTOL * rhs_norm)
+    if int(info) == 1 and math.isfinite(float(residual)):
+        remedy = (
+            "raise solver.mechanical.nk_krylov_maxiter (now "
+            f"{solve_kwargs.get('maxiter', _KRYLOV_MAXITER)}) or use a stronger "
+            "solver.mechanical.preconditioner"
+        )
+    else:
+        remedy = (
+            "the solver broke down, so more iterations do not help: change "
+            "solver.mechanical.linear_solver or solver.mechanical.preconditioner"
+        )
+    return (
+        f"{getattr(mech_cfg, 'linear_solver', 'Krylov')} with preconditioner "
+        f"{getattr(mech_cfg, 'preconditioner', 'none')}: info={int(info)} after {iterations} "
+        f"iterations, residual {float(residual):.3e} against {tolerance:.3e}; {remedy}"
+    )
 
 
 class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
@@ -122,6 +233,10 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         self._stagger_measures: dict[str, tuple[float, float]] = {}
         # Whether the last quasi-static mechanical linear solve reported failure.
         self._mech_linear_failed: bool = False
+        # What that Krylov solve reported and which key to change; empty when it converged.
+        self._mech_linear_detail: str = ""
+        # Whether a phase-field history CG solve of the last pass reported failure.
+        self._phase_linear_failed: bool = False
         # update_operator policy of every pass: the tangent at the current state where it moves.
         self._tangent_policy: dict[str, bool] | None = None
         # Per-node displacement floor of the relative stagger change [length unit of the mesh].
@@ -173,6 +288,8 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             # post-load hook rebuilds what its own restart would (BC rates, GTN mirrors).
             for name, value in stepper._checkpoint_controls().items():
                 setattr(stepper, name, getattr(self, _EXPLICIT_CONTROL_PREFIX + name, value))
+            if self._checkpoint_mgr.solver_settings_changed:
+                stepper._keep_stricter_step(restored)
             stepper._after_checkpoint_load(restored)
         return restored
 
@@ -186,6 +303,15 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             for name, value in stepper._checkpoint_controls().items():
                 controls[_EXPLICIT_CONTROL_PREFIX + name] = value
         return controls
+
+    def _checkpoint_arrays(self) -> dict[str, np.ndarray]:
+        stepper = getattr(self._mech_sub, "explicit_stepper", None)
+        return {} if stepper is None else stepper._checkpoint_arrays()
+
+    def _restore_checkpoint_arrays(self, arrays: dict[str, np.ndarray]) -> None:
+        stepper = getattr(self._mech_sub, "explicit_stepper", None)
+        if stepper is not None:
+            stepper._restore_checkpoint_arrays(arrays)
 
     def initialize(self) -> None:
         """Set up strategy state and cache operator references."""
@@ -392,6 +518,10 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         """True when the explicit mechanics stepper chooses each step's dt and end time."""
         return bool(getattr(self._mech_sub, "chooses_explicit_dt", False))
 
+    def _takes_fixed_steps(self) -> bool:
+        """Not with explicit mechanics, whose stepper chooses each step's dt and end time."""
+        return not self._explicit_mechanics()
+
     def _run_step_limit(self) -> int | None:
         """Explicit mechanics: ``solver.time.n_steps`` only, as on the plain explicit route.
 
@@ -403,19 +533,71 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             return self.config.solver.time.n_steps
         return super()._run_step_limit()
 
-    def _supports_cutback(self) -> bool:
-        """The transient pass with implicit-dynamic mechanics reports its Newton failures; the
-        quasi-static stagger (one linear mechanical solve per pass) and explicit mechanics do not."""
-        if not self._single_pass_transient_coupling or self._mech_sub is None:
-            return False
+    def _run_ends(self, step: int, n_steps: int | None, total_time: float) -> bool:
+        """With explicit mechanics also at the end time while steps of ``n_steps`` are left, as
+        on the plain explicit route."""
+        ends = super()._run_ends(step, n_steps, total_time)
+        return ends or (self._explicit_mechanics() and self._time >= total_time)
+
+    def _quasi_static_stagger(self) -> bool:
+        """True on the route that iterates quasi-static mechanics with the other fields."""
         mechanics = getattr(getattr(self.config, "physics", None), "mechanics", None)
-        return getattr(mechanics, "analysis_type", None) == "implicit_dynamic"
+        return (
+            getattr(mechanics, "analysis_type", "quasi_static") == "quasi_static"
+            and self._mech_op is not None
+            and not self._single_pass_transient_coupling
+        )
+
+    def _implicit_transient(self) -> bool:
+        """True on the single pass with implicit-dynamic mechanics."""
+        mechanics = getattr(getattr(self.config, "physics", None), "mechanics", None)
+        return (
+            self._single_pass_transient_coupling
+            and self._mech_sub is not None
+            and getattr(mechanics, "analysis_type", None) == "implicit_dynamic"
+        )
+
+    def _supports_cutback(self) -> bool:
+        """The quasi-static stagger and the transient pass with implicit-dynamic mechanics.
+
+        Explicit mechanics and a thermal-only run are not retried. The stagger is included only
+        while ``solver.time.cutback`` is on: off, it stops at its own failures or follows
+        ``solver.thermal.on_stagger_failure``, not the base rule for a failed step.
+        """
+        if self._implicit_transient():
+            return True
+        if not self._quasi_static_stagger():
+            return False
+        time_cfg = getattr(getattr(self.config, "solver", None), "time", None)
+        return getattr(getattr(time_cfg, "cutback", None), "enabled", False) is True
+
+    def _uncut_step_keeps_dt(self) -> bool:
+        """The stagger gives the same numbers with the cut-back on and off while nothing is cut."""
+        return self._quasi_static_stagger()
 
     def _cutback_state_names(self) -> list[str]:
+        """Adds the thermal fields without an old copy, so that a rolled-back trial leaves no
+        plastic heat, increment or temperature rate behind. Fields a run lacks are skipped."""
         names = super()._cutback_state_names()
-        if self._checked_coupled_trial:
-            names.extend(("Heat_Source", "dTemperature", "T_GP"))
-        return names
+        names.extend(("Heat_Source", "dTemperature", "T_GP", "Temperature_dot", "Temperature_ddot"))
+        return list(dict.fromkeys(names))
+
+    def _cutback_trial_state_fields(self) -> dict[str, Any]:
+        """Adds the prescribed temperatures; the base covers the prescribed displacements."""
+        fields = super()._cutback_trial_state_fields()
+        if self._thermal_op is not None:
+            values = getattr(self._get_field_constraints("temperature"), "xD", None)
+            if values is not None:
+                fields["temperature_bc_values"] = values
+        return fields
+
+    def _step_snapshot(self, *, checked_material_trial: bool) -> Any:
+        """The stagger takes the device-only form, which also holds ``Force`` and the
+        prescribed displacements, whenever its state lives on the device."""
+        device_state = self._quasi_static_stagger() and is_device_field(
+            getattr(self._sim, "Displacement", None)
+        )
+        return super()._step_snapshot(checked_material_trial=checked_material_trial or device_state)
 
     def _step(self) -> StepResult:
         """One coupled step: stagger iteration (quasi-static) or a single transient pass."""
@@ -446,6 +628,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         try:
             for stagger_iter in range(self._max_stagger):
                 stagger_iters = stagger_iter + 1
+                self._phase_linear_failed = False  # n_phi_skip may skip the phase-field solve
 
                 # Reads Phi and, in coupled mode, Phi_shear.
                 self._solve_mechanical()
@@ -463,11 +646,17 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
                 new_snapshots = self._get_field_snapshots()
                 converged = self._check_stagger_convergence(new_snapshots, old_snapshots)
+                # A small change says nothing when a linear solve of the pass failed.
+                converged = converged and not self._failed_linear_solves()
 
                 if converged:
                     break
+                if self._nonfinite_change() and self._cutback_config() is not None:
+                    break  # further passes cannot recover; the step is cut
 
                 old_snapshots = new_snapshots
+        except _FIELD_SOLVE_ERRORS as error:
+            return self._failed_field_solve(error, step=step, t=t, passes=stagger_iters)
         finally:
             if thermal_transient:
                 self._thermal_op.use_steady()
@@ -478,6 +667,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             return self._exhausted_stagger(step=step, t=t, passes=stagger_iters)
 
         self._settle_mechanical_state()
+        rejected = self._refuse_failed_returns(step=step, t=t)
+        if rejected is not None:
+            return rejected
         self._archive_state()
         return StepResult(
             step=step,
@@ -488,30 +680,85 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             residual_norm=0.0,
         )
 
+    def _rejected_step(
+        self,
+        failure: str,
+        *,
+        step: int,
+        t: float,
+        passes: int = 0,
+        metadata: dict[str, Any] | None = None,
+    ) -> StepResult:
+        """A failed trial for the cut-back loop, which rolls it back and quotes ``failure``."""
+        return StepResult(
+            step=step,
+            time=t,
+            dt=self._dt,
+            converged=False,
+            iterations=passes,
+            residual_norm=math.inf,
+            metadata={**(metadata or {}), "coupled_failure": failure},
+            solver_failed=True,
+        )
+
+    def _failed_field_solve(
+        self, error: RuntimeError, *, step: int, t: float, passes: int = 0
+    ) -> StepResult:
+        """Reject the trial of a failed field solve; without cut-back the error stops the run."""
+        if self._cutback_config() is not None:
+            return self._rejected_step(str(error), step=step, t=t, passes=passes)
+        if self._quasi_static_stagger() or self._implicit_transient():
+            raise type(error)(f"{error} {_CUTBACK_HINT}") from error
+        raise error
+
+    def _nonfinite_change(self) -> bool:
+        """Whether the last pass left a NaN or an infinity in a field, from its change alone.
+
+        A relative change is NaN then: an infinity stands in its numerator and denominator. The
+        phase-field change is absolute, so an infinity there counts as well.
+        """
+        return any(
+            math.isnan(change) or (name == "phase_field" and math.isinf(change))
+            for name, (change, _) in self._stagger_measures.items()
+        )
+
+    def _failed_linear_solves(self) -> str:
+        """The linear solves of the last pass that reported failure, named; empty if none did."""
+        failed = []
+        if self._mech_linear_failed:
+            failed.append("mechanical")
+        if self._phase_linear_failed:
+            failed.append("phase-field")
+        return " and ".join(failed)
+
     def _exhausted_stagger(self, *, step: int, t: float, passes: int) -> StepResult:
         """Apply ``solver.thermal.on_stagger_failure`` to a quasi-static step out of passes.
 
-        ``raise`` stops the run. ``accept_last`` keeps the last pass and, because the run loop
-        continues from it, commits it exactly as a converged step is committed; the step is
-        still reported as not converged. A last pass whose mechanical linear solve failed is
-        never committed: its trial plastic state stays in the current fields and the result is
-        marked ``solver_failed``. This route has no cut-back (``_supports_cutback``), so no
-        smaller step is tried first. see lesson L20261107-6h2v
+        ``accept_last`` keeps the last pass and, because the run loop continues from it, commits
+        it exactly as a converged step is committed; the step is still reported as not
+        converged. Under ``raise`` the step fails: it is cut with ``solver.time.cutback`` on and
+        stops the run otherwise. A last pass whose mechanical or phase-field linear solve failed
+        never counts as converged and is never committed. With cut-back on it is cut under
+        either policy, as is a pass with a non-finite field; off, ``accept_last`` leaves its
+        trial state in the current fields and marks the result ``solver_failed``. Whether the
+        last pass is committed is decided by ``_keeps_step``, the archive test of every implicit
+        route. see lesson L20261107-6h2v
         """
         changes = ", ".join(
             f"{name} {change:.3e} (tol {tol:.1e}, {_STAGGER_TOL_KEYS[name]})"
             for name, (change, tol) in self._stagger_measures.items()
         )
         where = f"step {step} (t={t:.6g}, dt={self._dt:.6g})"
-        linear_note = (
-            "; the last mechanical linear solve failed" if self._mech_linear_failed else ""
-        )
-        if self._on_stagger_failure == "raise":
-            raise RuntimeError(
-                f"Quasi-static thermo-mechanical stagger did not converge at {where} after "
-                f"{passes} passes (solver.damage.max_stagger={self._max_stagger}): "
-                f"{changes}{linear_note}. Set solver.thermal.on_stagger_failure: accept_last "
-                "to keep and commit the last pass, or raise solver.damage.max_stagger."
+        failed = self._failed_linear_solves()
+        linear_note = f"; the last {failed} linear solve failed" if failed else ""
+        if self._mech_linear_failed and self._mech_linear_detail:
+            linear_note += f" (mechanical: {self._mech_linear_detail})"
+        singular_note = ""
+        if getattr(self.components.solvers, "direct", False) is True:
+            singular_note = (
+                " With solver.mechanical.linear_solver: direct, a mode without stiffness (a body "
+                "that is not fully held, or a few HEX20 elements with the 2x2x2 rule) takes an "
+                "arbitrary amplitude in every pass, so the stagger cannot converge."
             )
         metadata = {
             "stagger": {
@@ -519,13 +766,39 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                 "changes": {name: change for name, (change, _) in self._stagger_measures.items()},
             }
         }
-        if self._mech_linear_failed:
+        nonfinite = self._nonfinite_change()
+        if self._cutback_config() is not None and (
+            failed or nonfinite or self._on_stagger_failure == "raise"
+        ):
+            outcome = "gave a non-finite field" if nonfinite else "did not converge"
+            remark = f" [{singular_note.strip()}]" if singular_note else ""
+            return self._rejected_step(
+                f"the thermo-mechanical stagger {outcome} after {passes} passes "
+                f"({changes}){linear_note}{remark}",
+                step=step,
+                t=t,
+                passes=passes,
+                metadata=metadata,
+            )
+        if self._on_stagger_failure == "raise":
+            commits = (
+                "go on without committing this pass" if failed else "keep and commit the last pass"
+            )
+            raise RuntimeError(
+                f"Quasi-static thermo-mechanical stagger did not converge at {where} after "
+                f"{passes} passes (solver.damage.max_stagger={self._max_stagger}): "
+                f"{changes}{linear_note}. Set solver.thermal.on_stagger_failure: accept_last "
+                f"to {commits}, or raise solver.damage.max_stagger.{singular_note} {_CUTBACK_HINT}"
+            )
+        if not self._keeps_step(solver_failed=bool(failed), converged=False):
             logger.warning(
-                "Thermo-mechanical stagger did not converge at %s after %d passes (%s) and the "
-                "last mechanical linear solve failed: the step is not committed.",
+                "Thermo-mechanical stagger did not converge at %s after %d passes (%s)%s: the "
+                "step is not committed.%s",
                 where,
                 passes,
                 changes,
+                linear_note,
+                singular_note,
             )
             return StepResult(
                 step=step,
@@ -534,16 +807,20 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                 converged=False,
                 iterations=passes,
                 metadata=metadata,
-                solver_failed=True,
+                solver_failed=bool(failed),
             )
         logger.warning(
             "Thermo-mechanical stagger did not converge at %s after %d passes (%s); the last "
-            "pass is kept and committed (solver.thermal.on_stagger_failure: accept_last).",
+            "pass is kept and committed (solver.thermal.on_stagger_failure: accept_last).%s",
             where,
             passes,
             changes,
+            singular_note,
         )
         self._settle_mechanical_state()
+        rejected = self._refuse_failed_returns(step=step, t=t)
+        if rejected is not None:
+            return rejected
         self._archive_state()
         return StepResult(
             step=step,
@@ -562,6 +839,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         checked against it). An explicit phase-field stepper also runs the phase field (its
         stagger iteration and erosion included), so it is not solved again here. See lesson
         L20261111-epwy.
+
+        With implicit-dynamic mechanics and ``solver.time.cutback`` on, a failed phase-field or
+        thermal solve is cut like a failed Newton solve.
         """
         phase_timings: dict[str, float] = {}
 
@@ -584,10 +864,14 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
         # Explicit phase-field mechanics: the stepper already ran the phase field and erosion.
         stepped_phase = bool(getattr(self._mech_sub, "advances_phase_field", False))
+        self._phase_linear_failed = False
         if self._pf_op is not None and step % self._n_phi_skip == 0 and not stepped_phase:
             self._emit_live_phase_progress(step, "begin phase_field")
             phase_t0 = time.perf_counter()
-            self._drive_phase_field(t=t)
+            try:
+                self._drive_phase_field(t=t)
+            except PhaseFieldSolveError as error:
+                return self._failed_field_solve(error, step=step, t=t)
             phase_timings["phase_field_s"] = time.perf_counter() - phase_t0
             self._emit_live_phase_progress(
                 step,
@@ -601,7 +885,10 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         ):
             self._emit_live_phase_progress(step, "begin thermal")
             phase_t0 = time.perf_counter()
-            thermal_result = self._solve_thermal(time=t)
+            try:
+                thermal_result = self._solve_thermal(time=t)
+            except ThermalSolveError as error:
+                return self._failed_field_solve(error, step=step, t=t)
             phase_timings["thermal_s"] = time.perf_counter() - phase_t0
             self._emit_live_phase_progress(
                 step,
@@ -618,6 +905,20 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                 )
             )
         )
+        phase_cut = self._phase_linear_failed and self._cutback_config() is not None
+        if phase_cut:
+            converged = False
+        elif self._phase_linear_failed:
+            # One pass per step: nothing repeats the solve, so the step is reported unconverged.
+            converged = False
+            logger.warning(
+                "The phase-field linear solve failed at step %d (t=%.6g, dt=%.6g): the step is "
+                "reported as not converged. Raise solver.damage.phi_solver.maxiter or loosen its "
+                "rtol.",
+                step,
+                t,
+                self._dt,
+            )
         mech_meta = getattr(mech_result, "metadata", None)
         if isinstance(mech_meta, dict):
             mech_meta.setdefault("phase_timings", phase_timings)
@@ -631,6 +932,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
                 "phase_timings": phase_timings,
             }
         }
+        if phase_cut and not mech_failed:
+            metadata["coupled_failure"] = "the phase-field linear solve failed"
+        failed = mech_failed or phase_cut
         self._emit_transient_solver_diagnostics(
             step=step,
             converged=converged,
@@ -638,9 +942,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             thermal_result=thermal_result,
         )
 
-        # Commit every kept step (not solver_failed): a 'stagnated' mechanical solve is not cut
-        # back, so the run goes on from it. see lesson L20261129-865q
-        if not mech_failed:
+        # Commit every kept step (_keeps_step): a 'stagnated' mechanical solve is not cut back,
+        # so the run goes on from it. see lesson L20261129-865q
+        if self._keeps_step(solver_failed=failed, converged=converged):
             self._emit_live_phase_progress(step, "begin archive_state")
             phase_t0 = time.perf_counter()
             self._archive_state()
@@ -658,7 +962,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             iterations=int(getattr(mech_result, "iterations", 1)),
             residual_norm=float(getattr(mech_result, "residual_norm", 0.0)),
             metadata=metadata,
-            solver_failed=mech_failed,
+            solver_failed=failed,
         )
 
     def finalize(self) -> None:
@@ -688,13 +992,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         csv_path = self._coerce_csv_path(getattr(debug_ns, "solver_iteration_csv", None))
         if csv_path is not None:
             self._solver_diag_path = csv_path
-            self._solver_diag_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._solver_diag_path.open("w", newline="", encoding="utf-8") as handle:
-                writer = csv.DictWriter(
-                    handle,
-                    fieldnames=list(self._solver_diag_fieldnames),
-                )
-                writer.writeheader()
+            self._start_solver_iteration_csv()
 
         self._solver_diag_enabled = self._solver_diag_print or self._solver_diag_path is not None
 
@@ -791,6 +1089,13 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         increment are projected through the constraint policy. With a phase field the
         projected solve ends with one more residual evaluation at the solved displacement, so
         the PF drive reads the strain and stress of that displacement.
+
+        A Krylov solve takes the deck's preconditioner, refreshed on every pass, and its
+        ``nk_krylov_maxiter`` and ``atol`` when the deck sets them (:func:`_krylov_solve_kwargs`).
+
+        Under ``linear_solver: direct`` the factors follow the operator's tangent revision,
+        and a solve that fails or is not certified raises :class:`MechanicalSolveError`: its
+        increment is never applied, and ``_step`` cuts the step or stops the run.
         """
         if self._mech_op is None:
             return
@@ -806,7 +1111,10 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         solver_set = self.components.solvers
         linear = solver_set.linear
         if linear is None:
+            if getattr(solver_set, "direct", False) is True:
+                raise RuntimeError("linear_solver 'direct': the thermal stagger has no solver")
             return
+        direct = getattr(type(linear), "IS_DIRECT", False) is True
 
         mech_op = self._mech_op
         constraints = self._get_constraints()
@@ -840,8 +1148,33 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         # K dU = -R: negate Force in place, solve, restore.
         negate_field(sim.Force)
         sim.dU.fill(0.0)
-        self._mech_linear_failed = linear_solve_failed(linear.solve(sim.Force, sim.dU))
+        self._mech_linear_detail = ""
+        if direct:
+            linear.factorize()  # a no-op while the tangent revision stands
+            result = linear.solve(sim.Force, sim.dU, atol=self.config.solver.mechanical.atol)
+        else:
+            mech_cfg = _mechanical_solver_config(self)
+            precond = _projected_preconditioner(solver_set, mech_cfg, constraints)
+            if precond is not None:
+                precond.assemble()  # from the tangent of this pass, as Newton does per iteration
+            solve_kwargs = _krylov_solve_kwargs(mech_cfg, precond)
+            result = linear.solve(sim.Force, sim.dU, **solve_kwargs)
+            if linear_solve_failed(result):
+                self._mech_linear_detail = _krylov_failure_detail(
+                    mech_cfg, solve_kwargs, result, float(np.linalg.norm(sim.Force.to_numpy()))
+                )
+        self._mech_linear_failed = linear_solve_failed(result)
         negate_field(sim.Force)
+        if direct and self._mech_linear_failed:
+            sim.dU.fill(0.0)
+            diag = linear.last_solve_diagnostics
+            raise MechanicalSolveError(
+                f"The direct mechanical solve failed at step {max(self._step_count, 1)} "
+                f"(dt={self._dt:.6g}): info={int(result[0])}, residual "
+                f"{diag['residual']:.3e} against {diag['threshold']:.3e}, "
+                f"{linear.n_failed_factorizations} failed factorisation(s). The step is not "
+                "committed (solver.mechanical.linear_solver: direct)."
+            )
 
         if constraints is not None:
             constraints.project_free(sim.dU, sim.dU)
@@ -882,6 +1215,27 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         self._sim.dt = self._dt  # rate-aware constitutive calls read sim.dt
         self._mech_op.assemble_residual(x=None, state=None, out_r=None)
 
+    def _refuse_failed_returns(self, *, step: int, t: float) -> StepResult | None:
+        """Refuse the state about to be archived when a local return failed in it.
+
+        Reads the flags of the last residual assembly: of :meth:`_settle_mechanical_state`, or
+        of the last pass on the phase-field route. Returns the rejected trial for the cut-back
+        loop, or None when every return converged; without cut-back a failed return stops the
+        run. The caller archives nothing on a rejection.
+        """
+        failure = self._read_material_failure(grouped_failure_flags(self._mech_op))
+        if failure is None and accepted_return_failed(self._mech_op):
+            failure = ACCEPTED_RETURN_FAILURE
+        if failure is None:
+            return None
+        if self._cutback_config() is not None:
+            return self._rejected_step(failure, step=step, t=t)
+        raise RuntimeError(
+            f"Quasi-static thermo-mechanical step {step} (t={t:.6g}, dt={self._dt:.6g}) is not "
+            f"accepted: {failure}. The step is not committed and the run stops. Use a smaller "
+            f"solver.time.dt. {_CUTBACK_HINT}"
+        )
+
     def _get_constraints(self) -> Any:
         """Return the active Dirichlet constraint policy, or None."""
         bc_ctx = self.components.bc_context
@@ -908,7 +1262,7 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
         Coupled mode uses the per-driver ``PFFSubSolver`` instances; single mode
         uses this strategy's history/solve/irreversibility helpers. ``dphi_sh``
-        is 0.0 outside coupled mode.
+        is 0.0 outside coupled mode. ``_phase_linear_failed`` records a failed solve.
         """
         dphi_s = 0.0
         dphi_sh = 0.0
@@ -916,9 +1270,12 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         if self._coupled_pf and self._pff_sub_spall is not None:
             result_s = self._pff_sub_spall.step(t, self._dt)
             dphi_s = float(getattr(result_s, "field_change", 0.0))
+            failed = not getattr(result_s, "converged", True)
             if self._pff_sub_shear is not None:
                 result_sh = self._pff_sub_shear.step(t, self._dt)
                 dphi_sh = float(getattr(result_sh, "field_change", 0.0))
+                failed = failed or not getattr(result_sh, "converged", True)
+            self._phase_linear_failed = failed
             return dphi_s, dphi_sh
 
         self._update_history(SPALL)
@@ -934,8 +1291,13 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         update_history(self._sim, op, field_tag)
 
     def _solve_phase_field(self, field_tag: FieldTriplet = SPALL) -> float:
-        """Solve the PF problem for one driver; return its phi change."""
+        """Solve the PF problem for one driver; return its phi change.
+
+        ``_phase_linear_failed`` records whether the history CG reported failure; a box solve
+        that fails raises instead.
+        """
         op = self._pf_op_shear if field_tag == SHEAR else self._pf_op
+        report: dict[str, Any] = {}
         result = solve_phase_field(
             self._sim,
             self.components.solvers.damage,
@@ -945,7 +1307,9 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             fields=field_tag,
             preconditioner=getattr(self.components.solvers, "damage_preconditioner", None),
             solve_kwargs=damage_solve_kwargs_of(self.components.solvers),
+            report=report,
         )
+        self._phase_linear_failed = linear_solve_failed(report.get("history_result"))
         return float(result) if isinstance(result, (int, float)) else 0.0
 
     def _enforce_irreversibility(self, field_tag: FieldTriplet = SPALL) -> None:
@@ -970,11 +1334,12 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
         The operator archives ``T_n`` = the temperature at the start of the step, once: the loop
         solves the thermal step once per pass and every pass must use the same old state (each
-        pass is a Newton correction towards one implicit step). This equals ``Temperature0``
-        when the previous step was archived; after a kept step that was not committed (its last
-        mechanical linear solve failed) ``Temperature0`` is stale and restarting from it would
-        drop that step's heat evolution. Returns whether the operator is now transient (the
-        caller restores ``use_steady``).
+        pass is a Newton correction towards one implicit step). A retry after a rollback calls
+        this again, from the restored temperature and with the cut dt. ``T_n`` equals
+        ``Temperature0`` when the previous step was archived; after a kept step that was not
+        committed (its last mechanical linear solve failed) ``Temperature0`` is stale and
+        restarting from it would drop that step's heat evolution. Returns whether the operator
+        is now transient (the caller restores ``use_steady``).
         """
         op = self._thermal_op
         if op is None or not hasattr(op, "begin_backward_euler_step"):
@@ -1021,8 +1386,13 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
             # K dT = -R: negate Residual_T in place, solve, restore.
             negate_field(sim.Residual_T)
             sim.dTemperature.fill(0.0)
+            solve_kwargs = implicit_solve_kwargs(
+                self.config.solver.thermal,
+                getattr(self.components.solvers, "thermal_preconditioner", None),
+                thermal_op,
+            )
             try:
-                outcome = thermal_solver.solve(sim.Residual_T, sim.dTemperature)
+                outcome = thermal_solver.solve(sim.Residual_T, sim.dTemperature, **solve_kwargs)
             finally:
                 negate_field(sim.Residual_T)
             raise_on_failed_linear_solve(outcome, "backward-Euler", self._time, self._dt)
@@ -1138,7 +1508,8 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
 
             if field_name in ("phi", "phi_shear"):
                 pf_seen = True
-                if diff > pf_combined_max:
+                # A NaN is kept as the maximum, so the field does not count as converged.
+                if math.isnan(diff) or diff > pf_combined_max:
                     pf_combined_max = diff
                 logger.debug(
                     "Stagger convergence [%s] (PF combined-max): ||delta||=%.6e, tol=%.2e",
@@ -1200,26 +1571,31 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         for tbc in self.components.time_bcs:
             tbc(t)
 
+    def _archive_pairs(self) -> list[tuple[str, str]]:
+        """``(current, old)`` field-name pairs that :meth:`_archive_state` copies.
+
+        All physics: the explicit mechanics stepper defers its archive to this owner.
+        """
+        from tifem.Sim_managers.allocation.field_registry import config_old_state_pairs
+
+        return config_old_state_pairs(self.config)
+
     def _archive_state(self) -> None:
-        """Swap old/new state pairs from the field registry."""
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
-        from tifem.Sim_managers.config.predicates import (
-            has_finite_strain_plasticity,
-            has_plasticity,
-            pf_drive_field_names,
-            uses_rate_form_eigenstrain_rotation,
-        )
+        """Swap old/new state pairs from the field registry and commit the element history.
+
+        Called once per accepted step. The history (cohesive largest opening and damage) is
+        committed at the accepted displacement through the operator's ``commit_step``. The
+        explicit mechanics stepper commits it inside its own step, so it is not repeated here.
+        """
         from tifem.Sim_managers.strategies.base import swap_state_fields
 
-        pairs = get_old_state_pairs(
-            self.config.physics,
-            has_plasticity=has_plasticity(self.config),
-            has_finite_strain_plasticity=has_finite_strain_plasticity(self.config),
-            pf_drive_fields=pf_drive_field_names(self.config),
-            eigenstrain_rotation=uses_rate_form_eigenstrain_rotation(self.config),
-        )
         self._sync_gp_temperature(archive=False)
-        swap_state_fields(self._sim, pairs)
+        swap_state_fields(self._sim, self._archive_pairs())
+        if self._explicit_mechanics():
+            return
+        commit_step = getattr(self._mech_op, "commit_step", None)
+        if callable(commit_step):
+            commit_step(self._sim)
 
     def _sync_gp_temperature(self, *, archive: bool) -> None:
         """Set ``El_Temp`` to the nodal ``Temperature`` interpolated to the Gauss points (thermal + plasticity only).
@@ -1327,10 +1703,12 @@ class StaggeredMultiPhysicsStrategy(SolveStrategyBase):
         if damage is not None and damage.enabled and damage.model == "gtn":
             from tifem.Sim_managers.strategies._gtn_output import (
                 add_gtn_output_fields,
+                add_gtn_strength,
                 gtn_history_output_names,
             )
 
             names = gtn_history_output_names(self.config, GTN_EXPLICIT_OUTPUT_NAMES)
             add_gtn_output_fields(sim, fields, names)
+            add_gtn_strength(sim, self.config, fields)
 
         return fields

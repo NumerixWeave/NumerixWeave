@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "nw-capabilities"
-version = "0.2.1"
+version = "0.3.0"
 description = "Import-light capability contracts and version model for NumerixWeave providers and clients"
 readme = "README.md"
 requires-python = ">=3.12, <3.13"
@@ -39,6 +39,10 @@ dependencies = [
 server = [
     "fastapi>=0.109.0",
     "uvicorn[standard]>=0.27.0",
+]
+# The assistant server. The SDK brings a web stack of its own, so it stays out of the base.
+mcp = [
+    "mcp>=2.4,<3",
 ]
 
 [project.scripts]

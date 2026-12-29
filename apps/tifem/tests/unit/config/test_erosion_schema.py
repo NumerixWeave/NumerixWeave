@@ -135,12 +135,35 @@ def test_shear_field_needs_the_coupled_phase_field():
         SimConfig(**_raw(erosion={"enabled": True, "field": "shear"}))
 
 
-@pytest.mark.parametrize("restart", [{"restart_from": "ckpt"}, {"checkpoint_frequency": 5}])
-def test_restart_block_is_left_to_the_checkpoint_layout(restart):
-    # Whether erosion state is checkpointed depends on the built route, so the
-    # restart refusal lives in CheckpointManager, not in the schema.
+def _two_cards() -> dict[str, Any]:
     raw = _raw()
-    raw["restart"] = restart
+    raw["materials"].append({**copy.deepcopy(raw["materials"][0]), "id": 1, "regions": [1]})
+    return raw
+
+
+def test_erosion_checkpoints_can_be_written_with_one_card():
+    raw = _raw()
+    raw["restart"] = {"checkpoint_frequency": 5}
+    SimConfig(**raw)
+
+
+def test_one_card_with_erosion_is_refused_a_restart():
+    # The erosion state is in the checkpoints of the grouped two-card route only.
+    raw = _raw()
+    raw["restart"] = {"restart_from": "ckpt"}
+    with pytest.raises(ValidationError) as caught:
+        SimConfig(**raw)
+    (error,) = caught.value.errors()
+    assert error["loc"] == ("restart", "restart_from")
+    assert "erosion latch" in error["msg"]
+    raw["physics"]["damage"]["erosion"] = {"enabled": False}
+    SimConfig(**raw)
+
+
+def test_a_restart_with_two_cards_is_left_to_the_checkpoint_layout():
+    # The mesh decides whether both cards own elements, so CheckpointManager checks the route.
+    raw = _two_cards()
+    raw["restart"] = {"restart_from": "ckpt"}
     SimConfig(**raw)
 
 

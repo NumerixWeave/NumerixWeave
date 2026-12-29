@@ -77,6 +77,50 @@ def test_prepare_run_is_traceable_contained_and_uses_document_precision(
     }
 
 
+def _with_restart(**restart: Any) -> DocumentEnvelope:
+    document = _document()
+    authored = {**document.authored, "allow_experimental": True, "restart": restart}
+    return document.model_copy(update={"authored": authored})
+
+
+def test_checkpoints_go_into_the_run_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TI_BACKEND", "cpu")
+    document = _with_restart(checkpoint_frequency=5, checkpoint_directory=str(tmp_path / "mine"))
+    spec = _provider().prepare_run(document)
+    assert _staged_config(spec)["restart"]["checkpoint_directory"] == "checkpoints"
+    folders = {item.target for item in spec.staging if item.action is StagingAction.MKDIR}
+    assert "checkpoints" in folders
+    assert ("checkpoints", "checkpoints/*") in {(item.name, item.path) for item in spec.artifacts}
+
+
+def test_a_restart_reads_an_existing_checkpoint_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TI_BACKEND", "cpu")
+    folder = tmp_path / "checkpoints"
+    document = _with_restart(restart_from=str(folder))
+    for present in (False, True):  # missing, then a file in its place
+        if present:
+            folder.write_text("no folder")
+        with pytest.raises(RunPreparationError) as refused:
+            _provider().prepare_run(document)
+        assert refused.value.stage == "validation"
+        (diagnostic,) = refused.value.diagnostics
+        assert diagnostic.code == "tipf.run.input_missing"
+        assert diagnostic.pointer == "/restart/restart_from"
+
+    folder.unlink()
+    folder.mkdir()
+    (tmp_path / "config.yaml").touch()
+    source = DocumentSource(format=SourceFormat.YAML, path=str(tmp_path / "config.yaml"))
+    beside = _with_restart(restart_from="checkpoints").model_copy(update={"source": source})
+    for case in (document, beside):
+        staged = _staged_config(_provider().prepare_run(case))
+        assert staged["restart"]["restart_from"] == str(folder.resolve())
+
+
 def test_prepare_run_classifies_scaffold_migration_and_validation_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2,12 +2,10 @@
 
 Quasi-static companion to demo-04 (explicit dynamic GTN). Solves the same
 quarter-symmetry notched round bar with the GTN void model under a
-Newton-Krylov quasi-static load-stepping scheme. The implicit Aravas return
-map (``GTN.update_flag: implicit``) stalls at nucleation onset on this
-geometry, so — per the calibration cascade in ``config.yaml`` / ``README.md`` —
-the demo ships the rate-tangent path with the PHICHK σ̄-Newton corrector
-(``GTN.update_flag: rate_tangent`` + ``corrector: newton_sbar``), which
-converges with monotonic sub-coalescence porosity growth (peak f < 0.10).
+Newton-Krylov quasi-static load-stepping scheme and the implicit Aravas return
+map (``GTN.update_flag: implicit``). Quasi-static runs refuse the
+Peirce-Needleman rate tangent (``update_flag: rate_tangent``), which is an
+explicit-dynamic update; see ``config.yaml`` / ``README.md``.
 
 Thin shim: load ``config.yaml`` (co-located), validate through ``SimConfig``,
 and dispatch via ``UnifiedSimManager(config=cfg).run()``.

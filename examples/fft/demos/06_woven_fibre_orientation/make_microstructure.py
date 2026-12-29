@@ -11,7 +11,7 @@ The weave is a classic plain (1/1) interlace: warp tows run along ``y`` in
 swap which z-layer they occupy so the two tow families pass over/under one
 another. This is the *geometry* only — the per-tow fibre **orientation** is
 supplied separately by the ``orientation`` palette in ``config.yaml`` (the
-per-phase ``orient_id == f(mat_id)`` mechanism from P4-1), NOT baked into the
+per-phase ``orient_id == f(mat_id)`` mechanism), NOT baked into the
 voxel array. See ``README.md`` (Orientation source) for the rationale.
 
 Run from anywhere:

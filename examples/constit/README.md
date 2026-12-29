@@ -12,6 +12,7 @@ generated-law surface or a registered anisotropic behaviour. The codegen referen
 | [`02_j2_uniaxial_generated_law.py`](02_j2_uniaxial_generated_law.py) | The composable J2 return-map **bricks** (`elastic_predictor` → `j2_newton_return` → `j2_consistent_tangent`) and the **substepping** wrapper, driven by the generated Swift–Voce carrier over a uniaxial-strain ramp. | J2 bricks, generated-law catalog |
 | [`03_single_crystal_orientation.py`](03_single_crystal_orientation.py) | The FCC **crystal-plasticity point model** (12 slip systems, implicit slip-increment Newton solve): the same strain path on three crystal orientations gives a large flow-stress contrast — pure crystallographic anisotropy. | crystal-plasticity point model |
 | [`04_anisotropic_material_point.py`](04_anisotropic_material_point.py) | Registered Hill48 behaviour through constitutive_harness; identity and rotated material frames versus an independent full-tensor reference. | anisotropic plasticity block |
+| [`05_law_package/`](05_law_package/) | A law package to copy: a hardening law of your own, checked, installed with `pip` and used by name in a tifem `type: Law` card (experimental). It has its own [README](05_law_package/README.md). | installed laws |
 
 ## Running
 

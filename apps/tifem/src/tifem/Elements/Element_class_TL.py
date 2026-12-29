@@ -11,6 +11,7 @@ import numpy as np
 import taichi as ti
 import taichi.math as tm
 
+from ticonstit.utils import native_inverse3
 from tifem.utils.math_utils import swap_indices
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,12 @@ class Element:
         """Return J = dx/dxi (3, 3) and dN/dx (nverts, 3) at Gauss point ``GPi``."""
         SF_diff = self.dN_at_GP(GPi)  # nverts,3
         J = Nodes_xyz.transpose() @ SF_diff  # [3,20]@[20,3] = [3,3]
-        Jinv = J.inverse()
+        Jinv = J * 0
+        if ti.static(native_inverse3.use_native(J)):
+            # Singular J: NaN inverse (engine capabilities >= 45) or J.inverse()'s inf/NaN.
+            Jinv = native_inverse3.native_inverse3(J)
+        else:
+            Jinv = J.inverse()
         dN_dxyz = SF_diff @ Jinv
         return J, dN_dxyz  # J->[dim,dim] dN_dxyz->[nverts,,dim]
 
@@ -145,6 +151,12 @@ class Element:
         if detF <= 0.0:
             ti.atomic_add(self._detF_inv_count[None], 1)
         return J.determinant(), dN_dxyz, F, detF
+
+    @ti.func
+    def count_nonpositive_detF(self, detF):
+        """The ``detF <= 0`` count of ``get_DefGrad``, for a caller that forms F itself."""
+        if detF <= self.float_ti(0.0):
+            ti.atomic_add(self._detF_inv_count[None], 1)
 
     @ti.func
     def get_C(self, GPi, Nodes_xyz, U):

@@ -180,10 +180,15 @@ def hencky_block(_taichi):
 
 @pytest.fixture(scope="module")
 def chain_reference(hencky_block):
+    # Both switches off, so the comparison with ``chain_native`` isolates the chain.
     previous = _nw_engine.set_path_override(None)
     try:
-        assert not ha.use_native_tangent_chain()
-        return _evaluate(hencky_block)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(ha, "HENCKY_TANGENT_CHAIN_QUALIFIED", frozenset())
+            mp.setattr(ts, "SPECTRAL_QUALIFIED", frozenset())
+            assert not ha.use_native_tangent_chain()
+            assert not ts.use_native_spectral()
+            return _evaluate(hencky_block)
     finally:
         _nw_engine.set_path_override(previous)
 
@@ -195,6 +200,7 @@ def chain_native(hencky_block):
     try:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(ha, "HENCKY_TANGENT_CHAIN_QUALIFIED", _chain_qualified())
+            mp.setattr(ts, "SPECTRAL_QUALIFIED", frozenset())
             assert ha.use_native_tangent_chain()
             assert not ts.use_native_spectral()
             # The kernel is compiled at its first launch, inside the patched selection.
@@ -240,12 +246,28 @@ def test_native_chain_matches_reference(chain_reference, chain_native):
 # Selection (no compilation)
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == ha.HENCKY_TANGENT_CHAIN_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+def test_default_selection_per_arch(monkeypatch, arch):
+    """On an engine that provides every operation the chain is native by default in f64 on
+    x64, arm64 and CUDA and the reference elsewhere; the reference override and upstream
+    Taichi always give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(
+        _nw_engine,
+        "engine",
+        lambda: _FakeEngine(ha.HENCKY_TANGENT_CHAIN_MIN_CAPABILITIES_VERSION),
+    )
     previous = _nw_engine.set_path_override(None)
     try:
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert ha.tangent_chain_selected_path(ti.f64) == expected
+        assert ha.tangent_chain_selected_path(ti.f32) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
         assert ha.tangent_chain_selected_path(ti.f64) == _nw_engine.REFERENCE
-        assert not ha.use_native_tangent_chain()
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert ha.tangent_chain_selected_path(ti.f64) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 
@@ -284,6 +306,7 @@ def test_chain_and_spectral_switches_are_independent(monkeypatch):
     previous = _nw_engine.set_path_override(None)
     try:
         monkeypatch.setattr(ha, "HENCKY_TANGENT_CHAIN_QUALIFIED", _chain_qualified())
+        monkeypatch.setattr(ts, "SPECTRAL_QUALIFIED", frozenset())
         assert ha.use_native_tangent_chain()
         assert not ts.use_native_spectral()
         monkeypatch.setattr(ha, "HENCKY_TANGENT_CHAIN_QUALIFIED", frozenset())

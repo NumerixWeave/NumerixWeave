@@ -1,0 +1,53 @@
+# =============================================================================
+# Demo 30 — the three arc-length controls
+# =============================================================================
+# run.py --control NAME replaces solver.arc_length.control, dlam0 and
+# ds_max_factor of the config with one block below; every other key stays.
+# Without --control the config runs as written, which is interface_mean.
+#
+# The loading rollers travel 5 mm at lambda = 1 and the first interface starts
+# to damage near lambda = 0.2. Each block keeps the load steps before damage
+# the same: a first step of dlambda = 0.0025 (12.5 um of roller travel, about
+# 1 % of the onset load) and at most 8 times that.
+# =============================================================================
+
+# Roller displacement control: dlambda = ds, the arc length is the load
+# increment. What a test machine's crosshead does. lambda only grows, so the
+# run stops at the peak load: the step after it fails (ds_below_min).
+roller_travel:
+  dlam0: 0.0025
+  ds_max_factor: 8.0
+  control:
+    type: load_factor
+
+# Thickness change at the apex (apex_outer minus apex_inner along z), the sum
+# of all interface openings at x = 0 plus the elastic through-thickness strain
+# of the plies there, plus a lambda term. lambda_weight = 1.0e-4 m is of the
+# order of the mode-I failure opening (2 G_Ic / sigma_n = 19 um) over lambda
+# at the onset: the lambda term is about 20 um there. It follows the drop
+# while a delamination opens at the apex; one that starts away from the apex
+# shows in it only once it reaches x = 0. First arc length 2.5e-7 m, at most
+# 2.0e-6 m (about 10 steps over the failure opening). Untested.
+point:
+  dlam0: 0.0025
+  ds_max_factor: 8.0
+  control:
+    type: indirect
+    plus: apex_outer
+    minus: apex_inner
+    direction: [0.0, 0.0, 1.0]
+    lambda_weight: 1.0e-4
+
+# Mean opening of all ply interfaces over the bend (open_plus minus open_minus
+# along z), plus a lambda term: the control of config.yaml. The opening grows
+# wherever an interface softens in the bend, so the measure leads as soon as
+# damage starts; see config.yaml for the scale of lambda_weight.
+interface_mean:
+  dlam0: 0.0025
+  ds_max_factor: 8.0
+  control:
+    type: indirect
+    plus: open_plus
+    minus: open_minus
+    direction: [0.0, 0.0, 1.0]
+    lambda_weight: 1.0e-6

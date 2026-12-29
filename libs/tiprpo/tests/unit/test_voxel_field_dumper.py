@@ -106,7 +106,7 @@ def test_backpressure_blocks_producer_instead_of_dropping():
         started.set()
         gate.wait()
 
-    worker = _AsyncWriteWorker(buffer_size=2, error_mode="raise")
+    worker = _AsyncWriteWorker(buffer_size=2)
     try:
         worker.submit(gated_job)
         assert started.wait(2.0), "worker never picked up the gated job"

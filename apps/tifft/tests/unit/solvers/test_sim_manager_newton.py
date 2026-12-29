@@ -180,6 +180,7 @@ def test_ensure_nk_defaults(monkeypatch):
     assert kwargs["armijo_c1"] == 1e-4
     assert kwargs["armijo_rho"] == 0.5
     assert kwargs["armijo_c1_adapt"] is False
+    assert "reevaluate_before_retry" not in kwargs  # on x slabs only
     assert (
         _ensure_nk_kwargs(monkeypatch, max_cg=321, nk_krylov_maxiter=None)["krylov_maxiter"] == 321
     )
@@ -204,6 +205,11 @@ def test_ensure_nk_forwards_every_knob(monkeypatch):
     assert kwargs["eta_choice"] == "eisenstat_walker"
     assert kwargs["eta_constant"] == 1e-2
     assert kwargs["krylov_maxiter"] == 25
+
+
+def test_a_serial_run_takes_no_description_of_an_inner_solver():
+    with pytest.raises(ValueError, match="nk_inner on x slabs only"):
+        SimManager(_make_simdata(), solver=_SOLVER_SENTINEL, nk_inner={"method": "gmres"})
 
 
 class _CappedSolver:

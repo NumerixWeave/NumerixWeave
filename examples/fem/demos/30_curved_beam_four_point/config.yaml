@@ -1,0 +1,250 @@
+# =============================================================================
+# Demo 30 — Curved laminate (elbow) in 4-point bending, intact interfaces
+# =============================================================================
+# Unidirectional laminate bent through 90 degrees, in the style of the
+# ASTM D6415 specimen: inner radius 6.4 mm, thickness 4 mm (8 plies of 0.5 mm),
+# width 8 mm, two straight legs of 44 mm.
+# Frame (SI): the bend centre is the origin, x = 0 is the symmetry plane, the
+# apex points along +z, the legs run down to either side, y is the width.
+#
+# One orthotropic elastic card whose material frame follows the bend (one
+# rotation about +y per mesh region) and one cohesive card for the seven
+# zero-thickness ply interfaces. Four rigid frictionless rollers of radius
+# 5 mm with axes along y: two loading rollers on the outer face of the legs
+# (centre-to-centre span 36 mm), driven along -z by the load parameter
+# lambda, and two fixed supports under the inner face (span 56 mm). Between
+# the loading rollers the bend is in pure bending, which opens it and pulls
+# the plies apart radially.
+#
+# The rollers leave the specimen free to slide along x and y, so two constant
+# Dirichlet entries remove the remaining rigid modes:
+#   u_x = 0 on all nodes of the plane x = 0 (sym_plane),
+#   u_y = 0 on the nodes with x = 0 and y = 0 (mid_line).
+#
+# Path following: arc length with an indirect control measure, the mean opening
+# of all ply interfaces over the bend (open_plus minus open_minus along z),
+# plus a lambda weight that acts as roller-displacement control before damage.
+# The opening grows wherever an interface softens in the bend, so the measure
+# keeps growing where the load and the roller displacement both go back.
+# Control type dissipation: once the interfaces dissipate 5 % of the external
+# work of a step, the arc length becomes the energy they dissipate per step
+# (config_indirect.yaml: the opening alone).
+# run.py --control replaces the start control (control.start) by one of controls.yaml
+# (roller_travel, point, interface_mean = this one).
+#
+# The mesh is generated on the first run (gen_mesh.py).
+# =============================================================================
+
+name: sim30_curved_beam_intact
+
+# contact.rollers and solver.path: arc_length are experimental options.
+allow_experimental: true
+
+mesh:
+  file: meshes/elbow_intact.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0               # the mesh is written in metres
+  integration: full
+  cohesive_block: COH             # face sets COH (inner side) and COH_top (outer side)
+  cohesive_quadrature: newton_cotes
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian # required by the anisotropic elastic card
+    analysis_type: quasi_static
+
+materials:
+  # Unidirectional carbon/epoxy ply, fibres along the material 1 axis, ply
+  # normal along the material 3 axis.
+  # E1 = 140 GPa, E2 = E3 = 9 GPa, G12 = G13 = 4.5 GPa, G23 = 3.103 GPa,
+  # nu12 = nu13 = 0.30, nu23 = 0.45. C_voigt [Pa] is the stiffness in the
+  # material frame, component order 11, 22, 33, 12, 13, 23, shear entries
+  # without a factor of two (C[3][3] = G12, C[4][4] = G13, C[5][5] = G23).
+  - id: 0
+    regions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+    type: Elastic
+    Elastic:
+      model: anisotropic
+      C_voigt:
+        - [143.0087556e9,  5.01459273e9,  5.01459273e9, 0.0,   0.0,   0.0]
+        - [ 5.01459273e9, 11.46110283e9,  5.25420627e9, 0.0,   0.0,   0.0]
+        - [ 5.01459273e9,  5.25420627e9, 11.46110283e9, 0.0,   0.0,   0.0]
+        - [0.0,            0.0,            0.0,          4.5e9, 0.0,   0.0]
+        - [0.0,            0.0,            0.0,          0.0,   4.5e9, 0.0]
+        - [0.0,            0.0,            0.0,          0.0,   0.0,   3.10344828e9]
+      rho: 1600.0                 # density [kg/m^3]; not used by a quasi-static run
+    orientation:
+      # palette[k] is the material frame of mesh region k: a rotation about +y
+      # by the angle a [rad], which puts the fibre along (cos a, 0, -sin a) and
+      # the ply normal along (sin a, 0, cos a). The angles are those of
+      # gen_mesh.region_angle; run.py refuses a palette that differs.
+      # palette[0] must be the identity and is not used by any region.
+      palette:
+        - input_form: explicit_R
+          R: [[1.0, 0.0, 0.0],
+              [0.0, 1.0, 0.0],
+              [0.0, 0.0, 1.0]]
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.7853981633974483}   # 1: left leg, -pi/4
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.7853981633974483}    # 2: right leg, +pi/4
+        # 3 .. 18: the sixteen sectors of the bend from left to right,
+        # angle (2 q + 1 - 16) pi / 64 for sector q = 0 .. 15
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.7363107781851078}   # 3
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.6381360077604267}   # 4
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.5399612373357457}   # 5
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.44178646691106466}  # 6
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.3436116964863836}   # 7
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.2454369260617026}   # 8
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.14726215563702155}  # 9
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: -0.04908738521234052}  # 10
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.04908738521234052}   # 11
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.14726215563702155}   # 12
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.2454369260617026}    # 13
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.3436116964863836}    # 14
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.44178646691106466}   # 15
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.5399612373357457}    # 16
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.6381360077604267}    # 17
+        - {input_form: axis_angle, axis: [0.0, 1.0, 0.0], angle: 0.7363107781851078}    # 18
+      assignments:
+        - {orient_id: 1, regions: [1]}
+        - {orient_id: 2, regions: [2]}
+        - {orient_id: 3, regions: [3]}
+        - {orient_id: 4, regions: [4]}
+        - {orient_id: 5, regions: [5]}
+        - {orient_id: 6, regions: [6]}
+        - {orient_id: 7, regions: [7]}
+        - {orient_id: 8, regions: [8]}
+        - {orient_id: 9, regions: [9]}
+        - {orient_id: 10, regions: [10]}
+        - {orient_id: 11, regions: [11]}
+        - {orient_id: 12, regions: [12]}
+        - {orient_id: 13, regions: [13]}
+        - {orient_id: 14, regions: [14]}
+        - {orient_id: 15, regions: [15]}
+        - {orient_id: 16, regions: [16]}
+        - {orient_id: 17, regions: [17]}
+        - {orient_id: 18, regions: [18]}
+
+  # Cohesive interface law. The card names a region of its own; the interface
+  # faces come from mesh.cohesive_block.
+  - id: 1
+    regions: [100]
+    type: Cohesive
+    Cohesive:
+      law: bk                     # Benzeggagh-Kenane mixed-mode energy
+      sigma_n: 30.0e6             # mode-I (interlaminar tensile) strength [Pa]
+      sigma_s: 60.0e6             # mode-II (interlaminar shear) strength [Pa]
+      G_Ic: 280.0                 # mode-I fracture energy [J/m^2]
+      G_IIc: 800.0                # mode-II fracture energy [J/m^2]
+      K_n: 1.0e15                 # normal penalty stiffness [Pa/m]; seven interfaces
+      K_s: 1.0e15                 # shear penalty stiffness [Pa/m]    add under 2 % compliance
+      bk_eta: 1.45
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: sym_plane           # all nodes with x = 0
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: mid_line            # nodes with x = 0 and y = 0
+      components: [y]
+      value: 0.0
+
+contact:
+  rollers:
+    # Centres [m] for rollers tangent to the undeformed legs; seat: true then
+    # closes the remaining gap to the nearest node line (under 30 um).
+    - name: load_left
+      axis: [0.0, 1.0, 0.0]
+      radius: 5.0e-3              # [m]
+      center: [-18.0e-3, 0.0, 3.7788889e-3]
+      region: outer_left
+      penalty: 5.0e13             # contact pressure per unit penetration [Pa/m]
+      travel: [0.0, 0.0, -5.0e-3] # axis translation at lambda = 1 [m]
+      seat: true
+    - name: load_right
+      axis: [0.0, 1.0, 0.0]
+      radius: 5.0e-3
+      center: [18.0e-3, 0.0, 3.7788889e-3]
+      region: outer_right
+      penalty: 5.0e13
+      travel: [0.0, 0.0, -5.0e-3]
+      seat: true
+    - name: support_left
+      axis: [0.0, 1.0, 0.0]
+      radius: 5.0e-3
+      center: [-28.0e-3, 0.0, -26.0201010e-3]
+      region: inner_left
+      penalty: 5.0e13
+      seat: true
+    - name: support_right
+      axis: [0.0, 1.0, 0.0]
+      radius: 5.0e-3
+      center: [28.0e-3, 0.0, -26.0201010e-3]
+      region: inner_right
+      penalty: 5.0e13
+      seat: true
+
+solver:
+  time:                           # required by the schema; path following counts
+    total: 1.0                    # arc-length steps (arc_length.max_steps) instead
+    n_steps: 1
+    dt: 1.0
+  mechanical:
+    type: newton_krylov
+    linear_solver: direct         # sparse LU of the tangent (experimental; on CUDA
+    preconditioner: none          # NW_Engine's cuDSS solver). GMRES variant:
+    # linear_solver: gmres, preconditioner: diagonal, and in arc_length
+    # krylov_rtol: 1.0e-8, krylov_maxiter, krylov_restart: 300. See README.md, Cost.
+    rtol: 1.0e-7                  # relative to the residual of the first increment,
+                                  # which the stiff roller penalty makes large
+    atol: 1.0e-9
+    maxiter: 50
+    line_search: armijo
+    nk_eta_choice: constant
+    nk_eta_constant: 1.0e-8
+    nk_krylov_maxiter: 10000
+    nk_krylov_restart: 100        # nk_krylov_*: GMRES variant only
+  path: arc_length
+  arc_length:
+    dlam0: 0.0025                 # sets the first arc length, lambda_weight * dlam0
+    max_steps: 400
+    lam_max: 1.0
+    control:
+      type: dissipation
+      plus: open_plus             # outer side of every interface face in the bend
+      minus: open_minus           # inner side of the same faces
+      direction: [0.0, 0.0, 1.0]
+      # Arc length ds = lambda_weight * dlambda + d(mean opening) [m]. The mean
+      # opening is about 0.02 um when damage starts (elastic, sigma_r / K_n) and
+      # grows by about 2.4 um when one of the seven interfaces fails over the
+      # whole bend (2 G_Ic / sigma_n = 19 um on that interface). With 1.0e-6 m
+      # the lambda term is about 0.2 um at the first damage (lambda about 0.2):
+      # it leads before damage and the opening leads after. A larger weight
+      # turns the constraint into roller-displacement control, which cannot
+      # follow the path where the roller displacement goes back.
+      lambda_weight: 1.0e-6
+    predictor: secant
+    step_control: iterations
+    target_iters: 5
+    max_iters: 25
+    max_cutbacks: 8
+    ds_max_factor: 8.0            # arc length up to 2.0e-8 m: load steps of at most
+                                  # 9 % of the onset load before damage, and about
+                                  # 120 steps for one interface failed over the bend
+    tol_constraint: 1.0e-12
+    # Stop once the load is below 80 % of its peak. A lower limit may never be
+    # reached: the legs give most of the compliance, so a delamination in the
+    # bend alone takes a limited share of the load at a given roller position.
+    stop_load_drop: 0.8
+
+output:
+  directory: results/sim30_curved_beam_intact
+  frequency: 10
+  format: vtu
+  fields: [displacement, stress, strain]
+
+optimization:
+  ti_type: f64

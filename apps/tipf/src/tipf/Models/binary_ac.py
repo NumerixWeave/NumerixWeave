@@ -205,21 +205,27 @@ class BinaryAllenCahn:
         2-D uses the Karma-compact 9-point Laplacian, 3-D the isotropic 19-point one.
         """
         for I in ti.grouped(self.phis):
-            self._phi_rate_cell(I)
+            self._phi_rate_cell(I, False)
 
     @ti.kernel
     def compute_phi_rate_owned(self, x_lo: ti.i32, x_hi: ti.i32):
         """:meth:`compute_phi_rate` on the storage planes ``[x_lo, x_hi)`` of a slab."""
         if ti.static(self.dims == 2):
             for i, j in ti.ndrange((x_lo, x_hi), self.grid_size[1]):
-                self._phi_rate_cell(ti.Vector([i, j]))
+                self._phi_rate_cell(ti.Vector([i, j]), False)
         else:
             for i, j, k in ti.ndrange((x_lo, x_hi), self.grid_size[1], self.grid_size[2]):
-                self._phi_rate_cell(ti.Vector([i, j, k]))
+                self._phi_rate_cell(ti.Vector([i, j, k]), False)
+
+    @ti.kernel
+    def _compute_phi_rate_only(self, x_lo: ti.i32, x_hi: ti.i32):
+        """:meth:`compute_phi_rate` on the planes ``[x_lo, x_hi)`` without the energy density."""
+        for I in ti.grouped(ti.ndrange((x_lo, x_hi), *self.grid_size[1:])):
+            self._phi_rate_cell(I, True)
 
     @ti.func
-    def _phi_rate_cell(self, I):
-        """Rate and energy density of cell ``I`` (storage index)."""
+    def _phi_rate_cell(self, I, rates_only: ti.template()):
+        """Rate of cell ``I`` (storage index) and, unless ``rates_only``, its energy density."""
         phi = self.phis[I][0]
         # Hoisted: Taichi scopes names assigned inside a (static) branch.
         lap0 = phi * 0.0
@@ -236,20 +242,21 @@ class BinaryAllenCahn:
         dF_dphi = self.W * g_prime - self.kappa * lap0 + effective_delta_f * p_prime
         self.phis_rates[I][0] = -self.L * dF_dphi
 
-        # Neumann boundary cells see an O(dx) one-sided normal gradient through the clamped
-        # map, so energy_density is approximate there; the dynamics are unaffected.
-        grad_mag_sq = phi * 0.0
-        if ti.static(self.dims == 2):
-            grad0 = gradient_3pt_2d(self.phis, I, self._phis_map, self.dx, 0)
-            grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2
-        else:
-            grad0 = gradient_3pt_3d_component(self.phis, I, self._phis_map, self.dx, 0)
-            grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2 + grad0[2] ** 2
-        g_val = (phi**2) * (1.0 - phi) ** 2
-        p_val = (phi**2) * (3.0 - 2.0 * phi)
-        self.energy_density[I] = (
-            self.W * g_val + 0.5 * self.kappa * grad_mag_sq + effective_delta_f * p_val
-        )
+        if ti.static(not rates_only):
+            # Neumann boundary cells see an O(dx) one-sided normal gradient through the clamped
+            # map, so energy_density is approximate there; the dynamics are unaffected.
+            grad_mag_sq = phi * 0.0
+            if ti.static(self.dims == 2):
+                grad0 = gradient_3pt_2d(self.phis, I, self._phis_map, self.dx, 0)
+                grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2
+            else:
+                grad0 = gradient_3pt_3d_component(self.phis, I, self._phis_map, self.dx, 0)
+                grad_mag_sq = grad0[0] ** 2 + grad0[1] ** 2 + grad0[2] ** 2
+            g_val = (phi**2) * (1.0 - phi) ** 2
+            p_val = (phi**2) * (3.0 - 2.0 * phi)
+            self.energy_density[I] = (
+                self.W * g_val + 0.5 * self.kappa * grad_mag_sq + effective_delta_f * p_val
+            )
 
     @ti.kernel
     def advance_phi(self):
@@ -276,23 +283,31 @@ class BinaryAllenCahn:
     def explicit_fd_step_plan(self) -> ExplicitFDStepPlan:
         """Return the two real Allen-Cahn stages for an explicit step.
 
-        The rate stage reads ``phis`` at a neighbour (``pre_advance_halos``); on a slab both
-        stages run on the owned planes only.
+        The rate stage reads ``phis`` one plane away (``pre_advance_halos``, ``halo_depths``);
+        on a slab both stages run on the owned planes only. The residual stage leaves out the
+        energy density, the same kernel serially and on a slab.
         """
+        x_range = (0, self.grid_size[0])
         if self._slab is None:
             rate, advance = self.compute_phi_rate, self.advance_phi
         else:
-            x_lo, x_hi = self._slab.owned_storage
-            rate = partial(self.compute_phi_rate_owned, x_lo, x_hi)
-            advance = partial(self.advance_phi_owned, x_lo, x_hi)
+            x_range = self._slab.owned_storage
+            rate = partial(self.compute_phi_rate_owned, *x_range)
+            advance = partial(self.advance_phi_owned, *x_range)
         return ExplicitFDStepPlan(
             pre_advance=(rate,),
             advance=advance,
             pre_advance_halos=(("phis",),),
+            halo_depths={"phis": 1},
+            residual_stages=(partial(self._compute_phi_rate_only, *x_range),),
         )
 
     def boundary_state_fields(self) -> dict[str, object]:
         """Return the physical model fields addressable by boundary plans."""
+        return {"phis": self.phis}
+
+    def restart_fields(self) -> dict[str, object]:
+        """The state a step starts from; every other field is computed from it in the step."""
         return {"phis": self.phis}
 
     def _ensure_eval_fields(self) -> None:

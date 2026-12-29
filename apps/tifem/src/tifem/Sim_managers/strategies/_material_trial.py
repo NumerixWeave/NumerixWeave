@@ -16,6 +16,39 @@ def grouped_failure_flags(operator) -> tuple:
     return ()
 
 
+def rank_failure_flags(operator) -> tuple[tuple, bool]:
+    """The failure flag that travels with a residual norm on several ranks (one, or none), and
+    whether it marks a stateless failure.
+
+    A stateless failure, an inverted element, rules out only the state it was found in: a
+    shorter Newton step or another start can still be valid, and a serial run, which does not
+    check for it, meets a large residual there. A failed local return fails the solve at once,
+    as it does in a serial run. The other trial fields of a plastic law describe the failure
+    and are not flags.
+    """
+    fields = operator.trial_state_fields()
+    for name in ("kinematic_failure", "return_map_failure"):
+        if name in fields:
+            return (fields[name],), name == "kinematic_failure"
+    return (), False
+
+
+#: Reason reported for a step whose accepted state holds a failed GTN return.
+ACCEPTED_RETURN_FAILURE = (
+    "the local GTN return failed at one or more Gauss points of the state the solve ended on"
+)
+
+
+def accepted_return_failed(operator) -> bool:
+    """Whether a local return failed in the last residual assembly of a single-material GTN
+    operator, on any rank; one scalar read, and none for any other operator."""
+    from tifem.fe_operators.adapters import MechanicalOperatorPartial
+
+    if not isinstance(operator, MechanicalOperatorPartial):
+        return False
+    return operator.accepted_return_failed()
+
+
 def raises_on_failed_trial(operator) -> bool:
     """Whether a failed trial of ``operator`` stops the run when cut-back is off.
 

@@ -9,20 +9,33 @@ from typing import Any, Literal
 import numpy as np
 import taichi as ti
 
-from ..utils.backend import resolve_reduce_dtype
+from ..utils.backend import as_local, coefficient_kernel, floor_constant, resolve_reduce_dtype
+from ..utils.collective import DistributedReductionsUnsupported
 from ..utils.reductions import finite_as, isnan_as
 from ._lbfgs_backend import fold_lane_compensated, resolve_lbfgs_backend
-from .base import NonlinearBase, NonlinLayout
+from .base import NonlinearBase, NonlinLayout, owns_a_part, spans_ranks
 
-# Kernel scalars resolve to ``default_fp``: an explicit ``ti.f64`` fails to
-# compile on Metal/Vulkan, which have no f64.
+# Kernel scalars are written ``float`` (``default_fp``): an explicit ``ti.f64`` fails to
+# compile on Metal/Vulkan, which have no f64. ``coefficient_kernel`` adds the f64 form
+# for f64 fields under a narrower default.
 float_type = float
 _DirectionResult = ti.types.struct(slope=ti.f64, used_sd=ti.i32)
 
 
 @ti.data_oriented
 class LBFGSAdapter(NonlinearBase):
-    """L-BFGS optimizer; the closures read ``x`` and write ``g`` and ``loss[None]``."""
+    """L-BFGS optimizer; the closures read ``x`` and write ``g`` and ``loss[None]``.
+
+    With a ``space`` (:class:`~tisolvers.utils.collective.CollectiveSpace`) the vectors are the
+    rank-local storage; every inner product and the objective cover the owned entries of all
+    ranks once, so every rank takes the same steps. A rank may own no entry. See
+    :meth:`~tisolvers.nonlinear.base.NonlinearBase.set_objective` for what the closures then do.
+    What a solve leaves in the entries of ``x`` that a rank does not own is unspecified.
+    The history vectors are split like ``x``; its coefficients, the step and the acceptance of a
+    pair are the same on every rank. Only the host history runs on such a space.
+    """
+
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -42,10 +55,23 @@ class LBFGSAdapter(NonlinearBase):
         *,
         reductions=None,
         history_backend: str = "auto",
+        space=None,
     ):
         """``gamma_rule`` picks ``H_0 = gamma I`` from the newest pair; ``reduction_mode`` is ``"kahan"`` or ``"pairwise"``."""
         # Set before super().__init__(), which calls allocate_workspace() (needs self.M).
-        self.history_backend = resolve_lbfgs_backend(history_backend, resolve_reduce_dtype(dtype))
+        problem = None
+        try:
+            self.history_backend = resolve_lbfgs_backend(
+                history_backend, resolve_reduce_dtype(dtype), owned_only=owns_a_part(space)
+            )
+            if spans_ranks(space) and not (
+                isinstance(history_size, (int, np.integer)) and history_size >= 1
+            ):
+                raise ValueError(f"history_size must be an int >= 1, got {history_size!r}")
+        except (ValueError, DistributedReductionsUnsupported) as exc:
+            if not spans_ranks(space):
+                raise
+            problem, self.history_backend, history_size = exc, "host", 1
         self._solve_depth_bound = None
         self._accepted_steps = 0
         self.M = history_size
@@ -68,7 +94,11 @@ class LBFGSAdapter(NonlinearBase):
             reduction_mode=reduction_mode,
             name=name,
             reductions=reductions,
+            space=space,
         )
+        self._dot_space = self._owned_space
+        if problem is not None:
+            self._refuse(problem)
 
     def allocate_workspace(self):
         N = self._total_elements
@@ -112,9 +142,11 @@ class LBFGSAdapter(NonlinearBase):
         self.m_size = ti.field(dtype=ti.i32, name=f"{self.name}_m_size")
         self.curvature_ok_flag = ti.field(dtype=ti.i32, name=f"{self.name}_curvature_ok_flag")
 
-        self.sTy = ti.field(dtype=self.dtype, name=f"{self.name}_sTy")
-        self.yTy = ti.field(dtype=self.dtype, name=f"{self.name}_yTy")
-        self.sTs = ti.field(dtype=self.dtype, name=f"{self.name}_sTs")
+        # Summed over the ranks in place, which takes the reduction dtype.
+        pair_dtype = self._reduce_dtype if self._owned_only else self.dtype
+        self.sTy = ti.field(dtype=pair_dtype, name=f"{self.name}_sTy")
+        self.yTy = ti.field(dtype=pair_dtype, name=f"{self.name}_yTy")
+        self.sTs = ti.field(dtype=pair_dtype, name=f"{self.name}_sTs")
         self.gTp = ti.field(dtype=self.dtype, name=f"{self.name}_gTp")
         self.g_trial_T_p = ti.field(dtype=self.dtype, name=f"{self.name}_g_trial_T_p")
         self.gamma_last = ti.field(dtype=self.dtype, name=f"{self.name}_gamma_last")
@@ -210,11 +242,15 @@ class LBFGSAdapter(NonlinearBase):
             self.acc_partials[2, c * ti.static(self._partial_stride)] = 0.0
 
         for I in ti.grouped(s):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             s_val = s[I]
             y_val = y[I]
-            a_sy = 0.0
-            a_yy = 0.0
-            a_ss = 0.0
+            a_sy = as_local(0.0, self.dtype)
+            a_yy = as_local(0.0, self.dtype)
+            a_ss = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 a_sy = s_val * y_val
                 a_yy = y_val * y_val
@@ -236,13 +272,15 @@ class LBFGSAdapter(NonlinearBase):
             ti.atomic_add(self.acc_partials[2, col], a_ss)
 
     def _triple_dots(self, s, y, sTy, yTy, sTs):
-        if self.reduction_mode == "pairwise":
+        """The three products; with a space, over the owned entries of every rank."""
+        if self.reduction_mode == "pairwise" and self._owned_space is None:
             self._triple_dots_atomic(s, y, sTy, yTy, sTs)
         else:
             self._triple_dots_partials(s, y)
             self._reduce_lane(sTy, self.dot_comp, 0)
             self._reduce_lane(yTy, self.dot_comp, 1)
             self._reduce_lane(sTs, self.dot_comp, 2)
+            self._sum_over_ranks(sTy, yTy, sTs)
 
     @ti.kernel
     def _update_history_kernel(self, s: ti.template(), y: ti.template(), head: ti.i32):
@@ -283,11 +321,11 @@ class LBFGSAdapter(NonlinearBase):
         sy = ti.cast(self.sTy[None], self._reduce_dtype)
         yy = ti.cast(self.yTy[None], self._reduce_dtype)
         ss = ti.cast(self.sTs[None], self._reduce_dtype)
-        floor = ti.cast(1e-12, self._reduce_dtype)
+        floor = floor_constant(1e-12, self._reduce_dtype)
         threshold = floor * ti.max(1.0, ti.sqrt(ss) * ti.sqrt(yy))
         if ti.static(relative):
             threshold = self.curvature_eps * ti.sqrt(ss * yy)
-            floor = ti.cast(1e-300, self._reduce_dtype)
+            floor = floor_constant(1e-300, self._reduce_dtype)
         ok = (
             finite_as(sy, self._reduce_dtype)
             and finite_as(yy, self._reduce_dtype)
@@ -372,7 +410,7 @@ class LBFGSAdapter(NonlinearBase):
                     + I[2]
                 )
 
-            val = 0.0
+            val = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 val = history[hist_idx, idx] * vec[I]
             elif ti.static(self._kind == "vector"):
@@ -396,8 +434,12 @@ class LBFGSAdapter(NonlinearBase):
             self.acc_partials[0, c * ti.static(self._partial_stride)] = 0.0
 
         for I in ti.grouped(vec):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             idx = self._lin_index(I)
-            val = 0.0
+            val = as_local(0.0, self.dtype)
             if ti.static(self._kind == "scalar"):
                 val = history[hist_idx, idx] * vec[I]
             elif ti.static(self._kind == "vector"):
@@ -410,13 +452,14 @@ class LBFGSAdapter(NonlinearBase):
             ti.atomic_add(self.acc_partials[0, self._partial_slot(idx)], val)
 
     def _dot_history(self, history, hist_idx: int, vec, out):
-        if self.reduction_mode == "pairwise":
+        if self.reduction_mode == "pairwise" and self._owned_space is None:
             self._dot_history_atomic(history, hist_idx, vec, out)
         else:
             self._dot_history_partials(history, hist_idx, vec)
             self._reduce_lane(out, self.dot_comp, 0)
+            self._sum_over_ranks(out)
 
-    @ti.kernel
+    @coefficient_kernel
     def _axpy_history(self, y: ti.template(), a: float_type, x_hist: ti.template(), x_idx: ti.i32):
         idx = 0
         for I in ti.grouped(y):
@@ -436,7 +479,7 @@ class LBFGSAdapter(NonlinearBase):
     @ti.func
     def _inner(self, a, b):
         product = a * b
-        total = 0.0
+        total = as_local(0.0, self.dtype)
         if ti.static(self._kind == "scalar"):
             total = product
         elif ti.static(self._kind == "vector"):
@@ -529,7 +572,9 @@ class LBFGSAdapter(NonlinearBase):
             else:
                 self._step_scale[None] = self.alpha_coeffs[age] - coeff
         for I in ti.grouped(ti.ndrange(vec.shape[0] if k < m else 0, *ti.static(vec.shape[1:]))):
-            vec[I] += ti.cast(self._step_scale[None], float) * updates[slot, self._lin_index(I)]
+            vec[I] += (
+                as_local(self._step_scale[None], self.dtype) * updates[slot, self._lin_index(I)]
+            )
 
     @ti.kernel
     def _direction_negate_device(self, g: ti.template(), masked: ti.template()):
@@ -619,7 +664,15 @@ class LBFGSAdapter(NonlinearBase):
         self.loss[None] = 0.0
         assert self._eval_objective is not None, "Objective not set"
         self._eval_objective()
-        return float(self.loss[None])
+        return self._global_value(self.loss)
+
+    def _slope(self, out, g) -> float:
+        """``g^T p``; ``out`` is the scalar field of the serial atomic sum."""
+        if self._owned_space is not None:
+            return self.dot(g, self.p)
+        out[None] = 0.0
+        self._dot_pairwise(out, g, self.p)
+        return float(out[None])
 
     def _eval_f_on_field(self, field_to_eval):
         """Objective at ``field_to_eval``; ``x`` is restored afterwards."""
@@ -650,7 +703,7 @@ class LBFGSAdapter(NonlinearBase):
         self.copy(self.x, self.x_backup)
         self.copy(self.g, self.g_backup)
 
-    @ti.kernel
+    @coefficient_kernel
     def _compose_trial(
         self,
         x_trial: ti.template(),
@@ -711,9 +764,7 @@ class LBFGSAdapter(NonlinearBase):
 
             g_evals += 1
             self._eval_g_on_field(self.x_trial)
-            self.g_trial_T_p[None] = 0.0
-            self._dot_pairwise(self.g_trial_T_p, self.g_cache, self.p)
-            g_trial_Tp_host = float(self.g_trial_T_p[None])
+            g_trial_Tp_host = self._slope(self.g_trial_T_p, self.g_cache)
 
             if abs(g_trial_Tp_host) <= -self.wolfe_c2 * gTp_host:
                 return {
@@ -783,9 +834,7 @@ class LBFGSAdapter(NonlinearBase):
                 alpha_hi = alpha
             else:
                 self._eval_g_on_field(self.x_trial)
-                self.g_trial_T_p[None] = 0.0
-                self._dot_pairwise(self.g_trial_T_p, self.g_cache, self.p)
-                g_trial_Tp = float(self.g_trial_T_p[None])
+                g_trial_Tp = self._slope(self.g_trial_T_p, self.g_cache)
                 total += 1
 
                 if abs(g_trial_Tp) <= -self.wolfe_c2 * gTp0:
@@ -813,6 +862,7 @@ class LBFGSAdapter(NonlinearBase):
 
     def step(self) -> dict[str, Any]:
         """One L-BFGS step; a failed line search clears the history."""
+        self._admit_step()
         f0 = self._eval_f()
         self._eval_g()
 
@@ -823,17 +873,13 @@ class LBFGSAdapter(NonlinearBase):
             gTp_host = float(result.slope)
             used_steepest_descent = bool(result.used_sd)
         else:
-            self.gTp[None] = 0.0
-            self._dot_pairwise(self.gTp, self.g, self.p)
-            gTp_host = float(self.gTp[None])
+            gTp_host = self._slope(self.gTp, self.g)
 
             used_steepest_descent = False
             if gTp_host >= 0.0:
                 used_steepest_descent = True
                 self.axpby(self.p, 0.0, self.p, -1.0, self.g)
-                self.gTp[None] = 0.0
-                self._dot_pairwise(self.gTp, self.g, self.p)
-                gTp_host = float(self.gTp[None])
+                gTp_host = self._slope(self.gTp, self.g)
 
         if self.line_search == "armijo":
             ls = self._armijo_search(f0, gTp_host)
@@ -911,27 +957,60 @@ class LBFGSAdapter(NonlinearBase):
 
         Stops on ``||g|| < tol``, on a relative objective change ``<= factr * eps``,
         or after ``max_consecutive_failures`` line-search failures. Returns a dict
-        with ``status``, ``iters``, ``f``, ``grad_norm``.
+        with ``status``, ``iters``, ``f``, ``grad_norm``. ``max_iters=0`` only evaluates the start:
+        ``x`` stays as it is, and the status is ``"converged"`` when it meets ``tol``, else
+        ``"max_iters"``. With a ``space`` every rank passes the same options (``verbose`` may
+        differ); a difference raises ``CollectiveFailure`` on every rank before the first
+        evaluation.
         """
+        tol = tol if tol is not None else self.tol_grad
+        self._admit_solve(
+            fields={"x": x, "g": g, "loss": loss},
+            verbose=verbose,
+            history_size=self.M,
+            line_search=self.line_search,
+            wolfe_c1=self.wolfe_c1,
+            wolfe_c2=self.wolfe_c2,
+            armijo_c1=self.armijo_c1,
+            alpha0=self.alpha0,
+            gamma_rule=self.gamma_rule,
+            max_ls_evals=self.max_ls_evals,
+            max_iters=max_iters,
+            tol=tol,
+            factr=factr,
+            max_consecutive_failures=max_consecutive_failures,
+        )
         self.x = x
         self.g = g
         self.loss = loss
 
         self.finalize()
 
-        tol = tol if tol is not None else self.tol_grad
         macheps = np.finfo(np.float64).eps
         f_old = np.inf
         consecutive_failures = 0
 
         self.reset()
 
+        if max_iters <= 0:
+            f_start = self._eval_f()
+            self._eval_g()
+            grad_norm = self.norm2(self.g)
+            return {
+                "status": "converged" if grad_norm < tol else "max_iters",
+                "iters": 0,
+                "f": f_start,
+                "grad_norm": grad_norm,
+            }
+
         for i in range(max_iters):
             self._solve_depth_bound = self._accepted_steps
+            self._solving = True
             try:
                 diags = self.step()
             finally:
                 self._solve_depth_bound = None
+                self._solving = False
             f_new = diags["f_new"]
 
             if diags.get("ls_failed", False):

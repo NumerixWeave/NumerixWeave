@@ -1,0 +1,74 @@
+version: "2.0"
+name: 01a_binary_allen_cahn
+
+# Single-order-parameter Allen-Cahn reference on the same grid and boundary
+# policy as config.yaml (the three-phase KKS demo in this folder). The model,
+# BinaryAllenCahn (apps/tipf/src/tipf/Models/binary_ac.py), seeds the analytic
+# equilibrium front phi = (1 + tanh((x - x_c) / (2 delta))) / 2 normal to x at
+# the domain centre and relaxes it with
+#   dphi/dt = L (kappa lap(phi) - W g'(phi)),   g = phi^2 (1 - phi)^2.
+# With delta = n_cells_interface * dx / 2 = 7 dx and gamma = 1 the model sets
+# W = 3 gamma / delta = 3/7 and kappa = 6 gamma delta = 42 (lengths in units of
+# dx). The front does not move (no driving force); the run relaxes the seeded
+# continuum profile onto the discrete equilibrium of the 61 x 31 Neumann box.
+
+grid:
+  dims: 2
+  physical_domain:
+  - 6.0e-08   # 60 nm
+  - 3.0e-08   # 30 nm
+  space_step: 1.0e-09
+  stencil_scheme: 3
+  # Full interface width in cells: delta = 0.5 * 14 * dx = 7 dx.
+  n_cells_interface: 14
+
+# binary_allen_cahn has one boundary field, `phis`. Homogeneous Neumann on
+# every face, the same policy as config.yaml.
+bc:
+  fields:
+    phis:
+      x_min: {kind: neumann}
+      x_max: {kind: neumann}
+      y_min: {kind: neumann}
+      y_max: {kind: neumann}
+
+materials:
+  n_phases: 1
+  n_species: 0
+  # Required by MaterialsConfig, unused by binary_allen_cahn.
+  molar_volume: 1.0e-05
+  solvent_melting_temp: 1000.0
+  interactions:
+    # "01" names the single interface: interface_energy -> gamma,
+    # mobility -> L.
+    "01":
+      interface_energy: 1.0
+      mobility: 1.0e-12
+  phase_species: {}
+
+time:
+  # Forward Euler with the 9-point Karma Laplacian (largest symbol 16/(3 dx^2))
+  # is stable for dt <= 2 / (L (16 kappa / 3 + 2 W)) = 8.9e9. The model clamps
+  # dt to the stricter dx^2 / (4 dims L kappa) = 3.0e9. dt = 2e9 sits under
+  # both. Relaxation time 1 / (2 L W) = 1.2e12, so 10 000 steps (t = 2e13)
+  # reach the discrete steady state (the last step changes phi by ~1e-11).
+  dt: 2.0e+09
+  n_steps: 10001
+
+physics:
+  model: binary_allen_cahn
+
+solver:
+  kind: explicit_fd
+
+output:
+  directory: results/
+  # Snapshots at steps 0, 1000, ..., 10000 (the final state).
+  frequency: 1000
+  format: npz
+  fields:
+  - phis
+  handoff: both
+
+optimization:
+  ti_type: f64

@@ -184,7 +184,9 @@ def _von_mises(s):
     )
 
 
-def _run(tmp, route, formulation, *, nx, n_hot, conductivity):
+def _run(tmp, route, formulation, *, nx, n_hot, conductivity, rejected=()):
+    """Run the bar. ``rejected`` numbers the attempts, from 1, whose finished trial is refused
+    before its archive, so that the step is cut (quasi-static stagger)."""
     from tifem.Sim_managers.config.schema import SimConfig
     from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
@@ -210,15 +212,26 @@ def _run(tmp, route, formulation, *, nx, n_hot, conductivity):
     rec = {"converged": [], "heat_J": 0.0, "adiabatic_K": np.zeros(sim.Vol0.shape)}
     peeq_prev = [sim.PEEQ.to_numpy()]
     step = mgr.strategy._step
+    if rejected:
+        refuse = mgr.strategy._refuse_failed_returns
+
+        def _refuse(*, step, t):
+            if len(rec["converged"]) + 1 in rejected:
+                return mgr.strategy._rejected_step("forced failure", step=step, t=t)
+            return refuse(step=step, t=t)
+
+        mgr.strategy._refuse_failed_returns = _refuse
 
     def _recording_step():
         result = step()
         rec["converged"].append(bool(result.converged))
+        if not result.converged:
+            return result
         peeq = sim.PEEQ.to_numpy()
         vm = _von_mises(sim.Stress.to_numpy())
         # Backward-Euler return: the step heats by chi VM_{n+1} dp / (rho c_p).
         rec["adiabatic_K"] += CHI * vm * (peeq - peeq_prev[0]) / (RHO * CP)
-        rec["heat_J"] += float((sim.Heat_Source.to_numpy() * vol_w).sum()) * DT
+        rec["heat_J"] += float((sim.Heat_Source.to_numpy() * vol_w).sum()) * result.dt
         peeq_prev[0] = peeq
         return result
 
@@ -231,6 +244,7 @@ def _run(tmp, route, formulation, *, nx, n_hot, conductivity):
         el_temp=sim.El_Temp.to_numpy(),
         peeq=sim.PEEQ.to_numpy(),
         cap=sim.Lumped_Capacity.to_numpy(),
+        vol_w=vol_w,
     )
     return rec
 
@@ -267,6 +281,32 @@ def test_gp_temperature_follows_the_nodal_one(adiabatic_block):
     r = adiabatic_block
     # Reset to the interpolated nodal temperature at every accepted step: one heat budget.
     np.testing.assert_allclose(r["el_temp"], r["T"].mean(), rtol=1e-12)
+
+
+def test_cut_steps_keep_the_heat_balance(tmp_path):
+    """Insulated, two elements, one of them pulled: the heat content gained is the plastic work
+    of the accepted sub-steps. The heat of a rejected trial would show, each one being about
+    1/40 of the total."""
+    rejected = (10, 20, 21)  # one cut, then two cuts in a row
+    r = _run(
+        tmp_path,
+        "quasi_static",
+        "total_lagrangian",
+        nx=2,
+        n_hot=1,
+        conductivity=45.0,
+        rejected=rejected,
+    )
+    assert r["steps"] == NSTEPS
+    assert [n for n, ok in enumerate(r["converged"], 1) if not ok] == list(rejected)
+    assert len(r["converged"]) > NSTEPS + len(rejected)  # the cut steps took sub-steps
+    gained = float((r["cap"] * (r["T"] - T0)).sum())
+    assert gained > 0.0 and np.ptp(r["T"]) > 1e-3
+    np.testing.assert_allclose(gained, r["heat_J"], rtol=1e-9)
+    work = RHO * CP * float((r["adiabatic_K"] * r["vol_w"]).sum())
+    np.testing.assert_allclose(gained, work, rtol=1e-8)
+    mean_rise = gained / r["cap"].sum()
+    np.testing.assert_allclose(mean_rise, work / (RHO * CP * r["vol_w"].sum()), rtol=1e-8)
 
 
 @pytest.fixture(scope="module")

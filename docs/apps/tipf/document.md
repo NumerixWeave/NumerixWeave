@@ -47,6 +47,7 @@ schema validation until real physics values and model support exist.
 `binary_allen_cahn` declares one order parameter and zero species. It is the
 reference sibling model that proves the registry seam is not hard-coded to KKS.
 
-Non-isotropic YAML construction is rejected. The
-underlying model layer can accept anisotropy programmatically, but
-`physics.anisotropy.kind: cubic` is not wired by `UnifiedSimManager` yet.
+`physics.anisotropy.kind: cubic` (experimental) runs `multiphase_kks` on 2-D grids with
+`explicit_fd`, with one strength and one crystal angle for all phases. Different values per
+phase are not offered: the law reads only the first phase of a pair, so the two phases of an
+interface would see different energies.

@@ -4,30 +4,9 @@
 rather than whatever editable ``tifem`` install happens to be in the
 active venv's ``site-packages``.**
 
-Background (infrastructure quirk diagnosed during the post-P1-3 triage on
-2026-04-15): the repository already has a conftest at ``tests/conftest.py``
-that inserts ``<rootdir>/src`` into ``sys.path``, but pytest's conftest
-discovery walks only from ``rootdir`` *down* to each test file's
-directory. Tests under ``examples/tests/`` are siblings of the ``tests/``
-directory, not descendants, so pytest never loads ``tests/conftest.py`` for
-them — any canary run under ``examples/tests/`` therefore imports
-``tifem`` via whatever editable install the venv's ``site-packages`` has
-first, which in a git-worktree setup may point at a completely different
-worktree's sources.
-
-This was not a theoretical problem: P1-3's Gate C attempt 2 reported the
-step-1 canary as "demo 12 still XFAIL with ``Calc_Inner_Force``
-AttributeError" because the main worktree's editable install was being
-loaded, not this worktree's P1-3 sources, and the main worktree didn't
-have P1-3 at all. The signal was a false negative. The post-P1-3 triage
-only caught the real tertiary blocker after manually setting
-``PYTHONPATH=$PWD/src`` on the pytest invocation.
-
-This conftest closes that gap for good. It mirrors the exact sys.path
-insertion from ``tests/conftest.py`` (lines 13–16 of that file at the
-time of writing) so that every canary run under ``examples/tests/``
-resolves ``import tifem`` to this worktree's ``src/tifem/`` automatically,
-without requiring a ``PYTHONPATH`` override.
+The tests here are not below the package's own ``tests/`` folder, so pytest does not load its
+conftest for them. Without this file they would import ``tifem`` from the installed package,
+which can be the source of another checkout.
 
 The insertion is idempotent: ``sys.path.insert`` is guarded by an
 ``in sys.path`` check, so a second conftest loading (e.g. if

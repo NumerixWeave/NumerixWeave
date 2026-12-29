@@ -2,20 +2,32 @@
 
 ``Q = Z S Z^T`` with ``S`` the (pseudo-)inverse of ``E = Z^T A Z``; forms
 ``"hybrid"`` ``z = y + P(r - A y)``, ``y = Q r`` (default, eigenvalue 1 on ``range(Z)``)
-and ``"additive"`` ``z = P r + Q r``. Fixed linear operators while ``Z``, ``S`` are
-fixed: assemble once per base linearization, never inside a (non-flexible) solve.
+and ``"additive"`` ``z = P r + Q r``. For SPD ``A`` and ``P`` the additive form is SPD and fits
+PCG; the hybrid form is not symmetric and needs GMRES, FGMRES or BiCGSTAB. Fixed linear
+operators while ``Z``, ``S`` are fixed: assemble once per base linearization, never inside a
+(non-flexible) solve.
+
+On several ranks :class:`PieceCoarseSpace` takes its columns from the pieces of a domain
+decomposition and :class:`PieceDeflatedPreconditioner` composes it with a preconditioner that
+is qualified there.
 """
 
 # No ``from __future__ import annotations``: the kernels take ``ti.template()`` arguments.
 
+import logging
 import math
+import zlib
 from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import taichi as ti
 
-from .base import PreconditionerBase
+from ..utils.backend import as_local, coefficient_kernel
+from ..utils.collective import CollectiveFailure, CollectiveSpace, refuse_distributed_solver
+from .base import PreconditionerBase, exchanges_ghosts, has_pointwise_apply
+
+logger = logging.getLogger(__name__)
 
 
 @ti.kernel
@@ -24,13 +36,13 @@ def _zero(dst: ti.template()):
         dst[I] = ti.zero(dst[I])
 
 
-@ti.kernel
+@coefficient_kernel
 def _axpy(dst: ti.template(), a: float, x: ti.template()):
     for I in ti.grouped(dst):
         dst[I] = dst[I] + a * x[I]
 
 
-@ti.kernel
+@coefficient_kernel
 def _axpy_indexed(
     dst: ti.template(), coefficients: ti.template(), k: int, scale: float, x: ti.template()
 ):
@@ -45,6 +57,25 @@ def _sub_into(dst: ti.template(), a: ti.template(), b: ti.template()):
     """``dst = a - b``; ``dst`` may alias ``b`` (the write is element-local)."""
     for I in ti.grouped(dst):
         dst[I] = a[I] - b[I]
+
+
+@ti.kernel
+def _copy_into(dst: ti.template(), src: ti.template()):
+    for I in ti.grouped(dst):
+        dst[I] = src[I]
+
+
+@ti.kernel
+def _select_into(dst: ti.template(), src: ti.template(), keep: ti.template()):
+    """``dst = src`` where ``keep`` is nonzero, else 0, whatever ``src`` holds there (NaN too)."""
+    for I in ti.grouped(dst):
+        dst[I] = ti.select(keep[I] != 0, src[I], ti.zero(src[I]))
+
+
+@ti.kernel
+def _divide(dst: ti.template(), by: ti.template()):
+    for I in ti.grouped(dst):
+        dst[I] = dst[I] / by[I]
 
 
 @ti.kernel
@@ -78,7 +109,7 @@ def _dot_pair_matrix(out: ti.template(), i: int, j: int, a: ti.template(), b: ti
 @ti.kernel
 def _small_matvec(out: ti.template(), mat: ti.template(), vec: ti.template(), n: int):
     for i in range(n):
-        acc = 0.0
+        acc = as_local(0.0, out.dtype)
         for j in range(n):
             acc += mat[i, j] * vec[j]
         out[i] = acc
@@ -87,7 +118,7 @@ def _small_matvec(out: ti.template(), mat: ti.template(), vec: ti.template(), n:
 @ti.kernel
 def _normalise_into(dst: ti.template(), src: ti.template(), sq: ti.template(), k: int):
     """``dst = src / sqrt(sq[k])``, or zero on underflow (a breakdown leaves a zero column, not NaN)."""
-    scale = 0.0
+    scale = as_local(0.0, dst.dtype)
     if sq[k] > 0.0:
         scale = 1.0 / ti.sqrt(sq[k])
     for I in ti.grouped(dst):
@@ -123,6 +154,63 @@ def _real_invariant_columns(values, vectors, count):
         if len(columns) < count:
             columns.append(np.imag(vector))
     return np.stack(columns, axis=1)
+
+
+class _NotPositive(ValueError):
+    """``Z^T A Z`` is not finite and positive: ``A`` has no coarse inverse a PCG solve can use."""
+
+
+def _coarse_inverse(E, G, rank_tol: float, drop: float):
+    """``(S, report)`` from ``E = Z^T A Z`` and ``G = Z^T Z``: ``Z S Z^T`` inverts ``A`` on ``range(Z)``.
+
+    The eigenvectors of ``G`` above ``rank_tol`` give an orthonormal basis of ``range(Z)``, so
+    dependent columns are fine; directions of ``E`` below ``drop`` count as null. Dependence is
+    decided on unit columns: scaled by their energies, columns in a stiff and in a soft part of
+    a body would look dependent.
+    """
+    asymmetry = float(np.linalg.norm(E - E.T) / max(np.linalg.norm(E), np.finfo(float).tiny))
+    E = 0.5 * (E + E.T)
+    diagonal = np.diag(E).copy()
+    if not np.all(np.isfinite(E)):
+        raise _NotPositive("the coarse energy matrix Z^T A Z is not finite")
+    if np.any(diagonal <= 0.0):
+        raise _NotPositive(
+            "a coarse column has non-positive energy z^T A z: A is not positive on "
+            "range(Z), or the column is zero (a builder produced fewer columns "
+            "than it reported)"
+        )
+    scale = 1.0 / np.sqrt(np.diag(G))
+    E1 = (scale[:, None] * E) * scale[None, :]
+    G1 = (scale[:, None] * G) * scale[None, :]
+    G1 = 0.5 * (G1 + G1.T)
+    wg, Ug = np.linalg.eigh(G1)
+    keep_g = wg > rank_tol * max(float(wg.max()), np.finfo(float).tiny)
+    if not keep_g.any():
+        raise ValueError("the coarse space has numerical rank zero")
+    T = Ug[:, keep_g] / np.sqrt(wg[keep_g])
+    Eo = T.T @ E1 @ T
+    Eo = 0.5 * (Eo + Eo.T)
+    w, U = np.linalg.eigh(Eo)
+    keep = np.abs(w) > drop * max(float(np.abs(w).max()), np.finfo(float).tiny)
+    if not keep.any():
+        raise ValueError("every coarse direction was dropped as numerically null")
+    inner = T @ ((U[:, keep] / w[keep]) @ U[:, keep].T) @ T.T
+    S = (scale[:, None] * inner) * scale[None, :]
+    return S, {
+        "dimension": len(E),
+        "numerical_rank": int(keep_g.sum()),
+        "kept": int(keep.sum()),
+        # cond(E) in an orthonormal basis of range(Z) (the raw one reflects column scaling).
+        "condition": float(np.abs(w).max() / np.abs(w[keep]).min()),
+        "min_eigenvalue": float(w.min()),
+        "max_eigenvalue": float(w.max()),
+        # Non-zero: A is not symmetric on range(Z), which the projector assumes.
+        "symmetry_error": asymmetry,
+        "energy_min": float(diagonal.min()),
+        "energy_max": float(diagonal.max()),
+        "rank_tol": float(rank_tol),
+        "drop": float(drop),
+    }
 
 
 class CoarseSpace:
@@ -185,7 +273,7 @@ class CoarseSpace:
         """Build ``S`` from ``Z^T Z`` and ``Z^T A Z`` on the host (the only host work per pass).
 
         The Gram matrix gives an orthonormal basis of ``range(Z)`` folded into ``S``,
-        so dependent columns are fine. ``E`` is normalised to a unit diagonal first.
+        so dependent columns are fine. Both are scaled to columns of unit norm first.
         ``drop`` is a numerical-rank guard only: the small eigenvalues of ``E`` are
         the near-null directions the coarse space exists to carry.
         """
@@ -194,57 +282,14 @@ class CoarseSpace:
             raise ValueError(
                 f"the coarse space holds at most {self.max_dim} columns; asked for {count}"
             )
-        E = self._energy(count)
-        asymmetry = float(np.linalg.norm(E - E.T) / max(np.linalg.norm(E), np.finfo(float).tiny))
-        E = 0.5 * (E + E.T)
-        diagonal = np.diag(E).copy()
-        if not np.all(np.isfinite(E)):
-            raise ValueError("the coarse energy matrix Z^T A Z is not finite")
-        if np.any(diagonal <= 0.0):
-            raise ValueError(
-                "a coarse column has non-positive energy z^T A z: A is not positive on "
-                "range(Z), or the column is zero (a builder produced fewer columns "
-                "than it reported)"
-            )
-        scale = 1.0 / np.sqrt(diagonal)
-        E1 = (scale[:, None] * E) * scale[None, :]
-        G1 = (scale[:, None] * self._gram(count)) * scale[None, :]
-        G1 = 0.5 * (G1 + G1.T)
-        wg, Ug = np.linalg.eigh(G1)
-        keep_g = wg > rank_tol * max(float(wg.max()), np.finfo(float).tiny)
-        if not keep_g.any():
-            raise ValueError("the coarse space has numerical rank zero")
-        T = Ug[:, keep_g] / np.sqrt(wg[keep_g])
-        Eo = T.T @ E1 @ T
-        Eo = 0.5 * (Eo + Eo.T)
-        w, U = np.linalg.eigh(Eo)
-        keep = np.abs(w) > drop * max(float(np.abs(w).max()), np.finfo(float).tiny)
-        if not keep.any():
-            raise ValueError("every coarse direction was dropped as numerically null")
-        inner = T @ ((U[:, keep] / w[keep]) @ U[:, keep].T) @ T.T
-        S = (scale[:, None] * inner) * scale[None, :]
+        S, report = _coarse_inverse(self._energy(count), self._gram(count), rank_tol, drop)
         padded = np.zeros((self.max_dim, self.max_dim))
         padded[:count, :count] = S
         self._S.from_numpy(np.ascontiguousarray(padded))
         self.count = count
         self.ready = True
         self.assemblies += 1
-        self.last_report = {
-            "dimension": count,
-            "numerical_rank": int(keep_g.sum()),
-            "kept": int(keep.sum()),
-            # cond(E) of the NORMALISED matrix (the raw one reflects column scaling).
-            "condition": float(np.abs(w).max() / np.abs(w[keep]).min()),
-            "min_eigenvalue": float(w.min()),
-            "max_eigenvalue": float(w.max()),
-            # Non-zero: A is not symmetric on range(Z), which the projector assumes.
-            "symmetry_error": asymmetry,
-            "energy_min": float(diagonal.min()),
-            "energy_max": float(diagonal.max()),
-            "rank_tol": float(rank_tol),
-            "drop": float(drop),
-            "assemblies": int(self.assemblies),
-        }
+        self.last_report = {**report, "assemblies": int(self.assemblies)}
         return dict(self.last_report)
 
     def disable(self) -> dict[str, Any]:
@@ -338,6 +383,341 @@ class DeflatedPreconditioner(PreconditionerBase):
             "coarse_dimension": int(self.coarse.count),
             "coarse": dict(self.coarse.last_report or {}),
         }
+
+
+class PieceCoarseSpace:
+    """Coarse space of the pieces of a domain decomposition: ``Q = Z S Z^T`` on several ranks.
+
+    Every rank brings the same number of nodal modes of its own piece, for elasticity the
+    rigid-body modes of :func:`~tisolvers.linear.rigid_body_modes`. A column is one mode of one
+    piece, divided at each node by the number of ranks that store the node and zeroed on
+    constrained components, so the columns of all pieces add up to the modes of the whole
+    body. A rank stores only its own columns; the coarse matrices have one row per mode and
+    rank and are equal on every rank.
+
+    Args:
+        apply_A: ``apply_A(y, x)``, the solver's operator: a collective that refreshes the
+            ghosts of ``x`` and completes ``y`` on owned entries. It has to keep constrained
+            components apart from the free ones.
+        make_field: a field of the solver's layout (f64).
+        space: the solver's :class:`~tisolvers.utils.collective.CollectiveSpace`.
+        modes: ``(nodes * components, m)`` array over every stored node, ghosts included.
+        rank: this rank's index; the ranks must be numbered ``0 .. world - 1``.
+        exchange: object with the collectives ``refresh(field)`` (overwrite ghosts with the
+            owner's value) and ``assemble(field)`` (sum the copies of each node into every
+            copy). Only :attr:`exchanged_field` is passed. ``None`` only on one rank that owns
+            every stored node.
+        selection: field of the layout, nonzero on free components, zero on constrained ones
+            and on padding. ``None``: everything is free.
+        null_tol: a column is dropped, before any energy is formed, when constraints leave at
+            most this fraction of its norm.
+
+    :meth:`assemble` and :meth:`apply` are collectives. One :meth:`assemble` per tangent costs
+    one ``A`` action per kept column; it needs no field per column of another rank. Geometry,
+    decomposition and selection are read once; build a new object when they change.
+    """
+
+    #: Largest ``|E - E^T| / |E|`` taken for the rounding of a symmetric operator.
+    SYMMETRY_TOL = 1.0e-8
+
+    def __init__(
+        self,
+        *,
+        apply_A: Callable[[Any, Any], None],
+        make_field,
+        space: CollectiveSpace,
+        modes,
+        rank: int = 0,
+        exchange=None,
+        selection=None,
+        null_tol: float = 1.0e-8,
+    ):
+        self.space = space
+        self._world = space.provider.world_size()
+        if exchange is None and (self._world > 1 or space.excludes_entries):
+            raise ValueError(
+                "a coarse space needs an exchange on several ranks and on storage with entries "
+                "the rank does not own"
+            )
+        self.apply_A = apply_A
+        self.rank = int(rank)
+        self.exchange = exchange
+        self.selection = selection
+        self.null_tol = float(null_tol)
+        modes = np.asarray(modes, dtype=np.float64)
+        self._modes = modes  # released once the columns are built
+        m = modes.shape[1]
+        #: The one field given to ``exchange``.
+        self.exchanged_field = make_field()
+        self._w = self.exchanged_field
+        self._image = make_field()
+        self._columns = [make_field() for _ in range(m)]
+        capacity = m * self._world
+        self._c = ti.field(ti.f64, shape=(capacity,))
+        self._g = ti.field(ti.f64, shape=(capacity,))
+        self._S = ti.field(ti.f64, shape=(capacity, capacity))
+        self._E = ti.field(ti.f64, shape=(capacity, capacity))
+        self._G = ti.field(ti.f64, shape=(capacity, capacity))
+        self._dot_vector, self._dot_pair = _dot_kernels(self._w)
+        #: ``(rank, mode)`` of every kept column, the same list on every rank.
+        self.kept: list[tuple[int, int]] | None = None
+        self.count = 0
+        self.ready = False
+        #: Whether the last :meth:`assemble` failed because the operator is not positive (or
+        #: not finite) on the coarse space; the same on every rank.
+        self.not_positive = False
+        self.assemblies = 0
+        self.apply_calls = 0
+        self.A_applications = 0
+        #: Report of the last :meth:`assemble`; ``None`` before the first and after a failure.
+        self.last_report: dict[str, Any] | None = None
+
+    def _sum(self, values: np.ndarray) -> np.ndarray:
+        if self._world == 1:
+            return values
+        flat = self.space.provider.sum_floats(tuple(values.ravel().tolist()))
+        return np.asarray(flat, dtype=np.float64).reshape(values.shape)
+
+    def _mask(self, dst, src) -> None:
+        if self.selection is None:
+            _copy_into(dst, src)
+        else:
+            _select_into(dst, src, self.selection)
+
+    def _build_columns(self) -> None:
+        """Weight and mask this rank's modes; decide on every rank which columns are kept."""
+        m, first = len(self._columns), self.rank * len(self._columns)
+        # Row 0 counts the ranks that claim each index; rows 1 and 2 hold the squared norm of
+        # each column before and after the constraints.
+        rows = np.zeros((3, m * self._world))
+        self._w.fill(1.0)
+        if self.exchange is not None:
+            self.exchange.assemble(self._w)
+        for k, column in enumerate(self._columns):
+            host = np.ascontiguousarray(self._modes[:, k]).reshape(column.to_numpy().shape)
+            column.from_numpy(host)
+            _divide(column, self._w)
+            self._dot_vector(self._c, 0, column, column)
+            self._mask(column, column)
+            self._dot_vector(self._c, 1, column, column)
+            rows[:, first + k] = 1.0, self._c[0], self._c[1]
+        rows = self._sum(rows)
+        if not np.all(rows[0] == 1.0):
+            raise CollectiveFailure("coarse space: the ranks are not numbered 0 .. world - 1")
+        if not np.all(np.isfinite(rows)):
+            raise CollectiveFailure("coarse space: a mode is not finite")
+        keep = np.flatnonzero(rows[2] > self.null_tol**2 * rows[1])
+        self.kept = [divmod(int(j), m) for j in keep]
+        self._mine = [
+            (slot, self._columns[mode])
+            for slot, (owner, mode) in enumerate(self.kept)
+            if owner == self.rank
+        ]
+        self._modes = None
+
+    def assemble(self, *, rank_tol: float = 1.0e-8, drop: float = 1.0e-12) -> dict[str, Any]:
+        """Build ``S`` for the current operator; the same decisions and bits on every rank.
+
+        With no column left (every piece fully constrained) the space is empty:
+        :attr:`ready` stays false and the deflated preconditioner is its base.
+
+        Raises:
+            ValueError: on one rank, ``modes`` of the wrong shape, or an operator that is not
+                symmetric positive definite on the coarse space.
+            CollectiveFailure: on every rank of several, any of those on some rank.
+        """
+        self.ready = False
+        self.not_positive = False
+        self.last_report = None
+        error = None
+        size = math.prod(self._w.shape) * int(getattr(self._w, "n", 1))
+        if self.kept is None and (self._modes.shape[0] != size or not 0 <= self.rank < self._world):
+            error = ValueError(
+                f"coarse space: modes have {self._modes.shape[0]} rows for {size} stored "
+                f"components, or rank {self.rank} is outside 0 .. {self._world - 1}"
+            )
+        # The tolerances decide which columns are kept, hence how often A is applied.
+        self.space.agree(
+            (len(self._columns), self.null_tol, rank_tol, drop),
+            error=error,
+            names=("modes per rank", "null_tol", "rank_tol", "drop"),
+            what="coarse space",
+        )
+        if self.kept is None:
+            self._build_columns()
+        self.count = count = len(self.kept)
+        self.assemblies += 1
+        if count == 0:
+            self.last_report = {"dimension": 0, "disabled": True}
+            return dict(self.last_report)
+        self._E.fill(0.0)
+        self._G.fill(0.0)
+        own = dict(self._mine)
+        for j in range(count):
+            _zero(self._w)
+            if j in own:
+                _copy_into(self._w, own[j])
+            if self.exchange is not None:
+                self.exchange.assemble(self._w)
+            for i, column in self._mine:
+                self._dot_pair(self._G, i, j, column, self._w)
+            self.apply_A(self._image, self._w)
+            self.A_applications += 1
+            self._mask(self._w, self._image)
+            if self.exchange is not None:
+                self.exchange.refresh(self._w)
+            for i, column in self._mine:
+                self._dot_pair(self._E, i, j, column, self._w)
+        E, G = self._sum(
+            np.stack([f.to_numpy()[:count, :count] for f in (self._E, self._G)]),
+        )
+        S = np.zeros((count, count))
+        report: dict[str, Any] = {}
+        try:
+            S, report = _coarse_inverse(E, G, rank_tol, drop)
+            if report["symmetry_error"] > self.SYMMETRY_TOL:
+                raise ValueError(
+                    "the operator is not symmetric on the coarse space (relative error "
+                    f"{report['symmetry_error']:.1e})"
+                )
+            if report["min_eigenvalue"] < -drop * report["max_eigenvalue"]:
+                raise _NotPositive("the operator is not positive on the coarse space")
+            S = 0.5 * (S + S.T)
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            error = exc
+        _, (self.not_positive,) = self.space.agree_values((), (isinstance(error, _NotPositive),))
+        self.space.agree((), error=error, what="coarse space")
+        # Rank 0's inverse for everyone: LAPACK need not give equal bits on unlike machines.
+        S = self._sum(S if self.rank == 0 else np.zeros_like(S))
+        padded = np.zeros(self._S.shape)
+        padded[:count, :count] = S
+        self._S.from_numpy(padded)
+        self.ready = True
+        self.last_report = {
+            **report,
+            "columns_dropped": len(self._columns) * self._world - count,
+            "assemblies": int(self.assemblies),
+        }
+        return dict(self.last_report)
+
+    def apply(self, y, r) -> None:
+        """``y = Z S Z^T r``, complete on every stored entry; ``r`` is read on owned free entries."""
+        if not self.ready:
+            raise ValueError("the coarse space has no S: call assemble() for this operator first")
+        self._mask(self._w, r)
+        if self.exchange is not None:
+            self.exchange.refresh(self._w)
+        self._c.fill(0.0)
+        for slot, column in self._mine:
+            self._dot_vector(self._c, slot, column, self._w)
+        if self._world > 1:
+            self.space.provider.reduce_lanes(self._c, self.count, "sum")
+        _small_matvec(self._g, self._S, self._c, self.count)
+        _zero(self._w)
+        for slot, column in self._mine:
+            _axpy_indexed(self._w, self._g, slot, 1.0, column)
+        if self.exchange is not None:
+            self.exchange.assemble(self._w)
+        _copy_into(y, self._w)
+        self.apply_calls += 1
+
+    work = CoarseSpace.work
+
+
+class PieceDeflatedPreconditioner(DeflatedPreconditioner):
+    """``P + Q`` with ``Q`` from a :class:`PieceCoarseSpace`, for PCG on several ranks.
+
+    The sum is SPD for an SPD ``P``. The hybrid form is not offered here: it is not symmetric.
+
+    A tangent that is not positive on the coarse space (softening, buckling) has no SPD
+    correction. The apply is then ``P`` until the next operator, with a warning, so the
+    preconditioner stays SPD and the Krylov solver meets such a tangent as with ``P`` alone.
+
+    Args:
+        base: the preconditioner ``P``, SPD and qualified on several ranks with ghosts: a class
+            with a pointwise apply (block Jacobi, diagonal) or one that sets
+            ``EXCHANGES_GHOSTS``.
+        coarse: the :class:`PieceCoarseSpace`; while it is empty the apply is ``P``.
+        make_field: a field of the solver's layout.
+        revision_provider: zero-argument callable whose value changes whenever the operator of
+            ``coarse`` does, equal on every rank. While it stands, :meth:`assemble` keeps the
+            coarse inverse, or the finding that the operator is not positive, and refreshes the
+            base alone. ``None``: every :meth:`assemble` builds the coarse inverse.
+    """
+
+    COLLECTIVE_APPLY = True
+    EXCHANGES_GHOSTS = True
+
+    def __init__(
+        self,
+        base: PreconditionerBase,
+        *,
+        coarse: PieceCoarseSpace,
+        make_field,
+        revision_provider: Callable[[], object] | None = None,
+    ):
+        if not (has_pointwise_apply(base) or exchanges_ghosts(base)):
+            refuse_distributed_solver(
+                f"{type(self).__name__} with {type(base).__name__}",
+                coarse.space.provider.world_size(),
+                "its base has neither a pointwise apply nor one that exchanges its ghosts",
+            )
+        super().__init__(
+            base.apply, apply_A=None, coarse=coarse, make_field=make_field, form="additive"
+        )
+        self.base = base
+        self._revision_provider = revision_provider
+        self._built_revision: object = None
+
+    def assemble(self) -> None:
+        """Refresh the base and, for a new operator, the coarse space; a collective.
+
+        Raises:
+            CollectiveFailure: on every rank of several, a base, coarse space or revision
+                provider that failed on some rank, or ranks with another class of base or of
+                which only some have a new operator. On one rank the failure is raised as it is.
+        """
+        kind = f"{type(self.base).__module__}.{type(self.base).__qualname__}"
+        agree = self.coarse.space.agree
+        error = revision = None
+        try:
+            if self._revision_provider is not None:
+                revision = self._revision_provider()
+        except Exception as exc:  # the peers must not wait for this rank
+            error = exc
+        unchanged = revision is not None and revision == self._built_revision
+        # The class decides which collectives an apply makes, and a base may make some here
+        # already; an unchanged operator skips those of the coarse space.
+        agree(
+            (zlib.crc32(kind.encode()), unchanged),
+            error=error,
+            names=("class of the base", "whether the operator is new"),
+            what="deflated preconditioner",
+        )
+        try:
+            self.base.assemble()
+        except Exception as exc:  # whatever it is, the peers must not wait for this rank
+            error = exc
+        agree((), error=error, what="base preconditioner")
+        if unchanged:
+            return
+        self._built_revision = None
+        try:
+            self.coarse.assemble()
+        except (ValueError, CollectiveFailure) as exc:
+            if not self.coarse.not_positive:
+                raise
+            logger.warning("no coarse correction for this operator: %s", exc)
+            self.coarse.last_report = {"dimension": self.coarse.count, "disabled": True}
+        self._built_revision = revision
+
+    def apply(self, z, r) -> None:
+        """``z = P r + Q r``; ``z = P r`` without a coarse inverse."""
+        if self.coarse.last_report is None:
+            raise RuntimeError(
+                "PieceDeflatedPreconditioner.apply needs a coarse space whose assemble() succeeded"
+            )
+        super().apply(z, r)
 
 
 class RitzCoarseSpaceBuilder:

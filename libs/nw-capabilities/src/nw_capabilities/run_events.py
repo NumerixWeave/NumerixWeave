@@ -23,8 +23,11 @@ from .contracts import (
     Severity,
 )
 
-RUN_EVENT_VERSION = SemanticVersion(major=1, minor=0, patch=0)
+RUN_EVENT_VERSION = SemanticVersion(major=1, minor=1, patch=0)
 STRUCTURED_EVENT_PREFIX = "NW_RUN_EVENT "
+#: Where an application writes the full error of a failed run. Its event names only the kind of
+#: error, because an event can leave the machine and an error text can hold anything.
+FAILURE_FILE = "failure.txt"
 
 
 @dataclass(frozen=True)
@@ -106,7 +109,12 @@ def parse_process_line(line: str, stream: LogStream) -> ParsedProcessLine:
             text = log.get("text") if isinstance(log, dict) else None
             if not isinstance(text, str):
                 return _plain_log(line, stream)
-            return ParsedProcessLine(kind=kind, payload={"log": RunLog(stream=stream, text=text)})
+            rank = log.get("rank")
+            known = isinstance(rank, int) and not isinstance(rank, bool) and rank >= 0
+            return ParsedProcessLine(
+                kind=kind,
+                payload={"log": RunLog(stream=stream, text=text, rank=rank if known else None)},
+            )
     except ValidationError:
         return _plain_log(line, stream)
     details = raw.get("details", {})
@@ -210,6 +218,7 @@ class OrderedRunEvents:
 
 
 __all__ = [
+    "FAILURE_FILE",
     "RUN_EVENT_VERSION",
     "STRUCTURED_EVENT_PREFIX",
     "ArtifactAnnouncement",

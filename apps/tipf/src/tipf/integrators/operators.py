@@ -15,6 +15,7 @@ from tipf.stencils.iso_divergence import (
     iso_divergence_on_gradient_scalar_compact_karma,
 )
 from tipf.stencils.laplacian import laplacian_3pt_2d, laplacian_3pt_3d
+from tisolvers.utils import native_field
 from tisolvers.utils.layout import Layout
 
 __all__ = [
@@ -453,22 +454,17 @@ class FieldAdapter:
                 "silent cast and break the bit-exact round-trip."
             )
 
-    @ti.kernel
-    def _copy(self, dst: ti.template(), src: ti.template()):
-        for I in ti.grouped(src):
-            dst[I] = src[I]
-
     def to_solver(self, grid_field, solver_field) -> None:
         """Copy a tipf grid field into a solver-layout field (bit-exact)."""
         self._check(grid_field, "grid_field")
         self._check(solver_field, "solver_field")
-        self._copy(solver_field, grid_field)
+        native_field.copy(solver_field, grid_field)
 
     def from_solver(self, solver_field, grid_field) -> None:
         """Copy a solver-layout field back into a tipf grid field (bit-exact)."""
         self._check(solver_field, "solver_field")
         self._check(grid_field, "grid_field")
-        self._copy(grid_field, solver_field)
+        native_field.copy(grid_field, solver_field)
 
 
 @ti.data_oriented

@@ -1,0 +1,12 @@
+# Hand-written stand-in for the MechDSL input of the example package.
+kind: hardening/1
+name: SwiftJ2
+version: "1"
+licence: MIT
+parameters:
+  sigma0: {units: Pa, min: 0.0, min_open: true}
+  K: {units: Pa, min: 0.0}
+  n: {units: "1", min: 0.0, min_open: true, max: 1.0}
+  p0: {units: "1", min: 1.0e-8}
+radius: sigma0 + K * ((p + p0)**n - p0**n)
+p_max: 10.0

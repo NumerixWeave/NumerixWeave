@@ -71,7 +71,9 @@ def _damage(pf_type: str) -> dict:
 def _run(tmp_path, bcs, *, pf_type="spall", formulation="small_strain", principal=None, **kw):
     nx = kw.pop("nx", 2)
     mesh = eb.write_bar(tmp_path / "bar.inp", (0,) * nx)
-    pf = {"pf_type": pf_type, "params": dict(PF_PARAMS)}
+    # This degradation is concave at zero damage: with a drive above about Gc / (2 ell) the phase
+    # equation has no stable solution and its CG solve fails. The drive does not depend on Gc.
+    pf = {"pf_type": pf_type, "params": {**PF_PARAMS, "Gc": 1.0e9}}
     raw = eb.bar_config(
         mesh,
         tmp_path / "out",

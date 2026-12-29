@@ -566,3 +566,44 @@ def _gradient_matrix(sim):
 
     fill()
     return out.to_numpy()
+
+
+# ---- PF_dE: the energy change of a box solve, formed per Gauss point in f64 ----
+
+
+def _energy_change(sim, integ, phi_new, phi_old):
+    n = sim.Nnodes
+    new = ti.field(ti.f64, shape=(n,))
+    old = ti.field(ti.f64, shape=(n,))
+    new.from_numpy(np.asarray(phi_new, dtype=np.float64))
+    old.from_numpy(np.asarray(phi_old, dtype=np.float64))
+    out = ti.field(ti.f64, shape=3)
+    integ.PF_dE(new, old, out)
+    return out.to_numpy()
+
+
+@pytest.mark.parametrize("law", sorted(_LAWS))
+@pytest.mark.parametrize("element", sorted(_ELEMENTS))
+def test_energy_change_is_the_difference_of_the_energy_whose_gradient_is_pf_r(element, law):
+    """``PF_dE(new, old)`` is ``E(new) - E(old)`` of the energy above, drive frozen at ``old``."""
+    sim, integ = _rig(element, law)
+    n = sim.Nnodes
+    phi_old, step, _rng = _energy_state(n, 7)
+    phi_new = np.clip(phi_old + step, 0.0, 1.0)
+    e_new = _energy_at(sim, integ, phi_old, phi_new - phi_old)
+    e_old = _energy_at(sim, integ, phi_old, np.zeros(n))
+    change, scale, nonfinite = _energy_change(sim, integ, phi_new, phi_old)
+    assert nonfinite == 0
+    np.testing.assert_allclose(scale, abs(e_new) + abs(e_old), rtol=1e-13)
+    assert abs(change - (e_new - e_old)) <= 1e-12 * scale, (change, e_new - e_old)
+
+
+def test_energy_change_of_unchanged_or_nonfinite_fields():
+    """Unchanged elements add exactly zero; a non-finite nodal value is counted, not summed."""
+    sim, integ = _rig("hex8", "wu")
+    n = sim.Nnodes
+    phi, _step, _rng = _energy_state(n, 3)
+    np.testing.assert_array_equal(_energy_change(sim, integ, phi, phi), [0.0, 0.0, 0.0])
+    poisoned = phi.copy()
+    poisoned[2] = np.nan
+    np.testing.assert_array_equal(_energy_change(sim, integ, poisoned, phi), [0.0, 0.0, 1.0])

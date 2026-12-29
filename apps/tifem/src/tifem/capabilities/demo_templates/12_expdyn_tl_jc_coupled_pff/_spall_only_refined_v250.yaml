@@ -1,0 +1,141 @@
+# =============================================================================
+# Demo 12 — SPALL-ONLY variant (refined mesh, v0 = -250 m/s)
+# -----------------------------------------------------------------------------
+# Derived from refined_config.yaml. Switches pf_type from "coupled" to "spall"
+# and trims the PF_model to a flat PFParams using the Zhang 2023 spall PF-CZM
+# preset (volumetric-tensile driver only). Initial impact velocity is raised
+# to -250 m/s to guarantee high strain and exercise the spall threshold.
+#
+# Physics activated:
+#   * Total-Lagrangian + Johnson-Cook viscoplasticity (locally adiabatic).
+#   * Spall phase-field fracture: driver is psi_drive_spall (K * <tr(eps)>+^2),
+#     governing tensile-pulse-driven fracture. ASB / shear PF is OFF.
+# =============================================================================
+
+name: sim12_spall_only_refined_v250
+
+mesh:
+  # 52 x 52 x 520 cubes, h = 5/52 mm = 0.096 mm, so the seed's ell0/h = 1.30 (the
+  # seed guard needs >= 1). Not committed (~200 MB): run.py builds it on first use.
+  file: meshes/impact_bar_n52.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall                     # spall-only: volumetric-tensile driver
+    initial_damage:
+      - type: pattern
+        pattern: penny
+        family: pfczm                    # the material's family (zhang_spall_pfczm)
+        # Soft midspan penny seed (d0=0.1) — biases spall localization at the
+        # tensile-reflection focus without dictating the answer. Normal aligns
+        # with the impact axis so the longitudinal tensile pulse opens it.
+        center: [0.0, 0.0, 25.0e-3]
+        normal: [0.0, 0.0, 1.0]
+        radius: 1.50e-3
+        d0: 0.1                          # mild seed; full damage must still nucleate
+        profile: gaussian
+        ell0: 1.250e-04                  # match PF length b
+        Gf: 2.7e3
+        ft: 0.85e9                       # match the material's spall ft
+        E0: 210.0e9
+        grid_size: [128, 128, 128]
+        spacing: 3.750e-05               # ~ell0 / 3
+        residual_tol: 1.0e-5
+        use_laplacian_history: true
+    solver_approach: history           # history-variable PFF — proven stable on refined v=-250 (demo 17)
+    pf_viscosity: 0.0
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Elastic:
+      E: 210.0e9                       # AISI 4340 steel
+      nu: 0.30
+      rho: 7850.0
+    Plastic:
+      A: 792.0e6                       # initial yield [Pa]
+      B: 510.0e6                       # hardening modulus [Pa]
+      n: 0.26
+      C: 0.014
+      m: 1.03
+      edot0: 1.0
+      T_ref: 293.0
+      T_melt: 1793.0
+    Thermal:
+      thermal_expansion: 12.0e-6
+      specific_heat: 450.0
+      QT_factor: 0.9
+      conductivity: 50.0
+    PF_model:
+      pf_type: spall                   # flat PFParams below (no asb sub-section)
+      params:
+        # Zhang 2023 spall PF-CZM preset — same numbers as the coupled
+        # config's `spall` sub-block, kept identical so this variant is a
+        # clean "ablate ASB" comparison.
+        model: zhang_spall_pfczm
+        Gf: 2.7e3                      # spall fracture energy [J/m^2]
+        ft: 0.85e9                     # spall tensile strength [Pa] (15% below 1.0 GPa)
+        b: 1.250e-04                   # phase-field length scale [m] (refined mesh)
+        volumetric_tangent: elastic_bulk  # K = E/(3(1-2nu))
+        kappa: 1.0e-8
+        eta_d: 1.0e-6
+
+boundary_conditions:
+  initial_velocity:
+    - region: all
+      components: [z]
+      value: &impact_speed -250.0      # raised from -200 m/s to guarantee spall activation
+  dirichlet:
+    - field: velocity
+      region: impact_face
+      components: [z]
+      value:
+        type: cosine_ramp
+        start: *impact_speed
+        end: 0.0                       # rigid-wall state after the brake window
+        t_start: 0.0
+        t_end: 5.0e-6
+
+solver:
+  time:
+    total: 100.0e-6
+    dt: auto
+    cfl_factor: 0.4                    # matches v_neg200_ft085_cfl04_DONE; cfl=0.6 diverges near spall localization
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+  damage:
+    type: staggered_iteration
+    max_stagger: 1                     # history approach: single linear PF solve per step
+    stagger_tol: 1.0e-4
+    phi_solver:
+      type: fista                     # tisolvers box solve on [d_old, 1] with the history drive
+      rtol: 1.0e-5
+      maxiter: 500
+      preconditioner: diagonal
+
+output:
+  directory: results/spall_only_refined_v250
+  mode: time_interval
+  time_interval: 2.0e-7                # write every 0.2 us
+  frequency: 50
+  format: vtu
+  fields: [displacement, velocity, stress, strain, phase_field, peeq, temperature]
+
+debug:
+  step_diagnostics_csv: results/spall_only_refined_v250/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

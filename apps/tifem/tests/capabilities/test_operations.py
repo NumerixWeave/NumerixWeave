@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from nw_capabilities.contracts import (
+    SUMMARIZE_RUN_OPERATION_ID,
     ErrorCode,
     OperationRequest,
     OperationSafety,
@@ -36,7 +37,12 @@ def test_provider_exposes_operation_specs_and_their_schema_bundles() -> None:
     operation_ids = {item.id for item in provider.operations()}
     schema_ids = {item.schema_id for item in provider.schemas()}
 
-    assert operation_ids == {MESH_INSPECT_OPERATION_ID, FLOWTRACE_PREVIEW_OPERATION_ID}
+    assert operation_ids == {
+        MESH_INSPECT_OPERATION_ID,
+        SUMMARIZE_RUN_OPERATION_ID,
+        FLOWTRACE_PREVIEW_OPERATION_ID,
+        "case.generate.block",
+    }
     assert all(spec.input_schema.schema_id in schema_ids for spec in provider.operations())
     assert all(spec.output_schema.schema_id in schema_ids for spec in provider.operations())
 
@@ -131,8 +137,8 @@ def test_mesh_inspection_wraps_the_real_probe_for_a_repository_demo(demo_meshes)
     assert result.inspection.fact("Element type").value == "hex8"  # type: ignore[union-attr]
     assert result.inspection.fact("Volume tag count").value > 0  # type: ignore[union-attr]
     node_sets = next(table for table in result.inspection.tables if table.title == "Node sets")
-    assert ("bottom",) in node_sets.rows
-    assert ("top",) in node_sets.rows
+    assert "bottom" in {row[0] for row in node_sets.rows}
+    assert "top" in {row[0] for row in node_sets.rows}
 
 
 def test_resource_catalog_revisions_are_resource_scoped_and_large_catalogs_are_searchable(

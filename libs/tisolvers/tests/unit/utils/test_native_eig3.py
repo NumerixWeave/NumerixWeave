@@ -430,15 +430,18 @@ def test_chebyshev_block_scaling_nonfinite_block_is_nan_on_both_paths(taichi_sui
 
 
 @pytest.mark.bit_identity
-def test_chebyshev_block_scaling_default_path_is_the_reference_bitwise():
-    """With the switch off the scaling compiles the reference, on any Taichi. Exact: one
-    path against itself on one machine, strict math."""
+def test_chebyshev_block_scaling_default_path_is_the_selected_path_bitwise():
+    """Without an override the scaling compiles the path the selection picks here. Exact:
+    one path against itself on one machine, strict math."""
     _require_f64_backend()
     blocks = _blocks(20261214)
     keep = []
     default = _chebyshev_R(blocks, None, None, keep)
-    reference = _chebyshev_R(blocks, None, _nw_engine.REFERENCE, keep)
-    np.testing.assert_array_equal(default, reference)
+    path = _nw_engine.REFERENCE
+    if eig3.eig3_selected_path(ti.f64) == _nw_engine.NATIVE:
+        path = _nw_engine.NATIVE
+    chosen = _chebyshev_R(blocks, None, path, keep)
+    np.testing.assert_array_equal(default, chosen)
 
 
 # --------------------------------------------------------------------------
@@ -691,13 +694,26 @@ def test_vcycle_pcg_native_matches_reference(vcycle_solves):
 # Path selection
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == eig3.EIG3_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype):
+    """On an engine that provides both operations the default is native in f64 on x64, arm64
+    and CUDA and the reference elsewhere; the reference override and upstream Taichi always
+    give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(
+        _nw_engine, "engine", lambda: _FakeEngine(eig3.EIG3_MIN_CAPABILITIES_VERSION)
+    )
     previous = _nw_engine.set_path_override(None)
     try:
-        for dtype in (ti.f32, ti.f64):
-            assert eig3.eig3_selected_path(dtype) == _nw_engine.REFERENCE
-        assert not eig3.use_native_eig3()
+        native = dtype == ti.f64 and arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert eig3.eig3_selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert eig3.eig3_selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert eig3.eig3_selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 

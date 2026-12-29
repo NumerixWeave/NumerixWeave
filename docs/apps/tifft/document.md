@@ -132,7 +132,7 @@ The package has 127 Python source files.
 |---|---:|---|
 | `Math` | 8 | Tensor operations, Taichi FFT reference, PyTorch FFT backend, RFFT experiments/tests. |
 | `Operators` | 9 | Frequency vectors and Green-operator kernels. |
-| `Sim_managers` | 63 | Config schema, factories, strategies, unified manager, precision checks, bridge wiring. |
+| `Sim_managers` | 66 | Config schema, factories, strategies, unified manager, precision checks, bridge wiring. |
 | `SimManager` | 3 | Older simulation data/manager stack used through bridge paths. |
 | `IOPost` | 7 | Output, post-processing, weave conversion/generation helpers. |
 | `PreCond` | 4 | Homogenized preconditioner helpers. |
@@ -149,8 +149,8 @@ Root schema: `tifft.Sim_managers.config.schema.SimConfig`.
 
 Important nested models include `GridConfig`, `LoadingConfig`,
 `FFTSolverConfig`, `MechanicalSolverConfig`, `DamageSolverConfig`,
-`PhysicsConfig`, `MaterialConfig`, `OutputConfig`, `OptimizationConfig`, and
-`DebugConfig`.
+`PhysicsConfig`, `MaterialConfig`, `OutputConfig`, `RestartConfig`,
+`OptimizationConfig`, and `DebugConfig`.
 
 Source-visible constraints include:
 

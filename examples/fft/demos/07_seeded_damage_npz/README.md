@@ -114,7 +114,7 @@ straight from the per-step NPZ):
 
 The headline's `converged` flag is **not**
 `diagnostics["pff"]["converged"]`. That field is
-`final_delta < stagger_tol` — a cross-stagger fixed-point check
+`final_delta < stagger_phi_tol` — a cross-stagger fixed-point check
 (`stagger_iter` in `PFFSubSolver.solve`) meant for `max_stagger > 1`
 mech↔PF coupling. At `max_stagger: 1` (this demo, like demos 01 and 02:
 a single outer stagger per step) it

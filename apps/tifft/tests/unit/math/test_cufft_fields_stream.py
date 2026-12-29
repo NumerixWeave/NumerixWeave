@@ -9,6 +9,7 @@ or force the measurement path on an older CUDA engine with
 import json
 import logging
 from contextlib import ExitStack, nullcontext
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -20,6 +21,79 @@ from tifft.Math import cufft_fields
 from tifft.Math.cufft_fields import MechanicalFieldProjector, _engine_stream
 from tifft.Operators.GOps import GOps
 from tifft.Sim_managers import unified_manager
+
+
+@dataclass(frozen=True)
+class _BufferInfo:
+    ptr: int = 32
+    contiguous: bool = True
+    strides: tuple = (8,)
+    nbytes: int = 48
+    context: int = 7
+
+
+@pytest.mark.parametrize("mode", ["supported", "unsupported", "missing"])
+def test_field_pointer_engine_entry(monkeypatch, mode):
+    nw = SimpleNamespace(supports=Mock(return_value=mode != "unsupported"))
+    if mode != "missing":
+        nw.device_buffer = Mock(spec=[], return_value=_BufferInfo())
+    monkeypatch.setattr(ti, "nw", nw, raising=False)
+    projector = object.__new__(MechanicalFieldProjector)
+    projector._device_buffer = cufft_fields._engine_device_buffer()
+    projector.real_width = 8
+    projector.ctx = SimpleNamespace(value=7)
+    projector._sampled_pointer = Mock(spec=[], return_value=64)
+    field = object()
+    if mode != "supported":
+        assert projector._pointer(field, 6) == 64
+        projector._sampled_pointer.assert_called_once_with(field, 6)
+        return
+    nw.supports.assert_called_once_with("runtime.device_buffer", arch=ti.cuda)
+    assert projector._pointer(field, 6) == 32
+    nw.device_buffer.assert_called_once_with(field)
+    for change, reason in [
+        ({"contiguous": False}, "not contiguous: byte strides"),
+        ({"nbytes": 40}, "not contiguous: expected"),
+        ({"context": 8}, "context"),
+        ({"ptr": 24}, "aligned"),
+    ]:
+        nw.device_buffer.return_value = replace(_BufferInfo(), **change)
+        with pytest.raises(RuntimeError, match=reason):
+            projector._pointer(field, 6)
+    nw.device_buffer.side_effect = TypeError("shared dense block")
+    with pytest.raises(RuntimeError, match="not contiguous: shared dense block"):
+        projector._pointer(field, 6)
+    projector._sampled_pointer.assert_not_called()
+
+
+def test_vector_workspace_exports_both_fields_without_a_sampling_tree(monkeypatch):
+    real, spec = object(), object()
+    fields = Mock(side_effect=[real, spec])
+    builder = Mock()
+    export = Mock(spec=[], side_effect=[_BufferInfo(nbytes=192), _BufferInfo(ptr=256, nbytes=384)])
+    monkeypatch.setattr(
+        ti,
+        "nw",
+        SimpleNamespace(supports=lambda *a, **kw: True, device_buffer=export),
+        raising=False,
+    )
+    monkeypatch.setattr(ti, "field", fields)
+    monkeypatch.setattr(ti, "FieldsBuilder", builder)
+    monkeypatch.setattr(cufft_fields.c, "CDLL", lambda name: object())
+    monkeypatch.setattr(cufft_fields, "_open_cufft", object)
+    monkeypatch.setattr(MechanicalFieldProjector, "_plan", lambda *args: None)
+
+    def bind(lib, name, *args):
+        if name in {"cuCtxGetCurrent", "cuDevicePrimaryCtxRetain"}:
+            return lambda out, *args: setattr(out._obj, "value", 7)
+        return lambda *args: None
+
+    monkeypatch.setattr(cufft_fields, "_bind", bind)
+    projector = MechanicalFieldProjector(SimpleNamespace(dims=(2, 2, 2)), vector_green=True)
+    assert [call.args for call in export.call_args_list] == [(real,), (spec,)]
+    assert (projector.real_ptr, projector.spec_ptr) == (32, 256)
+    assert fields.call_count == builder.call_count == 2
+    assert not hasattr(projector, "addresses")
 
 
 @pytest.fixture

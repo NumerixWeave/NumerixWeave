@@ -54,6 +54,7 @@ class LockstepWorld:
         """
         if len(programs) != self.size:
             raise ValueError(f"need {self.size} programs, got {len(programs)}")
+        self._turn = 0  # the last run of this world left the turn after its last rank
         results = [None] * self.size
         errors: list = [None] * self.size
 
@@ -140,6 +141,9 @@ class RankReductions:
     def world_size(self) -> int:
         return self._world.size
 
+    def rank(self) -> int:
+        return self._rank
+
     def _floats(self, values, op):
         self.calls += 1
         row = tuple(float(np.float64(v)) for v in values)
@@ -156,6 +160,12 @@ class RankReductions:
 
     def or_bits(self, value):
         self.calls += 1
+        # The provider contract (tidist, SerialReductions): checked before the collective,
+        # so a bad value fails on the rank that passed it while its peers wait.
+        if isinstance(value, float):
+            raise TypeError(f"or_bits takes an integer, got {value!r}")
+        if not 0 <= int(value) < 2**63:
+            raise ValueError(f"or_bits takes a value in [0, 2**63), got {int(value)}")
 
         def fold(rows):
             acc = 0
@@ -174,6 +184,48 @@ class RankReductions:
             acc = {"sum": np.add, "max": np.maximum, "min": np.minimum}[op](acc, row)
         host[:lanes] = acc.astype(host.dtype)
         field.from_numpy(host)
+
+
+class FoldingRankReductions(RankReductions):
+    """Like :class:`RankReductions`, but each rank folds the gathered rows itself.
+
+    Every rank gets its own result object computed from the same rows, so a test can see
+    that a decision taken on reduced values is the same on every rank without the ranks
+    sharing one Python object.
+    """
+
+    def _floats(self, values, op):
+        self.calls += 1
+        row = tuple(float(np.float64(v)) for v in values)
+        rows = self._world._collective(self._rank, row, list)
+        return _fold_floats(op)([tuple(r) for r in rows])
+
+
+class DeviceRankReductions(RankReductions):
+    """A provider with the device route. ``host`` lists the reductions of host values."""
+
+    def __init__(self, world, rank):
+        super().__init__(world, rank)
+        self.host = []
+
+    def reduces_on_device(self):
+        return True
+
+    def sum_floats(self, values):
+        self.host.append("sum")
+        return super().sum_floats(values)
+
+    def max_floats(self, values):
+        self.host.append("max")
+        return super().max_floats(values)
+
+    def reduce_scalars(self, fields, op):
+        assert len({f.dtype for f in fields}) == 1
+        assert len(fields) <= 128
+        fold = {"sum": super().sum_floats, "max": super().max_floats}[op]
+        values = fold(tuple(float(f[None]) for f in fields))
+        for f, value in zip(fields, values, strict=True):
+            f[None] = value
 
 
 class ScalingReductions:

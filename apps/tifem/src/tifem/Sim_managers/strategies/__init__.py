@@ -27,6 +27,9 @@ from tifem.Sim_managers.strategies.implicit_dynamic import (
 )
 from tifem.Sim_managers.strategies.quasi_static import QuasiStaticStrategy
 from tifem.Sim_managers.strategies.quasi_static_gtn import QuasiStaticGTNStrategy
+from tifem.Sim_managers.strategies.quasi_static_monolithic import (
+    QuasiStaticMonolithicStrategy,
+)
 from tifem.Sim_managers.strategies.staggered import (
     StaggeredMultiPhysicsStrategy,
 )
@@ -41,6 +44,7 @@ __all__ = [
     "ExplicitForwardEulerPFFStrategy",
     "ImplicitDynamicStrategy",
     "QuasiStaticGTNStrategy",
+    "QuasiStaticMonolithicStrategy",
     "QuasiStaticStrategy",
     "SolveStrategyBase",
     "SolveStrategyOrchestrator",
@@ -138,6 +142,13 @@ class SolveStrategyOrchestrator:
             and getattr(physics.damage, "solver_approach", None) == "explicit"
         ):
             strategy_cls = ExplicitForwardEulerPFFStrategy
+
+        # ``coupling_mode == "monolithic"`` is a sub-axis of (quasi_static, phase_field).
+        if (
+            strategy_cls is QuasiStaticStrategy
+            and getattr(physics, "coupling_mode", None) == "monolithic"
+        ):
+            strategy_cls = QuasiStaticMonolithicStrategy
 
         return strategy_cls
 

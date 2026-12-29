@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "nw-tifft"
-version = "0.3.1"
+version = "0.4.0"
 description = "Taichi-based FFT–Galerkin framework for GPU-accelerated micromechanics and homogenization"
 readme = "README.md"
 requires-python = ">=3.12, <3.13"
@@ -47,10 +47,13 @@ dependencies = [
     "opt_einsum>=3.4.0",
     "h5py>=3.13",
     "meshio>=5.3.5",
-    "nw-ticonstit>=0.18.0,<0.19",
-    "nw-tisolvers>=0.3.0,<0.4",
-    "nw-tiprpo>=0.6.0,<0.7",
-    "nw-capabilities>=0.2.0,<0.3",
+    "nw-ticonstit>=0.20.0,<0.21",
+    "nw-tisolvers>=0.5.0,<0.6",
+    "nw-tiprpo>=0.7.0,<0.8",
+    # tidist: the slab-distributed transform (tifft.Math.distributed_fft, experimental). Its
+    # transports' heavy dependencies (mpi4py) are tidist extras, not core.
+    "nw-tidist>=0.2.0,<0.3",
+    "nw-capabilities>=0.3.0,<0.4",
 ]
 
 [project.optional-dependencies]
@@ -102,6 +105,7 @@ module-name = ["tifft", "tifft_capability_descriptor"]
 # ruff's built-in defaults (a much smaller ruleset) instead of the workspace
 # ruleset in the root pyproject.
 extend = "../../pyproject.toml"
+extend-exclude = ["src/tifft/capabilities/demo_templates"]
 
 # SIM102/SIM108 are ignored for the same reason across every Taichi member:
 # `ti.static(...)` marks a *compile-time* branch, so collapsing

@@ -61,7 +61,7 @@ def returns():
     gc.collect()
     ti.reset()
     ti.init(
-        arch=ti.cpu,
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
         default_fp=ti.f64,
         **_TI_CACHE,
         cfg_optimization=False,
@@ -70,6 +70,10 @@ def returns():
     if not _engine_has_lu9():
         pytest.skip("this Taichi has no NW_Engine 9x9 LU for f64 on this backend")
     previous = _nw_engine.set_path_override(None)
+    # Off means the reference here: with an empty qualified set only the opt-in selects the
+    # native pair, so the comparison is native against reference.
+    patch = pytest.MonkeyPatch()
+    patch.setattr(gsr, "_LU_QUALIFIED", frozenset())
     mat = orc.base_material()
     crit = support.KnottedHillSDCriterion()
     crit.configure(mat["crit"])
@@ -81,6 +85,7 @@ def returns():
     assert gsr._lu9_selected_path(ti.f64) == _nw_engine.REFERENCE
     assert gsr._lu9_selected_path(ti.f64, on.native_lu9) == _nw_engine.NATIVE
     yield {"off": off, "on": on, "crit": crit, "car": car}
+    patch.undo()
     _nw_engine.set_path_override(previous)
     gc.collect()
     ti.reset()

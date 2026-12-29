@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 import warnings
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -19,17 +20,22 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PositiveInt,
     SerializerFunctionWrapHandler,
+    ValidationError,
     field_validator,
     model_serializer,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from nw_capabilities.experimental import (
     experimental_field,
     experimental_values,
     require_experimental_opt_in,
 )
+from tifft.parallel.admission import refusal_message, x_slab_refusals
+from tifft.Sim_managers.config.restart import restart_refusals
 from tifft.Sim_managers.config.variational_energy import VariationalEqualGcInterfaceConfig
 from tifft.Sim_managers.precision import MPS_F64_ERROR
 from tiprpo.pre import (
@@ -38,6 +44,7 @@ from tiprpo.pre import (
 
 # Same class object as tiprpo's (identity, not a copy).
 from tiprpo.pre.loading import evaluate_time_varying
+from tisolvers.block_fallback import BlockFallback
 
 MicrostructureConfig = TiprpoMicrostructureConfig
 """Re-export of ``tiprpo.pre.microstructure.schema.MicrostructureConfig``.
@@ -49,6 +56,17 @@ This is the *same class object* — not a copy or subclass. Callers can do::
 and ``MicrostructureConfig is tiprpo.pre.microstructure.schema.MicrostructureConfig``
 will be ``True``.
 """
+
+
+def _error_at(message: str, value: Any, *location: str | int) -> ValidationError:
+    """An error at ``location``, relative to the model whose validator raises it.
+
+    A plain ``ValueError`` from a model validator points at the whole model.
+    """
+    return ValidationError.from_exception_data(
+        "SimConfig",
+        [{"type": PydanticCustomError("value_error", message), "loc": location, "input": value}],
+    )
 
 
 def resolve_torch_device(torch_device: str, *, allow_mps: bool = True) -> str:
@@ -449,8 +467,8 @@ class PFParams(BaseModel):
             "requires model='smeared_cohesive'."
         ),
     )
-    Gc: float = Field(gt=0, description="Critical energy release rate")
-    ell: float = Field(gt=0, description="Length scale parameter")
+    Gc: float = Field(gt=0, allow_inf_nan=False, description="Critical energy release rate")
+    ell: float = Field(gt=0, allow_inf_nan=False, description="Length scale parameter")
     ell_axes: tuple[float, float, float] | None = Field(
         default=None,
         json_schema_extra=experimental_field(),
@@ -507,6 +525,7 @@ class PFParams(BaseModel):
     )
     dev_degradation_beta: float = Field(
         gt=0,
+        allow_inf_nan=False,
         default=1.0,
         description=(
             "OPT-IN rate scaling of a SECOND degradation function applied to "
@@ -548,6 +567,13 @@ class PFParams(BaseModel):
         """Anisotropic ``ell_axes`` require AT1 (canonical, xi = 1); the mass term is unvalidated otherwise."""
         if self.ell_axes is None:
             return self
+        if type(self) is not PFParams:
+            raise _error_at(
+                "composite_boxel.pf.ell_axes is not supported; per-axis lengths are wired "
+                "for materials[].PF_model.params only.",
+                self.ell_axes,
+                "ell_axes",
+            )
         for axis, value in zip("xyz", self.ell_axes, strict=True):
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(
@@ -577,9 +603,11 @@ class PFParams(BaseModel):
     def _validate_parameterization(self) -> PFParams:
         if self.yarn_cohesive is not None:
             if type(self) is not PFParams:
-                raise ValueError(
+                raise _error_at(
                     "yarn_cohesive is a material PF_model block (a pure yarn phase); "
-                    "composite_boxel.pf carries the interface family directly."
+                    "composite_boxel.pf carries the interface family directly.",
+                    self.yarn_cohesive.model_dump(mode="json"),
+                    "yarn_cohesive",
                 )
             if self.model != "smeared_cohesive":
                 raise ValueError("PFParams.yarn_cohesive requires model='smeared_cohesive'")
@@ -1759,6 +1787,42 @@ class DamageSolverConfig(BaseModel):
         return resolve_damage_irreversibility(self.irreversibility, self.phi_solver.type)
 
 
+#: Fields that every small-strain case can write; at finite strain all but the first two.
+_COMMON_OUTPUT_FIELDS = (
+    "stress",
+    "strain",
+    "damage",
+    "damage_full",
+    "damage_prev_full",
+    "History",
+    "peeq",
+    "El_Temp",
+    "phase_indicator",
+)
+_FINITE_STRAIN_OUTPUT_FIELDS = ("P", "F")
+_SMALL_STRAIN_OUTPUT_FIELDS = ("stress", "strain")
+_COMPOSITE_BOXEL_OUTPUT_FIELDS = (
+    "combo_kind",
+    "combo_pair_code",
+    "combo_c_plus",
+    "combo_normal",
+    "physical_phase_fractions",
+    "interface_z",
+    "interface_s",
+    "interface_traction",
+    "interface_sheet_id",
+    "combo_local_iterations",
+    "combo_backprojection_count",
+    "combo_local_converged",
+    "combo_failure_reason",
+    "combo_a",
+    "combo_J_plus",
+    "combo_J_minus",
+)
+#: The damage of one named channel, such as fiber rupture.
+_CHANNEL_OUTPUT_FIELD = re.compile(r"damage_\w+_full")
+
+
 class OutputConfig(BaseModel):
     """Simulation output configuration.
 
@@ -1774,10 +1838,13 @@ class OutputConfig(BaseModel):
     time_interval: float | None = Field(default=None, gt=0)
     format: Literal["vtu", "npz", "vti", "fastdump"] = "vti"
     fields: list[str] = Field(
-        default_factory=lambda: ["displacement", "stress", "strain"],
+        default_factory=lambda: ["stress", "strain"],
         description=(
             "Names looked up by SimDataBridge.field_provider at output cadence. "
-            "Unknown names raise KeyError. Optional composite-boxel diagnostics "
+            "Every case has damage, History, peeq, El_Temp and phase_indicator; "
+            "formulation='small_strain' adds stress and strain (its default), "
+            "formulation='finite_strain' P and F (its default). "
+            "Unknown names are refused. Optional composite-boxel diagnostics "
             "(require microstructure.type='composite_boxel_bundle'; KeyError on "
             "non-ComBo decks): combo_kind, combo_pair_code, combo_c_plus, "
             "combo_normal, physical_phase_fractions. The finite-strain "
@@ -1791,6 +1858,28 @@ class OutputConfig(BaseModel):
             "physical-phase report."
         ),
     )
+
+    @field_validator("fields")
+    @classmethod
+    def _known_fields(cls, names: list[str]) -> list[str]:
+        """Refuse a name that no case has, before the solve rather than at its first output."""
+        known = (
+            *_COMMON_OUTPUT_FIELDS,
+            *_FINITE_STRAIN_OUTPUT_FIELDS,
+            *_COMPOSITE_BOXEL_OUTPUT_FIELDS,
+        )
+        unknown = [
+            name
+            for name in names
+            if name not in known and not _CHANNEL_OUTPUT_FIELD.fullmatch(name)
+        ]
+        if unknown:
+            raise ValueError(
+                f"output.fields {unknown} do not exist. A case can write "
+                f"{', '.join(_COMMON_OUTPUT_FIELDS)}; a finite-strain case writes P and F in "
+                "place of stress and strain."
+            )
+        return names
 
     @model_validator(mode="after")
     def _validate_schedule(self) -> OutputConfig:
@@ -2065,7 +2154,8 @@ class ElasticAnisotropicParams(BaseModel):
         max_length=6,
         description=(
             "6×6 Voigt stiffness tensor in the material frame (tensorial "
-            "convention, Pa).  Must be symmetric positive-definite."
+            "convention, Pa), in the order 11 22 33 12 13 23, so row 4 holds G12 and row 6 "
+            "G23.  Must be symmetric positive-definite."
         ),
     )
     rho: float | None = Field(default=None, gt=0, description="Density (optional)")
@@ -2275,8 +2365,8 @@ class MaterialConfig(BaseModel):
         default=None,
         description="Optional human-readable phase label (e.g., 'matrix').",
     )
-    # An anisotropic ``Elastic:`` block selects an anisotropic pure phase on the small-strain path;
-    # the ``Anisotropic:`` block below is the separate finite-strain route.
+    # An anisotropic ``Elastic:`` block works at small and at finite strain. At finite strain
+    # ``type: ElasticAnisotropic`` with the ``Anisotropic:`` block below is the same law.
     Elastic: ElasticParams | BulkShearElasticParams | ElasticAnisotropicParams | None = None
     Plastic: J2PlasticParams | dict[str, Any] | None = Field(
         default=None,
@@ -2292,7 +2382,8 @@ class MaterialConfig(BaseModel):
         default=None,
         description=(
             "Orthotropic / anisotropic elastic parameters (6×6 material-frame "
-            "Voigt stiffness). Used by type='ElasticAnisotropic'."
+            "Voigt stiffness). Used by type='ElasticAnisotropic' at finite strain, where "
+            "type='Elastic' with the same block under 'Elastic' gives the same result."
         ),
     )
     HGO: HyperElasticHGOParams | None = Field(
@@ -2424,6 +2515,36 @@ class MaterialConfig(BaseModel):
                 "return map only (no Criterion other than 'j2', no Behaviour)."
             )
         return self
+
+    @model_validator(mode="after")
+    def _refuse_an_anisotropic_elastic_block_that_the_law_ignores(self) -> MaterialConfig:
+        """Refuse ``Elastic.C_voigt`` where the law has other moduli; it would be lost silently."""
+        if not isinstance(self.Elastic, ElasticAnisotropicParams):
+            return self
+        kind = self.type.strip().lower()
+        if kind == "logstrainhill":
+            source = "K and mu of the 'Hill' block"
+        elif kind == "j2finitestrain":
+            source = "K and mu of the 'Plastic' block"
+        elif self.Plastic is not None:
+            source = "E and nu, or K and G, of an isotropic 'Elastic' block"
+        elif kind == "elasticanisotropic":
+            raise ValueError(
+                f"Material id={self.id}: type={self.type!r} takes C_voigt from the 'Anisotropic' "
+                "block, but an anisotropic 'Elastic' block gives another one. Remove the "
+                "'Elastic' block."
+            )
+        elif kind in ("hyperelastichgo", "hgo"):
+            source = "the constants of the 'HGO' block"
+        elif kind == "hyperelasticneohookeanlogj":
+            source = "the constants of the 'NeoHookeanLogJ' block"
+        else:
+            return self
+        raise ValueError(
+            f"Material id={self.id}: type={self.type!r} does not support anisotropic elasticity "
+            f"(Elastic.model='anisotropic'): the law takes only {source} and cannot use C_voigt. "
+            "C_voigt of this block works only with type='Elastic' without plasticity."
+        )
 
     @model_validator(mode="after")
     def _validate_yarn_cohesive_carrier(self) -> MaterialConfig:
@@ -2666,6 +2787,113 @@ class CompositeBoxelInterfaceConfig(BaseModel):
         return self
 
 
+#: Largest phase id a pair card can name: tiprpo's ``MAX_PHASES - 1`` (phase ids fit int16).
+#: Which pairs a run has is checked against the bundle when the run is built.
+COMPOSITE_MAX_PHASE_ID = 2**15 - 2
+
+
+class CompositeBoxelPairInterfaceConfig(CompositeBoxelInterfaceConfig):
+    """One entry of a per-pair ``composite_boxel.interface`` list: a Chen card plus its key.
+
+    The key is exactly one of ``pair`` and ``bodies``, as in tifem's ``composite_boxel.interface``
+    (the same keys, types and defaults). ``pair`` is an unordered pair of phase ids (``[0, 2]``
+    and ``[2, 0]`` are the same pair; ``[p, p]`` the interfaces between touching bodies of phase
+    ``p``), or ``"default"`` for every pair the list does not name; ``bodies`` an unordered pair
+    of body ids. tifft's bundle holds phases 0-3 and no body labels yet: ``CompositeBoxelConfig``
+    refuses a ``bodies`` card, and a ``[p, p]`` card and a pair the bundle lacks are refused when
+    the run is built, by name.
+    """
+
+    pair: tuple[int, int] | Literal["default"] | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Unordered pair of phase ids ([p, p] for touching bodies of phase p) this card "
+            "governs, or 'default' for every interface not covered. Exclusive with 'bodies'."
+        ),
+    )
+    bodies: tuple[int, int] | None = Field(
+        default=None,
+        json_schema_extra=experimental_field(),
+        description=(
+            "Unordered pair of body ids (body-labelled geometry, tiprpo format version 2): the "
+            "card of the interface between these two bodies. Exclusive with 'pair'. The "
+            "pairwise bundle has no body labels yet, so tifft refuses this key."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _known_pair(self) -> CompositeBoxelPairInterfaceConfig:
+        if (self.pair is None) == (self.bodies is None):
+            raise ValueError(
+                "a composite_boxel.interface list card needs exactly one of 'pair' (phase ids "
+                "or 'default') and 'bodies' (body ids)"
+            )
+        if self.bodies is not None:
+            a, b = self.bodies
+            if a == b or a < 0 or b < 0:
+                raise ValueError(
+                    f"composite_boxel.interface bodies {list(self.bodies)} must name two "
+                    "different body ids (>= 0)"
+                )
+            return self
+        if self.pair == "default":
+            return self
+        i, j = self.pair
+        if not (0 <= i <= COMPOSITE_MAX_PHASE_ID and 0 <= j <= COMPOSITE_MAX_PHASE_ID):
+            raise ValueError(
+                f"composite_boxel.interface pair {list(self.pair)} must join phase ids in "
+                f"0..{COMPOSITE_MAX_PHASE_ID} (tiprpo MAX_PHASES)"
+            )
+        return self
+
+    @property
+    def pair_key(self) -> tuple[int, int] | None:
+        """The sorted phase pair; ``None`` for the default card and for a body card."""
+        if self.pair is None or self.pair == "default":
+            return None
+        return tuple(sorted(self.pair))
+
+    @property
+    def body_key(self) -> tuple[int, int] | None:
+        """The sorted body pair; ``None`` unless this is a body card."""
+        return None if self.bodies is None else tuple(sorted(self.bodies))
+
+    @property
+    def card_key(self) -> tuple[str, int, int] | None:
+        """``("bodies", a, b)``, ``("pair", i, j)`` (sorted) or ``None`` for the default."""
+        if self.bodies is not None:
+            return ("bodies", *self.body_key)
+        key = self.pair_key
+        return None if key is None else ("pair", *key)
+
+
+def _check_pair_interface_cards(
+    cards: list[CompositeBoxelPairInterfaceConfig],
+) -> list[CompositeBoxelPairInterfaceConfig]:
+    """Unique pairs; one ``residual`` and one ``bulk_coupling`` for the whole list."""
+    if not cards:
+        raise ValueError("composite_boxel.interface list needs at least one card")
+    seen: set[tuple[str, int, int] | None] = set()
+    for card in cards:
+        key = card.card_key
+        if key in seen:
+            name = "pair 'default'" if key is None else f"{key[0]} {list(key[1:])}"
+            raise ValueError(
+                f"composite_boxel.interface lists {name} more than once; give each phase "
+                "pair, each body pair (in either order) and the default at most one card"
+            )
+        seen.add(key)
+    for name in ("residual", "bulk_coupling"):
+        values = sorted({getattr(card, name) for card in cards})
+        if len(values) > 1:
+            raise ValueError(
+                f"composite_boxel.interface cards set {name} to {values}; every card of the list "
+                f"must use the same {name} (the run couples the bulk and the pairs one way)"
+            )
+    return cards
+
+
 class CompositeBoxelCapConfig(BaseModel):
     """Temporary simultaneous-failure cap on composite voxels (Chen 2021, p. 440).
 
@@ -2708,13 +2936,61 @@ class BulkAndersonConfig(BaseModel):
     reduce_rank_window: bool = True
 
 
+class BlockFallbackConfig(BaseModel):
+    """What follows a coupled solve that failed: ``tisolvers.nonlinear.BlockFallback``.
+
+    ``tisolvers`` owns the defaults and the checks.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["none", "staggered"] = Field(
+        default=BlockFallback.kind,
+        description=(
+            "'staggered' solves for one field at a time from the state before the failed solve, "
+            "then goes on with the coupled solve, whose tolerances accept the step."
+        ),
+    )
+    max_passes: int = Field(
+        default=BlockFallback.max_passes, description="Largest number of staggered passes."
+    )
+    tol: float = Field(
+        default=BlockFallback.tol,
+        description=(
+            "The passes have settled when one pass changes no value of a field by more than "
+            "this times the largest value of the field."
+        ),
+    )
+    order: list[str] | None = Field(
+        default=BlockFallback.order,
+        description="Every field once, in the order of a pass (absent = the solver's order).",
+    )
+    resume: float = Field(
+        default=BlockFallback.resume,
+        description=(
+            "Try the coupled solve once the scaled residual is at most this times its largest "
+            "value over the passes; 0 waits for 'tol'."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check(self) -> BlockFallbackConfig:
+        self.settings()
+        return self
+
+    def settings(self) -> BlockFallback:
+        """The settings for ``tisolvers``, which checks them."""
+        return BlockFallback(**self.model_dump())
+
+
 class BulkNewtonConfig(BaseModel):
     """Globalized Newton passes of ``bulk_pf.coupling: schur | monolithic`` (unpreconditioned).
 
     ``schur``: GMRES/FGMRES on ``S = D - C A^-1 B`` with an inner mechanical solve to
     ``inner_atol``; ``monolithic``: GMRES on the packed (mechanics, damage) pair. The step is
     capped at ``|dd|_inf <= trust_radius`` and backtracked by halves down to ``alpha_min``
-    (``alpha_min_unconverged`` when the Krylov solve missed ``krylov_rtol``).
+    (``alpha_min_unconverged`` when the Krylov solve missed ``krylov_rtol``). ``fallback``
+    takes ``kind: none`` only: these passes are not solves of a ``tisolvers`` block system.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -2727,6 +3003,25 @@ class BulkNewtonConfig(BaseModel):
     trust_radius: float = Field(default=0.05, gt=0)
     alpha_min: float = Field(default=1.0 / 64.0, gt=0, le=1)
     alpha_min_unconverged: float | None = Field(default=0.25, gt=0, le=1)
+    fallback: BlockFallbackConfig = Field(
+        default_factory=BlockFallbackConfig,
+        description="What follows a failed coupled solve; only 'none' runs here.",
+    )
+
+    @model_validator(mode="after")
+    def _no_fallback(self) -> BulkNewtonConfig:
+        if self.fallback.settings().active:
+            raise _error_at(
+                "composite_boxel.bulk_pf.newton.fallback.kind='staggered' is not available: the "
+                "schur and monolithic passes equilibrate the mechanics again after every trial "
+                "damage, from a stored state with the history of the interface. They are not "
+                "solves of a tisolvers block system, which the fallback needs. "
+                "coupling='picard' is the staggered solve of the same pair.",
+                self.fallback.kind,
+                "fallback",
+                "kind",
+            )
+        return self
 
 
 class BulkFiberFamilyConfig(BaseModel):
@@ -2813,7 +3108,8 @@ class CompositeBulkPFConfig(BaseModel):
                 "composite_boxel.bulk_pf.fiber_modal needs coupling='monolithic' (the only "
                 "route with extra damage blocks) and drive='amor' (the tow's modal split)."
             )
-        if self.coupling == "picard" and "newton" in self.model_fields_set:
+        # A normalized document writes the default block, so compare values, not presence.
+        if self.coupling == "picard" and self.newton != BulkNewtonConfig():
             raise ValueError("composite_boxel.bulk_pf.newton applies to schur/monolithic.")
         return self
 
@@ -2830,12 +3126,16 @@ class CompositeBoxelConfig(BaseModel):
     local_solver: CompositeBoxelLocalSolverConfig = Field(
         default_factory=CompositeBoxelLocalSolverConfig
     )
-    interface: CompositeBoxelInterfaceConfig | None = Field(
-        default=None,
-        description=(
-            "Local Chen-2021 cohesive interface on pair boxels. Not a PFF "
-            "family; bulk PF / composite_boxel.pf is not required."
-        ),
+    interface: CompositeBoxelInterfaceConfig | list[CompositeBoxelPairInterfaceConfig] | None = (
+        Field(
+            default=None,
+            description=(
+                "Local Chen-2021 cohesive interface on pair boxels: one card for every pair, or "
+                "a list of cards each keyed by 'pair' (an unordered pair of phase ids, or "
+                "'default' for the pairs not listed). Not a PFF family; bulk PF / "
+                "composite_boxel.pf is not required."
+            ),
+        )
     )
     pf: CompositeBoxelPFParams | None = Field(
         default=None,
@@ -2864,6 +3164,30 @@ class CompositeBoxelConfig(BaseModel):
             "approximation, never a physical fracture parameter."
         ),
     )
+
+    @model_validator(mode="after")
+    def _check_interface_list(self) -> CompositeBoxelConfig:
+        """Refuse body cards (the pairwise bundle has no body labels), then check the keys."""
+        if isinstance(self.interface, list):
+            for index, card in enumerate(self.interface):
+                if card.bodies is not None:
+                    raise _error_at(
+                        "tifft cannot run a composite_boxel.interface card keyed by 'bodies': its "
+                        "pairwise bundle has no body labels yet. Key the card with 'pair' (phase "
+                        "ids or 'default').",
+                        list(card.bodies),
+                        "interface",
+                        index,
+                        "bodies",
+                    )
+            _check_pair_interface_cards(self.interface)
+        return self
+
+    def interface_setting(self, name: str) -> Any:
+        """``residual`` or ``bulk_coupling`` of the interface (one value for a whole list)."""
+        if isinstance(self.interface, list):
+            return getattr(self.interface[0], name)
+        return getattr(self.interface, name)
 
     @model_validator(mode="after")
     def _validate_cap(self) -> CompositeBoxelConfig:
@@ -2994,9 +3318,11 @@ class GridConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    dims: tuple[int, int, int] = Field(description="Grid dimensions (Nx, Ny, Nz).")
+    dims: tuple[PositiveInt, PositiveInt, PositiveInt] = Field(
+        description="Grid dimensions (Nx, Ny, Nz)."
+    )
     spacing: float | tuple[float, float, float] = Field(
-        description="Voxel spacing — scalar for uniform grids or (dx, dy, dz) tuple."
+        description="Voxel spacing, positive: a scalar for uniform grids or a (dx, dy, dz) tuple."
     )
     periodic: bool = True
     dim: Literal[3] | None = Field(
@@ -3009,10 +3335,17 @@ class GridConfig(BaseModel):
     def normalize_spacing(cls, v: Any) -> float | tuple[float, float, float]:
         """Validate and normalise spacing to float or (dx, dy, dz) float-tuple."""
         if isinstance(v, (int, float)):
-            return float(v)
-        if isinstance(v, (tuple, list)) and len(v) == 3:
-            return tuple(float(x) for x in v)  # type: ignore[return-value]
-        raise ValueError(f"spacing must be a scalar or a (dx, dy, dz) 3-tuple; got {v!r}")
+            spacing: float | tuple[float, ...] = float(v)
+        elif isinstance(v, (tuple, list)) and len(v) == 3:
+            spacing = tuple(float(x) for x in v)
+        else:
+            raise ValueError(f"spacing must be a scalar or a (dx, dy, dz) 3-tuple; got {v!r}")
+        # Checked here and not by the field type, whose union would report the error at
+        # /grid/spacing/float instead of the key the user wrote.
+        edges = spacing if isinstance(spacing, tuple) else (spacing,)
+        if not all(math.isfinite(edge) and edge > 0.0 for edge in edges):
+            raise ValueError(f"spacing must be positive and finite; got {v!r}")
+        return spacing  # type: ignore[return-value]
 
 
 class LoadingComponentEntry(BaseModel):
@@ -3975,6 +4308,111 @@ def check_pf_onset_convexity(config: SimConfig) -> None:
         )
 
 
+class ParallelConfig(BaseModel):
+    """Domain decomposition of a distributed run; the rank count comes from the launcher.
+
+    ``decomposition: x_slab`` cuts the grid along x into one slab per rank. It is experimental
+    (``allow_experimental: true``) and runs through ``python -m tifft.parallel``. The other keys
+    are valid only with it. Devices and rendezvous are launcher properties, not config.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    decomposition: Literal["none", "x_slab"] = Field(
+        default="none",
+        description=(
+            "Domain decomposition: 'none' (one process) or 'x_slab' (the grid cut along x, one "
+            "slab per rank). x_slab runs, in f64, small strain under prescribed macroscopic "
+            "strain with isotropic elastic materials (without damage or with staggered AT1, AT2 "
+            "or Wu fracture and every phi_solver.type), yarns with crack planes (yarn_cohesive, "
+            "fiber_rupture) and a bounded phi_solver, or PowerLawSimp plasticity (J2 or Hill48), "
+            "and finite strain under a prescribed deformation gradient with 'Elastic' and "
+            "'J2FiniteStrain' materials."
+        ),
+        json_schema_extra=experimental_field(),
+    )
+    transport: Literal["auto", "host", "nccl", "nccl_native"] = Field(
+        default="auto",
+        description=(
+            "Transport for x_slab, read by python -m tifft.parallel: 'auto' (the launcher's "
+            "loopback connection under tidist.loopback, host otherwise), 'host' (mpi4py or gloo, "
+            "blocks staged through host memory), 'nccl' (blocks stay on the GPUs, Torch over "
+            "NCCL) or 'nccl_native' (the same without Torch, started by mpiexec). Both NCCL "
+            "transports need TI_BACKEND=cuda and one GPU per rank."
+        ),
+    )
+    check_exchanges: bool = Field(
+        default=False,
+        description=(
+            "Debug mode for x_slab: every message carries a sequence word, and the storages of "
+            "the transform are filled with NaN when their contents become undefined."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_knobs(self) -> ParallelConfig:
+        """Refuse knobs without a decomposition."""
+        if self.decomposition == "none":
+            knobs = [
+                name
+                for name, default in (("transport", "auto"), ("check_exchanges", False))
+                if getattr(self, name) != default
+            ]
+            if knobs:
+                raise ValueError(
+                    f"parallel.{', parallel.'.join(knobs)} apply only with "
+                    "parallel.decomposition='x_slab'."
+                )
+        return self
+
+
+class RestartConfig(BaseModel):
+    """Checkpoints of a run and the restart from one, serial or on x slabs.
+
+    A restarted run gives the bits of the uninterrupted one on the same number of ranks. Another
+    number of ranks, or other grid, materials, microstructure, physics, loading, solver or
+    precision settings, are refused; ``solver.time.n_steps`` and ``total``, output, diagnostics and
+    transport may change. Experimental (``allow_experimental: true``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    checkpoint_frequency: int = Field(
+        default=0,
+        ge=0,
+        description="Write a checkpoint every N completed load steps (0 = none).",
+        json_schema_extra=experimental_field(),
+    )
+    checkpoint_directory: Path | None = Field(
+        default=None,
+        description=(
+            "Folder of the checkpoint files, reachable by every rank and outside "
+            "output.directory. None: a folder beside it, named after it with '_checkpoints'."
+        ),
+    )
+    restart_from: Path | None = Field(
+        default=None,
+        description="Checkpoint folder to continue from. None starts from the initial state.",
+        json_schema_extra=experimental_field(),
+    )
+    restart_step: int | None = Field(
+        default=None,
+        ge=1,
+        description="Completed load steps of the checkpoint to continue from (None = the latest).",
+    )
+    keep_last: int = Field(
+        default=3,
+        ge=1,
+        description="Number of recent checkpoints to keep; older ones are deleted.",
+    )
+
+    @model_validator(mode="after")
+    def _step_needs_a_folder(self) -> RestartConfig:
+        if self.restart_step is not None and self.restart_from is None:
+            raise ValueError("restart.restart_step needs restart.restart_from.")
+        return self
+
+
 class SimConfig(BaseModel):
     """Root configuration model for the tifft unified simulation manager.
 
@@ -4004,6 +4442,9 @@ class SimConfig(BaseModel):
     debug: DebugConfig = Field(default_factory=DebugConfig)
 
     composite_boxel: CompositeBoxelConfig | None = None
+
+    parallel: ParallelConfig = Field(default_factory=ParallelConfig)
+    restart: RestartConfig = Field(default_factory=RestartConfig)
 
     allow_experimental: bool = Field(
         default=False,
@@ -4046,6 +4487,30 @@ class SimConfig(BaseModel):
                 "read it); move its contents to solver.damage."
             )
         return data
+
+    @model_validator(mode="after")
+    def _output_fields_fit_the_formulation(self) -> SimConfig:
+        """A small-strain solve has no ``P`` and ``F``. A finite-strain solve never updates
+        ``stress``, and its ``strain`` field holds ``F``.
+        """
+        if self.physics.mechanics.formulation == "finite_strain":
+            if "fields" not in self.output.model_fields_set:
+                self.output.fields = list(_FINITE_STRAIN_OUTPUT_FIELDS)
+            wrong = [name for name in self.output.fields if name in _SMALL_STRAIN_OUTPUT_FIELDS]
+            if wrong:
+                raise ValueError(
+                    f"output.fields {wrong} belong to formulation='small_strain'; a finite-strain "
+                    "case writes P (first Piola-Kirchhoff stress) and F (deformation gradient). "
+                    "Change output.fields together with physics.mechanics.formulation."
+                )
+        else:
+            missing = [name for name in self.output.fields if name in _FINITE_STRAIN_OUTPUT_FIELDS]
+            if missing:
+                raise ValueError(
+                    f"output.fields {missing} need physics.mechanics.formulation="
+                    "'finite_strain'; a small-strain case writes stress and strain."
+                )
+        return self
 
     @model_validator(mode="after")
     def _require_damage_solver_settings(self) -> SimConfig:
@@ -4104,12 +4569,6 @@ class SimConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_ell_axes_ratio(self) -> SimConfig:
         """``ell_axes`` sets one grid-wide ratio ``ell_axes / ell``; every PFF material must agree."""
-        if self.composite_boxel is not None and self.composite_boxel.pf is not None:
-            if self.composite_boxel.pf.ell_axes is not None:
-                raise ValueError(
-                    "composite_boxel.pf.ell_axes is not supported; per-axis lengths are wired "
-                    "for materials[].PF_model.params only."
-                )
         params = [
             (int(m.id), m.PF_model.params)
             for m in self.materials
@@ -4326,7 +4785,9 @@ class SimConfig(BaseModel):
     @model_validator(mode="after")
     def _deprecate_physics_pf_type(self) -> SimConfig:
         """``physics.damage.pf_type`` is accepted with a deprecation warning and never read."""
-        if "pf_type" in self.physics.damage.model_fields_set:
+        # By value: a canonical case spells out ``pf_type: null``, which nobody chose. Read from
+        # ``__dict__``, because the attribute itself warns.
+        if self.physics.damage.__dict__.get("pf_type") is not None:
             warnings.warn(
                 "physics.damage.pf_type is deprecated and ignored; the phase-field model is set "
                 "per material by materials[].PF_model.pf_type. The key will be removed in the "
@@ -4430,7 +4891,10 @@ class SimConfig(BaseModel):
             has_interface = block.interface is not None
             has_bulk = block.bulk_pf is not None
             if has_bulk:
-                if not has_interface or block.interface.bulk_coupling != "constituent_degradation":
+                if (
+                    not has_interface
+                    or block.interface_setting("bulk_coupling") != "constituent_degradation"
+                ):
                     raise ValueError(
                         "SimConfig: composite_boxel.bulk_pf needs composite_boxel.interface "
                         "with bulk_coupling='constituent_degradation' (the bulk damage "
@@ -4550,6 +5014,45 @@ class SimConfig(BaseModel):
         return data
 
     @model_validator(mode="after")
+    def _split_laws_need_small_strain(self) -> SimConfig:
+        """Refuse a tension/compression split of the stiffness under finite strain."""
+        if self.physics.mechanics.formulation == "small_strain":
+            return self
+        for index, material in enumerate(self.materials):
+            split = material.PF_model.mechanical_degradation if material.PF_model else "isotropic"
+            if split != "isotropic":
+                raise _error_at(
+                    f"Material id={material.id}: mechanical_degradation={split!r} requires "
+                    "physics.mechanics.formulation='small_strain'.",
+                    split,
+                    "materials",
+                    index,
+                    "PF_model",
+                    "mechanical_degradation",
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _cufft_tensors_need_cuda(self) -> SimConfig:
+        """Refuse ``backend: cufft`` on a tensor device the document sets to another one.
+
+        ``auto`` and ``cuda`` depend on the machine, and the Taichi backend is chosen per run, so
+        both are checked later. The ``cufft_fields`` backends do not use the tensor device.
+        """
+        device = self.optimization.torch_device
+        if self.solver.fft.backend == "cufft" and device in ("cpu", "mps"):
+            raise _error_at(
+                "solver.fft.backend='cufft' runs on CUDA tensors, but "
+                f"optimization.torch_device is {device!r}. Set torch_device to 'cuda' or 'auto', "
+                "or use backend 'auto' or 'pytorch'.",
+                "cufft",
+                "solver",
+                "fft",
+                "backend",
+            )
+        return self
+
+    @model_validator(mode="after")
     def _require_experimental_opt_in(self) -> SimConfig:
         """Refuse experimental options set without ``allow_experimental: true``, naming each path."""
         fft_type = _FP32FFTSolverConfig if self.optimization.ti_type == "f32" else FFTSolverConfig
@@ -4557,6 +5060,36 @@ class SimConfig(BaseModel):
             fft = fft_type.model_validate(self.solver.fft.model_dump(exclude_unset=True))
             self.solver = self.solver.model_copy(update={"fft": fft})
         require_experimental_opt_in(self, allowed=self.allow_experimental)
+        return self
+
+    @model_validator(mode="after")
+    def _refuse_what_x_slab_cannot_run(self) -> SimConfig:
+        """Refuse a decomposition of a configuration without a distributed implementation."""
+        reasons = x_slab_refusals(self)
+        if reasons:
+            raise ValueError(refusal_message(reasons))
+        return self
+
+    @model_validator(mode="after")
+    def _admit_restart(self) -> SimConfig:
+        """Refuse checkpoints of a route whose state they do not hold, and a checkpoint folder in
+        the output folder, which a serial run empties at its start."""
+        output = self.output.directory.resolve()
+        for key in ("checkpoint_directory", "restart_from"):
+            folder = getattr(self.restart, key)
+            if folder is not None and folder.resolve().is_relative_to(output):
+                raise _error_at(
+                    f"restart.{key}={str(folder)!r} is inside output.directory={str(output)!r}, "
+                    "which a run empties when it starts. Set a folder outside.",
+                    str(folder),
+                    "restart",
+                    key,
+                )
+        reasons = restart_refusals(self)
+        if reasons:
+            raise ValueError(
+                "restart cannot be used with this configuration: " + "; ".join(reasons)
+            )
         return self
 
     @model_validator(mode="after")

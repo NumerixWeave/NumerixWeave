@@ -20,9 +20,13 @@ def test_one_rank_run():
     assert run_ranks(1, prog.identity, None, init_taichi=False) == [(0, 1, 0, "loopback", None)]
 
 
-def test_each_rank_initialises_taichi_on_one_cpu_thread():
+def test_each_rank_initialises_taichi_on_one_cpu_thread(monkeypatch):
     import taichi as ti
 
+    # run_ranks asks for ti.init(arch=ti.cpu), but Taichi lets TI_ARCH override the arch
+    # argument; a suite run with TI_ARCH=cuda would put the ranks on the GPU. The spawned
+    # ranks inherit this environment, so without TI_ARCH they get the documented CPU init.
+    monkeypatch.delenv("TI_ARCH", raising=False)
     results = run_ranks(2, prog.taichi_rank, ti_init_kwargs={"default_fp": ti.f64})
     for rank, result in enumerate(results):
         assert (

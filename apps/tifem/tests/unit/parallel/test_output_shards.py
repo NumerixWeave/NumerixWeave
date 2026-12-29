@@ -11,7 +11,7 @@ import pytest
 from _helpers.parallel_programs import global_mesh, output_program
 
 from tidist.testing import RankFailure, run_ranks
-from tifem.parallel.decomposition import centroid_slab
+from tifem.parallel.decomposition import centroid_slab, recursive_bisection
 from tifem.parallel.local_mesh import build_local_mesh
 from tifem.parallel.output import (
     INDEX_FILE,
@@ -83,7 +83,30 @@ def test_index_checks_rank_order_and_element_count(tmp_path):
     with pytest.raises(ValueError, match="hold 24 elements, the global mesh 25"):
         write_shard_index(tmp_path, entries, axis=0, global_elements=25, output_format="vtu")
     path = write_shard_index(tmp_path, entries, axis=0, global_elements=24, output_format="npz")
-    assert json.loads(path.read_text())["output_format"] == "npz"
+    index = json.loads(path.read_text())
+    assert index["output_format"] == "npz" and index["decomposition"] == "centroid_slab"
+
+
+def test_the_index_of_a_bisection_names_it_and_has_no_axis(tmp_path):
+    mesh = global_mesh()
+    cut = recursive_bisection(mesh.points, mesh.connectivity, 2)
+    entries = [
+        write_partition_shard(
+            tmp_path, build_local_mesh(mesh, cut.pieces[r], size=2, owned_only_sets=())
+        )
+        for r in range(2)
+    ]
+    path = write_shard_index(
+        tmp_path,
+        entries,
+        axis=cut.axis,
+        global_elements=24,
+        output_format="vtu",
+        decomposition="recursive_bisection",
+    )
+    index = json.loads(path.read_text())
+    assert index["format"] == INDEX_FORMAT
+    assert index["decomposition"] == "recursive_bisection" and index["axis"] is None
 
 
 def _config(decomposition):
@@ -136,6 +159,23 @@ def test_run_metadata_is_written_once_by_rank_zero_at_the_top(tmp_path):
         "experimental_options": ["parallel.decomposition"],
     }
     assert not list(tmp_path.glob("rank*"))
+
+
+def test_run_metadata_lists_the_law_of_a_law_card(tmp_path):
+    """Law cards are refused with a decomposition at present, so the config is a stand-in."""
+    params = {"sigma0": 2.0e8, "Q": 1.0e8, "b": 10.0, "backstress": []}
+    card = SimpleNamespace(
+        id=3,
+        type="Law",
+        Law=SimpleNamespace(name="Chaboche", params=params),
+        Elastic=SimpleNamespace(E=2.0e11, nu=0.3),
+        Physical=SimpleNamespace(rho=7850.0),
+    )
+    config = _config("centroid_slab").model_copy(update={"materials": [card]})
+    path = write_run_metadata(tmp_path, SimpleNamespace(rank=0), config)
+    (law,) = json.loads(path.read_text())["laws"]
+    assert law["material_id"] == 3 and law["name"] == "Chaboche"
+    assert law["params"]["sigma0"] == 2.0e8 and "provenance" not in law
 
 
 def test_the_manager_writes_run_metadata_itself_only_without_a_decomposition():

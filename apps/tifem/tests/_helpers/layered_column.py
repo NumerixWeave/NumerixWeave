@@ -116,6 +116,9 @@ def column_manager(
     loads: list[dict] | None = None,
     output_fields: tuple[str, ...] = (),
     element: str = "hex8",
+    allow_experimental: bool = False,
+    coupling_mode: str | None = None,
+    scale: float | None = None,
 ) -> UnifiedSimManager:
     """Build the manager of a column whose owner ``k`` runs ``cards[k]``.
 
@@ -125,7 +128,8 @@ def column_manager(
     ``permute`` turns on the domain permutation and its Morton sort.
     ``damage`` is the ``physics.damage`` block, ``loads`` the boundary loads and
     ``output_fields`` the written fields. ``element`` is ``hex8`` (2x2x2 points) or ``hex20``
-    (2x2x2 points for the stress, 27 for the mass).
+    (2x2x2 points for the stress, 27 for the mass). ``coupling_mode`` is
+    ``physics.coupling_mode`` and ``scale`` is ``mesh.scale_factor``.
     """
     path = write_column(directory, owners, element)
     central = {"type": "explicit_central_diff"} if analysis == "explicit_dynamic" else {}
@@ -135,6 +139,7 @@ def column_manager(
             "file": str(path),
             "element_type": element,
             **({"integration": "full"} if element == "hex8" else {}),
+            **({"scale_factor": scale} if scale is not None else {}),
         },
         "physics": {
             "mechanics": {
@@ -160,10 +165,14 @@ def column_manager(
             "fields": list(output_fields),
         },
     }
+    if allow_experimental:
+        raw["allow_experimental"] = True
     if restart is not None:
         raw["restart"] = restart
     if thermal is not None:
         raw["physics"]["thermal"] = thermal
+    if coupling_mode is not None:
+        raw["physics"]["coupling_mode"] = coupling_mode
     config_path = directory / "column.yaml"
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     return UnifiedSimManager(config_path=config_path)

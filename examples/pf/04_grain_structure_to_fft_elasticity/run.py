@@ -1,7 +1,7 @@
 """Two-stage tipf -> tifft mechanics-coupling demo.
 
 Stage 1 runs a small 01a-family tipf grain-structure problem and writes the
-P3-1 label/continuous handoff files. Stage 2 extrudes the label handoff into a
+label/continuous handoff files. Stage 2 extrudes the label handoff into a
 thin 3-D voxel stack and runs a tifft elastic homogenization from config.yaml.
 """
 

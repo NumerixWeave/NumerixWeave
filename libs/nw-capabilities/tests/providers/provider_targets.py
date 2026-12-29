@@ -26,6 +26,7 @@ def _registration(
     *,
     provider_api_version: SemanticVersion = V1,
     provider_factory: object = _load_mock_provider,
+    label: str = "",
 ) -> ProviderRegistration:
     return ProviderRegistration(
         app_id=app_id,
@@ -36,6 +37,7 @@ def _registration(
             provider_api_version=provider_api_version,
         ),
         provider_factory=provider_factory,  # type: ignore[arg-type]
+        label=label,
     )
 
 
@@ -49,6 +51,7 @@ def future_registration() -> ProviderRegistration:
         "future-dist",
         "2.0.0",
         provider_api_version=V2,
+        label="Future application",
     )
 
 
@@ -94,6 +97,7 @@ def crashing_provider_registration() -> ProviderRegistration:
         "mockapp",
         "nw-mock-provider",
         provider_factory=_crashing_provider,
+        label="Mock application",
     )
 
 

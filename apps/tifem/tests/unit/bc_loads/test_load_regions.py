@@ -1,4 +1,5 @@
-"""Every load kind needs a nonempty named node set; whole-body aliases are refused.
+"""Every load kind needs a nonempty named node set; whole-body aliases are refused; every
+number of a load value is finite.
 
 The schema refuses ``all``, ``all_nodes`` and ``*`` on every load. The builders resolve each
 load region through ``resolve_load_nodes``, which refuses the aliases with the same message
@@ -115,3 +116,42 @@ def test_mixed_element_route_uses_the_same_check():
     assert resolve_mesh_selected_loads(_boundary(named), mesh) == (
         ("traction", "top", [4, 5, 6, 7]),
     )
+
+
+_RAMP = {"type": "ramp", "start": 0.0, "end": 1.0e6, "t_start": 0.0, "t_end": 1.0}
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")], ids=str)
+@pytest.mark.parametrize(
+    ("kind", "value", "part"),
+    [
+        ("pressure", "BAD", "the value"),
+        ("pressure", {**_RAMP, "end": "BAD"}, "end"),
+        ("pressure", {**_RAMP, "t_end": "BAD"}, "t_end"),
+        ("pressure", {**_RAMP, "start": "BAD"}, "start"),
+        ("pressure", {"type": "tabular", "table": [[0.0, 0.0], [1.0, "BAD"]]}, "a table row"),
+        ("pressure", {"type": "cyclic", "frequency": 1.0, "amplitude": "BAD"}, "amplitude"),
+        ("traction", [0.0, "BAD", 1.0], "entry 1"),
+        ("body_force", ["BAD", 0.0, 1.0], "entry 0"),
+        ("heat_flux", "BAD", "heat_flux on 'top' requires a finite scalar value"),
+    ],
+)
+def test_a_load_value_that_is_not_finite_is_refused(kind, value, part, bad):
+    """NaN and infinity are refused at validation, in constants and in time-varying values,
+    for every load type (a radiation value refuses them in its own fields)."""
+
+    def put(item):
+        if item == "BAD":
+            return bad
+        if isinstance(item, list):
+            return [put(x) for x in item]
+        if isinstance(item, dict):
+            return {k: put(x) for k, x in item.items()}
+        return item
+
+    with pytest.raises(ValidationError, match=part):
+        LoadBC(type=kind, region="top", value=put(value))
+    with pytest.raises(ValidationError):
+        LoadBC(
+            type="radiation", region="top", value={"emissivity": bad, "ambient_temperature": 300.0}
+        )

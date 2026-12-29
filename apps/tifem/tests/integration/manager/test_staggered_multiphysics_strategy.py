@@ -563,7 +563,16 @@ class TestStaggeredStep:
             info.value
         )
         assert "solver.thermal.on_stagger_failure: accept_last" in str(info.value)
+        assert "without stiffness" not in str(info.value)
         sim.Swap.assert_not_called()
+        strategy._mech_op.commit_step.assert_not_called()
+
+    def test_exhausted_stagger_under_direct_names_a_mode_without_stiffness(self):
+        strategy, _ = self._exhausting_strategy("raise")
+        strategy.components.solvers.direct = True
+
+        with pytest.raises(RuntimeError, match=r"a mode without stiffness .* HEX20"):
+            strategy._step()
 
     def test_accept_last_commits_the_kept_pass(self):
         strategy, sim = self._exhausting_strategy("accept_last")
@@ -574,6 +583,7 @@ class TestStaggeredStep:
         assert result.solver_failed is False
         assert result.metadata["stagger"]["passes"] == 1
         sim.Swap.assert_called_once()
+        strategy._mech_op.commit_step.assert_called_once_with(sim)
 
     def test_accept_last_does_not_commit_a_failed_mechanical_solve(self):
         strategy, sim = self._exhausting_strategy("accept_last", linear_outcome=(1, 25, 1.0))
@@ -582,6 +592,118 @@ class TestStaggeredStep:
 
         assert result.converged is False
         assert result.solver_failed is True
+        sim.Swap.assert_not_called()
+        strategy._mech_op.commit_step.assert_not_called()
+
+    @staticmethod
+    def _resting_strategy(policy: str, *, mechanical=(0, 3, 0.0), phase=(0, 3, 0.0)):
+        """No field moves, so every pass meets the tolerances; the linear solves return the given
+        outcomes (a list gives one outcome per pass)."""
+
+        def returns(outcome):
+            side_effect = outcome if isinstance(outcome, list) else None
+            return MagicMock(return_value=outcome, side_effect=side_effect)
+
+        sim = _make_sim()
+        sim.Force_phi.to_numpy.return_value = np.zeros(8)
+        comp = _make_components(sim)
+        comp.solvers.linear.solve = returns(mechanical)
+        # No set_rhs: the linear history route.
+        comp.solvers.damage = SimpleNamespace(set_operator=MagicMock(), solve=returns(phase))
+        config = _make_config(max_stagger=3, on_stagger_failure=policy)
+        strategy = StaggeredMultiPhysicsStrategy(config, comp)
+        strategy.initialize()
+        return strategy, sim
+
+    @pytest.mark.parametrize("solve", ["mechanical", "phase"])
+    def test_a_pass_with_a_failed_linear_solve_is_not_converged(self, solve):
+        """The stagger goes on to the next pass, and that one is committed once."""
+        outcomes = [(1, 500, 1.0), (0, 3, 0.0)]
+        strategy, sim = self._resting_strategy("raise", **{solve: outcomes})
+
+        result = strategy._step()
+
+        assert result.converged is True and result.iterations == 2
+        sim.Swap.assert_called_once()
+        strategy._mech_op.commit_step.assert_called_once_with(sim)
+
+    @pytest.mark.parametrize(
+        ("solve", "name"), [("mechanical", "mechanical"), ("phase", "phase-field")]
+    )
+    def test_a_failed_last_linear_solve_follows_the_policy(self, solve, name, caplog):
+        strategy, sim = self._resting_strategy("raise", **{solve: (1, 500, 1.0)})
+        with pytest.raises(RuntimeError, match=f"the last {name} linear solve failed"):
+            strategy._step()
+
+        strategy._on_stagger_failure = "accept_last"
+        with caplog.at_level(logging.WARNING):
+            result = strategy._step()
+
+        assert result.converged is False and result.solver_failed is True
+        assert f"the last {name} linear solve failed" in caplog.text
+        sim.Swap.assert_not_called()
+        strategy._mech_op.commit_step.assert_not_called()
+
+    def test_converged_solves_stop_at_the_first_pass(self):
+        strategy, sim = self._resting_strategy("raise")
+
+        result = strategy._step()
+
+        assert result.converged is True and result.iterations == 1
+        sim.Swap.assert_called_once()
+
+    def test_transient_step_reports_a_failed_phase_field_solve(self, caplog):
+        """The single pass does not read the policy: the step is reported as not converged."""
+        config = _make_config(analysis_type="implicit_dynamic")
+        sim = _make_sim()
+        sim.Force_phi.to_numpy.return_value = np.zeros(8)
+        comp = _make_components(sim, has_thermal=False)
+        comp.fe_operators["mechanical"].compute_lumped_mass.return_value = np.ones(24)
+        comp.solvers.damage = SimpleNamespace(
+            set_operator=MagicMock(), solve=MagicMock(return_value=(1, 1, 0.5))
+        )
+        strategy = StaggeredMultiPhysicsStrategy(config, comp)
+        strategy.initialize()
+        strategy._mech_sub = SimpleNamespace(
+            step=lambda t, dt: SimpleNamespace(converged=True, iterations=1, residual_norm=0.0)
+        )
+
+        with caplog.at_level(logging.WARNING):
+            result = strategy._step()
+
+        assert result.converged is False and result.solver_failed is False
+        assert "phase-field linear solve failed at step 1" in caplog.text
+
+        # With the cut-back on the trial is rejected and not archived.
+        config.solver.time.cutback = SimpleNamespace(enabled=True)
+        strategy._archive_state = MagicMock()
+        result = strategy._step()
+        assert result.converged is False and result.solver_failed is True
+        assert "phase-field linear solve failed" in result.metadata["coupled_failure"]
+        strategy._archive_state.assert_not_called()
+
+    @pytest.mark.parametrize(("explicit", "commits"), [(False, 1), (True, 0)])
+    def test_archive_commits_the_element_history_once(self, explicit, commits):
+        """The explicit stepper commits it inside its own step, implicit dynamics does not."""
+        sim = _make_sim()
+        strategy = StaggeredMultiPhysicsStrategy(_make_config(), _make_components(sim))
+        strategy.initialize()
+        strategy._mech_sub = SimpleNamespace(chooses_explicit_dt=explicit)
+
+        strategy._archive_state()
+
+        assert strategy._mech_op.commit_step.call_count == commits
+
+    def test_accept_last_does_not_commit_a_pass_the_material_trial_restores(self):
+        """Without cut-back, _run_material_trial restores an unconverged mixed-element step, so
+        the archive test (_keeps_step) does not commit it; the step is not a failed solve."""
+        strategy, sim = self._exhausting_strategy("accept_last")
+        sim.element_blocks = {8: object()}
+
+        result = strategy._step()
+
+        assert result.converged is False
+        assert result.solver_failed is False
         sim.Swap.assert_not_called()
 
     def test_archive_state_copies_implicit_plastic_fields(self):

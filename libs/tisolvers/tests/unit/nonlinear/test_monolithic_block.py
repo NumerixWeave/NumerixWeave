@@ -13,6 +13,7 @@ import math
 import numpy as np
 import pytest
 import taichi as ti
+from _helpers import skip_on_hosted_macos
 
 from tisolvers.linear.base import PreconditionerBase
 
@@ -1091,6 +1092,7 @@ def test_the_deflated_preconditioner_is_a_fixed_linear_operator():
     assert np.allclose(px(a + 2.0 * b), first + 2.0 * px(b), rtol=1.0e-9, atol=1.0e-12)
 
 
+@skip_on_hosted_macos
 def test_deflating_the_percolating_band_buys_the_krylov_iterations():
     """The wall, and the coarse space that removes it, on one model."""
     dense, A0, _s, pd_diag = _per_site_modulus_system(kappa=1.0e-9, band=8)

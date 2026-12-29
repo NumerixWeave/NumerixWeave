@@ -386,6 +386,50 @@ def test_elastic_and_frozen_points_are_the_identity_in_the_trial_stress():
     assert _FROZEN.any()
 
 
+@pytest.mark.parametrize("rate", [False, True], ids=["rate_independent", "rate_dependent"])
+def test_jacobians_of_points_on_the_limit_surface(rate):
+    """With ``coalesced_response="limit_surface"`` the Jacobians and the tangent differentiate
+    the return at the held limit porosity, for a point that starts there and one that crosses."""
+    model = _model(rate, coalesced_response="limit_surface")
+    harness = _Harness(model, _N)
+    stress_n, increment, scalars = _states()
+    starts, crosses = _NAMES.index("frozen"), _NAMES.index("near_failure")
+    limit = _FC + (0.9 / _Q1 - _FC) * (_FF - _FC) / (1.0 / _Q1 - _FC)
+    scalars[crosses, 0] = limit - 3.0e-4
+    _stress, result, _js, jac_strain = harness.jacobians(stress_n, increment, scalars)
+    pair = [starts, crosses]
+    np.testing.assert_array_equal(result[pair, 4], 1.0)
+    assert (result[pair, 1] > 1e-5).all()  # both flow
+    np.testing.assert_allclose(result[pair, 2], [scalars[starts, 0], limit], rtol=1e-12)
+
+    best = _errors(harness, stress_n, increment, scalars).min(axis=0)[:, pair]
+    print(f"limit surface: stress {best[0]}, strain {best[1]}")
+    assert best.max() < 1e-8
+
+    cep = ti.Matrix.field(6, 6, ti.f64, shape=_N)
+
+    @ti.kernel
+    def tangent():
+        for i in range(_N):
+            cep[i] = model.get_Cep_implicit(
+                harness.rate[i],
+                harness.stress_n[i],
+                harness.scalars[i, 1],
+                harness.scalars[i, 0],
+                _T,
+                _DT,
+                symmetrize=False,
+            )
+
+    # The finite differences left the last perturbed state in the fields.
+    harness.load(stress_n, increment, scalars)
+    tangent()
+    # The tangent of a point that starts on the surface has 1e-6 of the elastic stiffness more.
+    stiffness = 2.0 * _MU * np.eye(6) + (_BULK - 2.0 * _MU / 3.0) * np.outer(IV, IV)
+    expected = jac_strain[pair] + np.array([1.0e-6, 0.0])[:, None, None] * stiffness
+    np.testing.assert_allclose(expected, cep.to_numpy()[pair], rtol=1e-8, atol=10.0)
+
+
 def test_start_of_step_mean_stress_is_a_visible_part_of_the_stress_jacobian():
     """With the threshold set by the carried stress, ``d stress / d stress_n`` is not ``d stress / d Trial``.
 

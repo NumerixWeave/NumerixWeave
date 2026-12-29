@@ -5,13 +5,12 @@ come from cell-set names (``_resolve_region_id``).
 """
 
 import logging
-import re
 
-import meshio
 import numpy as np
 import taichi as ti
 
 from tifem.Mesh.DomainManager import DomainManager
+from tifem.Mesh.mesh_files import read_mesh_file, region_number
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +21,13 @@ _MESHIO_CELL_TYPE_ALIASES = {
     "tetra": "tetrahedron",
     "tetra10": "tetrahedron10",
 }
+
+
+#: The face cell types that ``surfaces`` takes.
+_FACE_TYPES = ("quad", "quad8", "triangle", "triangle6")
+
+#: The name that meshio gives to the signed tags of the entities around every Gmsh volume.
+GMSH_BOUNDARY_TAGS = "gmsh:bounding_entities"
 
 
 def _canonical_cell_type(cell_type: str) -> str:
@@ -35,21 +41,9 @@ def _resolve_region_id(set_name: str, fallback_index: int) -> int:
     Tries, in order: a plain integer; ``gmsh:physical:<N>``, ``region_<N>``, ``Physical_<N>``,
     ``Surface_<N>[_*]`` / ``Volume_<N>[_*]``; else ``fallback_index`` (with a warning).
     """
-    try:
-        return int(set_name)
-    except ValueError:
-        pass
-
-    _PATTERNS = [
-        re.compile(r"^gmsh:physical:(\d+)$", re.IGNORECASE),
-        re.compile(r"^region[_\s](\d+)", re.IGNORECASE),
-        re.compile(r"^physical[_\s](\d+)", re.IGNORECASE),
-        re.compile(r"^(?:surface|volume)[_\s](\d+)", re.IGNORECASE),
-    ]
-    for pat in _PATTERNS:
-        m = pat.match(set_name)
-        if m:
-            return int(m.group(1))
+    number = region_number(set_name)
+    if number is not None:
+        return number
 
     logger.warning(
         "Cell-set name %r could not be parsed to an integer region ID. "
@@ -59,6 +53,123 @@ def _resolve_region_id(set_name: str, fallback_index: int) -> int:
         fallback_index,
     )
     return fallback_index
+
+
+def table_cell_sets(mesh, mesh_path) -> dict[str, dict[str, np.ndarray]]:
+    """The cell sets of a mesh read for a table element, ``{name: {meshio cell type: indices}}``.
+
+    Indices count through every block of a cell type in file order, as in meshio's
+    ``cell_sets_dict``, which this returns for every format but Gmsh. The table route joins
+    those blocks into one connectivity in the same order. For a Gmsh ``.msh`` file (2.2 and
+    4.1) the physical volume groups are the element sets and the physical surface groups the
+    face sets, each named as an Abaqus set is: by the group's name in ``$PhysicalNames``, else
+    ``gmsh:physical:<tag>``; region IDs then follow from the names of the sets that hold
+    volume cells (``resolve_regions``). An unnamed surface group whose tag a volume group also
+    has (Gmsh numbers the groups of each dimension on their own) shares that set: its volume
+    cells are the region, its faces the face set. The named groups come in the order in which
+    ``$PhysicalNames`` lists them, the same in both versions, then the unnamed ones by tag,
+    volumes first. meshio gives version 4.1's named groups as cell sets itself and every other
+    group only as the ``gmsh:physical`` tag of each cell, the first tag of its entity in 4.1.
+    The cell set ``gmsh:bounding_entities`` (the surfaces that bound each entity, not cells) is
+    left out; every other set stays as meshio gives it. The built-in elements read
+    ``mesh.cell_sets_dict`` instead.
+    """
+    given = dict(mesh.cell_sets_dict)
+    if not str(mesh_path).lower().endswith(".msh"):
+        return given
+    given.pop(GMSH_BOUNDARY_TAGS, None)
+    tags = (getattr(mesh, "cell_data", None) or {}).get("gmsh:physical")
+    tags = [] if tags is None else [np.asarray(t) for t in tags]
+
+    def rows_of(tag: int, dim: int) -> dict[str, np.ndarray]:
+        found: dict[str, list[np.ndarray]] = {}
+        start: dict[str, int] = {}
+        for block, block_tags in zip(mesh.cells, tags, strict=False):
+            first = start.get(block.type, 0)
+            start[block.type] = first + len(block.data)
+            if block.dim == dim and np.any(block_tags == tag):
+                rows = first + np.flatnonzero(block_tags == tag)
+                found.setdefault(block.type, []).append(rows)
+        return {et: np.concatenate(parts) for et, parts in found.items()}
+
+    sets: dict[str, dict[str, np.ndarray]] = {}
+    named_groups = set()  # (dimension, tag)
+    for name, value in (getattr(mesh, "field_data", None) or {}).items():
+        if len(value) > 1 and int(value[1]) in (2, 3):
+            dim, tag = int(value[1]), int(value[0])
+            named_groups.add((dim, tag))
+            # a named group of 4.1 is a cell set of meshio's already
+            found = given[name] if name in mesh.cell_sets else rows_of(tag, dim)
+            sets[name] = {**sets.get(name, {}), **found}
+        elif name in given:
+            sets[name] = given[name]
+    unnamed = set()
+    for block, block_tags in zip(mesh.cells, tags, strict=False):
+        if block.dim in (2, 3):
+            unnamed.update((block.dim, int(t)) for t in np.unique(block_tags).tolist())
+    for dim, tag in sorted(unnamed - named_groups, key=lambda group: (-group[0], group[1])):
+        if tag > 0:  # tag 0: no physical group
+            name = f"gmsh:physical:{tag}"
+            sets[name] = {**sets.get(name, {}), **rows_of(tag, dim)}
+    for name, by_type in given.items():
+        sets.setdefault(name, by_type)
+    return sets
+
+
+def resolve_regions(cell_sets, volume_types) -> dict[str, int]:
+    """The region ID of each cell set that holds cells of ``volume_types``, in set order.
+
+    Face-only sets would collide with volume IDs through the fallback and carry no material,
+    so they get none. Two names that map to one ID are refused.
+    """
+    regions: dict[str, int] = {}
+    _resolved: dict[int, str] = {}
+    fallback_idx = 0
+    for set_name, et_map in cell_sets.items():
+        has_volume_cells = any(
+            _canonical_cell_type(et_name) in volume_types
+            and local_indices is not None
+            and len(local_indices) > 0
+            for et_name, local_indices in et_map.items()
+        )
+        if not has_volume_cells:
+            logger.debug(
+                "Cell-set %r has no supported volume elements; "
+                "skipping region-id assignment (face groups are "
+                "exposed via self.surfaces).",
+                set_name,
+            )
+            continue
+
+        region_id = _resolve_region_id(set_name, fallback_idx)
+        fallback_idx += 1
+        logger.info("Cell-set %r resolved to region_id=%d", set_name, region_id)
+
+        # Two set names mapping to one region ID is a mesh error.
+        if region_id in _resolved and _resolved[region_id] != set_name:
+            raise ValueError(
+                f"Two cell-set names map to the same integer region ID {region_id}: "
+                f"{_resolved[region_id]!r} and {set_name!r}. "
+                "Fix the mesh file so each physical group has a unique numeric tag."
+            )
+        _resolved[region_id] = set_name
+        regions[set_name] = region_id
+    return regions
+
+
+def empty_regions(cell_sets, taken) -> dict[int, str]:
+    """``{region ID: set name}`` of the sets without any cell whose name carries a number.
+
+    A number in ``taken``, a region that holds cells, is left out.
+    """
+    found: dict[int, str] = {}
+    for name, by_type in cell_sets.items():
+        number = region_number(name)
+        if number is None or number in taken:
+            continue
+        if not any(rows is not None and len(rows) for rows in by_type.values()):
+            found[number] = name
+    return found
 
 
 """
@@ -75,20 +186,38 @@ class MeshClass_base:
     by ``factor`` (default 1e-3, mm -> m).
     """
 
-    def __init__(self, mesh_path, factor=1e-3, dim=3, *, mesh_selected=False):
-        """Read ``mesh_path`` (any meshio format) and build the element-type tables."""
+    def __init__(
+        self, mesh_path, factor=1e-3, dim=3, *, mesh_selected=False, table=None, mesh=None
+    ):
+        """Read ``mesh_path`` (``read_mesh_file``) and build the element-type tables.
+
+        ``mesh`` is a ``meshio.Mesh`` to take instead of reading the file, such as one rank's
+        piece of it; ``mesh_path`` then only names the source in messages.
+
+        ``table`` is the checked ``ElementTable`` of a table element whose cell the built-in
+        elements do not have (the 6-node wedge): the mesh must then hold that cell only, its
+        connectivity is put in the table's node order and every element is checked for
+        inversion and degeneracy (``tifem.Mesh.table_cells``).
+        """
         self.float_ti = ti.f64
         self.surfaces = {}
         self.El_dict = {}
         self.dim = dim
         self._mesh_selected = mesh_selected
+        self._table = table
+        self._given_mesh = mesh
         self.supported_elements = [
             "tetrahedron",
             "tetrahedron10",
             "hexahedron",
             "hexahedron20",
         ]
+        if table is not None:
+            from tifem.Mesh.table_cells import MESHIO_CELL
+
+            self.supported_elements = [MESHIO_CELL[(table.cell, table.n_nodes)]]
         self.read_mesh(mesh_path, factor=factor)
+        self._given_mesh = None
 
         self._build_el_type_of_elem()
 
@@ -138,85 +267,71 @@ class MeshClass_base:
         return self.domain_manager
 
     def read_mesh(self, mesh_path, factor):
-        """Read the mesh with meshio; ``factor=None`` skips coordinate scaling."""
-        mesh = meshio.read(mesh_path)
+        """Read the mesh (``read_mesh_file``, or the one given to the constructor);
+        ``factor=None`` skips coordinate scaling."""
+        if getattr(self, "_table", None) is not None:
+            from tifem.Mesh.table_cells import file_format_problem
+
+            problem = file_format_problem(mesh_path, self._table.cell)
+            if problem:
+                raise ValueError(problem)
+        mesh = getattr(self, "_given_mesh", None)
+        if mesh is None:
+            mesh = read_mesh_file(mesh_path)
+        # Meshio lists the entities around a Gmsh volume as a set. They are no element numbers.
+        mesh.cell_sets.pop(GMSH_BOUNDARY_TAGS, None)
         element_types = list(mesh.cells_dict.keys())
         logger.info(f"Element types in mesh file: {element_types}")
-        sets_dict = list(mesh.cell_sets_dict.keys())
-        logger.debug(f"Cell sets: {sets_dict}")
+        table = getattr(self, "_table", None)
+        cell_sets = mesh.cell_sets_dict if table is None else table_cell_sets(mesh, mesh_path)
+        logger.debug(f"Cell sets: {list(cell_sets)}")
+        self._keep_face_set_contents(mesh, cell_sets)
+        if getattr(self, "_table", None) is None:
+            self._refuse_unusable_volume_cells(mesh, mesh_path)
 
         self.N_el_types = 0
         self.NELM = 0
         self.el_type_names = []
         self.El_dict = {}
 
-        global_el_offset = 0
-        for _i, c in enumerate(mesh.cells):
+        if table is not None:
+            self._read_table_cells(mesh, mesh_path)
+        # A file may split one element type over several blocks, for example one per part. They are
+        # joined in file order, which is also how meshio numbers the elements of its cell sets.
+        parts_by_type: dict[str, list[np.ndarray]] = {}
+        for c in () if table is not None else mesh.cells:
             et = _canonical_cell_type(c.type)
-            if (
-                getattr(self, "_mesh_selected", False)
-                and c.dim == 3
-                and et not in self.supported_elements
-            ):
-                raise NotImplementedError(f"Unsupported volume element block {et!r}")
             if et in self.supported_elements:
-                if getattr(self, "_mesh_selected", False) and et in self.El_dict:
-                    raise NotImplementedError(
-                        f"mesh.element_type='mesh' requires one mesh block per bulk type; "
-                        f"found repeated {et!r} blocks"
-                    )
-                self.N_el_types += 1
-                self.el_type_names.append(et)
-                self.El_dict[et] = {}
-                conn = c.data.astype(np.int32)
-                self.El_dict[et]["connectivity"] = conn
-                self.El_dict[et]["num_els"] = conn.shape[0]
-                self.El_dict[et]["el_nverts"] = conn.shape[1]
-                self.El_dict[et]["global_offset"] = global_el_offset
-                self.El_dict[et]["cell_sets"] = {}
-                global_el_offset += conn.shape[0]
-                self.NELM += conn.shape[0]
-                logger.info(
-                    f"Element type: {et}, Elements: {conn.shape[0]}, Vertices/element: {conn.shape[1]}"
-                )
+                parts_by_type.setdefault(et, []).append(c.data.astype(np.int32))
+            elif getattr(self, "_mesh_selected", False) and c.dim == 3:
+                raise NotImplementedError(f"Unsupported volume element block {et!r}")
+
+        global_el_offset = 0
+        for et, parts in parts_by_type.items():
+            conn = parts[0] if len(parts) == 1 else np.concatenate(parts)
+            self.N_el_types += 1
+            self.el_type_names.append(et)
+            self.El_dict[et] = {
+                "connectivity": conn,
+                "num_els": conn.shape[0],
+                "el_nverts": conn.shape[1],
+                "global_offset": global_el_offset,
+                "cell_sets": {},
+            }
+            global_el_offset += conn.shape[0]
+            self.NELM += conn.shape[0]
+            logger.info(
+                f"Element type: {et}, Elements: {conn.shape[0]}, Vertices/element: {conn.shape[1]}"
+            )
 
         logger.info(f"Mesh summary: {self.N_el_types} element types, {self.NELM} total elements")
         logger.debug(f"Element types: {self.el_type_names}")
 
-        # Region IDs are assigned only to cell sets that touch a supported volume type; face-only
-        # sets would collide with volume IDs through the fallback and carry no material. Face
+        # Region IDs are assigned only to cell sets that touch a supported volume type; face
         # groups reach BCs through self.surfaces below.
-        _resolved: dict[int, str] = {}
-        fallback_idx = 0
-        for set_name, et_map in mesh.cell_sets_dict.items():
-            has_volume_cells = any(
-                _canonical_cell_type(et_name) in self.El_dict
-                and local_indices is not None
-                and len(local_indices) > 0
-                for et_name, local_indices in et_map.items()
-            )
-            if not has_volume_cells:
-                logger.debug(
-                    "Cell-set %r has no supported volume elements; "
-                    "skipping region-id assignment (face groups are "
-                    "exposed via self.surfaces).",
-                    set_name,
-                )
-                continue
-
-            region_id = _resolve_region_id(set_name, fallback_idx)
-            fallback_idx += 1
-            logger.info("Cell-set %r resolved to region_id=%d", set_name, region_id)
-
-            # Two set names mapping to one region ID is a mesh error.
-            if region_id in _resolved and _resolved[region_id] != set_name:
-                raise ValueError(
-                    f"Two cell-set names map to the same integer region ID {region_id}: "
-                    f"{_resolved[region_id]!r} and {set_name!r}. "
-                    "Fix the mesh file so each physical group has a unique numeric tag."
-                )
-            _resolved[region_id] = set_name
-
+        names = resolve_regions(cell_sets, self.El_dict)
+        for set_name, region_id in names.items():
+            et_map = cell_sets[set_name]
             for et_name, local_indices in et_map.items():
                 et_name = _canonical_cell_type(et_name)
                 if et_name not in self.El_dict:
@@ -226,12 +341,23 @@ class MeshClass_base:
                 self.El_dict[et_name]["cell_sets"][region_id] = np.asarray(
                     local_indices, dtype=np.int32
                 )
+        # Region ID -> set name, and the numbered sets that hold no cell at all: these are known
+        # regions without elements, not wrong names.
+        self.region_names = {region_id: name for name, region_id in names.items()}
+        self.empty_regions = empty_regions(cell_sets, self.region_names)
         self.Nnodes = mesh.points.shape[0]
         logger.info(f"Number of nodes: {self.Nnodes}")
         self.XYZnp = mesh.points.astype(np.float64)
         if factor:
             self.XYZnp = self.XYZnp * factor
             logger.debug(f"Applied coordinate scaling factor: {factor}")
+        if table is not None:
+            from tifem.Mesh.table_cells import shape_problems
+
+            et = self.el_type_names[0]
+            problems = shape_problems(self.XYZnp, self.El_dict[et]["connectivity"], table)
+            if problems:
+                raise ValueError(f"mesh {str(mesh_path)!r}: " + "; ".join(problems))
 
         self.point_sets: dict[str, np.ndarray] = {}
         if hasattr(mesh, "point_sets") and mesh.point_sets:
@@ -240,27 +366,178 @@ class MeshClass_base:
             logger.info(f"Point sets loaded: {sorted(self.point_sets.keys())}")
 
         # self.surfaces[name] -> (Nf, n_face_verts) face connectivity for face-aware BCs, built
-        # from cell sets of face types (quad / tri). Bespoke subclasses set it themselves.
-        face_types = ("quad", "quad8", "triangle", "triangle6")
-        for set_name, et_map in mesh.cell_sets_dict.items():
+        # from cell sets of face types (quad / tri). Bespoke subclasses set it themselves. A
+        # set whose faces have different node counts (the triangles and quadrilaterals of a
+        # wedge surface) goes to self.mixed_surfaces[name] -> {face type: (Nf, n)} instead;
+        # no load or interface reads those yet, and those that look a set up by name refuse
+        # one found there (mixed_face_set_problem).
+        self.mixed_surfaces: dict[str, dict[str, np.ndarray]] = {}
+        face_types = _FACE_TYPES
+        # cell_sets_dict indices count through every cell block of a type in file order; a mesh
+        # may split one face type over several blocks. Only the face types a set refers to are
+        # joined: mesh.cells_dict would copy the volume connectivity as well.
+        faces_by_type: dict[str, np.ndarray] = {}
+        for set_name, et_map in cell_sets.items():
             face_arrays: list[np.ndarray] = []
+            face_names: list[str] = []
             for et_name, local_indices in et_map.items():
                 if et_name not in face_types:
                     continue
                 if local_indices is None or len(local_indices) == 0:
                     continue
-                for cell_block in mesh.cells:
-                    if cell_block.type == et_name:
-                        face_arrays.append(
-                            cell_block.data[np.asarray(local_indices)].astype(np.int32)
-                        )
-                        break
-            if face_arrays:
+                if et_name not in faces_by_type:
+                    blocks = [c.data for c in mesh.cells if c.type == et_name]
+                    faces_by_type[et_name] = (
+                        blocks[0] if len(blocks) == 1 else np.concatenate(blocks, axis=0)
+                    )
+                face_arrays.append(
+                    faces_by_type[et_name][np.asarray(local_indices)].astype(np.int32)
+                )
+                face_names.append(et_name)
+            if len({a.shape[1] for a in face_arrays}) > 1:
+                mixed: dict[str, list[np.ndarray]] = {}
+                for et_name, faces in zip(face_names, face_arrays, strict=True):
+                    mixed.setdefault(et_name, []).append(faces)
+                self.mixed_surfaces[set_name] = {
+                    et_name: np.concatenate(parts, axis=0) for et_name, parts in mixed.items()
+                }
+            elif face_arrays:
                 self.surfaces[set_name] = (
                     face_arrays[0] if len(face_arrays) == 1 else np.concatenate(face_arrays, axis=0)
                 )
         if self.surfaces:
             logger.info(f"Surfaces loaded: {sorted(self.surfaces.keys())}")
+
+    def _keep_face_set_contents(self, mesh, cell_sets) -> None:
+        """Keep the face cells of every set the file defines, by meshio type and count.
+
+        ``face_set_contents[name]`` lists every cell type of dimension 2 in the set, those that
+        ``surfaces`` takes and those it leaves out (``quad9``, ``triangle7``, ...); a set without
+        face cells, empty ones included, maps to ``{}``. A reader of ``surfaces`` tells from it
+        a set the file lacks from one that arrived without usable faces.
+        """
+        dims = {c.type: c.dim for c in mesh.cells}
+        self.face_set_contents: dict[str, dict[str, int]] = {
+            name: {
+                et: len(rows)
+                for et, rows in by_type.items()
+                if dims.get(et) == 2 and rows is not None and len(rows) > 0
+            }
+            for name, by_type in cell_sets.items()
+        }
+
+    def _refuse_unusable_volume_cells(self, mesh, mesh_path) -> None:
+        """Refuse volume cells of a type outside ``supported_elements``, by type and count.
+
+        The blocks that build ``El_dict`` take the supported types only, so such cells would be
+        left out of the body. Only cells of dimension 3 count: face and line cells (face sets,
+        cohesive faces, loads) stay as they are.
+        """
+        counts: dict[str, int] = {}
+        for c in mesh.cells:
+            et = _canonical_cell_type(c.type)
+            if c.dim == 3 and et not in self.supported_elements:
+                counts[et] = counts.get(et, 0) + len(c.data)
+        if not counts:
+            return
+        found = ", ".join(f"{n} {et}" for et, n in counts.items())
+        hint = (
+            " (a mesh of 6-node wedges runs with mesh.element_type: wedge6 and a wedge table)"
+            if "wedge" in counts
+            else ""
+        )
+        raise ValueError(
+            f"mesh {str(mesh_path)!r} holds volume cells this run cannot use: {found}; they "
+            f"would be left out of the body. It runs on {', '.join(self.supported_elements)} "
+            f"cells{hint}"
+        )
+
+    def _read_table_cells(self, mesh, mesh_path) -> None:
+        """Fill ``El_dict`` with the one cell type of the table, in the table's node order.
+
+        Every block of that type joins one block in file order, the order in which meshio
+        numbers the cell sets; a volume block of any other type is refused. Only the columns
+        of each row move, so element numbers and every set stay as they are.
+        """
+        from tifem.Mesh.table_cells import to_table_order
+
+        table = self._table
+        et = self.supported_elements[0]
+        others = sorted({c.type for c in mesh.cells if c.dim == 3 and c.type != et})
+        if others:
+            raise ValueError(
+                f"mesh {str(mesh_path)!r} holds {others} cells beside its {et} cells; the "
+                f"table element {table.name!r} runs on meshes of {et} cells only"
+            )
+        blocks = [c.data for c in mesh.cells if c.type == et]
+        if not blocks:
+            raise ValueError(
+                f"mesh {str(mesh_path)!r} holds no {et} cells for the table element "
+                f"{table.name!r} (cells: {sorted({c.type for c in mesh.cells})})"
+            )
+        conn = to_table_order(np.concatenate(blocks, axis=0), table)
+        self.N_el_types = 1
+        self.el_type_names = [et]
+        self.El_dict[et] = {
+            "connectivity": conn,
+            "num_els": conn.shape[0],
+            "el_nverts": conn.shape[1],
+            "global_offset": 0,
+            "cell_sets": {},
+        }
+        self.NELM = conn.shape[0]
+        logger.info(
+            "Element type: %s, Elements: %d, in the node order of the table %r",
+            et,
+            conn.shape[0],
+            table.name,
+        )
+
+    def mixed_face_set_problem(self, name: str, use: str) -> str | None:
+        """Why the face set ``name`` (matched case-insensitively) cannot serve as ``use``.
+
+        A set whose faces have different node counts is kept in ``mixed_surfaces`` and not in
+        ``surfaces``; a reader of ``surfaces`` would otherwise take it for a missing set.
+        None when ``name`` is not such a set.
+        """
+        mixed = getattr(self, "mixed_surfaces", None) or {}
+        wanted = str(name).casefold()
+        found = next((k for k in mixed if str(k).casefold() == wanted), None)
+        if found is None:
+            return None
+        counts = ", ".join(f"{len(faces)} {et}" for et, faces in sorted(mixed[found].items()))
+        return (
+            f"{use}: the face set {found!r} of the mesh holds faces of more than one type "
+            f"({counts}); it can only hold faces of one type"
+        )
+
+    def unread_face_set_problem(self, name: str, use: str) -> str | None:
+        """Why the face set ``name`` (matched case-insensitively), which the file defines, did
+        not reach ``surfaces`` whole; None when the file does not define it or it did.
+
+        A set may be empty (an ``*ELSET`` without members) or hold face types tifem does not
+        read; ``surfaces`` leaves those faces out, so the set would look missing or smaller
+        than authored.
+        """
+        contents = getattr(self, "face_set_contents", None) or {}
+        wanted = str(name).casefold()
+        found = next((k for k in contents if str(k).casefold() == wanted), None)
+        if found is None:
+            return None
+        faces = contents[found]
+        unread = {et: n for et, n in faces.items() if et not in _FACE_TYPES}
+        if unread:
+            listed = ", ".join(f"{n} {et}" for et, n in sorted(unread.items()))
+            return (
+                f"{use}: the face set {found!r} of the mesh holds faces of a type tifem does "
+                f"not read ({listed}); its faces can be {', '.join(_FACE_TYPES)}"
+            )
+        if not faces:
+            return (
+                f"{use}: the mesh file defines the set {found!r}, but it holds no faces as "
+                "read; list its face elements in the set"
+            )
+        return None
 
     def populate_cohesive_block(self, cohesive_block: str) -> bool:
         """Register an authored cohesive interface block into ``El_dict`` from the face surfaces.
@@ -277,6 +554,21 @@ class MeshClass_base:
 
         if cohesive_block in self.El_dict:
             return True
+
+        # A set of mixed face types is not in self.surfaces: refuse it before a missing bottom
+        # or top set is read as "not authored" (or the bottom alone as already paired).
+        # A set the file defines but that arrived empty or with faces tifem does not read is
+        # refused the same way.
+        for name, role in (
+            (cohesive_block, "bottom face set"),
+            (f"{cohesive_block}_top", "top face set"),
+        ):
+            use = f"cohesive block {cohesive_block!r}, {role} {name!r}"
+            problem = self.mixed_face_set_problem(name, use) or self.unread_face_set_problem(
+                name, use
+            )
+            if problem:
+                raise RuntimeError(problem)
 
         surfaces = getattr(self, "surfaces", None) or {}
         bottom = surfaces.get(cohesive_block)

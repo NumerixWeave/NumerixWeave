@@ -57,12 +57,18 @@ _DIGESTS = {
         # Re-recorded when the Johnson-Cook rate factor became 1 + C ln(1 + edot/edot0):
         # stress moves by 1.05e-4 of the field max (0.10 MPa), Stress_eff by 6.1e-5, PEEQ by
         # 1.0e-5, Phi_shear by 4.1e-6, velocity by 4.7e-6 of its max; 61 steps as before.
-        "Displacement": "65018329bbfb67a1",
-        "Velocity": "d099557f86c31044",
-        "Stress": "c197d6e4e93644ef",
-        "Stress_eff": "22726c1925699534",
-        "PEEQ": "09cdd2acdd01ee71",
-        "Phi_shear": "077b8a2b74288ec3",
+        # Re-recorded for two fixes. The phase-field tangent became exact: the forward
+        # difference was zero at a damage of 1, so a node that overshot to 1 stayed there (242
+        # nodes; none now, maximum 0.968, as with converged solves); stress moves by up to 20 %
+        # of the field max, PEEQ by 8 %. Velocity-driven boundaries travel by the integral of
+        # their velocity: stress moves by up to 12 %, PEEQ by 6 %, displacement by 7.9e-6 m; 61
+        # steps as before.
+        "Displacement": "da0e2cf6bfae59e1",
+        "Velocity": "aa695c84d43c2d88",
+        "Stress": "e7bdab5e2c79c9f3",
+        "Stress_eff": "dc1d463f485fff74",
+        "PEEQ": "8ed96f66df2ac34c",
+        "Phi_shear": "5e1f4d3f0dce3ffc",
     },
 }
 

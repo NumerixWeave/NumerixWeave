@@ -11,6 +11,8 @@ from collections.abc import Sequence
 import numpy as np
 import taichi as ti
 
+from tisolvers.utils import native_field
+
 BLOCK_DIM: int = 256
 
 
@@ -199,7 +201,7 @@ class TimeIntegratorBase:
         raise NotImplementedError("Provide a solver (CG/GMRES) in derived classes")
 
     def apply_du_to_u(self):
-        self._axpy(self.u_np1, 1.0, self.du)
+        native_field.axpy(1.0, self.du, self.u_np1)
         self.enforce_dirichlet_u(self.u_np1)
 
     def update_kinematics(self):
@@ -223,7 +225,7 @@ class TimeIntegratorBase:
         if has_damping:
             self.model.apply_D(x, self.tmp1)
         else:
-            self._scale_zero(self.tmp1)
+            native_field.fill(self.tmp1, 0.0)
         self.model.apply_K_tangent(x, self.r, self.tmp_u_hat, self.tmp_v_hat)
 
         if use_fused:
@@ -398,13 +400,10 @@ class TimeIntegratorBase:
             out[i] = s * a[i]
 
     @ti.kernel
-    def _scale_zero(self, out: ti.template()):
-        ti.loop_config(block_dim=BLOCK_DIM)
-        for i in out:
-            out[i] = 0.0
-
-    @ti.kernel
     def _axpy(self, y: ti.template(), a: ti.f64, x: ti.template()):
+        # Not native_field.axpy: for an f32 y this rounds the f64 product a * x[i] to f32,
+        # where the adapter multiplies by a rounded to f32. The two agree only when a is
+        # representable in f32 (apply_du_to_u's a = 1 uses the adapter); dt**2 is not.
         ti.loop_config(block_dim=BLOCK_DIM)
         for i in y:
             y[i] += a * x[i]

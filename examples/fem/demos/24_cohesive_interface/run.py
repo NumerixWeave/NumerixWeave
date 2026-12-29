@@ -1,8 +1,8 @@
-"""Demo 24: first-class cohesive-interface demo (GUI Workflows v2, P7-3).
+"""Demo 24: cohesive interface between two elastic blocks.
 
 Two linear-elastic HEX8 blocks bonded across a zero-thickness interface by a
-STANDALONE cohesive traction-separation material (``materials[].Cohesive``,
-plan §3 line 291). The far face of the bottom arm is clamped; the far face of
+STANDALONE cohesive traction-separation material (``materials[].Cohesive``).
+The far face of the bottom arm is clamped; the far face of
 the top arm is opened in +z by a SHORT PRE-ONSET elastic ramp. The compliant
 bulk arms sit in series ahead of the stiff interface and carry nearly all of
 the applied opening, so this displacement-controlled solve stays below cohesive

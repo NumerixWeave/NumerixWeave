@@ -34,6 +34,9 @@ The coupled damage is handled by the `COUPLED` decomposition adapter in
 
 > **Current status: runtime validated on the real demo mesh.**
 >
+> The shipped `config.yaml` ran to 100 us on 2026-12-25; the numbers are under
+> [Expected results](#expected-results).
+>
 > Verified on 2026-05-06 with the unified runtime using the
 > `impact_bar.inp` mesh (generated, not committed; `run.py` builds it on first use):
 >
@@ -56,50 +59,85 @@ The coupled damage is handled by the `COUPLED` decomposition adapter in
 
 ## Expected results
 
-Measured 2026-11-06 on the shipped `config.yaml` (F-bar HEX8, 5000 elements; ASB
-`Gc = 1.6e4` J/m^2, `ell = 0.5` mm; erosion `combined >= 0.99` at every Gauss point plus
-`min_jacobian: 0.1`, `mode: delete`; the impact face braked to the wall over 5 us, then
-`after_ramp: contact`), CPU f64, 8 threads, about 4.6 min for 2002 steps (`dt = 5.0e-8` s):
+Measured 2026-12-25 (a development version between tifem 0.8.0 and 0.9.0) on the
+shipped `config.yaml` (F-bar HEX8, 5000 elements; ASB `Gc = 1.1e4` J/m^2, `ell = 0.5` mm;
+erosion `combined >= 0.99` at every Gauss point plus `min_jacobian: 0.1`, `mode: delete`; the
+impact face braked to the wall over 5 us, then `after_ramp: contact`), CPU f64 on Linux arm64:
 
 | Quantity | Value |
 |---|---|
-| ASB initiation (first node `d_s > 0.1`) | 6.55 us, impact-face layer, element `eps_p = 0.29`, stored drive `H = 36` MJ/m^3 |
-| ASB band (first element, corner mean `d_s > 0.9`) | 7.45 us, `eps_p = 0.27`, `H = 33` MJ/m^3 |
-| Spall onset (first element `d_t > 0.9`) | 21.2 us |
-| Eroded elements at 99 us | 1104 (124 erosion steps), 1332 nodes frozen |
-| PF stagger | 98 of 2002 steps miss `stagger_tol` (`accept_best`); no box-solve retry |
+| Steps to 100 us | 12256; `dt = 5.0e-8` s at the start, 8.2e-10 s at the smallest |
+| ASB initiation (first node `d_s > 0.1`) | 3.50 us, element `eps_p = 0.071` to `0.074` |
+| ASB band (first element, corner mean `d_s > 0.9`) | 5.55 us, `eps_p = 0.29` to `0.31` over its Gauss points |
+| Spall onset (first element, corner mean `d_t > 0.9`) | 16.32 us |
+| Eroded elements at 99 us | 1475, 1750 nodes frozen (333 erosion steps in the whole run) |
+| PF stagger | 53 of 12256 steps miss `stagger_tol` (`accept_best`) |
+| Wall time | 55 min, with other work on the machine |
 
-The stagger does not converge while the band nucleates or elements erode: the damage of the
-band nodes flips between 0 and 1 from one iterate to the next (`max|dphi|` of 0.5 to 1 in all
-three). `on_stagger_failure: accept_best` keeps the iterate with the smallest change;
-`accept_last` (the behaviour before 2026-11-06) gives the band at 6.75 us, `eps_p = 0.31`,
-spall at 12.9 us, and 403 unconverged steps. The calibration table in `config.yaml` was
-taken with `accept_last`. `refined_config.yaml` (40000 elements, `Gc = 4e3`, `ell = 0.125`
-mm, checked to 14 us): band at 6.47 us, `eps_p = 0.30`; 143 of 562 steps miss the stagger.
-Its shear increment is non-convex at nucleation (the PF operator has a dominant negative
-eigenvalue); FISTA takes its spectral radius as the Lipschitz constant since 2026-11-06,
-before which the box solve ran with a clamped 1e12 step there.
+Most steps are short because `dt` follows the smallest deformed element that is still live,
+and the wall crushes elements before they erode. The table has no stored drive `H`:
+`solver_approach: damage_solver` keeps damage irreversible by a bound constraint and allocates
+no history field.
 
-**Energy ledger** (`<output>/erosion_log.csv`, J, at 98.9 us; impact energy `KE_0 = 196.25`):
+**Choice of `Gc`.** The demo aims at a shear band at `eps_p` of about 0.31, and `Gc` sets where
+the band forms. Damage starts near the homogeneous limit `H_c = 3 Gc / (8 ell)` (8.25 MJ/m^3
+here), but the band needs several times that plastic strain, so `Gc` was chosen from runs of
+this config:
+
+| `Gc` [J/m^2] | Band [us] | `eps_p` over the Gauss points |
+|---|---|---|
+| 0.6e4 | 4.30 | 0.17 to 0.19 |
+| 0.8e4 | 4.85 | 0.23 to 0.25 |
+| 1.0e4 | 5.35 | 0.28 to 0.30 |
+| **1.1e4** | 5.55 | 0.29 to 0.31 |
+| 1.2e4 | 5.80 | 0.32 to 0.34 |
+| 1.4e4 | 6.25 | 0.37 to 0.39 |
+| 1.6e4 | 6.65 | 0.42 to 0.44 |
+
+The table holds for this mesh, element and `ell` only. `variants/hex20_contact` uses the same
+`Gc` without a calibration of its own.
+
+**Refined mesh.** On `refined_config.yaml` (40000 elements, `ell = 0.125` mm) damage jumps to
+full in the step in which it starts, so `Gc` cannot place the band at the target strain. GPU
+runs gave the band at `eps_p` 0.06 to 0.07 (3.67 us) with the shipped `Gc = 4e3`, and at 0.04
+to 0.05 (3.25 us) with 2.75e3, the value with the `H_c` of `config.yaml`. The shear increment
+is non-convex at nucleation (the PF operator has a dominant negative eigenvalue), so FISTA
+takes the spectral radius as its Lipschitz constant.
+
+**Stagger.** The stagger does not converge on some steps while the band nucleates or elements
+erode: the damage of the band nodes flips between 0 and 1 from one iterate to the next (seen
+2026-11-06). `on_stagger_failure: accept_best` keeps the iterate with the smallest change.
+
+**Why `mode: delete`.** `mode: compression_only` gives the same onsets and also closes the
+ledger, but it takes 13.5 times as many steps. It keeps an eroded element as long as it can
+carry pressure; the ones that stay flatten against the wall and shorten the stable step.
+
+| To 100 us | `delete` | `compression_only` |
+|---|---|---|
+| Steps | 12256 | 165509 |
+| Smallest `dt` | 8.2e-10 s | 9.9e-11 s |
+| Steps that miss the stagger | 53 | 27 |
+| Eroded at 99 us | 1475 | 1291, of which 1165 deleted by the guard |
+| Wall time | 55 min | 8.4 h |
+
+**Energy ledger** (`<output>/erosion_log.csv`, J, at 98.91 us of the `delete` run; impact
+energy `KE_0 = 196.25`):
 
 | Term | Value | Meaning |
 |---|---|---|
-| `KE` | 1.16 | kinetic energy left |
-| `W_F` | 148.06 | work of the internal forces (plastic, elastic, damage; live + eroded elements) |
-| `W_R` | -13.38 | work of the constraint reactions `R = M a + F` (the 5 us braking ramp) |
-| `E_kin_eroded` | 25.52 | kinetic energy removed with the mass of eroded elements |
-| `E_wall` | 8.07 | rigid-wall impact loss: normal velocity of the nodes the wall stops |
-| `E_bc_kin` | 0.07 | the same kinematic term on the velocity-BC dofs of the ramp |
-| `C` | 0.0005 | central-difference `dt^2/8 d(a M a)` term |
-| balance | -6e-14 | `KE + E_kin_eroded + E_wall + E_bc_kin + W_F - W_R - C - KE_0` |
+| `KE` | 58.02 | kinetic energy left |
+| `W_F` | 39.24 | work of the internal forces (plastic, elastic, damage; live + eroded elements) |
+| `W_R` | -10.43 | work of the constraint reactions `R = M a + F` (the 5 us braking ramp) |
+| `E_kin_eroded` | 74.69 | kinetic energy removed with the mass of eroded elements |
+| `E_wall` | 13.85 | rigid-wall impact loss: normal velocity of the nodes the wall stops |
+| `E_bc_kin` | 0.02 | the same kinematic term on the velocity-BC dofs of the ramp |
+| `C` | 0.0004 | central-difference `dt^2/8 d(a M a)` term |
+| balance | -2e-12 | `KE + E_kin_eroded + E_wall + E_bc_kin + W_F - W_R - C - KE_0` |
 
-Without `E_wall` the balance drifted to -1.5 % at 20 us and -4.1 % at 100 us: every
+Without `E_wall` the balance would miss 0.04 % of `KE_0` at 20 us and 7.1 % at 99 us: every
 exposed surface that hits the wall after an erosion loses its normal velocity there
 (perfectly plastic rigid wall). `E_bc_kin` and `E_wall` are exact (see
 `docs/apps/tifem/workflows/element-erosion.md`, "Energy ledger"); what remains is round-off.
-`mode: compression_only` also reaches 100 us and closes the ledger, but its inversion guard
-deletes 1208 of its 1455 eroded elements (they are crushed against the wall), 144 steps miss
-the stagger and it runs 27 % longer, so the demo uses `delete`.
 
 ## Running
 

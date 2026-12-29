@@ -20,6 +20,14 @@ Plane kernels
     C order of the block, components last: the layout of
     ``values[(..., slice(begin, begin + count), ...)].reshape(-1)``.
 
+Box kernels
+    A box of a three-axis grid held in a scalar field of shape ``(lead, a, b, c, trail)``, whose
+    storage axes hold the global axes ``order``. In the buffer the leading axis comes first, then
+    the global axes in ascending order, then the trailing axis, whatever the storage order is.
+    Each kernel loops in the order of the memory it writes. When the orders differ, neighbouring
+    GPU threads then write whole cache lines and only the reads are strided; strided writes of 16
+    bytes would leave every line partly filled.
+
 Buffers and maps are ``ti.types.ndarray`` arguments, so a NumPy array (host staging), a Taichi
 ndarray or, later, a Torch CUDA tensor all fit the same signatures. The fields are 1-D for the
 row kernels and of any dimension for the plane kernels. Index maps are int32. The callers check
@@ -37,9 +45,12 @@ from taichi.lang.util import to_numpy_type
 __all__ = [
     "add_rows_csr",
     "component_shape",
+    "copy_box",
     "field_dtype",
+    "gather_box",
     "gather_planes",
     "gather_rows",
+    "scatter_box",
     "scatter_planes",
     "scatter_rows",
 ]
@@ -116,6 +127,61 @@ def scatter_planes(field, axis: int, begin: int, count: int, buffer, offset: int
         n, m = _nm(field)
         inner = _inner_size(field, axis)
         _scatter_planes(field, buffer, offset, begin, count, axis, inner, n, m)
+
+
+def gather_box(
+    field, order, shift, begin, extent, lead_begin: int, leads: int, trail: int, buffer, offset: int
+) -> None:
+    """Copy a global box of ``field`` to ``buffer[offset:]`` in wire order (see "Box kernels").
+
+    Args:
+        field: scalar field of shape ``(lead, a, b, c, trail)``.
+        order: storage axis ``1 + k`` holds global axis ``order[k]``.
+        shift: global index of the field's first point, by global axis.
+        begin, extent: the global box, by global axis; every extent at least 1.
+        lead_begin, leads: the leading entries ``[lead_begin, lead_begin + leads)``.
+        trail: the trailing extent of the field.
+    """
+    _gather_box(field, buffer, offset, lead_begin, leads, *begin, *extent, *shift, *order, trail)
+
+
+def scatter_box(
+    field, order, shift, begin, extent, lead_begin: int, leads: int, trail: int, buffer, offset: int
+) -> None:
+    """Overwrite a global box of ``field`` from ``buffer[offset:]``; see :func:`gather_box`."""
+    lower, extents = _storage_box(order, shift, begin, extent)
+    points = extent[0] * extent[1] * extent[2]
+    # Distance in the buffer, in grid points, of two neighbours along each global axis.
+    step = (extent[1] * extent[2], extent[2], 1)
+    steps = (step[a] for a in order)
+    _scatter_box(field, buffer, offset, lead_begin, leads, *lower, *extents, points, *steps, trail)
+
+
+def copy_box(
+    src,
+    src_order,
+    src_shift,
+    dst,
+    dst_order,
+    dst_shift,
+    begin,
+    extent,
+    lead_begin: int,
+    leads: int,
+    trail: int,
+) -> None:
+    """Copy a global box from ``src`` to ``dst``, two fields that share no memory; the
+    arguments are those of :func:`gather_box` for each field."""
+    src_lower, _ = _storage_box(src_order, src_shift, begin, extent)
+    dst_lower, extents = _storage_box(dst_order, dst_shift, begin, extent)
+    # The storage axis of dst that holds the same global axis as each storage axis of src.
+    axes = (tuple(dst_order).index(a) for a in src_order)
+    _copy_box(src, dst, lead_begin, leads, *src_lower, *dst_lower, *extents, *axes, trail)
+
+
+def _storage_box(order, shift, begin, extent) -> tuple:
+    """First index and extent of a global box in a field, both by storage axis."""
+    return tuple(begin[a] - shift[a] for a in order), tuple(extent[a] for a in order)
 
 
 def _inner_size(field, axis: int) -> int:
@@ -263,3 +329,86 @@ def _scatter_planes(
         else:
             for a, b in ti.static(ti.ndrange(n, m)):
                 field[index][a, b] = buffer[offset + (k * n + a) * m + b]
+
+
+@ti.kernel
+def _gather_box(
+    field: ti.template(),
+    buffer: ti.types.ndarray(ndim=1),
+    offset: ti.i32,
+    c0: ti.i32,
+    nc: ti.i32,
+    b0: ti.i32,
+    b1: ti.i32,
+    b2: ti.i32,
+    n0: ti.i32,
+    n1: ti.i32,
+    n2: ti.i32,
+    s0: ti.i32,
+    s1: ti.i32,
+    s2: ti.i32,
+    o0: ti.template(),
+    o1: ti.template(),
+    o2: ti.template(),
+    trail: ti.template(),
+):
+    for c, x, y, z in ti.ndrange(nc, n0, n1, n2):
+        p = offset + (((c * n0 + x) * n1 + y) * n2 + z) * trail
+        g = ti.Vector([b0 - s0 + x, b1 - s1 + y, b2 - s2 + z])
+        for t in ti.static(range(trail)):
+            buffer[p + t] = field[c0 + c, g[o0], g[o1], g[o2], t]
+
+
+@ti.kernel
+def _scatter_box(
+    field: ti.template(),
+    buffer: ti.types.ndarray(ndim=1),
+    offset: ti.i32,
+    c0: ti.i32,
+    nc: ti.i32,
+    b0: ti.i32,
+    b1: ti.i32,
+    b2: ti.i32,
+    n0: ti.i32,
+    n1: ti.i32,
+    n2: ti.i32,
+    points: ti.i32,
+    d0: ti.i32,
+    d1: ti.i32,
+    d2: ti.i32,
+    trail: ti.template(),
+):
+    # i, j, k run along the storage axes of the field.
+    for c, i, j, k in ti.ndrange(nc, n0, n1, n2):
+        p = offset + (c * points + i * d0 + j * d1 + k * d2) * trail
+        for t in ti.static(range(trail)):
+            field[c0 + c, b0 + i, b1 + j, b2 + k, t] = buffer[p + t]
+
+
+@ti.kernel
+def _copy_box(
+    src: ti.template(),
+    dst: ti.template(),
+    c0: ti.i32,
+    nc: ti.i32,
+    a0: ti.i32,
+    a1: ti.i32,
+    a2: ti.i32,
+    b0: ti.i32,
+    b1: ti.i32,
+    b2: ti.i32,
+    n0: ti.i32,
+    n1: ti.i32,
+    n2: ti.i32,
+    p0: ti.template(),
+    p1: ti.template(),
+    p2: ti.template(),
+    trail: ti.template(),
+):
+    # g runs along the storage axes of dst.
+    for c, i, j, k in ti.ndrange(nc, n0, n1, n2):
+        g = ti.Vector([i, j, k])
+        for t in ti.static(range(trail)):
+            dst[c0 + c, b0 + i, b1 + j, b2 + k, t] = src[
+                c0 + c, a0 + g[p0], a1 + g[p1], a2 + g[p2], t
+            ]

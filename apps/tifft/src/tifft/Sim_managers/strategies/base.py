@@ -28,6 +28,9 @@ class StepResult:
 class SolveStrategyBase(ABC):
     """Abstract solve strategy; :meth:`execute` yields :class:`StepResult` instances."""
 
+    first_step: int = 0
+    """Where the load loop starts: the completed steps of the checkpoint a run continues."""
+
     def __init__(
         self,
         output_manager: TifftOutputManager | None = None,

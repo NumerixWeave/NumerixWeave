@@ -1,0 +1,31 @@
+{
+  "id": "L20261228-6gc4",
+  "date_found": "2026-12-25",
+  "date_fixed": "2026-12-25",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tidist",
+    "module": "tidist.transport.host",
+    "file": "libs/tidist/src/tidist/transport/host.py",
+    "symbol": "launched_under_mpi",
+    "line_hint": "_TORCHRUN_ENV_MARKER = TORCHELASTIC_RUN_ID"
+  },
+  "found_by": {
+    "type": "hardware run",
+    "trigger": "Runs on two GPUs started by torchrun inside srun, with mpi4py installed."
+  },
+  "symptom": "Runs of tifem, tipf and tifft on several processes over the host transport failed at the start with 'MPI size is 1 but the environment says 2' when torchrun was started inside srun and mpi4py was installed.",
+  "root_cause": "The launcher was recognised by the PMI and PMIx variables. Ranks of torchrun inherit those of the srun around them, although srun started torchrun and not the ranks. tidist chose MPI, in which each of these ranks is alone in COMM_WORLD.",
+  "fix": "TORCHELASTIC_RUN_ID, which torchrun sets for its own children, is looked at first: with it the process does not count as an MPI launch. NW_TIDIST_HOST_BACKEND=gloo forces the choice.",
+  "prevention": "Environment variables of a launcher are inherited by everything below it, so their presence does not prove that this launcher started the process. Test for the innermost launcher first, and compare the size the transport reports with the size of the environment at the start. The selection test combines the variables of both launchers: libs/tidist/tests/unit/transport/test_transport_selection.py.",
+  "references": {
+    "commit": "858f85659",
+    "issue": "",
+    "pr": "1500",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

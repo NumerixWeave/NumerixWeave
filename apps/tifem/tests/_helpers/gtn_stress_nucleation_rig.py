@@ -56,6 +56,7 @@ def build(
     gtn: dict | None = None,
     restart: dict | None = None,
     cutback: bool = False,
+    max_cuts: int = 2,
     update_flag: str = "implicit",
     strain_rate: float | None = None,
     thermal: bool = False,
@@ -63,8 +64,7 @@ def build(
     """Build the column manager; ``strain_table`` is ``[(t, nominal axial strain), ...]``.
 
     On the explicit route ``strain_rate`` replaces the table by a constant prescribed
-    velocity of the planes (nominal strain rate, 1/s); the explicit checkpoint refuses
-    time-varying prescribed motion, so a restartable run uses this form. ``thermal`` couples
+    velocity of the planes (nominal strain rate, 1/s). ``thermal`` couples
     the heat equation (``StaggeredMultiPhysicsStrategy``); the analysis may then also be
     ``implicit_dynamic``.
     """
@@ -146,7 +146,7 @@ def build(
                 "total": total,
                 "dt": dt,
                 **({} if explicit else {"n_steps": n_steps}),
-                "cutback": {"enabled": cutback, "max_cuts": 2},
+                "cutback": {"enabled": cutback, "max_cuts": max_cuts},
             },
             "mechanical": solver,
         },

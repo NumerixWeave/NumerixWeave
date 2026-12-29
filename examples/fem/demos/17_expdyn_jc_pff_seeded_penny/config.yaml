@@ -8,10 +8,10 @@
 # =============================================================================
 # Same mesh, material, and BCs as demo 14, but formulation: total_lagrangian
 # so the explicit central-difference internal force is assembled on the
-# reference configuration (corotational PK2, A5 explicit note). geometric_
+# reference configuration (corotational PK2). geometric_
 # stiffness is intentionally NOT set: it is a no-op on the explicit path (no
 # assembled tangent). NOTE: the schema defaults geometric_stiffness=True, so
-# the explicit+geometric_stiffness no-op warning (P1-1) fires at parse time
+# the explicit+geometric_stiffness no-op warning fires at parse time
 # whether the key is present or omitted — it is benign here, exactly as for
 # the small-strain sibling demo 14.
 # =============================================================================

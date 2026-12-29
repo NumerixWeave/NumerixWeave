@@ -159,6 +159,54 @@ def test_non_identity_palette_entry_zero_raises():
         _populate(_sim_stub(), _two_region_orientation(angle0=0.5))
 
 
+def _several_cards(*orientations, owners=(0, 0, 0, 1, 1, 1)):
+    """Per element the rotation ``_populate_orientation_fields`` gives cards ``owners`` names."""
+    sim = _sim_stub(nelm=len(owners))
+    sim.domain_manager.mat_id_orig = np.array(owners)
+    sim.domain_manager._validated = True
+    sim._mesh_ref.empty_regions = {99: "99"}
+    cards = [
+        types.SimpleNamespace(id=10 + i, regions=[], orientation=o)
+        for i, o in enumerate(orientations)
+    ]
+    config = types.SimpleNamespace(materials=cards)
+    _populate_orientation_fields(sim=sim, config=config, ti_type=ti.f64)
+    return sim.R_palette.to_numpy()[sim.orient_id.to_numpy()]
+
+
+def _one_rotation(angle, *regions):
+    assignments = [{"orient_id": 0, "regions": list(regions)}] if regions else []
+    return OrientationConfig(palette=[_z_rotation(angle)], assignments=assignments)
+
+
+@pytest.mark.parametrize(
+    ("orientations", "owners", "angles"),
+    [
+        ((_one_rotation(0.5, 0), None), (0, 0, 0, 1, 1, 1), (0.5, 0.0)),
+        ((None, _one_rotation(0.5, 1)), (0, 0, 0, 1, 1, 1), (0.0, 0.5)),
+        ((_one_rotation(0.5), _one_rotation(0.9)), (0, 0, 0, 1, 1, 1), (0.5, 0.9)),
+        ((_one_rotation(0.5), None), (1, 1, 1, 1, 1, 1), (0.0, 0.0)),
+        ((None, _one_rotation(0.9)), (1, 1, 1, 1, 1, 1), (0.9, 0.9)),
+        ((_one_rotation(0.5, 99), _one_rotation(0.9)), (1, 1, 1, 1, 1, 1), (0.9, 0.9)),
+    ],
+    ids=["first", "second", "without-assignments", "unused-first", "owner-alone", "unused-region"],
+)
+def test_an_element_takes_the_orientation_of_its_own_card(orientations, owners, angles):
+    rotations = _several_cards(*orientations, owners=owners)
+    expected = [_R_z(angle) for angle in np.repeat(angles, 3)]
+    np.testing.assert_allclose(rotations, expected, atol=1e-12)
+
+
+def test_a_card_without_elements_may_not_name_an_unknown_region():
+    with pytest.raises(ConfigError, match="region_id=98"):
+        _several_cards(_one_rotation(0.5, 98), _one_rotation(0.9), owners=(1,) * 6)
+
+
+def test_an_assignment_may_not_reach_another_card():
+    with pytest.raises(ConfigError, match="Material ID 10 orientation assigns region 1"):
+        _several_cards(_one_rotation(0.5, 0, 1), None)
+
+
 def test_unknown_region_raises():
     with pytest.raises(ConfigError, match="region_id=99"):
         _populate(_sim_stub(), _two_region_orientation(region1=99))

@@ -34,6 +34,92 @@ def _complex_dtype(real_dtype: torch.dtype) -> torch.dtype:
     return torch.complex64 if real_dtype == torch.float32 else torch.complex128
 
 
+def checked_reference_stiffness(C_ref_p2) -> tuple[np.ndarray, np.ndarray]:
+    """The Pattern-2 reference as an array, and its Mandel eigenvalues in ascending order.
+
+    Raises:
+        ValueError: it is not a finite, Mandel-symmetric and positive definite 6x6 matrix.
+    """
+    C = np.asarray(C_ref_p2, dtype=np.float64)
+    if C.shape != (6, 6) or not np.all(np.isfinite(C)):
+        raise ValueError("C_ref_p2 must be a finite 6x6 matrix")
+
+    Cm = pattern2_to_mandel(C)
+    sym_defect = np.linalg.norm(Cm - Cm.T) / max(np.linalg.norm(Cm), 1.0)
+    if sym_defect > 1.0e-10:
+        raise ValueError(
+            f"reference stiffness is not Mandel-symmetric (relative defect {sym_defect:.3e})"
+        )
+    eig = np.linalg.eigvalsh(0.5 * (Cm + Cm.T))
+    if not float(eig[0]) > 0.0:
+        raise ValueError(f"reference stiffness is not SPD; minimum Mandel eigenvalue={eig[0]:.6e}")
+    return C, eig
+
+
+def invert_homogeneous_symbol(
+    green_hat: torch.Tensor, D: torch.Tensor, C: np.ndarray, *, relative_regularization: float
+) -> tuple[int, int, float]:
+    """Fill ``green_hat`` with ``(conj(D_j) C_ijkl D_l)^-1`` per mode, 0 where ``D`` vanishes.
+
+    The modes can be stored in any order and be any part of the lattice.
+
+    Args:
+        green_hat: complex ``(*modes, 3, 3)``, overwritten.
+        D: the derivative symbol, complex ``(*modes, 3)``.
+        C: the Pattern-2 reference stiffness.
+        relative_regularization: added to the diagonal, relative to a third of the trace.
+
+    Returns:
+        The number of modes inverted, how many of them needed the pseudoinverse, and the largest
+        relative Hermitian defect before it was removed.
+    """
+    device = green_hat.device
+    real_dtype = green_hat.real.dtype
+    C4 = torch.as_tensor(pattern2_to_tensor4(C), dtype=real_dtype, device=device).to(
+        green_hat.dtype
+    )
+
+    # setup-only einsum
+    Q = torch.einsum("...j,ijkl,...l->...ik", D.conj(), C4, D)
+    Q = 0.5 * (Q + Q.conj().transpose(-1, -2))
+
+    q_norm = D.abs().square().sum(dim=-1)
+    active = q_norm > (100.0 * torch.finfo(real_dtype).eps)
+    green_hat.zero_()
+
+    if relative_regularization > 0.0:
+        trace_scale = Q.diagonal(dim1=-2, dim2=-1).real.sum(dim=-1) / 3.0
+        reg = relative_regularization * torch.clamp(trace_scale, min=0.0)
+        eye = torch.eye(3, dtype=green_hat.dtype, device=device)
+        Q = Q + reg[..., None, None] * eye
+
+    active_flat = active.reshape(-1)
+    Q_active = Q.reshape(-1, 3, 3)[active_flat]
+
+    inv, info = torch.linalg.inv_ex(Q_active, check_errors=False)
+    bad = info != 0
+    n_bad = int(bad.sum().item())
+    if n_bad:
+        # pinv only on failed modes (exactly, only DC is singular and it is masked)
+        inv[bad] = torch.linalg.pinv(
+            Q_active[bad],
+            rtol=max(relative_regularization, 100.0 * torch.finfo(real_dtype).eps),
+            hermitian=True,
+        )
+    green_hat.reshape(-1, 3, 3)[active_flat] = inv
+
+    # PCG needs a Hermitian inverse: enforce it, record the defect
+    denom = torch.clamp(torch.linalg.matrix_norm(green_hat), min=1.0)
+    defect = torch.linalg.matrix_norm(green_hat - green_hat.conj().transpose(-1, -2)) / denom
+    green_hat.copy_(0.5 * (green_hat + green_hat.conj().transpose(-1, -2)))
+
+    if not bool(torch.isfinite(green_hat.real).all().item()) or not bool(
+        torch.isfinite(green_hat.imag).all().item()
+    ):
+        raise RuntimeError("reference Green symbol contains NaN/Inf")
+    return int(active.sum().item()), n_bad, float(defect.max().item())
+
+
 @ti.data_oriented
 class HomogeneousElasticGreenPreconditioner(PreconditionerBase):
     """FFT inverse of a homogeneous anisotropic displacement operator.
@@ -117,76 +203,17 @@ class HomogeneousElasticGreenPreconditioner(PreconditionerBase):
     def rebuild(self, C_ref_p2) -> None:
         """Recompute the Fourier inverse for a new constant reference tensor."""
         t0 = time.perf_counter()
-        C = np.asarray(C_ref_p2, dtype=np.float64)
-        if C.shape != (6, 6) or not np.all(np.isfinite(C)):
-            raise ValueError("C_ref_p2 must be a finite 6x6 matrix")
-
-        Cm = pattern2_to_mandel(C)
-        sym_defect = np.linalg.norm(Cm - Cm.T) / max(np.linalg.norm(Cm), 1.0)
-        if sym_defect > 1.0e-10:
-            raise ValueError(
-                f"reference stiffness is not Mandel-symmetric (relative defect {sym_defect:.3e})"
-            )
-        eig = np.linalg.eigvalsh(0.5 * (Cm + Cm.T))
-        if not float(eig[0]) > 0.0:
-            raise ValueError(
-                f"reference stiffness is not SPD; minimum Mandel eigenvalue={eig[0]:.6e}"
-            )
+        C, eig = checked_reference_stiffness(C_ref_p2)
         self.reference_mandel_eig_min = float(eig[0])
         self.reference_mandel_eig_max = float(eig[-1])
         self.reference_p2[...] = C
 
         D = self.operator.derivative_symbol().to(self.complex_dtype)
-        C4 = torch.as_tensor(pattern2_to_tensor4(C), dtype=self.real_dtype, device=self.device).to(
-            self.complex_dtype
-        )
-
-        # setup-only einsum
-        Q = torch.einsum("...j,ijkl,...l->...ik", D.conj(), C4, D)
-        Q = 0.5 * (Q + Q.conj().transpose(-1, -2))
-
-        q_norm = D.abs().square().sum(dim=-1)
-        active = q_norm > (100.0 * torch.finfo(self.real_dtype).eps)
-        self.active_modes = int(active.sum().item())
-        self.green_hat.zero_()
-
-        if self.relative_regularization > 0.0:
-            trace_scale = Q.diagonal(dim1=-2, dim2=-1).real.sum(dim=-1) / 3.0
-            reg = self.relative_regularization * torch.clamp(trace_scale, min=0.0)
-            eye = torch.eye(3, dtype=self.complex_dtype, device=self.device)
-            Q = Q + reg[..., None, None] * eye
-
-        Q_flat = Q.reshape(-1, 3, 3)
-        G_flat = self.green_hat.reshape(-1, 3, 3)
-        active_flat = active.reshape(-1)
-        Q_active = Q_flat[active_flat]
-
-        inv, info = torch.linalg.inv_ex(Q_active, check_errors=False)
-        bad = info != 0
-        n_bad = int(bad.sum().item())
-        if n_bad:
-            # pinv only on failed modes (exactly, only DC is singular and it is masked)
-            inv[bad] = torch.linalg.pinv(
-                Q_active[bad],
-                rtol=max(self.relative_regularization, 100.0 * torch.finfo(self.real_dtype).eps),
-                hermitian=True,
+        self.active_modes, self.failed_inverse_modes, self.max_hermitian_defect = (
+            invert_homogeneous_symbol(
+                self.green_hat, D, C, relative_regularization=self.relative_regularization
             )
-        G_flat[active_flat] = inv
-        self.failed_inverse_modes = n_bad
-
-        # PCG needs a Hermitian inverse: enforce it, record the defect
-        denom = torch.clamp(torch.linalg.matrix_norm(self.green_hat), min=1.0)
-        defect = (
-            torch.linalg.matrix_norm(self.green_hat - self.green_hat.conj().transpose(-1, -2))
-            / denom
         )
-        self.max_hermitian_defect = float(defect.max().item())
-        self.green_hat.copy_(0.5 * (self.green_hat + self.green_hat.conj().transpose(-1, -2)))
-
-        if not bool(torch.isfinite(self.green_hat.real).all().item()) or not bool(
-            torch.isfinite(self.green_hat.imag).all().item()
-        ):
-            raise RuntimeError("reference Green symbol contains NaN/Inf")
 
         _torch_sync(self.green_hat.real)
         if self._field_symbol_tree is not None:

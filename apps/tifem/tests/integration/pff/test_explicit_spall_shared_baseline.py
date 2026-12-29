@@ -449,8 +449,11 @@ def _check_manager_reference(
         assert strategy._reaction_drivers[0].dt_diff == pytest.approx(
             cfl * diffusion_viscosity * _SIDE**2 / (12 * b**2), rel=1e-10, abs=1e-21
         )
+        # A bar one element wide is not stable at the default cfl_factor over 0.9.
+        courant = min(cfl, 0.9 * strategy._stable_courant)
+        assert 0.5 < courant <= cfl
         assert strategy._cfl_dt_mech0 == pytest.approx(
-            cfl * _SIDE * np.sqrt(rho / (_K + 4 * _MU / 3)), rel=1e-10, abs=1e-21
+            courant * _SIDE * np.sqrt(rho / (_K + 4 * _MU / 3)), rel=1e-10, abs=1e-21
         )
         for group, pf in zip(mechanical.group_operators, phase._assembly_integrators, strict=True):
             assert group.integrator._owned_ids is pf._owned_ids
@@ -1972,7 +1975,8 @@ def _wall_erosion_reference(owners, case):
             v_old = -case.speed * (1 - time / _WALL_RAMP_END)
             v_bc = -case.speed * (1 - (time + dt) / _WALL_RAMP_END)
             a_bc = (v_bc - v_old) / dt
-            v[0], a[0] = v_bc, a_bc
+            # The predictor starts from the wall velocity at the start of the step.
+            v[0], a[0] = v_old, a_bc
         elif plane is None:
             plane = u[0]
             v[0] = a[0] = 0.0
@@ -2214,7 +2218,7 @@ def _run_wall_erosion_case(tmp_path, monkeypatch, case):
     unloading = None
     if case is _WALL_UNLOADING:
         expected_touching = [step for step, row in enumerate(expected, 1) if row["touching"][1]]
-        assert expected_touching == list(range(201, 298))
+        assert expected_touching == list(range(202, 300))
         release_step = expected_touching[-1] + 6
         compression_step = (expected_touching[0] + expected_touching[-1]) // 2
         assert expected[compression_step - 1]["axial_stress"][1] < 0.0
@@ -2442,7 +2446,7 @@ def test_yaml_grouped_spall_erosion_refuses_preactivation_seed_loss(tmp_path, mo
     _assert_wall_terminal_rollback(
         path,
         monkeypatch,
-        accepted_steps=1,
+        accepted_steps=2,
         error_type=RuntimeError,
         message="Erosion removes a HEX8 contact seed before wall activation",
     )
@@ -2653,7 +2657,7 @@ def test_yaml_grouped_spall_erosion_restarts_active_wall_across_reordering(
         tmp_path / "writer", case, reverse=False, overrides=writer_config
     )
     expected = _wall_erosion_reference(owners, case)
-    assert [i for i, row in enumerate(expected, 1) if row["reason"].any()] == [4, 14, 213, 223]
+    assert [i for i, row in enumerate(expected, 1) if row["reason"].any()] == [5, 15, 214, 224]
     assert expected[checkpoint_index]["state"].tolist() == [1, 0, 0]
     writer = UnifiedSimManager(config_path=path)
     strategy = writer.strategy
@@ -3416,7 +3420,7 @@ def test_yaml_grouped_spall_erosion_restarts_before_transition(tmp_path, monkeyp
     path, xyz, conn, owners, levels, _ = inputs(tmp_path / "writer", False)
     if wall:
         expected = _wall_erosion_reference(owners, wall_case)
-        assert [step for step, row in enumerate(expected, 1) if row["reason"].any()] == [4, 14]
+        assert [step for step, row in enumerate(expected, 1) if row["reason"].any()] == [5, 15]
     else:
         expected = _erosion_reference(xyz, conn, owners, levels, False, stretches)
         assert [step for step, row in enumerate(expected, 1) if row["reason"]] == [3]

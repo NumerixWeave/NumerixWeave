@@ -50,6 +50,13 @@ def pytest_collection_modifyitems(items):
 #   TI_ARCH=metal  uv run pytest libs/tisolvers/tests -k 'bicgstab or minres'
 #   TI_ARCH=vulkan uv run pytest libs/tisolvers/tests -k 'bicgstab or minres'
 #
+# Taichi itself reads ``TI_ARCH`` in every ``ti.init`` and it overrides the
+# ``arch`` keyword, so the backend is Taichi's choice; this file only derives
+# the default precision from it. Taichi accepts its own lower-case arch names
+# (``x64``, ``arm64``, ``cuda``, ``metal``, ``vulkan``, ``opengl``, ...) and
+# aborts the process on any other value, ``cpu`` and upper case included. For
+# the CPU leave ``TI_ARCH`` unset (or give ``x64``/``arm64``).
+#
 # ``TI_DEFAULT_FP`` (``f32`` | ``f64``) is optional. When unset, we default to
 # ``f64`` on cpu/cuda and ``f32`` on metal/vulkan, mirroring the portability
 # rule for mobile backends, which lack reliable f64 support, so

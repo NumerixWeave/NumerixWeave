@@ -1,5 +1,7 @@
 """Four-leg tensor transform adapter: reference against einsum, native parity, autodiff path."""
 
+import os
+
 import numpy as np
 import pytest
 import taichi as ti
@@ -12,7 +14,8 @@ PAIRS = ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2))
 
 @pytest.fixture(autouse=True)
 def _taichi():
-    ti.init(arch=ti.cpu, default_fp=ti.f64, offline_cache=False)
+    arch = ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu
+    ti.init(arch=arch, default_fp=ti.f64, offline_cache=False)
     yield
     ti.reset()
 
@@ -40,11 +43,11 @@ def _mandel(C):
     return M
 
 
-def _run(representation, C, A, path):
+def _run(representation, C, A, path, dtype=ti.f64):
     n, size = C.shape[0], C.shape[1]
-    Cf = ti.Matrix.field(size, size, ti.f64, shape=n)
-    Af = ti.Matrix.field(3, 3, ti.f64, shape=n)
-    out = ti.Matrix.field(size, size, ti.f64, shape=n)
+    Cf = ti.Matrix.field(size, size, dtype, shape=n)
+    Af = ti.Matrix.field(3, 3, dtype, shape=n)
+    out = ti.Matrix.field(size, size, dtype, shape=n)
     Cf.from_numpy(C)
     Af.from_numpy(A)
     func = (
@@ -88,32 +91,47 @@ def test_reference_full_and_mandel_match_einsum():
         np.testing.assert_allclose(mandel, _mandel(expected), rtol=0, atol=4e-13 * scale)
 
 
-def test_native_and_reference_agree_to_rounding():
+# Both sums of 81 products of unit-scale factors round within a few hundred eps of the
+# largest entry; 1e-13 is about 450 eps in f64, and the f32 bound is the same multiple.
+_PARITY_ATOL = {"f64": 1e-13, "f32": 450 * float(np.finfo(np.float32).eps)}
+
+
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_native_and_reference_agree_to_rounding(dtype):
     if _nw_engine.NATIVE not in _paths():
         pytest.skip("this Taichi has no native tensor4_transform")
     rng = np.random.default_rng(4)
     n = 16
     C = _minor_symmetric(rng, n)
     Q, _ = np.linalg.qr(rng.standard_normal((n, 3, 3)))
+    np_dtype = np.float32 if dtype == ti.f32 else np.float64
+    Q = Q.astype(np_dtype)
     for representation, data in (("full", C.reshape(n, 9, 9)), ("mandel", _mandel(C))):
-        native = _run(representation, data, Q, _nw_engine.NATIVE)
-        reference = _run(representation, data, Q, _nw_engine.REFERENCE)
-        np.testing.assert_allclose(native, reference, rtol=0, atol=1e-13 * np.abs(data).max())
+        data = data.astype(np_dtype)
+        native = _run(representation, data, Q, _nw_engine.NATIVE, dtype)
+        reference = _run(representation, data, Q, _nw_engine.REFERENCE, dtype)
+        atol = _PARITY_ATOL[str(dtype)] * np.abs(data).max()
+        np.testing.assert_allclose(native, reference, rtol=0, atol=atol)
 
 
-@pytest.mark.parametrize("arch", ["cuda", "arm64", "x64"])
+@pytest.mark.parametrize("arch", ["cuda", "arm64", "x64"], ids=lambda a: f"on_{a}")
 @pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
 @pytest.mark.parametrize("representation", ["mandel", "full"])
 def test_default_transform_path(monkeypatch, arch, dtype, representation):
     monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
     monkeypatch.setattr(_nw_engine, "supports", lambda operation, **query: True)
-    expected = (
-        "native" if (arch, dtype, representation) == ("cuda", ti.f64, "mandel") else "reference"
-    )
-    assert native_tensor.selected_path(dtype, representation) == expected
+    previous = _nw_engine.set_path_override(None)
+    try:
+        assert native_tensor.selected_path(dtype, representation) == "native"
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert native_tensor.selected_path(dtype, representation) == "reference"
+    finally:
+        _nw_engine.set_path_override(previous)
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: "metal")
+    assert native_tensor.selected_path(dtype, representation) == "reference"
 
 
-@pytest.mark.parametrize("arch", ["cuda", "arm64", "x64"])
+@pytest.mark.parametrize("arch", ["cuda", "arm64", "x64"], ids=lambda a: f"on_{a}")
 @pytest.mark.parametrize("dtype", [ti.f32, ti.f64])
 def test_opt_in_selects_native_wherever_the_engine_provides_it(monkeypatch, arch, dtype):
     monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)

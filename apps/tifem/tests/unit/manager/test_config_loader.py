@@ -147,3 +147,10 @@ class TestDemoConfigs:
         elastic = [m for m in config.materials if m.type == "Elastic"]
         assert elastic
         assert all(m.Plastic is None for m in elastic)
+
+
+def test_a_repeated_key_is_a_config_error(tmp_path, valid_yaml_content):
+    path = tmp_path / "sim.yaml"
+    path.write_text(valid_yaml_content.replace("      nu: 0.3\n", "      nu: 0.3\n      nu: 0.4\n"))
+    with pytest.raises(ConfigError, match="/materials/0/Elastic/nu is given more than once"):
+        ConfigLoader.load(path)

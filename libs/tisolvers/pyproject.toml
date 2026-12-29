@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "nw-tisolvers"
-version = "0.3.0"
+version = "0.5.0"
 description = "Linear and nonlinear solvers on Taichi fields"
 readme = "README.md"
 requires-python = ">=3.12, <3.13"

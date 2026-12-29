@@ -14,10 +14,20 @@ nccl_native Direct NCCL over Taichi CUDA buffers with MPI control
 cuda_mpi    reserved, refuses selection
 =========== =====================================================================
 
+Every transport also reduces lanes of its own buffers in place
+(:meth:`BaseTransport.allreduce_device`, :mod:`tidist.transport.allreduce`).
+
 :class:`TorchTensorTransport` with ``device="cpu"`` runs the ``nccl`` code path with CPU
 tensors over gloo (name ``torch_gloo``), for tests without a GPU.
 """
 
+from .allreduce import (
+    ALLREDUCE_DTYPES,
+    ALLREDUCE_OPS,
+    ALLREDUCE_ORDERS,
+    MAX_LANES,
+    identity_value,
+)
 from .base import (
     DEFAULT_TIMEOUT_S,
     SUPPORTED_DTYPES,
@@ -30,6 +40,7 @@ from .base import (
     TransportTimeout,
     TransportUnavailable,
     default_timeout,
+    segment_messages,
 )
 from .cuda_mpi import CudaMpiTransport
 from .host import GlooTransport, MpiTransport, create_host_transport, launched_under_mpi
@@ -50,10 +61,14 @@ from .tags import (
 )
 
 __all__ = [
+    "ALLREDUCE_DTYPES",
+    "ALLREDUCE_OPS",
+    "ALLREDUCE_ORDERS",
     "DEFAULT_TIMEOUT_S",
     "FENCES",
     "FENCE_ENV",
     "MAX_CHANNEL",
+    "MAX_LANES",
     "MAX_SCHEDULE_ID",
     "MAX_TAG",
     "PHASE_ASSEMBLE",
@@ -80,8 +95,10 @@ __all__ = [
     "create_host_transport",
     "default_timeout",
     "fence_from_environment",
+    "identity_value",
     "launched_under_mpi",
     "loopback_pipes",
     "message_tag",
+    "segment_messages",
     "split_tag",
 ]

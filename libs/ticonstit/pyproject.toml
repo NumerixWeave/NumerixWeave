@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "nw-ticonstit"
-version = "0.18.0"
+version = "0.20.0"
 description = "Constitutive models and stress integrators for Taichi-based solvers"
 readme = "README.md"
 requires-python = ">=3.12, <3.13"

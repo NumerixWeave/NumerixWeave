@@ -5,7 +5,10 @@ Select `solver.mechanical.linear_solver: fgmres` to use the shared
 inner solver of Newton–Krylov. Mechanical defaults remain unchanged.
 
 The existing `nk_krylov_restart` setting is reused: its default remains 30,
-with the factory's existing restart-range handling. FGMRES stores both the
+with the factory's existing restart-range handling. Under `solver.path:
+arc_length` the path solver's cycle and basis capacity are
+`solver.arc_length.krylov_restart` / `krylov_restart_max`, which have no upper
+bound; `nk_krylov_restart` is only their fallback (see `document.md`). FGMRES stores both the
 orthonormal basis and the separately preconditioned vectors. This permits
 variable/nonlinear preconditioners without treating them as fixed left
 preconditioners.
@@ -15,6 +18,8 @@ preconditioners.
 `diagonal`). The existing multigrid geometry, smoother, and
 configuration checks remain active. A resolved diagonal preconditioner is
 attached to FGMRES for the direct fallback as well as to Newton–Krylov.
+The quasi-static thermal stagger passes the configured preconditioner to every
+mechanical solve, with FGMRES and with the other Krylov solvers.
 Thermal and damage/PDAS solver alphabets are unchanged.
 
 The solver performs its numerical decisions on device and exports one compact

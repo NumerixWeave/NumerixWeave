@@ -29,7 +29,7 @@ def test_health_is_public_and_identifies_the_capability_service() -> None:
     assert response.json() == {
         "status": "ok",
         "service": "NumerixWeave capability service",
-        "protocol_version": {"major": 1, "minor": 0, "patch": 0},
+        "protocol_version": {"major": 1, "minor": 4, "patch": 0},
     }
 
 
@@ -46,7 +46,7 @@ def test_system_metadata_requires_the_token() -> None:
     assert TOKEN not in wrong.text
     assert accepted.status_code == 200
     assert accepted.json()["service"] == "NumerixWeave capability service"
-    assert accepted.json()["protocol_version"] == {"major": 1, "minor": 0, "patch": 0}
+    assert accepted.json()["protocol_version"] == {"major": 1, "minor": 4, "patch": 0}
     assert accepted.json()["auth_header"] == AUTH_HEADER
 
 

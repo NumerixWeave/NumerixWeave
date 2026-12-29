@@ -12,7 +12,7 @@ configuration.
 
 - 3D implicit quasi-static analysis
 - **True Total-Lagrangian kinematics**: power-law J2 plasticity integrated
-  through the Hughes-Winget corotational rate update (A2/A5), with the
+  through the Hughes-Winget corotational rate update, with the
   internal force assembled as `(B + B_NL)ᵀ S` from PK2 stress.
 - **`geometric_stiffness: true`** — the assembled consistent tangent is the
   full `K_mat + K_geo`; the geometric term scales with the (degraded) PK2

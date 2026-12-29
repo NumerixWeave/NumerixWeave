@@ -5,13 +5,15 @@ GooseFFT-convention identities :func:`I4`, :func:`I4rt`, :func:`I4s`, :func:`II`
 :func:`r4_to_voigt6`. Eigenvalues ascend; eigenvectors are matrix columns. ``R4`` is the
 flat 81-vector ``i*27 + j*9 + k*3 + l``. see lesson L018 (ti.sym_eig)
 
-Opt-in NW_Engine adapters :func:`spd_log_nw`, :func:`spd_exp_nw`, :func:`dlog_spd_nw` and
+NW_Engine adapters :func:`spd_log_nw`, :func:`spd_exp_nw`, :func:`dlog_spd_nw` and
 :func:`spd_log_dlog_nw` have the signatures and return layouts of the reference functions
 and are built on ``ti.nw.spectral``. A caller picks them with :func:`spectral_selected_path`
-when its kernel is compiled; the qualified set is empty, so the reference stays the default.
-The adapters of the Miehe spectral split, :func:`positive_part_split_nw` and
+when its kernel is compiled: on NW_Engine (capabilities version 18 or later) they are the
+default in f64 on x64, arm64 and CUDA (``SPECTRAL_QUALIFIED``); upstream Taichi, an older
+engine, a differentiated kernel and ``_nw_engine.set_path_override("reference")`` take the
+reference. The adapters of the Miehe spectral split, :func:`positive_part_split_nw` and
 :func:`principal_values_nw`, have their own switch, :func:`spectral_damage_selected_path`,
-also with an empty qualified set.
+with the same default (``SPECTRAL_DAMAGE_QUALIFIED``).
 """
 
 import taichi as ti
@@ -23,6 +25,9 @@ from .math_utils import R4
 # Silent eigenvalue floor before ln(λ): a non-SPD input is masked, not reported.
 _EIG_FLOOR = 1e-300
 
+# The float constants of this module enter f64 arithmetic as ``ti.f64(...)``: a bare float
+# literal takes default_fp, so under ``default_fp=ti.f32`` it would be rounded to f32 (2π/3
+# off by 3e-8; 1e-300 flushed to 0). Same rule in ``tisolvers/utils/eig3.py``.
 _TWO_THIRDS_PI = 2.0943951023931953
 
 # Relative isotropy threshold on the rescaled (max|A_ij| = 1) deviator norm; an
@@ -67,7 +72,7 @@ def _sym3_isolated_eigvec(
     if d12 > d:
         c = c12
         d = d12
-    return c / ti.sqrt(d + 1e-300)
+    return c / ti.sqrt(d + ti.f64(1e-300))
 
 
 @ti.func
@@ -149,7 +154,9 @@ def _sym3_complement_eigenpair(
 @ti.func
 def sym_eig3(A: ti.template()):
     """Return ``(eigenvalues, eigenvectors)`` of symmetric ``A``: ascending ``vec3`` and unit columns of a ``mat3``."""
-    amax = 0.0
+    # Seeded from an entry, not ``0.0``: a literal seed is a default_fp local, so under an f32
+    # default ``amax`` was f32 (its reciprocal off by 6e-8, 0 below 1e-45, inf above 3e38).
+    amax = ti.abs(A[0, 0])
     for i in ti.static(range(3)):
         for j in ti.static(range(3)):
             amax = ti.max(amax, ti.abs(A[i, j]))
@@ -170,7 +177,7 @@ def sym_eig3(A: ti.template()):
         b22 = a22 - q
         p2 = (b00 * b00 + b11 * b11 + b22 * b22 + 2.0 * (a01 * a01 + a02 * a02 + a12 * a12)) / 6.0
         p = ti.sqrt(p2)
-        if p <= _ISO_RTOL:
+        if p <= ti.f64(_ISO_RTOL):
             # Triple eigenvalue: any orthonormal basis is correct; keep I.
             vals = ti.Vector([q * amax, q * amax, q * amax], dt=ti.f64)
         else:
@@ -191,7 +198,7 @@ def sym_eig3(A: ti.template()):
             extreme_is_max = half >= 0.0
             beta_ext = 2.0 * ti.cos(angle)
             if half < 0.0:
-                beta_ext = 2.0 * ti.cos(angle + _TWO_THIRDS_PI)
+                beta_ext = 2.0 * ti.cos(angle + ti.f64(_TWO_THIRDS_PI))
             W = _sym3_isolated_eigvec(n00, n11, n22, n01, n02, n12, beta_ext)
             pair, low = _sym3_complement_eigenpair(n00, n11, n22, n01, n02, n12, W)
             # see lesson L130 (declare before a runtime if)
@@ -233,17 +240,22 @@ def sym_eig3(A: ti.template()):
     return vals, vecs
 
 
+# The result and its accumulator are f64 matrices: ``ti.math.mat3`` follows default_fp, so
+# under ``default_fp=ti.f32`` it rounded every term of the sums to f32.
+_MAT3_F64 = ti.types.matrix(3, 3, ti.f64)
+
+
 @ti.func
-def spd_log(A: ti.template()) -> ti.math.mat3:
+def spd_log(A: ti.template()) -> _MAT3_F64:
     """Return ``log(A) = Σ ln(λ_k) v_k⊗v_k`` for SPD ``A``; eigenvalues are floored at ``1e-300``."""
     eigenvalues, eigenvectors = sym_eig3(A)
-    result = ti.math.mat3(0.0)
+    result = ti.Matrix.zero(ti.f64, 3, 3)
     for k in ti.static(range(3)):
         lam = eigenvalues[k]
-        if lam < _EIG_FLOOR:
-            lam = _EIG_FLOOR
+        if lam < ti.f64(_EIG_FLOOR):
+            lam = ti.f64(_EIG_FLOOR)
         log_lam = ti.log(lam)
-        vk = ti.Vector([eigenvectors[0, k], eigenvectors[1, k], eigenvectors[2, k]])
+        vk = ti.Vector([eigenvectors[0, k], eigenvectors[1, k], eigenvectors[2, k]], dt=ti.f64)
         for i in ti.static(range(3)):
             for j in ti.static(range(3)):
                 result[i, j] += log_lam * vk[i] * vk[j]
@@ -251,13 +263,13 @@ def spd_log(A: ti.template()) -> ti.math.mat3:
 
 
 @ti.func
-def spd_exp(A: ti.template()) -> ti.math.mat3:
+def spd_exp(A: ti.template()) -> _MAT3_F64:
     """Return ``exp(A) = Σ exp(λ_k) v_k⊗v_k`` for symmetric ``A`` (e.g. a Hencky strain)."""
     eigenvalues, eigenvectors = sym_eig3(A)
-    result = ti.math.mat3(0.0)
+    result = ti.Matrix.zero(ti.f64, 3, 3)
     for k in ti.static(range(3)):
         exp_lam = ti.exp(eigenvalues[k])
-        vk = ti.Vector([eigenvectors[0, k], eigenvectors[1, k], eigenvectors[2, k]])
+        vk = ti.Vector([eigenvectors[0, k], eigenvectors[1, k], eigenvectors[2, k]], dt=ti.f64)
         for i in ti.static(range(3)):
             for j in ti.static(range(3)):
                 result[i, j] += exp_lam * vk[i] * vk[j]
@@ -361,14 +373,14 @@ def dlog_spd(A: ti.template()) -> R4:
             lam_m = eigenvalues[m]
             lam_n = eigenvalues[n]
             # Floor as in spd_log; ln(λ ≤ 0) would NaN the tangent.
-            if lam_m < _EIG_FLOOR:
-                lam_m = _EIG_FLOOR
-            if lam_n < _EIG_FLOOR:
-                lam_n = _EIG_FLOOR
+            if lam_m < ti.f64(_EIG_FLOOR):
+                lam_m = ti.f64(_EIG_FLOOR)
+            if lam_n < ti.f64(_EIG_FLOOR):
+                lam_n = ti.f64(_EIG_FLOOR)
             # ti.select evaluates both arms, so the discarded one must stay finite.
             denom = lam_n - lam_m
             pair_scale = ti.max(ti.abs(lam_m), ti.abs(lam_n))
-            is_degen = ti.abs(denom) < _DLOG_DEGEN_RTOL * pair_scale
+            is_degen = ti.abs(denom) < ti.f64(_DLOG_DEGEN_RTOL) * pair_scale
             lam_mid = 0.5 * (lam_m + lam_n)
             denom_safe = denom + ti.select(is_degen, 1.0, 0.0)
             divided_diff = (ti.log(lam_n) - ti.log(lam_m)) / denom_safe
@@ -502,8 +514,15 @@ SPECTRAL_OPERATIONS = (
     "spectral.dlog_full",
 )
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-SPECTRAL_QUALIFIED = frozenset()
+# Backends on which the native spectral and tensor helpers of this module are the default.
+NATIVE_ARCHS = ("x64", "arm64", "cuda")
+
+# (operation, dtype, backend) triples that take the native path by default: f64 on every
+# backend of ``NATIVE_ARCHS``, the pairs the native-against-reference tests cover. The
+# adapters compute in f64 and their callers select with f64, so there is no f32 triple.
+SPECTRAL_QUALIFIED = frozenset(
+    (operation, "f64", arch) for operation in SPECTRAL_OPERATIONS for arch in NATIVE_ARCHS
+)
 
 # The decomposition-based spectral helpers exist from this engine capabilities version on.
 SPECTRAL_MIN_CAPABILITIES_VERSION = 18
@@ -654,8 +673,11 @@ SPECTRAL_DAMAGE_OPERATIONS = (
     "spectral.spectral_energies",
 )
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-SPECTRAL_DAMAGE_QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f64 on every
+# backend of ``NATIVE_ARCHS``, as for ``SPECTRAL_QUALIFIED``.
+SPECTRAL_DAMAGE_QUALIFIED = frozenset(
+    (operation, "f64", arch) for operation in SPECTRAL_DAMAGE_OPERATIONS for arch in NATIVE_ARCHS
+)
 
 
 def spectral_damage_selected_path(dtype=ti.f64) -> str:

@@ -17,6 +17,9 @@ import taichi as ti
 from .. import _nw_engine
 
 # 2π/3, used by the closed-form symmetric eigenvalue solver.
+# The float constants here enter f64 arithmetic as ``ti.f64(...)``: a bare float literal
+# takes default_fp, so under ``default_fp=ti.f32`` it would be rounded to f32 (2π/3 off by
+# 3e-8, the root of a negative half-determinant with it; 1e-300 flushed to 0).
 _TWO_THIRDS_PI = 2.0943951023931953
 
 # Relative isotropy threshold on the ``amax``-rescaled deviator norm ``p``;
@@ -57,7 +60,7 @@ def _eig3_isolated_eigvec(
     if d12 > d:
         c = c12
         d = d12
-    return c / ti.sqrt(d + 1e-300)
+    return c / ti.sqrt(d + ti.f64(1e-300))
 
 
 @ti.func
@@ -142,7 +145,7 @@ def sym_eig3(A: ti.template()):
 
     Same contract as ``ti.sym_eig(A, dt=ti.f64)``.
     """
-    amax = 0.0
+    amax = ti.abs(A[0, 0])
     for i in ti.static(range(3)):
         for j in ti.static(range(3)):
             amax = ti.max(amax, ti.abs(A[i, j]))
@@ -163,7 +166,7 @@ def sym_eig3(A: ti.template()):
         b22 = a22 - q
         p2 = (b00 * b00 + b11 * b11 + b22 * b22 + 2.0 * (a01 * a01 + a02 * a02 + a12 * a12)) / 6.0
         p = ti.sqrt(p2)
-        if p <= _ISO_RTOL:
+        if p <= ti.f64(_ISO_RTOL):
             # As is numerically q*I: any orthonormal basis is correct to O(_ISO_RTOL).
             vals = ti.Vector([q * amax, q * amax, q * amax], dt=ti.f64)
         else:
@@ -185,7 +188,7 @@ def sym_eig3(A: ti.template()):
             extreme_is_max = half >= 0.0
             beta_ext = 2.0 * ti.cos(angle)
             if half < 0.0:
-                beta_ext = 2.0 * ti.cos(angle + _TWO_THIRDS_PI)
+                beta_ext = 2.0 * ti.cos(angle + ti.f64(_TWO_THIRDS_PI))
             W = _eig3_isolated_eigvec(n00, n11, n22, n01, n02, n12, beta_ext)
             pair, low = _eig3_complement_eigenpair(n00, n11, n22, n01, n02, n12, W)
             # Declared before the branch: Taichi scopes a name first assigned inside a
@@ -244,8 +247,11 @@ EIG3_OPERATIONS = (
     "spectral.sym_invsqrt",
 )
 
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-EIG3_QUALIFIED = frozenset()
+# (operation, dtype, backend) triples that take the native path by default: f64 on x64,
+# arm64 and CUDA. The adapters compute in f64 and their callers select with f64.
+EIG3_QUALIFIED = frozenset(
+    (operation, "f64", arch) for operation in EIG3_OPERATIONS for arch in ("x64", "arm64", "cuda")
+)
 
 # The decomposition-based spectral helpers exist from this engine capabilities version on.
 EIG3_MIN_CAPABILITIES_VERSION = 18

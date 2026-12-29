@@ -1,0 +1,31 @@
+{
+  "id": "L20261226-tm41",
+  "date_found": "2026-12-14",
+  "date_fixed": "2026-12-26",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.capabilities.support.recipes",
+    "file": "apps/tifem/src/tifem/capabilities/support/recipes.py",
+    "symbol": "load_recipe_catalogue",
+    "line_hint": "demo discovery used to resolve the repository root at import; tifft and tipf looked only under the working directory"
+  },
+  "found_by": {
+    "type": "issue",
+    "trigger": "User report: listing TiFEM capability templates from an installed wheel raised because the repository root could not be found from site-packages."
+  },
+  "symptom": "With nw-tifem installed from a wheel, the capability provider could not list templates. tifft returned an empty list and tipf raised FileNotFoundError when the working directory was not a checkout. The case tools also refused templates unless a clone was present.",
+  "root_cause": "Template discovery treated a git checkout as the only source of demonstration cases. TiFEM resolved that checkout at import by walking up from the installed module file.",
+  "fix": "Each application now ships the demonstration case files as package data and reads them when no checkout tree is present. TiFEM resolves the catalogue on use. The case tools list and start those templates without a clone.",
+  "prevention": "Capability metadata that a wheel must serve cannot depend on a repository layout. Keep a regression test that builds the application wheels, installs them outside a checkout, and lists plus creates a template. See apps/*/tests/capabilities/test_packaged_templates.py and libs/nw-capabilities/tests/cases/test_packaged_templates.py.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

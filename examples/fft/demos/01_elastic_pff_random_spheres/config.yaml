@@ -22,8 +22,7 @@ physics:
     # Frozen crack: the seeded damage below is installed once and never solved for; every
     # load step is one mechanical solve on the fixed field, degraded by g(d).
     frozen: true
-    # P3-1 seed recipe (#579):
-    # an analytic penny PF-CZM crack seeded normal to x at the cell centre.
+    # Seed (#579): an analytic penny PF-CZM crack seeded normal to x at the cell centre.
     # The grid_size/spacing here are the seed generator's OWN internal
     # PF-CZM resolution (NOT the [32,32,16] sim grid) and are proven as-is.
     initial_damage:
@@ -49,13 +48,13 @@ materials:
     phase: matrix
     type: Elastic
     Elastic: { K: 17.3e3, G: 8.0e3 }
-    # P3-1 seed recipe: kappa=1e-3 residual stiffness (#579).
+    # kappa=1e-3 keeps a residual stiffness in failed voxels (#579).
     PF_model: { pf_type: spall, params: { Gc: 4.7, ell: 0.125, kappa: 1.0e-3, xi: 1.0, m: 2.0, a1: 2.0, a2: -0.5, a3: 0.0 } }
   - id: 1
     phase: inclusion
     type: Elastic
     Elastic: { K: 5.77e3, G: 1.0e3 }
-    # P3-1 seed recipe: kappa=1e-3 residual stiffness (#579).
+    # kappa=1e-3 keeps a residual stiffness in failed voxels (#579).
     PF_model: { pf_type: spall, params: { Gc: 1.7, ell: 0.1875, kappa: 1.0e-3, xi: 1.0, m: 2.0, a1: 2.0, a2: -0.5, a3: 0.0 } }
 
 microstructure:
@@ -91,7 +90,7 @@ solver:
     dt: 0.1
   fft:
     backend: pytorch
-    # P3-1 seed recipe: Willot rotated scheme (Green operator + Laplacian).
+    # Willot rotated scheme (Green operator + Laplacian).
     mechanical_scheme: rotated
     phase_field_scheme: standard
   mechanical:

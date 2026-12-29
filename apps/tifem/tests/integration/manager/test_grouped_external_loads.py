@@ -1,13 +1,11 @@
-"""Check that grouped mechanics refuses tangent-bearing loads and shares load scratch."""
+"""Check that grouped mechanics applies tangent-bearing loads once and shares load scratch."""
 
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 import taichi as ti
 
-from tifem.bc_loads import BCContext
-from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOperator
+from tifem.bc_loads import BCContext, ExternalLoadBase
 
 
 class _MechanicalContribution:
@@ -17,11 +15,19 @@ class _MechanicalContribution:
     def apply_A(self, v, state, out):
         out.from_numpy(out.to_numpy() + self.scale * v.to_numpy())
 
+    def update_operator(self, state, policy=None):
+        return None
 
-class _LinearLoad:
+
+class _LinearLoad(ExternalLoadBase):
     def __init__(self, scale):
+        super().__init__(name="linear")
         self.scale = scale
         self.calls = 0
+        self.refreshes = 0
+
+    def assemble_fext(self, state, out_fext, *, add=True):
+        return None
 
     def contributes_tangent(self):
         return True
@@ -30,8 +36,13 @@ class _LinearLoad:
         self.calls += 1
         out.from_numpy(out.to_numpy() + self.scale * v.to_numpy())
 
+    def update_tangent(self, state):
+        self.refreshes += 1
 
-def test_grouped_operator_refuses_tangent_loads_and_reuses_scratch():
+
+def test_grouped_operator_subtracts_load_tangent_and_reuses_scratch():
+    from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOperator
+
     sim = SimpleNamespace(Force=ti.Vector.field(3, dtype=ti.f64, shape=2))
     groups = (_MechanicalContribution(2.0), _MechanicalContribution(3.0))
     op = GroupedMechanicalOperator(groups, sim=sim)
@@ -47,8 +58,9 @@ def test_grouped_operator_refuses_tangent_loads_and_reuses_scratch():
 
     load = _LinearLoad(0.5)
     op.bc_context = BCContext(loads=[load])
-    with pytest.raises(NotImplementedError, match="external-load tangents"):
-        op.apply_A(v, sim, y)
-    with pytest.raises(NotImplementedError, match="external-load tangents"):
-        op.update_operator(sim)
-    assert load.calls == 0
+    op.update_operator(sim)
+    assert load.refreshes == 1
+    op.apply_A(v, sim, y)
+    # K_total = K_int - K_ext
+    np.testing.assert_allclose(y.to_numpy(), 4.5 * direction, rtol=0, atol=1e-14)
+    assert load.calls == 1

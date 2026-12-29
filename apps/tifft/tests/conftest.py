@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -64,6 +65,15 @@ def _taichi_clean(request, bit_identity_init_kwargs):
     gc.collect()
     ti.reset()
     ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN)
+
+
+@pytest.fixture(scope="module")
+def kernels(tmp_path_factory):
+    """The compiled kernels of the rank processes that a file starts; see ``launch`` of
+    ``tifft_restart_programs``."""
+    folder = tmp_path_factory.mktemp("kernels")
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 @pytest.fixture

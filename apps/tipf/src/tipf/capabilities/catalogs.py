@@ -9,6 +9,37 @@ from collections.abc import Sequence
 from nw_capabilities.contracts import Catalog, CatalogEntry, EvidenceKind, EvidenceRef
 from tipf.Models.registry import BoundaryFieldSpec, capabilities_of, registered_names
 
+#: Name and description of a model; one that is not listed shows its registered name.
+_MODELS: dict[str, tuple[str, str]] = {
+    "multiphase_kks": (
+        "Multiphase KKS",
+        "Three phases and a dissolved element that diffuses between them.",
+    ),
+    "binary_allen_cahn": (
+        "Binary Allen-Cahn",
+        "One phase field for the interface between two phases or grains, without diffusion.",
+    ),
+}
+_INITIAL_CONDITIONS: dict[str, tuple[str, str]] = {
+    "CASE_1": ("Case 1", "Two phases: a liquid layer in a solid."),
+    "CASE_2": ("Case 2", "Three phases: a liquid layer in a grain boundary."),
+    "CASE_3": ("Case 3", "Two phases: a liquid layer in a solid, fed by a liquid reservoir."),
+    "CASE_4": (
+        "Case 4",
+        "Three phases: a liquid layer in a grain boundary, fed by a liquid reservoir.",
+    ),
+    "CASE_5": ("Case 5", "Three phases: grooving of a grain boundary."),
+    "CASE_6": ("Case 6", "Two phases: a circle in the middle of the domain."),
+    "CASE_7": ("Case 7", "Two phases: a square in the middle of the domain."),
+    "CASE_8": ("Case 8", "Two phases: a rectangle along x."),
+    "CASE_9": ("Case 9", "Three phases: two circles side by side."),
+    "tanh_front": ("Flat front", "A flat interface with its equilibrium tanh profile."),
+}
+
+
+def _named(table: dict[str, tuple[str, str]], name: str) -> tuple[str, str]:
+    return table.get(name, (name.replace("_", " ").title(), ""))
+
 
 def _revision(entries: Sequence[CatalogEntry]) -> str:
     payload = [entry.model_dump(mode="json") for entry in entries]
@@ -60,8 +91,8 @@ def build_catalogs() -> tuple[Catalog, ...]:
         model_entries.append(
             CatalogEntry(
                 value=name,
-                label=name.replace("_", " ").title(),
-                description="Taichi-free capability metadata from tipf.Models.registry.",
+                label=_named(_MODELS, name)[0],
+                description=_named(_MODELS, name)[1],
                 evidence=(
                     EvidenceRef(
                         kind=EvidenceKind.DOCUMENT,
@@ -83,7 +114,7 @@ def build_catalogs() -> tuple[Catalog, ...]:
         CatalogEntry(
             value=name,
             label=name,
-            description="Model state field addressable by schema-v2 boundary policies.",
+            description="Field of the model that needs boundary conditions.",
             models=tuple(sorted(metadata["models"])),
             component_sources=tuple(sorted(metadata["component_sources"])),
             simplex=metadata["simplex"],
@@ -95,9 +126,9 @@ def build_catalogs() -> tuple[Catalog, ...]:
     boundary_kinds = tuple(
         CatalogEntry(value=value, label=label, description=description)
         for value, label, description in (
-            ("periodic", "Periodic", "Requires the matching face on the same axis."),
-            ("neumann", "Homogeneous Neumann", "Zero normal derivative; no value vector."),
-            ("dirichlet", "Dirichlet", "Constant vector sized by model field metadata."),
+            ("periodic", "Periodic", "The opposite face must be periodic too."),
+            ("neumann", "Homogeneous Neumann", "Zero normal derivative; takes no values."),
+            ("dirichlet", "Dirichlet", "Constant values, one for each component of the field."),
         )
     )
     faces_2d = tuple(
@@ -118,12 +149,8 @@ def build_catalogs() -> tuple[Catalog, ...]:
     initial_conditions = tuple(
         CatalogEntry(
             value=name,
-            label=name.replace("_", " ").title(),
-            description=(
-                "Named initial state of tipf.initialization.cases.InitialConditionRegistry."
-                if name.startswith("CASE_")
-                else "Analytic equilibrium tanh front seeded by BinaryAllenCahn.initialize()."
-            ),
+            label=_named(_INITIAL_CONDITIONS, name)[0],
+            description=_named(_INITIAL_CONDITIONS, name)[1],
             models=tuple(
                 model
                 for model, caps in model_capabilities.items()
@@ -150,21 +177,21 @@ def build_catalogs() -> tuple[Catalog, ...]:
             title="TiPF phase-field models",
             revision=_revision(models),
             entries=models,
-            description="Registered model arity, anisotropy, and boundary-field capabilities.",
+            description="Phases, species, anisotropy and boundary fields of every model.",
         ),
         Catalog(
             id="tipf.boundary-fields",
             title="TiPF boundary fields",
             revision=_revision(field_entries),
             entries=field_entries,
-            description="Boundary-addressable fields aggregated from the selected model authorities.",
+            description="Fields that need boundary conditions, with the models that have them.",
         ),
         Catalog(
             id="tipf.boundary-kinds",
-            title="TiPF boundary policies",
+            title="TiPF boundary conditions",
             revision=_revision(boundary_kinds),
             entries=boundary_kinds,
-            description="Policy vocabulary accepted by field-keyed face boundaries.",
+            description="Types of condition that a face can have.",
         ),
         Catalog(
             id="tipf.faces.2d",
@@ -184,8 +211,8 @@ def build_catalogs() -> tuple[Catalog, ...]:
             revision=_revision(initial_conditions),
             entries=initial_conditions,
             description=(
-                "Named initial conditions per model; physics.initial_condition must be one "
-                "of the entries listing the selected model (empty selects default_for)."
+                "Initial states of every model. A case takes one that lists its model, or none "
+                "for the default of the model."
             ),
         ),
     )

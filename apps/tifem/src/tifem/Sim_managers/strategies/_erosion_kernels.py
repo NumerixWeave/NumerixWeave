@@ -102,6 +102,8 @@ def ledger_step_kernel(
     kind_a: ti.template(),
     mask_b: ti.template(),
     kind_b: ti.template(),
+    owned: ti.template(),
+    owned_only: ti.template(),
     dt: ti.f64,
 ) -> ti.types.vector(6, ti.f64):
     """Ledger increments of one accepted step; then ``u, F, R = M a + F, a`` become the previous copies.
@@ -110,7 +112,9 @@ def ledger_step_kernel(
     and the kinematic defect ``m [1/2 (v.v - v*.v*) - 1/2 (a_prev + a) . du~]`` summed over the
     touching wall dofs (``wall``), the other Dirichlet dofs (``mask_a`` / ``mask_b``) and the
     rest (module docstring of ``_erosion``). ``mass`` is the corrector's nodal mass. The previous
-    velocity copy is left to the caller: it is taken after the erosion pass.
+    velocity copy is left to the caller: it is taken after the erosion pass. With ``owned_only``
+    the sums run over the nodes with ``owned != 0`` (a node on a cut is held by several ranks and
+    counted by its owner); the previous copies are written on every node either way.
     """
     sums = ti.Vector.zero(ti.f64, 6)
     half_dt2 = 0.5 * dt * dt
@@ -144,7 +148,12 @@ def ledger_step_kernel(
                 e_bc += defect[k]
             else:
                 e_other += defect[k]
-        sums += ti.Vector([w_f, w_r, c, e_wall, e_bc, e_other], dt=ti.f64)
+        if ti.static(owned_only):
+            # A weight, not a branch: see ledger_row_kernel on branch-dependent adds.
+            weight = ti.select(owned[i] != 0, ti.f64(1.0), ti.f64(0.0))
+            sums += weight * ti.Vector([w_f, w_r, c, e_wall, e_bc, e_other], dt=ti.f64)
+        else:
+            sums += ti.Vector([w_f, w_r, c, e_wall, e_bc, e_other], dt=ti.f64)
         u_prev[i] = ui
         f_prev[i] = fi
         r_prev[i] = ri
@@ -566,3 +575,82 @@ def compact_touched_kernel(
                 ids[k] = i
                 values[k] = m_corr[i]
     return n
+
+
+@ti.kernel
+def live_elements_kernel(
+    icon: ti.template(), eroded: ti.template(), gone_state: ti.i32, live: ti.template()
+):
+    """``live[node]`` = number of this mesh piece's elements with ``eroded < gone_state`` at the node.
+
+    ``gone_state`` 1 counts the elements with a phase field, and under ``delete`` those with mass;
+    2 those with mass under ``compression_only``, whose pressure-only elements (latch 1) keep it.
+    An f64 field, so that it is summed over the ranks on the schedule of the nodal scalars;
+    counts are integers far below 2^53, so the atomic adds and the sums are exact in any order.
+    """
+    for i in live:
+        live[i] = ti.f64(0.0)
+    for e, a in icon:
+        if eroded[e] < gone_state:
+            ti.atomic_add(live[icon[e, a]], ti.f64(1.0))
+
+
+@ti.kernel
+def shared_orphans_kernel(
+    live: ti.template(),
+    live_before: ti.template(),
+    referenced: ti.template(),
+    orphan: ti.template(),
+    touched: ti.template(),
+) -> ti.i32:
+    """Orphans and touched nodes from live-element counts summed over the ranks.
+
+    ``orphan`` := referenced nodes without a live element on any rank, ``touched`` := nodes that
+    lost one since ``live_before``, which becomes ``live``. Every rank that holds a node reaches
+    the same answer, also one whose own elements did not change. Returns how many of the held
+    nodes are orphans.
+    """
+    n = 0
+    for i in live:
+        gone = referenced[i] != 0 and live[i] == ti.f64(0.0)
+        orphan[i] = ti.cast(gone, ti.i8)
+        touched[i] = ti.cast(live[i] < live_before[i], ti.i8)
+        live_before[i] = live[i]
+        if gone:
+            n += 1
+    return n
+
+
+@ti.kernel
+def shared_phase_orphans_kernel(
+    live: ti.template(), referenced: ti.template(), orphan: ti.template()
+) -> ti.i32:
+    """``orphan`` := referenced nodes whose summed count ``live`` is zero; returns how many are held."""
+    n = 0
+    for i in live:
+        gone = referenced[i] != 0 and live[i] == ti.f64(0.0)
+        orphan[i] = ti.cast(gone, ti.i8)
+        if gone:
+            n += 1
+    return n
+
+
+@ti.kernel
+def owned_mass_kernel(mass: ti.template(), owned: ti.template(), out: ti.template()):
+    """``out`` = ``mass`` on the nodes this rank owns, 0 on the others."""
+    for i in out:
+        out[i] = ti.select(owned[i] != 0, ti.cast(mass[i], ti.f64), ti.f64(0.0))
+
+
+@ti.kernel
+def owned_masks_kernel(
+    orphan: ti.template(),
+    touched: ti.template(),
+    owned: ti.template(),
+    orphan_owned: ti.template(),
+    touched_owned: ti.template(),
+):
+    """The two node masks restricted to the nodes this rank owns."""
+    for i in owned:
+        orphan_owned[i] = ti.cast(orphan[i] != 0 and owned[i] != 0, ti.i8)
+        touched_owned[i] = ti.cast(touched[i] != 0 and owned[i] != 0, ti.i8)

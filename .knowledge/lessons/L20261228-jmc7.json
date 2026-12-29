@@ -1,0 +1,32 @@
+{
+  "id": "L20261228-jmc7",
+  "date_found": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-28",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.factories.component_factory",
+    "file": "apps/tifem/src/tifem/Sim_managers/factories/component_factory.py",
+    "symbol": "ComponentFactory.build, _bound_bulk_law",
+    "line_hint": "where sim.Constit is set"
+  },
+  "found_by": {
+    "type": "code review",
+    "trigger": "comparing what the return map reads from its law with what the route check leaves out"
+  },
+  "symptom": "A deck whose first plastic or classical GTN card owned no elements ran without a message. The adiabatic temperature rise was wrong by the ratio of the densities of the two cards, and with other hardening the stress was wrong too.",
+  "root_cause": "sim.Constit was the first bulk law in the file, whether or not its card owned elements; a region name that the mesh does not have is accepted, so such a card is easy to write. The route saw one active card and built the single-law integrator, whose return map divides the plastic heat by the density of the bound law, while the mass used the density per card.",
+  "fix": "sim.Constit is the first bulk law whose card owns elements. The comparison of cards that share one law includes the density of a card that yields.",
+  "prevention": "Choose what serves all elements from the cards that own elements, never by list position. When a check leaves a parameter out because elements read it themselves, search the law for a second reader. Test decks with a first card that owns nothing.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261228-c4rd"
+  ]
+}

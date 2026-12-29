@@ -39,6 +39,10 @@ wrap:
 | `tools/aggregate_taichi_profile.py` | Supported importable parser/report library |
 | `tools/attribute_dot_calls.py` | Supported tisolvers/tifem profiling command |
 | `tools/analyze_conv.py` | Candidate after input schema and machine output are formalized |
+| `tools/diagnostics/fast_math_guard_check.py` | Supported check: tisolvers fast-math guards survive LLVM optimization (see `tools/diagnostics/README.md`) |
+| `tools/diagnostics/transfer_guard_plugin.py`, `transfer_guard_summary.py` | Supported measurement: host crossings per solver iteration under pytest, summarized per solver |
+| `tools/bench/cufft_bench.py` | Supported bench: TiFFT step time and device memory per FFT route (see `tools/bench/README.md`) |
+| `tools/member_tests.sh` | Supported workspace command: runs a list of test files from another checkout, one pytest process per member or file |
 | `tools/ti_diagnostics` (`python -m tools.ti_diagnostics`) | Supported workspace command: captures a Taichi `print_ir` dump of a script or test and scans it for stores of mismatched shape and for misaligned offloaded temporaries (see `tools/ti_diagnostics/README.md`) |
 
 ## Internal evidence probes

@@ -49,7 +49,7 @@ def _source(entry: dict[str, Any]) -> DocumentSource:
 
 def test_full_classified_corpus_uses_one_protocol_lifecycle_per_app() -> None:
     entries = json.loads(CORPUS_MANIFEST.read_text(encoding="utf-8"))["entries"]
-    assert Counter(entry["app"] for entry in entries) == {"tifem": 70, "tifft": 10, "tipf": 8}
+    assert Counter(entry["app"] for entry in entries) == {"tifem": 79, "tifft": 10, "tipf": 8}
 
     providers = _providers()
     observed: Counter[tuple[str, bool]] = Counter()
@@ -89,7 +89,7 @@ def test_full_classified_corpus_uses_one_protocol_lifecycle_per_app() -> None:
         ]
 
     assert observed == {
-        ("tifem", True): 65,
+        ("tifem", True): 74,
         ("tifem", False): 5,
         ("tifft", True): 10,
         ("tipf", True): 7,

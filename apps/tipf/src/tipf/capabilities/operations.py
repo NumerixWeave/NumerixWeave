@@ -11,6 +11,7 @@ import numpy as np
 
 from nw_capabilities.contracts import (
     JSON_SCHEMA_2020_12,
+    SUMMARIZE_RUN_OPERATION_ID,
     CoreCapability,
     Diagnostic,
     DiagnosticSource,
@@ -30,6 +31,7 @@ from nw_capabilities.contracts import (
     SemanticVersion,
     Severity,
 )
+from nw_capabilities.run_summaries import UNREADABLE, summary_operation, summary_result
 
 MICROSTRUCTURE_INSPECT_OPERATION_ID = "resource.microstructure.inspect"
 
@@ -38,6 +40,7 @@ _INSPECT_INPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tipf/microstruc
 _INSPECT_OUTPUT_SCHEMA_ID = (
     "https://numerixweave.invalid/schemas/tipf/microstructure-inspect-output"
 )
+_SUMMARY_OUTPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tipf/run-summary-output"
 _NPZ_FILTERS = (
     {
         "label": "NumPy voxel archive",
@@ -82,7 +85,19 @@ def operation_schema_bundles() -> tuple[SchemaBundle, ...]:
             "additionalProperties": False,
         },
     )
-    return (inspect_input, inspect_output)
+    summary_output = _schema_bundle(
+        _SUMMARY_OUTPUT_SCHEMA_ID,
+        {
+            "type": "object",
+            "properties": {
+                "steps": {"type": "array", "items": {"type": "integer"}},
+                "finished": {"type": "boolean"},
+            },
+            "required": ["steps", "finished"],
+            "additionalProperties": False,
+        },
+    )
+    return (inspect_input, inspect_output, summary_output)
 
 
 def _schema_ref(schema_id: str):
@@ -92,12 +107,12 @@ def _schema_ref(schema_id: str):
 
 
 def operation_specs() -> tuple[OperationSpec, ...]:
-    """Declare the read-only microstructure inspection operation."""
+    """Declare the read-only operations: microstructure inspection and run summary."""
     return (
         OperationSpec(
             id=MICROSTRUCTURE_INSPECT_OPERATION_ID,
             title="Inspect voxel microstructure",
-            description="Inspect an NPZ resource and return generic facts and array metadata.",
+            description="List the arrays of a voxel file (.npz) with their shapes and number types.",
             safety=OperationSafety.READ_ONLY,
             input_schema=_schema_ref(_INSPECT_INPUT_SCHEMA_ID),
             output_schema=_schema_ref(_INSPECT_OUTPUT_SCHEMA_ID),
@@ -105,6 +120,13 @@ def operation_specs() -> tuple[OperationSpec, ...]:
             file_filters=_NPZ_FILTERS,
             side_effects=False,
             resource_kind=ResourceKind.VOXEL_GRID,
+        ),
+        summary_operation(
+            "Summarize a TiPF run",
+            "Read the results of one run folder and return phase fractions, concentrations and "
+            "their range at every step.",
+            _schema_ref(_INSPECT_INPUT_SCHEMA_ID),
+            _schema_ref(_SUMMARY_OUTPUT_SCHEMA_ID),
         ),
     )
 
@@ -266,6 +288,30 @@ def _invoke_inspect(
     )
 
 
+def _invoke_summary(request: OperationRequest, *, repository_root: str | Path) -> OperationResult:
+    from .results import summarize_run
+
+    authored = request.input.get("path") if isinstance(request.input, dict) else None
+    try:
+        folder = contained_resource_path(str(authored or ""), repository_root=repository_root)
+        return summary_result("tipf", folder, summarize_run(folder))
+    except ResourceContainmentError as exception:
+        return _failure(
+            request.operation_id,
+            code="tipf.resource.outside_root",
+            message=str(exception),
+            recovery_action="select_contained_resource",
+        )
+    except UNREADABLE as exception:
+        return _failure(
+            request.operation_id,
+            code="tipf.results.unreadable",
+            message=f"The results of this run cannot be read: {str(exception)[:300]}",
+            details={"exception_type": type(exception).__name__},
+            recovery_action="select_run_folder",
+        )
+
+
 def invoke_tipf_operation(
     request: OperationRequest,
     *,
@@ -280,6 +326,8 @@ def invoke_tipf_operation(
         )
     if request.operation_id == MICROSTRUCTURE_INSPECT_OPERATION_ID:
         return _invoke_inspect(request, repository_root=repository_root)
+    if request.operation_id == SUMMARIZE_RUN_OPERATION_ID:
+        return _invoke_summary(request, repository_root=repository_root)
     return _failure(
         request.operation_id,
         code="capability_unavailable",

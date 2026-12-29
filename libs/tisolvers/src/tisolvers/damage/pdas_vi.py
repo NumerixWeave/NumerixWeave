@@ -3,27 +3,57 @@
 Entry point: :class:`PDASVISolver`. The free-set operator is
 ``y = mask .* A (mask .* x)`` with ``mask = 1`` free, ``0`` active; lower-active
 means ``d <= lb + eps_x and g > eps_g``, upper-active ``d >= ub - eps_x and g < -eps_g``.
+The mask has one entry per component, so the components of a vector point are free or
+active independently.
 """
 
+import math
 from typing import Any, Literal
 
 import taichi as ti
 
-from ..utils.collective import refuse_distributed_inner_solver
+from ..utils.backend import as_local
+from ..utils.collective import DistributedReductionsUnsupported, refuse_distributed_inner_solver
+from ..utils.reductions import finite_as, nonzero_as
 from .base import (
     LANE_PG_COUNT,
     LANE_PG_MAX,
     LANE_PG_SQ,
     ConstrainedDamageBase,
     DamageLayout,
+    admits_itself,
 )
+
+
+@ti.func
+def _projected_gradient(d, g, lb, ub, eps_x, dtype: ti.template()):
+    """``g`` free, ``min(g, 0)`` at the lower bound, ``max(g, 0)`` at the upper bound.
+
+    A non-finite ``g`` is returned as it is, so the norms built from it are not finite either:
+    ``ti.min(NaN, 0)`` is 0, which would count the entry as a satisfied bound.
+    """
+    pg = g
+    if finite_as(g, dtype):
+        if d <= lb + eps_x:
+            pg = ti.min(g, 0.0)
+        if d >= ub - eps_x:
+            pg = ti.max(g, 0.0)
+    return pg
 
 
 class PDASVISolver(ConstrainedDamageBase):
     """PDAS for box-constrained damage with a CG / MINRES / GMRES inner solve.
 
     ``inner_solver`` injects a pre-built linear solver instead of ``inner_method``.
+
+    With a ``space`` that spans several ranks or excludes entries, the inner solver is built
+    on the same space, at construction. An injected one must be on the same space instance;
+    where the space has one rank and owns every entry it may also have no space. On several
+    ranks the status and residual that an injected solver returns are compared after each
+    inner solve: a failure on one rank is a failure on all of them.
     """
+
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -34,20 +64,61 @@ class PDASVISolver(ConstrainedDamageBase):
         inner_solver=None,
         *,
         reductions=None,
+        space=None,
     ):
-        if inner_solver is not None:
+        if inner_solver is not None and space is None:
             refuse_distributed_inner_solver(type(self).__name__, inner_solver)
-        super().__init__(layout, dtype, reduction_mode, reductions=reductions)
+        super().__init__(layout, dtype, reduction_mode, reductions=reductions, space=space)
         self.inner_method = inner_method
         self._inner_solver = inner_solver
+        self._inner_injected = inner_solver is not None
         self._inner_solver_finalized = False
+        if space is None:
+            return
+        try:
+            if inner_solver is not None:
+                self._refuse_inner_off_space(inner_solver)
+            if self._owned_only and self._deferred_error is None:
+                self._create_inner_solver()
+        except (ValueError, NotImplementedError) as exc:
+            if not self._distributed:
+                # Taichi runs no kernel while any field tree is still open.
+                self.finalize()
+                raise
+            # Raised by the agreement of the next solve, on every rank.
+            self._deferred_error = self._deferred_error or exc
+
+    def _refuse_inner_off_space(self, inner) -> None:
+        """Raise unless the injected ``inner`` reduces over the entries of ``self.space``."""
+        inner_space = getattr(inner, "space", None)
+        if inner_space is self.space:
+            return
+        if inner_space is None and not self._owned_only:
+            refuse_distributed_inner_solver(type(self).__name__, inner)
+            return
+        raise DistributedReductionsUnsupported(
+            f"{type(self).__name__}: its injected inner solver {type(inner).__name__} is not "
+            "built on the same CollectiveSpace instance"
+        )
+
+    def _worst_inner_result(self, info, iterations, rnorm) -> tuple[int, int, float]:
+        """The result of an inner solve that failed if it failed on any rank.
+
+        One collective. The residual is NaN if it is not finite on some rank, else the largest.
+        """
+        rnorm = float(rnorm)
+        finite = math.isfinite(rnorm)
+        failed, nonfinite, iterations, rnorm = self.reductions.max_floats(
+            (float(info != 0), float(not finite), float(iterations), rnorm if finite else 0.0)
+        )
+        return info or int(failed), int(iterations), math.nan if nonfinite > 0.0 else rnorm
 
     def allocate_workspace(self):
         """Allocate PDAS workspace fields."""
         self.g = self.build_field("g")
 
-        self.mask_free = ti.field(dtype=ti.u8)
-        self.mask_free_prev = ti.field(dtype=ti.u8)
+        self.mask_free = self._build_mask()
+        self.mask_free_prev = self._build_mask()
 
         self.rhs_free = self.build_field("rhs_free")
         self.d_active_only = self.build_field("d_active_only")
@@ -56,10 +127,15 @@ class PDASVISolver(ConstrainedDamageBase):
         self.x_full_masked = self.build_field("x_full_masked")
         self.y_full_masked = self.build_field("y_full_masked")
 
-        self.pg_norm2_field = ti.field(dtype=ti.f64, shape=())
-        self.mask_changed_field = ti.field(dtype=ti.u8, shape=())
-        self.violations_count = ti.field(dtype=ti.i32, shape=())
-        self.free_dofs_count = ti.field(dtype=ti.i32, shape=())
+        self.pg_norm2_field = ti.field(dtype=ti.f64, name="pg_norm2")
+        self.mask_changed_field = ti.field(dtype=ti.u8, name="mask_changed")
+        self.violations_count = ti.field(dtype=ti.i32, name="violations_count")
+        self.free_dofs_count = ti.field(dtype=ti.i32, name="free_dofs_count")
+        # On the solver's FieldsBuilder, not the root: ``finalize`` then allocates them, and a
+        # solve allocates nothing.
+        self._ensure_open_builder()
+        self.builder.place(self.pg_norm2_field, self.mask_changed_field)
+        self.builder.place(self.violations_count, self.free_dofs_count)
 
         self.place_fields(
             self.g,
@@ -93,12 +169,14 @@ class PDASVISolver(ConstrainedDamageBase):
                 linear_layout,
                 dtype=self.dtype,
                 reduction_mode=self.reduction_mode,
+                space=self._owned_space,
             )
         elif self.inner_method == "minres":
             self._inner_solver = MINRESSolver(
                 linear_layout,
                 dtype=self.dtype,
                 reduction_mode=self.reduction_mode,
+                space=self._owned_space,
             )
         elif self.inner_method == "gmres":
             self._inner_solver = GMRESSolver(
@@ -106,6 +184,7 @@ class PDASVISolver(ConstrainedDamageBase):
                 dtype=self.dtype,
                 reduction_mode=self.reduction_mode,
                 restart=20,
+                space=self._owned_space,
             )
         else:
             raise ValueError(f"Unknown inner_method: {self.inner_method}")
@@ -139,10 +218,7 @@ class PDASVISolver(ConstrainedDamageBase):
         eps_x: ti.f32,
         eps_g: ti.f32,
     ):
-        """``mask = 0`` where lower- or upper-active (see module docstring), else 1.
-
-        For vector layouts a node is free only if every component is.
-        """
+        """``mask = 0`` where lower- or upper-active (see module docstring), else 1."""
         for I in ti.grouped(d):
             if ti.static(self.layout.kind == "scalar"):
                 d_val = d[I]
@@ -159,22 +235,18 @@ class PDASVISolver(ConstrainedDamageBase):
 
                 mask[I] = is_free
             else:
-                all_free = True
                 for c in ti.static(range(self.layout.vec_dim)):
                     d_val = d[I][c]
                     g_val = g[I][c]
                     lb_val = lb[I][c]
 
-                    is_comp_active = False
+                    is_free = ti.u8(1)
                     if d_val <= lb_val + eps_x and g_val > eps_g:
-                        is_comp_active = True
+                        is_free = ti.u8(0)
                     if d_val >= ub_scalar - eps_x and g_val < -eps_g:
-                        is_comp_active = True
+                        is_free = ti.u8(0)
 
-                    # No break inside a ti.static loop.
-                    all_free = all_free and (not is_comp_active)
-
-                mask[I] = ti.u8(1) if all_free else ti.u8(0)
+                    mask[I][c] = is_free
 
     @ti.kernel
     def _count_mask_changes(
@@ -186,8 +258,17 @@ class PDASVISolver(ConstrainedDamageBase):
         """Set ``mask_changed`` to 1 if any mask entry differs."""
         mask_changed[None] = ti.u8(0)
         for I in ti.grouped(mask_curr):
-            if mask_curr[I] != mask_prev[I]:
-                mask_changed[None] = ti.u8(1)
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
+            if ti.static(self.layout.kind == "scalar"):
+                if mask_curr[I] != mask_prev[I]:
+                    mask_changed[None] = ti.u8(1)
+            else:
+                for c in ti.static(range(self.layout.vec_dim)):
+                    if mask_curr[I][c] != mask_prev[I][c]:
+                        mask_changed[None] = ti.u8(1)
 
     @ti.kernel
     def _copy_mask(
@@ -211,16 +292,17 @@ class PDASVISolver(ConstrainedDamageBase):
     ):
         """Pin active DOFs: ``g > eps_g`` to ``lb``, ``g < -eps_g`` to ``ub``, else the nearer bound."""
         for I in ti.grouped(d):
-            if mask_free[I] == ti.u8(0):
-                if ti.static(self.layout.kind == "scalar"):
+            if ti.static(self.layout.kind == "scalar"):
+                if mask_free[I] == ti.u8(0):
                     if g[I] > eps_g:
                         d[I] = lb[I]
                     elif g[I] < -eps_g:
                         d[I] = ub_scalar
                     else:
                         d[I] = lb[I] if (d[I] - lb[I]) < (ub_scalar - d[I]) else ub_scalar
-                else:
-                    for c in ti.static(range(self.layout.vec_dim)):
+            else:
+                for c in ti.static(range(self.layout.vec_dim)):
+                    if mask_free[I][c] == ti.u8(0):
                         if g[I][c] > eps_g:
                             d[I][c] = lb[I][c]
                         elif g[I][c] < -eps_g:
@@ -231,37 +313,6 @@ class PDASVISolver(ConstrainedDamageBase):
                                 if (d[I][c] - lb[I][c]) < (ub_scalar - d[I][c])
                                 else ub_scalar
                             )
-
-    @ti.kernel
-    def _masked_assign(
-        self,
-        dst: ti.template(),
-        src: ti.template(),
-        mask: ti.template(),
-    ):
-        """``dst = src`` where ``mask == 1``."""
-        for I in ti.grouped(dst):
-            if mask[I] == ti.u8(1):
-                if ti.static(self.layout.kind == "scalar"):
-                    dst[I] = src[I]
-                else:
-                    for c in ti.static(range(self.layout.vec_dim)):
-                        dst[I][c] = src[I][c]
-
-    @ti.kernel
-    def _masked_zero(
-        self,
-        field: ti.template(),
-        mask: ti.template(),
-    ):
-        """Zero ``field`` where ``mask == 1``."""
-        for I in ti.grouped(field):
-            if mask[I] == ti.u8(1):
-                if ti.static(self.layout.kind == "scalar"):
-                    field[I] = 0.0
-                else:
-                    for c in ti.static(range(self.layout.vec_dim)):
-                        field[I][c] = 0.0
 
     @ti.kernel
     def _compute_projected_gradient_norm2_atomic(
@@ -281,18 +332,16 @@ class PDASVISolver(ConstrainedDamageBase):
         pg_norm2[None] = 0.0
 
         for I in ti.grouped(d):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             if ti.static(self.layout.kind == "scalar"):
                 d_val = d[I]
                 g_val = g[I]
                 lb_val = lb[I]
 
-                pg_val = g_val
-
-                if d_val <= lb_val + eps_x:
-                    pg_val = ti.min(g_val, 0.0)
-
-                if d_val >= ub_scalar - eps_x:
-                    pg_val = ti.max(g_val, 0.0)
+                pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                 ti.atomic_add(pg_norm2[None], pg_val * pg_val)
             else:
@@ -301,13 +350,7 @@ class PDASVISolver(ConstrainedDamageBase):
                     g_val = g[I][c]
                     lb_val = lb[I][c]
 
-                    pg_val = g_val
-
-                    if d_val <= lb_val + eps_x:
-                        pg_val = ti.min(g_val, 0.0)
-
-                    if d_val >= ub_scalar - eps_x:
-                        pg_val = ti.max(g_val, 0.0)
+                    pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                     ti.atomic_add(pg_norm2[None], pg_val * pg_val)
 
@@ -325,17 +368,17 @@ class PDASVISolver(ConstrainedDamageBase):
             self.acc_partials[0, c * ti.static(self._partial_stride)] = 0.0
 
         for I in ti.grouped(d):
-            acc = 0.0
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
+            acc = as_local(0.0, self.dtype)
             if ti.static(self.layout.kind == "scalar"):
                 d_val = d[I]
                 g_val = g[I]
                 lb_val = lb[I]
 
-                pg_val = g_val
-                if d_val <= lb_val + eps_x:
-                    pg_val = ti.min(g_val, 0.0)
-                if d_val >= ub_scalar - eps_x:
-                    pg_val = ti.max(g_val, 0.0)
+                pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                 acc = pg_val * pg_val
             else:
@@ -344,11 +387,7 @@ class PDASVISolver(ConstrainedDamageBase):
                     g_val = g[I][c]
                     lb_val = lb[I][c]
 
-                    pg_val = g_val
-                    if d_val <= lb_val + eps_x:
-                        pg_val = ti.min(g_val, 0.0)
-                    if d_val >= ub_scalar - eps_x:
-                        pg_val = ti.max(g_val, 0.0)
+                    pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                     acc += pg_val * pg_val
             ti.atomic_add(self.acc_partials[0, self._partial_slot(self._lin_index(I))], acc)
@@ -360,6 +399,7 @@ class PDASVISolver(ConstrainedDamageBase):
         else:
             self._compute_projected_gradient_norm2_partials(d, g, lb, ub_scalar, eps_x)
             self._reduce_lane(pg_norm2, self.dot_comp, 0)
+        self._sum_over_ranks(pg_norm2)
 
     @ti.kernel
     def _projected_gradient_stats_partials(
@@ -377,22 +417,22 @@ class PDASVISolver(ConstrainedDamageBase):
             self.acc_partials[LANE_PG_MAX, c * ti.static(self._partial_stride)] = 0.0
 
         for I in ti.grouped(d):
-            acc = 0.0
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
+            acc = as_local(0.0, self.dtype)
             cnt = 0.0
-            amax = 0.0
+            amax = as_local(0.0, self.dtype)
             if ti.static(self.layout.kind == "scalar"):
                 d_val = d[I]
                 g_val = g[I]
                 lb_val = lb[I]
 
-                pg_val = g_val
-                if d_val <= lb_val + eps_x:
-                    pg_val = ti.min(g_val, 0.0)
-                if d_val >= ub_scalar - eps_x:
-                    pg_val = ti.max(g_val, 0.0)
+                pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                 acc = pg_val * pg_val
-                if pg_val != 0.0:
+                if nonzero_as(pg_val, self.dtype):
                     cnt = 1.0
                 amax = ti.abs(pg_val)
             else:
@@ -401,14 +441,10 @@ class PDASVISolver(ConstrainedDamageBase):
                     g_val = g[I][c]
                     lb_val = lb[I][c]
 
-                    pg_val = g_val
-                    if d_val <= lb_val + eps_x:
-                        pg_val = ti.min(g_val, 0.0)
-                    if d_val >= ub_scalar - eps_x:
-                        pg_val = ti.max(g_val, 0.0)
+                    pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                     acc += pg_val * pg_val
-                    if pg_val != 0.0:
+                    if nonzero_as(pg_val, self.dtype):
                         cnt += 1.0
                     amax = ti.max(amax, ti.abs(pg_val))
             slot = self._partial_slot(self._lin_index(I))
@@ -433,22 +469,22 @@ class PDASVISolver(ConstrainedDamageBase):
         out_count[None] = 0.0
         out_max[None] = 0.0
         for I in ti.grouped(d):
-            acc = 0.0
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
+            acc = as_local(0.0, self.dtype)
             cnt = 0.0
-            amax = 0.0
+            amax = as_local(0.0, self.dtype)
             if ti.static(self.layout.kind == "scalar"):
                 d_val = d[I]
                 g_val = g[I]
                 lb_val = lb[I]
 
-                pg_val = g_val
-                if d_val <= lb_val + eps_x:
-                    pg_val = ti.min(g_val, 0.0)
-                if d_val >= ub_scalar - eps_x:
-                    pg_val = ti.max(g_val, 0.0)
+                pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                 acc = pg_val * pg_val
-                if pg_val != 0.0:
+                if nonzero_as(pg_val, self.dtype):
                     cnt = 1.0
                 amax = ti.abs(pg_val)
             else:
@@ -457,14 +493,10 @@ class PDASVISolver(ConstrainedDamageBase):
                     g_val = g[I][c]
                     lb_val = lb[I][c]
 
-                    pg_val = g_val
-                    if d_val <= lb_val + eps_x:
-                        pg_val = ti.min(g_val, 0.0)
-                    if d_val >= ub_scalar - eps_x:
-                        pg_val = ti.max(g_val, 0.0)
+                    pg_val = _projected_gradient(d_val, g_val, lb_val, ub_scalar, eps_x, self.dtype)
 
                     acc += pg_val * pg_val
-                    if pg_val != 0.0:
+                    if nonzero_as(pg_val, self.dtype):
                         cnt += 1.0
                     amax = ti.max(amax, ti.abs(pg_val))
             ti.atomic_add(out_sq[None], acc)
@@ -484,9 +516,11 @@ class PDASVISolver(ConstrainedDamageBase):
             self._reduce_lane(self.pg_norm2_field, self.dot_comp, LANE_PG_SQ)
             self._reduce_lane(self._pg_count, self.dot_comp, LANE_PG_COUNT)
             self._reduce_lane_max(self._pg_max, LANE_PG_MAX)
+        self._sum_over_ranks(self.pg_norm2_field, self._pg_count)
+        self._max_over_ranks(self._pg_max)
         return (
             float(self.pg_norm2_field[None]) ** 0.5,
-            round(float(self._pg_count[None])),
+            self._as_count(self._pg_count[None]),
             float(self._pg_max[None]),
         )
 
@@ -505,6 +539,10 @@ class PDASVISolver(ConstrainedDamageBase):
         violations[None] = 0
 
         for I in ti.grouped(d):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
             if ti.static(self.layout.kind == "scalar"):
                 d_val = d[I]
                 g_val = g[I]
@@ -536,11 +574,17 @@ class PDASVISolver(ConstrainedDamageBase):
         """Count free DOFs (components for vector layouts)."""
         count[None] = 0
         for I in ti.grouped(mask):
-            if mask[I] == ti.u8(1):
-                if ti.static(self.layout.kind == "scalar"):
+            if ti.static(self._owned_only):
+                owned = self._owned_space._is_owned(I)
+                if owned == 0:
+                    continue
+            if ti.static(self.layout.kind == "scalar"):
+                if mask[I] == ti.u8(1):
                     ti.atomic_add(count[None], 1)
-                else:
-                    ti.atomic_add(count[None], self.layout.vec_dim)
+            else:
+                for c in ti.static(range(self.layout.vec_dim)):
+                    if mask[I][c] == ti.u8(1):
+                        ti.atomic_add(count[None], 1)
 
     def _create_apply_mask_kernel(self):
         """Build the ``masked = mask .* full`` kernel (once, from allocate_workspace)."""
@@ -552,17 +596,16 @@ class PDASVISolver(ConstrainedDamageBase):
             mask: ti.template(),
         ):
             for I in ti.grouped(full):
-                if mask[I] == ti.u8(1):
-                    if ti.static(self.layout.kind == "scalar"):
+                if ti.static(self.layout.kind == "scalar"):
+                    if mask[I] == ti.u8(1):
                         masked[I] = full[I]
                     else:
-                        for c in ti.static(range(self.layout.vec_dim)):
-                            masked[I][c] = full[I][c]
-                else:
-                    if ti.static(self.layout.kind == "scalar"):
                         masked[I] = 0.0
-                    else:
-                        for c in ti.static(range(self.layout.vec_dim)):
+                else:
+                    for c in ti.static(range(self.layout.vec_dim)):
+                        if mask[I][c] == ti.u8(1):
+                            masked[I][c] = full[I][c]
+                        else:
                             masked[I][c] = 0.0
 
         self._apply_mask_kernel = _apply_mask_to_field
@@ -598,17 +641,16 @@ class PDASVISolver(ConstrainedDamageBase):
     ):
         """``d_active = d`` on active DOFs, 0 on free."""
         for I in ti.grouped(d):
-            if mask_free[I] == ti.u8(0):
-                if ti.static(self.layout.kind == "scalar"):
+            if ti.static(self.layout.kind == "scalar"):
+                if mask_free[I] == ti.u8(0):
                     d_active[I] = d[I]
                 else:
-                    for c in ti.static(range(self.layout.vec_dim)):
-                        d_active[I][c] = d[I][c]
-            else:
-                if ti.static(self.layout.kind == "scalar"):
                     d_active[I] = 0.0
-                else:
-                    for c in ti.static(range(self.layout.vec_dim)):
+            else:
+                for c in ti.static(range(self.layout.vec_dim)):
+                    if mask_free[I][c] == ti.u8(0):
+                        d_active[I][c] = d[I][c]
+                    else:
                         d_active[I][c] = 0.0
 
     @ti.kernel
@@ -626,6 +668,7 @@ class PDASVISolver(ConstrainedDamageBase):
                 for c in ti.static(range(self.layout.vec_dim)):
                     b_eff[I][c] = b[I][c] - A_d_active[I][c]
 
+    @admits_itself
     def solve(
         self,
         d: ti.template(),
@@ -652,12 +695,59 @@ class PDASVISolver(ConstrainedDamageBase):
 
         Returns:
             Dict with ``status`` (``"converged"``, ``"max_iters"``, ``"infeasible"``,
-            ``"inner_failed"``), iteration counts, ``pg_norm``/``pg_metric`` and the
-            threshold ``pg_thresh`` it is tested against, ``violations``,
+            ``"inner_failed"``, ``"nonfinite"``), iteration counts, ``pg_norm``/``pg_metric``
+            and the threshold ``pg_thresh`` it is tested against, ``violations``,
             ``free_dofs_history`` and ``active_set_flips``. ``"max_iters"`` means the
             iterate left by the last of ``max_pdas_iter`` solves failed the test as well.
+            ``"nonfinite"``: ``d``, ``d_old``, ``ub_scalar`` or the right-hand side is not
+            finite (``d`` is then left as given), or the projected gradient or the inner
+            residual is not finite.
+
+        With a ``space`` every rank passes the same options (``verbose`` may differ); a
+        difference raises ``CollectiveFailure`` on every rank before the first operator call.
+        The counts, ``free_dofs_history`` included, are those of the whole problem.
         """
         self.finalize()
+        max_pdas_iter, inner_maxiter = self._admit_solve(
+            {"max_pdas_iter": max_pdas_iter, "inner_maxiter": inner_maxiter},
+            {"d": d, "d_old": d_old},
+            verbose=verbose,
+            tol_pdas=tol_pdas,
+            atol_state=atol_state,
+            inner_rtol=inner_rtol,
+            inner_atol=inner_atol,
+            ub_scalar=ub_scalar,
+            eps_x=eps_x,
+            eps_g=eps_g,
+            inner_solver=self.inner_method
+            if self._inner_solver is None
+            else type(self._inner_solver).__name__,
+        )
+
+        def report(status, pdas_iters, **values):
+            out = {
+                "status": status,
+                "pdas_iters": pdas_iters,
+                "total_inner_iters": 0,
+                "pg_norm": float("nan"),
+                "pg_metric": float("nan"),
+                "pg_n_active": -1,
+                "pg_inf_norm": float("nan"),
+                "atol_state": atol_state,
+                "pg_thresh": tol_pdas if atol_state is None else atol_state,
+                "violations": -1,
+                "free_dofs_history": [],
+                "active_set_flips": 0,
+            }
+            out.update(values)
+            return out
+
+        # Checked before the projection, which would turn a non-finite start, bound or load
+        # into a finite, feasible iterate. ``d`` is left as given.
+        if self.has_nonfinite_input(d, d_old, ub_scalar):
+            if verbose >= 1:
+                print("PDAS VI: non-finite start, bound or load")
+            return report("nonfinite", 0)
 
         if not self._inner_solver_finalized:
             self._create_inner_solver()
@@ -709,12 +799,12 @@ class PDASVISolver(ConstrainedDamageBase):
                 self.mask_free,
                 self.mask_free_prev,
             )
-            mask_changed = bool(self.mask_changed_field[None])
+            self._count_free_dofs(self.free_dofs_count, self.mask_free)
+            # On several ranks the first is the number of ranks whose mask changed.
+            changed, n_free = self._global_counts(self.mask_changed_field, self.free_dofs_count)
+            mask_changed = changed > 0
             if mask_changed:
                 active_set_flips += 1
-
-            self._count_free_dofs(self.free_dofs_count, self.mask_free)
-            n_free = self.free_dofs_count[None]
             free_dofs_history.append(n_free)
 
             self._enforce_active_bounds(d, d_old, ub_scalar, self.g, self.mask_free, eps_g)
@@ -736,7 +826,7 @@ class PDASVISolver(ConstrainedDamageBase):
             self._count_kkt_violations(
                 self.violations_count, d, self.g, d_old, ub_scalar, eps_x, eps_g
             )
-            violations = int(self.violations_count[None])
+            (violations,) = self._global_counts(self.violations_count)
 
             if verbose >= 2:
                 print(
@@ -745,6 +835,23 @@ class PDASVISolver(ConstrainedDamageBase):
                     f"violations={violations:5d}, "
                     f"free_dofs={n_free:6d}, "
                     f"mask_changed={mask_changed}"
+                )
+
+            # A non-finite gradient (the operator or the load gave NaN/inf) ends the solve.
+            if not (math.isfinite(pg_norm) and math.isfinite(pg_metric)):
+                if verbose >= 1:
+                    print(f"\nNon-finite gradient at PDAS iteration {pdas_iter}")
+                return report(
+                    "nonfinite",
+                    min(pdas_iter + 1, max_pdas_iter),
+                    total_inner_iters=total_inner_iters,
+                    pg_norm=pg_norm,
+                    pg_metric=pg_metric,
+                    pg_n_active=pg_n_active,
+                    pg_inf_norm=pg_inf,
+                    violations=violations,
+                    free_dofs_history=free_dofs_history,
+                    active_set_flips=active_set_flips,
                 )
 
             converged = not mask_changed and pg_metric <= pg_thresh and violations == 0
@@ -804,6 +911,11 @@ class PDASVISolver(ConstrainedDamageBase):
                 atol=inner_atol,
                 maxiter=inner_maxiter,
             )
+            if self._inner_injected and self._distributed:
+                # The solvers built here decide on global values; an injected one may not.
+                inner_info, inner_iters, inner_rnorm = self._worst_inner_result(
+                    inner_info, inner_iters, inner_rnorm
+                )
 
             total_inner_iters += inner_iters
 
@@ -812,6 +924,22 @@ class PDASVISolver(ConstrainedDamageBase):
                 print(
                     f"         Inner: status={inner_status}, "
                     f"iters={inner_iters:3d}, rnorm={inner_rnorm:.3e}"
+                )
+
+            if not math.isfinite(float(inner_rnorm)):
+                if verbose >= 1:
+                    print(f"\nNon-finite inner residual at PDAS iteration {pdas_iter}")
+                return report(
+                    "nonfinite",
+                    min(pdas_iter + 1, max_pdas_iter),
+                    total_inner_iters=total_inner_iters,
+                    pg_norm=pg_norm,
+                    pg_metric=pg_metric,
+                    pg_n_active=pg_n_active,
+                    pg_inf_norm=pg_inf,
+                    violations=violations,
+                    free_dofs_history=free_dofs_history,
+                    active_set_flips=active_set_flips,
                 )
 
             if inner_info != 0:
@@ -867,7 +995,11 @@ class PDASVISolver(ConstrainedDamageBase):
     ):
         """Fill ``mask`` with ``value``."""
         for I in ti.grouped(mask):
-            mask[I] = value
+            if ti.static(self.layout.kind == "scalar"):
+                mask[I] = value
+            else:
+                for c in ti.static(range(self.layout.vec_dim)):
+                    mask[I][c] = value
 
     @ti.kernel
     def _update_d_from_free(
@@ -878,9 +1010,10 @@ class PDASVISolver(ConstrainedDamageBase):
     ):
         """``d = d_free`` on the free set."""
         for I in ti.grouped(d):
-            if mask[I] == ti.u8(1):
-                if ti.static(self.layout.kind == "scalar"):
+            if ti.static(self.layout.kind == "scalar"):
+                if mask[I] == ti.u8(1):
                     d[I] = d_free[I]
-                else:
-                    for c in ti.static(range(self.layout.vec_dim)):
+            else:
+                for c in ti.static(range(self.layout.vec_dim)):
+                    if mask[I][c] == ti.u8(1):
                         d[I][c] = d_free[I][c]

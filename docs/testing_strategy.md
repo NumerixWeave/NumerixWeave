@@ -86,7 +86,7 @@ Each member's `tests/conftest.py` owns the Taichi runtime; a test file does not 
 |---|---|---|
 | tisolvers | a fresh program before every test (autouse `_taichi_clean`) on `TI_ARCH`, `TI_DEFAULT_FP` and `TISOLVERS_TEST_FAST_MATH` | the `taichi_suite_init` fixture: `taichi_suite_init(default_fp=ti.f32)` starts a new program that changes only what is named, so the fast-math mode still applies |
 | tifft | a fresh program before every test (autouse `_taichi_clean`) | a fixture that calls `ti.reset()` + `ti.init(...)` with its settings |
-| tifem | one program for the session; `_taichi_runtime_guard` restores it when an earlier test left none and starts a new one before a test once it holds 384 SNode trees | `fresh_taichi_cpu_runtime_per_test` (per test) or `fresh_taichi_cpu_runtime` (per module) |
+| tifem | one program for the session; `_taichi_runtime_guard` restores it when an earlier test left none and starts a new one before a test once it holds 384 SNode trees | `fresh_taichi_cpu_runtime_per_test` (per test; with the marker `small_models` it compiles without the control-flow optimization and runs on four threads) or `fresh_taichi_cpu_runtime` (per module) |
 | ticonstit | one program for the session, restored before a test when an earlier one left none | a module- or function-scoped fixture that calls `ti.reset()` + `ti.init(...)` |
 | tipf | one program for the session | a fixture that calls `ti.reset()` + `ti.init(...)` and restores the suite settings afterwards |
 
@@ -211,6 +211,65 @@ coverage, and separately authorized GPU validation. The previous five-minute
 PR and twenty-minute merge budgets were targets, not measured guarantees.
 Use one pytest invocation per member. Hosted jobs use CPU runners; they do
 not establish CUDA or Metal qualification.
+
+### Short list and complete run
+
+Two sets of tests decide whether a tree can be published:
+
+| Branch | Tests |
+|---|---|
+| `dev` | the short list below |
+| `main` | the complete tests: every file of every member, on the CPU and on CUDA |
+| either, with another version of NW_Engine than the last published tree | the complete tests |
+
+The short list is meant to take 1 to 1.5 hours on a machine with 20 cores and one GPU:
+
+1. every test file that takes up to 60 s on its own with an empty kernel cache;
+2. every file, long ones included, of each changed member and of the packages that use it, where the
+   change can reach them. A change in a library reaches the applications that call the changed code;
+3. the fixed long files, one per main route, whatever has changed:
+
+    | Route | File |
+    |---|---|
+    | crack-normal spall closure | `apps/tifem/tests/integration/pff/test_crack_normal_spall_closure.py` |
+    | implicit GTN return | `libs/ticonstit/tests/integration/gtn/test_implicit_return.py` |
+    | quasi-static plastic HEX20 | `apps/tifem/tests/integration/manager/test_mixed_elastic_plastic_hex20.py` |
+    | oriented Hill at large strain | `libs/ticonstit/tests/unit/plasticity/test_log_strain_hill_finite_strain.py` |
+    | St. Venant-Kirchhoff force on every element | `apps/tifem/tests/integration/elements/test_svk_force_native_elements.py` |
+    | cohesive elements, explicit and quasi-static | `apps/tifem/tests/e2e/test_cohesive_dcb_mmb.py` |
+    | tangent at the quadrature points | `apps/tifem/tests/integration/elements/test_quadrature_tangent.py` |
+    | implicit tifem on several ranks | `apps/tifem/tests/integration/time_integration/test_parallel_implicit.py` |
+    | direct solver | `apps/tifem/tests/integration/manager/test_direct_solver_route.py` |
+    | restart of tifem | `apps/tifem/tests/integration/manager/test_restart_controls.py` |
+    | restart of tifem on several ranks | `apps/tifem/tests/integration/time_integration/test_parallel_restart.py` |
+    | tifft on slabs | `apps/tifft/tests/integration/parallel/test_x_slab_runs.py` |
+    | restart of tifft | `apps/tifft/tests/integration/parallel/test_restart.py` |
+    | KKS of tipf on slabs | `apps/tipf/tests/integration/parallel/test_kks_implicit_x_slab_vs_serial.py` |
+    | restart of tipf | `apps/tipf/tests/integration/parallel/test_restart.py` |
+
+4. files that compare a GPU with the CPU or a native operation with its reference, run on CUDA:
+
+    - `libs/ticonstit/tests/unit/gpu/test_backend_numeric_consistency.py`
+    - `libs/ticonstit/tests/unit/utils/test_native_inverse3.py`
+    - `libs/ticonstit/tests/unit/utils/test_native_spectral_helpers.py`
+    - `libs/ticonstit/tests/unit/gtn/test_lu9_native.py`
+    - `libs/tisolvers/tests/unit/gpu/test_solver_backend_smoke.py`
+    - `libs/tisolvers/tests/unit/linear/test_krylov_device_recurrence.py`
+    - `libs/tisolvers/tests/unit/linear/test_sparse_direct_engine.py`
+    - `libs/tiprpo/tests/unit/test_spr_native_cholesky.py`
+    - `apps/tifem/tests/integration/elements/test_svk_force_native_elements.py`
+    - `apps/tifem/tests/unit/elements/test_pk1_split_assembly.py`
+    - `apps/tifem/tests/unit/elements/test_pk2_split_assembly.py`
+    - `apps/tifem/tests/integration/manager/test_direct_solver_route.py`
+    - `apps/tifft/tests/integration/parallel/test_x_slab_cuda.py`
+    - `apps/tifft/tests/unit/math/test_fft_cufft.py`
+
+5. the checks without a solver: ruff format and lint, `tools/check_dependency_graph.py`,
+   `tools/check_issue_refs.py`, the check that the tree names nothing outside it, and
+   `tools/smoke_test_wheels.py`, which builds the wheels and installs them in a new environment.
+
+Run each file in its own pytest process. When a route or a long file is renamed or removed, change
+the table with it.
 
 ### Generated demo meshes and gmsh
 

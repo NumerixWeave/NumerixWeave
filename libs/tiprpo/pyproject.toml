@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "nw-tiprpo"
-version = "0.6.0"
+version = "0.7.0"
 description = "Preprocessing and postprocessing for voxel/mesh data in Taichi-based simulations"
 readme = "README.md"
 requires-python = ">=3.12, <3.13"

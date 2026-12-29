@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,14 @@ from nw_capabilities.contracts import (
     UiStateRef,
     format_pointer,
 )
+from nw_capabilities.field_titles import apply_field_titles
+from nw_capabilities.input_files import named_input_files
+from nw_capabilities.provider import DocumentRefusedError
+from nw_capabilities.strict_yaml import DuplicateKeyError, load_yaml, non_finite_pointer
 from tifft.Sim_managers.config.loader import ConfigError, ConfigLoader
 from tifft.Sim_managers.config.schema import SimConfig
+
+from .field_titles import FIELD_TITLES
 
 APP_ID = "tifft"
 PROVIDER_ID = "tifft-capability-provider"
@@ -45,7 +52,16 @@ SCHEMA_ID = "https://numerixweave.invalid/schemas/tifft/sim-config"
 DOCUMENT_VERSION = SemanticVersion(major=1, minor=0, patch=0)
 
 _SIGNATURE_KEYS = frozenset({"grid", "loading", "microstructure", "solver"})
-_RESOURCE_POINTERS = (("/microstructure/params/path", ("microstructure", "params", "path")),)
+#: Every field that names a file or folder the run reads. ``*`` stands for each item of a list.
+INPUT_FILE_FIELDS = (
+    "/microstructure/params/path",
+    "/microstructure/params/fine_phase_labels/path",
+    "/microstructure/params/pair_results/*/path",
+    "/physics/damage/initial_damage/*/path",
+    "/restart/restart_from",
+)
+#: Those of them that name a folder.
+INPUT_FOLDER_FIELDS = frozenset({"/restart/restart_from"})
 _UNIMPLEMENTED_LOADING_CONTROLS = frozenset({"stress", "mixed", "displacement"})
 
 
@@ -90,13 +106,16 @@ def resolve_resource_path(
     *,
     source: DocumentSource | None,
     repository_root: str | Path | None = None,
+    folder: bool = False,
 ) -> ResourcePathResolution:
-    """Resolve voxel inputs config-directory first, then repository root.
+    """Resolve inputs config-directory first, then repository root.
 
-    The evidence is separate from the document; the authored relative path stays relative.
+    With ``folder`` the input is a folder, else a file. The evidence is separate from the document;
+    the authored relative path stays relative.
     """
+    exists = os.path.isdir if folder else os.path.isfile
     raw = str(authored)
-    path = Path(raw).expanduser()
+    path = Path(os.path.expanduser(raw))
     if repository_root is not None:
         root = Path(repository_root).expanduser().resolve()
     else:
@@ -108,7 +127,7 @@ def resolve_resource_path(
         root = _repository_root_from(hinted) or Path.cwd().resolve()
     if path.is_absolute():
         resolved = path.resolve()
-        return ResourcePathResolution(raw, resolved, "absolute", resolved.exists(), (resolved,))
+        return ResourcePathResolution(raw, resolved, "absolute", exists(resolved), (resolved,))
 
     candidates: list[tuple[str, Path]] = []
     document_path = _source_path(source, root)
@@ -119,23 +138,14 @@ def resolve_resource_path(
     for candidate in candidates:
         if candidate[1] not in [item[1] for item in distinct]:
             distinct.append(candidate)
-    selected = next((candidate for candidate in distinct if candidate[1].exists()), distinct[0])
+    selected = next((candidate for candidate in distinct if exists(candidate[1])), distinct[0])
     return ResourcePathResolution(
         raw,
         selected[1],
         selected[0],
-        selected[1].exists(),
+        exists(selected[1]),
         tuple(candidate for _, candidate in distinct),
     )
-
-
-def _value_at(document: Any, tokens: tuple[str, ...]) -> Any:
-    current = document
-    for token in tokens:
-        if not isinstance(current, dict) or token not in current:
-            return None
-        current = current[token]
-    return current
 
 
 def resource_path_evidence(
@@ -144,22 +154,22 @@ def resource_path_evidence(
     source: DocumentSource | None,
     repository_root: Path,
 ) -> tuple[dict[str, Any], ...]:
-    """Resolve known voxel-file input pointers without mutating authored values."""
-    evidence: list[dict[str, Any]] = []
-    for pointer, tokens in _RESOURCE_POINTERS:
-        value = _value_at(authored, tokens)
-        if isinstance(value, (str, Path)):
-            evidence.append(
-                resolve_resource_path(
-                    value, source=source, repository_root=repository_root
-                ).as_json(pointer)
-            )
-    return tuple(evidence)
+    """Resolve every input the document names, without changing the authored values."""
+    return tuple(
+        resolve_resource_path(
+            path,
+            source=source,
+            repository_root=repository_root,
+            folder=pointer in INPUT_FOLDER_FIELDS,
+        ).as_json(pointer)
+        for pointer, path in named_input_files(authored, INPUT_FILE_FIELDS)
+    )
 
 
 def schema_bundle() -> SchemaBundle:
     """Generate the self-contained JSON Schema 2020-12 TiFFT bundle."""
     root = SimConfig.model_json_schema(mode="validation")
+    apply_field_titles(root, FIELD_TITLES, root_name=SimConfig.__name__)
     root["$schema"] = JSON_SCHEMA_2020_12
     root["$id"] = SCHEMA_ID
     root["x-numerixweave-app-id"] = APP_ID
@@ -183,7 +193,9 @@ def recognize_document(
     """Conservatively recognize TiFFT YAML from its distinct top-level shape."""
     del source
     try:
-        parsed = yaml.safe_load(content.decode("utf-8"))
+        # Lenient on purpose: a repeated key does not change whose document it is, and
+        # parsing it then names the key.
+        parsed = load_yaml(content.decode("utf-8"), allow_repeated_keys=True)
     except (UnicodeDecodeError, yaml.YAMLError) as exception:
         return RecognitionCandidate(
             app_id=APP_ID,
@@ -244,11 +256,13 @@ def _yaml_diagnostic(exception: Exception) -> Diagnostic:
     if mark is not None:
         line, column = int(mark.line) + 1, int(mark.column) + 1
         span = SourceSpan(start_line=line, start_column=column, end_line=line, end_column=column)
+    repeated = isinstance(exception, DuplicateKeyError)
     return Diagnostic(
-        code="tifft.yaml.parse",
+        code="tifft.yaml.duplicate_key" if repeated else "tifft.yaml.parse",
         severity=Severity.ERROR,
         message=str(exception),
         source=DiagnosticSource.PROVIDER,
+        pointer=exception.pointer if repeated else "",
         span=span,
         details={"exception_type": type(exception).__name__},
     )
@@ -277,7 +291,7 @@ def parse_document(content: bytes, source: DocumentSource) -> ParseResult:
             ),
         )
     try:
-        authored = yaml.safe_load(content.decode("utf-8"))
+        authored = load_yaml(content.decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError) as exception:
         return ParseResult(ok=False, diagnostics=(_yaml_diagnostic(exception),))
     if not isinstance(authored, dict):
@@ -289,6 +303,20 @@ def parse_document(content: bytes, source: DocumentSource) -> ParseResult:
                     severity=Severity.ERROR,
                     message="TiFFT YAML must contain a mapping at the top level",
                     source=DiagnosticSource.SCHEMA,
+                ),
+            ),
+        )
+    non_finite = non_finite_pointer(authored)
+    if non_finite is not None:
+        return ParseResult(
+            ok=False,
+            diagnostics=(
+                Diagnostic(
+                    code="tifft.yaml.non_finite",
+                    severity=Severity.ERROR,
+                    message=f"The value at {non_finite} is NaN or infinite",
+                    source=DiagnosticSource.PROVIDER,
+                    pointer=non_finite,
                 ),
             ),
         )
@@ -412,18 +440,23 @@ def evaluate_document(document: DocumentEnvelope) -> EvaluationResult:
     return EvaluationResult(valid=True, document=document, ui_state=_runtime_support(document))
 
 
+def _validated_config(document: DocumentEnvelope) -> SimConfig:
+    """The document as ``SimConfig``; refuses an invalid one with its diagnostics."""
+    evaluation = evaluate_document(document)
+    if not evaluation.valid:
+        raise DocumentRefusedError(
+            "TiFFT configuration is not valid", evaluation.blocking_diagnostics
+        )
+    return ConfigLoader.from_dict(document.authored)
+
+
 def normalize_document(
     document: DocumentEnvelope,
     *,
     repository_root: Path,
 ) -> DocumentEnvelope:
     """Produce model-normalized data without resolving voxel paths absolutely."""
-    if not isinstance(document.authored, dict):
-        raise ValueError("TiFFT configuration must be a mapping before normalization")
-    config = ConfigLoader.from_dict(
-        document.authored,
-        source=document.source.path if document.source else "<document>",
-    )
+    config = _validated_config(document)
     return document.model_copy(
         update={
             "normalized": config.model_dump(mode="json"),
@@ -444,15 +477,13 @@ def render_document(
 ) -> RenderResult:
     """Render canonical YAML from provider-owned authored or normalized data."""
     if format is not SourceFormat.YAML:
-        raise ValueError("TiFFT configuration rendering supports YAML only")
+        raise DocumentRefusedError("TiFFT configuration rendering supports YAML only")
     if profile is RenderProfile.MINIMAL:
         data = document.authored
     elif document.normalized is not None:
         data = document.normalized
     else:
-        if not isinstance(document.authored, dict):
-            raise ValueError("TiFFT configuration must be a mapping before rendering")
-        data = ConfigLoader.from_dict(document.authored).model_dump(mode="json")
+        data = _validated_config(document).model_dump(mode="json")
     return RenderResult(
         profile=profile,
         provider_revision=PROVIDER_REVISION,
@@ -464,6 +495,8 @@ def render_document(
 __all__ = [
     "APP_ID",
     "DOCUMENT_VERSION",
+    "INPUT_FILE_FIELDS",
+    "INPUT_FOLDER_FIELDS",
     "PROVIDER_ID",
     "PROVIDER_REVISION",
     "SCHEMA_ID",

@@ -4,10 +4,9 @@
 # A single-material HGO (Holzapfel-Gasser-Ogden) fibre-reinforced hyperelastic
 # block under off-axis in-plane uniaxial tension.  The fibre direction
 # (material-frame X) is rotated by 30° about Z to produce a non-trivial
-# shear coupling in the global frame — demonstrating the oriented TL route
-# (P3-2).
+# shear coupling in the global frame — demonstrating the oriented TL route.
 #
-# Constitutive model (P2-1 / P3-2):
+# Constitutive model:
 #   W = (μ/2)(I₁−3) + (κ/2)(J−1)²   [Neo-Hookean matrix]
 #     + Σᵢ (k1/2k2)·(exp(k2·⟨I₄ᵢ−1⟩₊²)−1)   [tension-only fibre family]
 #

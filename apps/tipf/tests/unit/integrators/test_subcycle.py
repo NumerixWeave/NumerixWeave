@@ -205,6 +205,98 @@ def test_partition_nonconvergence_is_reported_and_only_retried_on_request(ti_cpu
         strict()
 
 
+class _LoggedOps:
+    """Rank operations that log, with a second rank whose state is bad for ``bad`` attempts."""
+
+    def __init__(self, log: list[str], bad: int = 0) -> None:
+        self.log = log
+        self.bad = bad
+
+    def refresh(self, name: str) -> None:
+        self.log.append(name)
+
+    def sum_over_ranks(self, values: tuple[float, ...]) -> tuple[float, ...]:
+        self.log.append("sum")
+        remote, self.bad = self.bad > 0, self.bad - 1
+        return values[0] + float(remote), values[1] + 5.0
+
+
+def _logged(model: _DiffusionModel, log: list[str]) -> _DiffusionModel:
+    for name in ("repartition", "compute_c"):
+        original = getattr(model, name)
+
+        def stage(name: str = name, original=original) -> None:
+            log.append(name)
+            original()
+
+        setattr(model, name, stage)
+    return model
+
+
+def test_a_substep_refreshes_after_the_repartition_and_before_the_update(ti_cpu):
+    log: list[str] = []
+    m = _logged(_DiffusionModel(), log)
+    _seed(m, 3.0 * m.dt_c)
+    stage = SubcycledConcentrationStage(m, SubcyclePolicy(), ops=_LoggedOps(log))
+    stage()
+    later = ["repartition", "D_phi_i", "c_i", "compute_c"]
+    # The strategy exchanged the fields the first sub-step reads.
+    assert log == ["compute_c", *later, *later, "sum"]
+    assert stage.last.partition_nonconverged == 5
+
+
+def test_a_bad_state_on_another_rank_forces_the_retry_here(ti_cpu):
+    log: list[str] = []
+    m = _logged(_DiffusionModel(), log)
+    c0 = _seed(m, 2.0 * m.dt_c)
+    stage = SubcycledConcentrationStage(m, SubcyclePolicy(), ops=_LoggedOps(log, bad=1))
+    stage()
+    assert stage.last.n_sub == 4 and stage.last.retries == 1
+    second = log[log.index("sum") + 1 :]
+    # The first sub-step of a retry refreshes: the abandoned attempt overwrote both fields.
+    assert second[:3] == ["D_phi_i", "c_i", "compute_c"]
+    assert second.count("compute_c") == 4 and second.count("D_phi_i") == 4
+
+    always = _LoggedOps([], bad=100)
+    m.c.from_numpy(c0)
+    exhausted = SubcycledConcentrationStage(m, SubcyclePolicy(max_substeps=4), ops=always)
+    with pytest.raises(RuntimeError, match=r"n_sub=4.*retries=1"):
+        exhausted()
+    np.testing.assert_array_equal(m.c.to_numpy(), c0)
+
+
+def test_every_retry_restores_the_coefficient_before_its_first_substep(ti_cpu):
+    log: list[str] = []
+    m = _logged(_DiffusionModel(), log)
+    _seed(m, 2.0 * m.dt_c)
+    m.D_phi_i = m.c_i
+    with pytest.raises(TypeError, match="needs restore_coefficient"):
+        SubcycledConcentrationStage(m, SubcyclePolicy())
+    ops = _LoggedOps(log, bad=2)
+    stage = SubcycledConcentrationStage(
+        m, SubcyclePolicy(), ops=ops, restore_coefficient=lambda: log.append("restore")
+    )
+    stage()
+    assert stage.last.retries == 2 and log.count("restore") == 2
+    for index in (i for i, name in enumerate(log) if name == "restore"):
+        assert log[index - 1 : index + 4] == ["sum", "restore", "D_phi_i", "c_i", "compute_c"]
+
+    log.clear()
+    ops.bad = 0
+    stage()
+    assert stage.last.retries == 0 and "restore" not in log
+
+
+def test_unconverged_partitions_on_another_rank_count_on_request(ti_cpu):
+    m = _DiffusionModel()
+    _seed(m, 2.0 * m.dt_c)
+    policy = SubcyclePolicy(max_substeps=2, retry_on_partition_nonconvergence=True)
+    # Nothing fails here; the sum over the ranks reports five unconverged calls.
+    stage = SubcycledConcentrationStage(m, policy, ops=_LoggedOps([]))
+    with pytest.raises(RuntimeError, match="unconverged partition"):
+        stage()
+
+
 def test_missing_model_surface_is_rejected(ti_cpu):
     class Bare:
         pass

@@ -70,6 +70,9 @@ _STAGGER_ARCHIVES: tuple[tuple[str, str], ...] = (
     ("Phi_shear", "Phi0_shear"),
 )
 
+# Drives the mechanics accumulates per Gauss point; the history maximum hides a NaN in them.
+_ACCUMULATED_DRIVES: tuple[str, ...] = ("W_p_dev", "W_p_vol_tensile", "psi_vol_eos_full")
+
 
 class ExplicitDynamicPFFStrategy(ExplicitDynamicStrategy):
     """Explicit dynamics staggered with phase-field fracture (spall, plus shear when coupled)."""
@@ -145,20 +148,29 @@ class ExplicitDynamicPFFStrategy(ExplicitDynamicStrategy):
         erosion_cfg = getattr(physics_damage, "erosion", None)
         if getattr(erosion_cfg, "enabled", False) is not True:
             return
-        output_dir = getattr(getattr(self.config, "output", None), "directory", None)
-        self._erosion = ErosionDriver(
-            self, erosion_cfg, None if output_dir is None else Path(output_dir)
-        )
+        if self.parallel_run is not None:
+            from tifem.Sim_managers.strategies._erosion_distributed import (
+                DistributedErosionDriver,
+            )
+
+            with self.parallel_run.collective():
+                self._erosion = DistributedErosionDriver(self, erosion_cfg)
+            self._erosion.join()
+        else:
+            output_dir = getattr(getattr(self.config, "output", None), "directory", None)
+            self._erosion = ErosionDriver(
+                self, erosion_cfg, None if output_dir is None else Path(output_dir)
+            )
         if self._erosion.grouped and self._checkpoint_mgr is not None:
             self._checkpoint_mgr.register_grouped_erosion(
                 self._erosion, self._erosion_checkpoint_fields
             )
         self.output_manager.include_field("eroded")
 
-    def _erosion_pass(self, step: int, t: float) -> None:
+    def _erosion_pass(self, t: float) -> None:
         """Run the erosion pass of an accepted step (no-op without erosion)."""
         if self._erosion is not None:
-            self._erosion.pass_(step, t)
+            self._erosion.pass_(self._step_number(), t)
 
     def finalize(self) -> None:
         """Report the unconverged staggers and close the erosion log."""
@@ -245,7 +257,8 @@ class ExplicitDynamicPFFStrategy(ExplicitDynamicStrategy):
                 step, t, policy, residuals, best_k, start_state
             )
 
-        self._erosion_pass(step, t)
+        self._raise_on_nonfinite_damage_input(t)
+        self._erosion_pass(t)
 
         # Registry-driven; includes the shear pair when allocated.
         self._swap_state()
@@ -261,6 +274,73 @@ class ExplicitDynamicPFFStrategy(ExplicitDynamicStrategy):
                 "stagger_residual": stagger_residual,
                 "stagger_residual_last": residuals[-1] if residuals else 0.0,
             },
+        )
+
+    def _raise_on_nonfinite_damage_input(self, t: float) -> None:
+        """Stop when the force or a damage residual of the step is NaN or infinite.
+
+        The bounds of the damage update return their finite operand, so a failed point would
+        read as "no growth" and the run would go on. One device reduction and one scalar read
+        per step cover:
+
+        - each driver's assembled residual, which carries a nonfinite drive or damage value;
+        - the internal force, for a failure the drives do not show: the spall drive reads the
+          volumetric strain, not the stress, and its positive part turns NaN into zero;
+        - with a history field, the accumulated drives, because ``max(H, H0)`` drops their NaN
+          before the residual is assembled.
+
+        Runs before the erosion pass, which could remove the failed element, and before the
+        state is archived. On a decomposed run the failure is recorded, and the next status
+        check raises it on every rank.
+        """
+        from taichi.lang.field import Field
+
+        sim = self._sim
+        drivers = ((SPALL, self._pf_op), (SHEAR, self._pf_op_shear))
+        tags = [
+            tag
+            for tag, op in drivers
+            if op is not None and isinstance(getattr(sim, tag.force, None), Field)
+        ]
+        forces = tuple(f for f in (getattr(sim, "Force", None),) if isinstance(f, Field))
+        names = _ACCUMULATED_DRIVES if self._uses_history else ()
+        names = [name for name in names if isinstance(getattr(sim, name, None), Field)]
+        if not (tags or forces or names):
+            return
+
+        # Lazy import: the kernel must be decorated after ``ti.init()``.
+        from tifem.Sim_managers.strategies._explicit_kernels import (
+            NONFINITE_DRIVE,
+            NONFINITE_FORCE,
+            NONFINITE_PHASE_RESIDUAL,
+            explicit_phase_nonfinite_kernel,
+        )
+
+        integrator = getattr(self._pf_op, "integrator", None)
+        erosion = getattr(integrator, "_erosion", False) is True
+        status = explicit_phase_nonfinite_kernel(
+            forces,
+            tuple(getattr(sim, tag.force) for tag in tags),
+            tuple(getattr(sim, name) for name in names),
+            integrator._f_eroded if erosion else None,
+            erosion,
+        )
+        if status == 0:
+            return
+        found = []
+        if status & NONFINITE_FORCE:
+            found.append("internal force (Force)")
+        if status & NONFINITE_DRIVE:
+            found.append(f"damage drive ({' or '.join(names)})")
+        found += [
+            f"damage residual of {tag.phi} ({tag.force})"
+            for k, tag in enumerate(tags)
+            if status & (NONFINITE_PHASE_RESIDUAL << k)
+        ]
+        self._mechanical_failure(
+            f"{type(self).__name__}: explicit step {self._step_count} (t = {t:.6g}, "
+            f"dt = {self._dt:.6g}): nonfinite {', '.join(found)}. The damage update would read "
+            "it as no growth, so the run stops before the step is accepted."
         )
 
     # ------------------------------------------------------------------ stagger failure
@@ -411,8 +491,9 @@ class ExplicitDynamicPFFStrategy(ExplicitDynamicStrategy):
 
     def _mechanical_step(self) -> None:
         """Execute the mechanical predictor-corrector (no swap)."""
-        # Velocity BCs at the predictor stage so prescribed impact velocity
-        # is integrated into the displacement.
+        if self.parallel_run is not None:
+            return self._advance_nodal_mechanics(self._step_end_time())
+        # The predictor integrates the prescribed motion of the velocity-driven DOFs.
         self._apply_predictor_velocity_bcs()
         self._update_displacement()
         self._apply_displacement_bcs()

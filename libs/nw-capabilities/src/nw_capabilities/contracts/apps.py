@@ -161,6 +161,9 @@ class InstalledApp(BaseModel):
     model_config = ConfigDict(frozen=True, extra="allow")
 
     app_id: str
+    #: Name of the application for a reader. Known before the provider is loaded and after it
+    #: failed; empty when the descriptor gave none, and a client then shows ``app_id``.
+    label: str = ""
     status: AppStatus
     health: ProviderHealth = ProviderHealth.OK
     manifest: AppManifest | None = None

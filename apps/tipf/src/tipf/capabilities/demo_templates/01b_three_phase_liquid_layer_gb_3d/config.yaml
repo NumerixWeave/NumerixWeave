@@ -1,0 +1,102 @@
+version: "2.0"
+name: 01b_three_phase_liquid_layer_gb_3d
+
+# Physics from examples/pf/legacy_analysis/cases/Case_1.yaml (Initialization_case: CASE_2).
+# Domain extruded to 60x30x16 nm; z axis is periodic to verify the 3D code
+# path without introducing a spurious z-face artefact.
+# All physics parameters identical to Case_1 / demo 01a.
+
+grid:
+  dims: 3
+  physical_domain:
+  - 6.0e-08   # 60 nm
+  - 3.0e-08   # 30 nm
+  - 1.6e-08   # 16 nm (periodic z)
+  space_step: 1.0e-09
+  stencil_scheme: 3
+  n_cells_interface: 14
+
+# Schema v2 field-keyed boundary policies. The physical setup is preserved
+# exactly: homogeneous Neumann (zero-flux) on the in-plane x/y faces and a
+# periodic z axis (the extrusion direction) for BOTH fields. `phis` and `c` are
+# independent per-field maps that here carry the same x/y-Neumann + z-periodic
+# policy.
+bc:
+  fields:
+    phis:
+      x_min: {kind: neumann}
+      x_max: {kind: neumann}
+      y_min: {kind: neumann}
+      y_max: {kind: neumann}
+      z_min: {kind: periodic}
+      z_max: {kind: periodic}
+    c:
+      x_min: {kind: neumann}
+      x_max: {kind: neumann}
+      y_min: {kind: neumann}
+      y_max: {kind: neumann}
+      z_min: {kind: periodic}
+      z_max: {kind: periodic}
+
+materials:
+  n_phases: 3
+  n_species: 1
+  gas_constant: 8.31446
+  molar_volume: 1.0e-05
+  solvent_melting_temp: 1000.0
+  interactions:
+    "12":
+      interface_energy: 1.0
+      mobility: 1.0e-14
+      antitrapping_correction: false
+      mobility_correction: false
+    "13":
+      interface_energy: 1.0
+      mobility: 1.0e-12
+      antitrapping_correction: true
+      mobility_correction: true
+    "23":
+      interface_energy: 1.0
+      mobility: 1.0e-12
+      antitrapping_correction: true
+      mobility_correction: true
+  phase_species:
+    "1_1":
+      diffusion: 1.0e-12
+      slope: -10000.0
+    "2_1":
+      diffusion: 1.0e-12
+      slope: -10000.0
+    "3_1":
+      diffusion: 1.0e-10
+      slope: -105.0
+
+time:
+  dt: 1.0e-09
+  n_steps: 5000
+
+# Model-level initial state (SimConfig physics block). initial_condition selects
+# the KKS InitialConditionRegistry case (CASE_2); temperature is the uniform
+# isothermal T [K] seeded into the KKS temperature field.
+physics:
+  model: multiphase_kks
+  initial_condition: CASE_2
+  temperature: 900.0
+
+solver:
+  kind: explicit_fd
+  newton_max_iter: 100
+  newton_norm_tol: 1.0e-06
+  newton_res_tol: 1.0e-06
+
+output:
+  directory: results/
+  frequency: 1000
+  format: npz
+  fields:
+  - phis
+  - c
+  handoff: both
+
+optimization:
+  ti_type: f64

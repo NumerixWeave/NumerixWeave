@@ -1003,40 +1003,7 @@ class MechanicalVPFIntegrator(
                 Cep = self._compose_degraded_spatial_tangent(
                     Cep, self._trace_voigt(self.Sim.Stress_eff0[element, GPi]), d_s, d_t
                 )
-            # Fold the Voigt metric into Cep so K is work-conjugate under tensorial-Voigt B.
-            GCep = self.Sim.Constit._voigt_metric() @ Cep
 
-            BTC = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, 6)
-            for i in range(self.nverts * self.dim):
-                for k in ti.static(range(6)):
-                    for l in ti.static(range(6)):
-                        BTC[i, l] += B[k, i] * GCep[k, l]
+            self._small_strain_point(K_local, Cep, B, Vwgt, mirror)
 
-            if ti.static(mirror):
-                # Lower triangle, mirrored.
-                for i in range(self.nverts * self.dim):
-                    for j in range(i):
-                        temp_sum = 0.0
-                        for l in ti.static(range(6)):
-                            temp_sum += BTC[i, l] * B[l, j]
-
-                        val = temp_sum * Vwgt
-                        K_local[i, j] += val
-                        K_local[j, i] += val
-
-                    diag_sum = 0.0
-                    for l in ti.static(range(6)):
-                        diag_sum += BTC[i, l] * B[l, i]
-                    K_local[i, i] += diag_sum * Vwgt
-            else:
-                # Full pair iteration (debug).
-                for i in range(self.nverts * self.dim):
-                    for j in range(self.nverts * self.dim):
-                        temp_sum = 0.0
-                        for l in ti.static(range(6)):
-                            temp_sum += BTC[i, l] * B[l, j]
-                        K_local[i, j] += temp_sum * Vwgt
-
-        for _i in range(self.nverts * self.dim):
-            for _j in range(self.nverts * self.dim):
-                self.Sim.Ktangent[element, _i, _j] = K_local[_i, _j]
+        self._store_tangent(element, K_local)

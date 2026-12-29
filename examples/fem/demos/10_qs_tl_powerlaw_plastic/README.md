@@ -5,7 +5,8 @@
 - 3D implicit quasi-static analysis
 - Total-Lagrangian kinematics (small-strain + large-rotation)
 - Rate- and temperature-independent power-law hardening:
-  `sigma_y(eps_p) = sigma0 + K * eps_p^n`
+  `sigma_y(eps_p) = sigma0 + K * ((eps_p + p0)^n - p0^n)`, with the optional shift
+  `p0` (default 1e-4), which keeps the hardening slope finite at `eps_p = 0`
 - Newton-Krylov solver with CG + diagonal preconditioner and Armijo line search
 - Monotonic displacement ramp on the top face of a block
 

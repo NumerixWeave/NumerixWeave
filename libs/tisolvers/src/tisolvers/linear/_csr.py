@@ -12,7 +12,7 @@ import numpy as np
 
 from .spgemm import _csr_transpose, _eliminate_zeros_csr, spgemm_csr
 
-__all__ = ["NpCSR", "as_npcsr"]
+__all__ = ["NpCSR", "as_npcsr", "constrain_coo"]
 
 
 class NpCSR:
@@ -298,3 +298,45 @@ def as_npcsr(A) -> NpCSR:
             out.data = out.data.astype(src_dtype)
         return out
     return NpCSR(np.asarray(A))
+
+
+def constrain_coo(
+    rows: np.ndarray, cols: np.ndarray, data: np.ndarray, constrained: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """COO triplets with the constrained DOFs as identity rows and columns, pattern kept.
+
+    Triplets in a constrained row or column are dropped and each constrained DOF gets a
+    unit diagonal. Nothing else is removed, so entries that happen to be zero stay stored
+    once the triplets are summed into CSR (``NpCSR((data, (rows, cols)), shape=)`` or
+    scipy's ``coo_matrix(...).tocsr()``; neither drops zeros). The pattern then depends on
+    ``rows``, ``cols`` and ``constrained`` only, never on the values, so
+    :class:`~tisolvers.linear.SmoothedAggregationAMGPreconditioner` refreshes its hierarchy
+    numerically instead of rebuilding it when an entry passes through zero. Zeroing the
+    columns as well as the rows keeps the free block symmetric positive definite.
+
+    Args:
+        rows, cols: integer DOF indices of the triplets.
+        data: values, same length.
+        constrained: ``(n,)`` bool, ``True`` for a constrained DOF; ``n`` is the matrix size.
+
+    Raises:
+        ValueError: the triplet arrays differ in length, or an index is outside ``constrained``.
+    """
+    rows = np.asarray(rows)
+    cols = np.asarray(cols)
+    data = np.asarray(data, dtype=np.float64)
+    flat = np.asarray(constrained, dtype=bool).reshape(-1)
+    if not (rows.shape == cols.shape == data.shape):
+        raise ValueError(
+            f"rows, cols and data must have one shape; got {rows.shape}, {cols.shape}, {data.shape}"
+        )
+    n = flat.shape[0]
+    if rows.size and (max(rows.max(), cols.max()) >= n or min(rows.min(), cols.min()) < 0):
+        raise ValueError(f"a triplet index is outside the {n} DOFs of the constraint mask")
+    free = ~(flat[rows] | flat[cols])
+    held = np.flatnonzero(flat)
+    return (
+        np.concatenate([rows[free], held.astype(rows.dtype, copy=False)]),
+        np.concatenate([cols[free], held.astype(cols.dtype, copy=False)]),
+        np.concatenate([data[free], np.ones(held.size)]),
+    )

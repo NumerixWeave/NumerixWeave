@@ -5,11 +5,24 @@ with ``q`` von Mises, ``p = sigma_kk/3``, ``sigbar`` the matrix flow stress and
 ``f*`` from ``fstar.value(f)``; ``dPhi/df`` is taken w.r.t. the TRUE porosity ``f``.
 """
 
+import math
+
+import numpy as np
 import taichi as ti
 
 # |arg| clamp before exp so high triaxiality cannot overflow; inactive in the
 # physical range and must match the oracle constant.
 _COSH_ARG_MAX: float = 200.0
+# The clamp is also at most this share of the logarithm of the largest number of the precision.
+# Below one half, so that the product of two cosh terms (the residual norm and the determinant of
+# the return, the denominator of the rate tangent) is finite too and not only cosh itself.
+_COSH_ARG_LOG_SHARE: float = 0.45
+
+
+def cosh_argument_limit(ti_type) -> float:
+    """Clamp of the cosh argument for ``ti_type``: 200 in f64, 39.9 in f32."""
+    largest = float(np.finfo(np.float32 if ti_type == ti.f32 else np.float64).max)
+    return min(_COSH_ARG_MAX, _COSH_ARG_LOG_SHARE * math.log(largest))
 
 
 @ti.data_oriented
@@ -27,7 +40,7 @@ class GursonTvergaardNeedleman:
         self.fstar = fstar
         self.q1 = float(q1)
         self.q2 = float(q2)
-        self.cosh_arg_max = _COSH_ARG_MAX
+        self.cosh_arg_max = cosh_argument_limit(ti_type)
 
     @ti.func
     def _cosh_arg(self, p, sigbar):

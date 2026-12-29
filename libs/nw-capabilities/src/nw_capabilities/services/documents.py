@@ -27,9 +27,12 @@ from . import (
     ServiceBoundaryError,
     ServicePolicy,
     boundary_error,
+    ensure_contained_inputs,
     ensure_contained_path,
+    ensure_contained_source,
     ensure_payload_size,
     invoke_with_timeout,
+    without_places_outside,
 )
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -102,8 +105,15 @@ class DocumentService:
                 },
             )
         ensure_payload_size(document, policy=self.policy)
-        if document.source is not None:
-            ensure_contained_path(document.source.path, policy=self.policy, pointer="/source/path")
+        ensure_contained_source(document.source, policy=self.policy)
+
+    def _confirm_inputs(self, document: DocumentEnvelope) -> None:
+        """Refuse an input file outside the allowed folders. The files are not opened here."""
+        ensure_contained_inputs(
+            {"authored": document.authored, "normalized": document.normalized},
+            policy=self.policy,
+            base=ensure_contained_source(document.source, policy=self.policy),
+        )
 
     def recognize(
         self,
@@ -111,8 +121,7 @@ class DocumentService:
         source: DocumentSource | None = None,
     ) -> RecognitionResult:
         ensure_payload_size(content, policy=self.policy)
-        if source is not None:
-            ensure_contained_path(source.path, policy=self.policy, pointer="/source/path")
+        ensure_contained_source(source, policy=self.policy)
 
         try:
             inventory = self.registry.inventory()
@@ -164,7 +173,7 @@ class DocumentService:
         source: DocumentSource,
     ) -> ParseResult:
         ensure_payload_size(content, policy=self.policy)
-        ensure_contained_path(source.path, policy=self.policy, pointer="/source/path")
+        ensure_contained_source(source, policy=self.policy)
         result = _validated_provider_model(
             self._call(app_id, "parse", content, source), ParseResult, "parse"
         )
@@ -175,6 +184,7 @@ class DocumentService:
 
     def evaluate(self, app_id: str, document: DocumentEnvelope) -> EvaluationResult:
         self._validate_document(app_id, document)
+        self._confirm_inputs(document)
         result = _validated_provider_model(
             self._call(app_id, "evaluate", document), EvaluationResult, "evaluate"
         )
@@ -199,8 +209,14 @@ class DocumentService:
         ensure_payload_size(result, policy=self.policy, response=True)
         return result
 
-    def normalize(self, app_id: str, document: DocumentEnvelope) -> DocumentEnvelope:
+    def normalize(
+        self, app_id: str, document: DocumentEnvelope, *, confirm_inputs: bool = True
+    ) -> DocumentEnvelope:
+        """Normalize a document. ``confirm_inputs=False`` is for a caller that has reported its
+        inputs already and asks only whether the document has the right form."""
         self._validate_document(app_id, document)
+        if confirm_inputs:
+            self._confirm_inputs(document)
         result = _validated_provider_model(
             self._call(app_id, "normalize", document), DocumentEnvelope, "normalize"
         )
@@ -229,6 +245,14 @@ class DocumentService:
                 status_code=502,
                 details={"app_id": app_id, "stage": "normalization-validation"},
             )
+        resolutions = (result.model_extra or {}).get("resource_resolutions", ())
+        if self.policy.allowed_roots and resolutions:
+            # The provider says itself which files it found, whatever their fields are called.
+            for item in resolutions if confirm_inputs else ():
+                pointer = f"/authored{item['pointer']}"
+                ensure_contained_path(item["resolved"], policy=self.policy, pointer=pointer)
+            kept = tuple(without_places_outside(item, self.policy) for item in resolutions)
+            result = result.model_copy(update={"resource_resolutions": kept})
         ensure_payload_size(result, policy=self.policy, response=True)
         return result
 

@@ -116,22 +116,21 @@ placement of the Taichi backend (§8, "Taichi requirement"). They are
 | Consumer | `ticonstit` | `tisolvers` | `tiprpo` | `tidist` |
 |---|---:|---:|---:|---:|
 | `tifem` | yes | yes | yes | yes |
-| `tifft` | yes | yes | yes | — |
+| `tifft` | yes | yes | yes | yes |
 | `tipf` | yes | yes | yes | yes |
 
 ```text
 ticonstit     tisolvers      tiprpo        tidist
     │             │             │             │
     ├─────────────┼─────────────┼─────────────┼──────▶ tifem
-    ├─────────────┼─────────────┼──────▶ tifft│
+    ├─────────────┼─────────────┼─────────────┼──────▶ tifft
     └─────────────┼─────────────┼─────────────┴──────▶ tipf
 ```
 
-`tidist` is a core dependency of `tipf`, which runs `binary_allen_cahn` / `explicit_fd` as
-an x-slab decomposition, and of `tifem`, which runs f64 HEX8 explicit dynamics as a
-centroid-slab decomposition (both the experimental `parallel.decomposition`). An application gains
-the edge when it gains a distributed route, and `tidist` never becomes a dependency of
-`tisolvers`: tisolvers defines the reduction protocol it calls, `tidist` implements it
+`tidist` is a core dependency of all three applications, which use it to run one case on several
+processes (`parallel.decomposition`, experimental): `tipf` and `tifft` on x slabs of the grid,
+`tifem` on pieces of the mesh. An application gains the edge when it gains
+distributed code, and `tidist` never becomes a dependency of `tisolvers`: tisolvers defines the reduction protocol it calls, `tidist` implements it
 structurally without importing it, and the application injects the instance.
 
 `nw-flowtrace` has no edge to any member. `tifem` imports it at run time only when
@@ -172,7 +171,8 @@ Owns the physics-free parts of a run on R processes, one rank per GPU on CUDA: r
 discovery from the launcher, the transport contract and its implementations (`serial`,
 `loopback`, `host` over torch.distributed gloo or mpi4py, `nccl` with Torch CUDA buffers;
 `cuda_mpi` reserved),
-slab and node partitions, exchange schedules and pack/unpack kernels, collective status and
+slab and node partitions, exchange schedules, redistribution between box decompositions and
+pack/unpack kernels, collective status and
 abort, device binding, the per-rank offline-cache slot, and the `run_ranks` multi-process
 test harness. It does not own fields, boundary conditions, solvers or output layouts.
 Experimental.
@@ -285,16 +285,16 @@ uv run python tools/build_docs_pdf.py
 
 | Distribution | Versioning | Current version |
 |---|---|---:|
-| `nw-ticonstit` | SemVer | `0.18.0` |
-| `nw-tisolvers` | SemVer | `0.3.0` |
-| `nw-tiprpo` | SemVer | `0.6.0` |
-| `nw-tidist` | SemVer | `0.1.0` |
-| `nw-capabilities` | SemVer | `0.2.1` |
+| `nw-ticonstit` | SemVer | `0.20.0` |
+| `nw-tisolvers` | SemVer | `0.5.0` |
+| `nw-tiprpo` | SemVer | `0.7.0` |
+| `nw-tidist` | SemVer | `0.2.0` |
+| `nw-capabilities` | SemVer | `0.3.0` |
 | `nw-flowtrace` | SemVer | `0.1.0` |
-| `nw-tifem` | SemVer | `0.8.0` |
-| `nw-tifft` | SemVer | `0.3.1` |
-| `nw-tipf` | SemVer | `0.1.3` |
-| `numerixweave-engine` | SemVer | `0.1.0` |
+| `nw-tifem` | SemVer | `0.9.0` |
+| `nw-tifft` | SemVer | `0.4.0` |
+| `nw-tipf` | SemVer | `0.2.0` |
+| `numerixweave-engine` | SemVer | `0.2.0` |
 
 Package tags use `<distribution>-v<version>` with the distribution name, for
 example `nw-tifem-v0.6.0` or `nw-capabilities-v0.2.0`. Packages release
@@ -310,7 +310,7 @@ when the engine ships wheels for more versions.
 
 ### Taichi requirement
 
-The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+The beta uses NW_Engine 0.2 (`nw-engine` on PyPI), which supplies the `taichi` import package.
 Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
 arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 
@@ -327,7 +327,7 @@ from PyPI for development, on the platforms that have an engine wheel.
 
 An application names a library by its distribution name, with the library's
 current version as the lower bound and the next minor version as the upper
-bound, for example `nw-ticonstit>=0.18.0,<0.19`. Under 0.x SemVer a minor
+bound, for example `nw-ticonstit>=0.20.0,<0.21`. Under 0.x SemVer a minor
 release may break the API, so an application released against `0.17` must not
 be installed next to `0.18`. Bumping a library's minor version therefore
 moves the bound in every consumer in the same commit. uv ignores version

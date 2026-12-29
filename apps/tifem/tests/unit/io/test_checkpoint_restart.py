@@ -210,6 +210,63 @@ class TestCheckpointManager:
         assert "step_00000030" in remaining
         assert "step_00000040" in remaining
 
+    def test_checkpoints_set_aside_are_neither_found_nor_pruned(self, tmp_path, caplog):
+        from tifem.Sim_managers.strategies.checkpoint import CheckpointManager
+
+        sim, _, _, _ = self._make_sim()
+        first = self._make_manager(tmp_path)
+        for step in (10, 20, 30):
+            first.save(sim, step=step, time=step * 0.001, dt=1e-6)
+        folder = tmp_path / "checkpoints"
+
+        def names():
+            return sorted(path.name for path in folder.iterdir())
+
+        def manager(directory, frequency=10):
+            restart = RestartConfig(
+                checkpoint_frequency=frequency,
+                checkpoint_directory=directory,
+                restart_from=folder,
+                keep_last=1,
+            )
+            return CheckpointManager(restart, frozenset(["Displacement", "Stress", "Velocity"]))
+
+        # A run that writes no checkpoint, or writes them elsewhere, leaves the folder alone.
+        before = names()
+        manager(folder, frequency=0).set_aside_later(10)
+        manager(tmp_path / "other").set_aside_later(10)
+        assert names() == before
+
+        resumed = manager(folder)
+        with caplog.at_level(logging.WARNING):
+            resumed.set_aside_later(10)
+        assert names() == ["step_00000010", "superseded_00000020", "superseded_00000030"]
+        assert "step_00000030 -> superseded_00000030" in caplog.text
+        assert resumed.load(sim)[0] == 10
+        resumed.save(sim, step=20, time=0.02, dt=1e-6)  # prunes step 10 and nothing else
+        assert names() == ["step_00000020", "superseded_00000020", "superseded_00000030"]
+        resumed.set_aside_later(10)  # a second time, under a free name
+        assert "superseded_00000020_2" in names() and len(names()) == 3
+
+    def test_a_new_run_sets_the_manifests_of_a_decomposed_run_aside(self, tmp_path):
+        """Their shards stay, and a decomposed run does not take them as the latest."""
+        from tidist import serial_context
+        from tidist.checkpoint import ShardedCheckpoint
+
+        folder = tmp_path / "checkpoints"
+        ranks = ShardedCheckpoint(serial_context(), folder, identity={})
+        for step in (10, 20):
+            ranks.save(step, [])
+        shards = sorted(folder.glob("*.npz"))
+        assert ranks.steps() == [10, 20] and len(shards) == 2
+
+        new = self._make_manager(tmp_path)
+        new.set_aside_later(None)
+        assert ranks.steps() == []
+        assert len(list(folder.glob("step_*.abandoned_*.json"))) == 2
+        ranks.save(5, [])  # deletes every shard that no manifest names
+        assert set(shards) < set(folder.glob("*.npz"))
+
     def test_config_hash_mismatch_warns(self, tmp_path, caplog):
         import logging
 
@@ -237,6 +294,141 @@ def test_config_hash_is_deterministic_and_content_sensitive():
     assert h == compute_config_hash({"name": "a", "dt": 0.001})
     assert len(h) == 16
     assert h != compute_config_hash({"name": "b", "dt": 0.001})
+
+
+#: An elastic configuration and its hashes, computed by the code before mesh.table_element
+#: existed. A key added later must leave them unchanged while it is unset, or checkpoints
+#: written before it are refused.
+_HASHED_CONFIG = {
+    "name": "test_ckpt",
+    "mesh": {"file": "mesh.inp", "element_type": "hex8"},
+    "physics": {"mechanics": {"analysis_type": "quasi_static"}},
+    "materials": [
+        {
+            "id": 0,
+            "regions": [1],
+            "type": "Elastic",
+            "Elastic": {"E": 210000, "nu": 0.3, "rho": 7850},
+        }
+    ],
+    "boundary_conditions": {"dirichlet": [], "loads": []},
+    "solver": {"time": {"total": 1.0, "dt": 0.1}},
+}
+_PINNED_CONFIG_HASH = "5399ea13462c9a0c"
+_PINNED_CONSTITUTIVE_HASH = "c933daaddfce4cd6"
+
+
+def test_an_unset_table_element_leaves_the_checkpoint_hashes_unchanged():
+    from tifem.Sim_managers.strategies.checkpoint import (
+        compute_config_hash,
+        constitutive_hash,
+        hashed_config_dict,
+    )
+
+    config = SimConfig.model_validate(_HASHED_CONFIG)
+    assert config.mesh.table_element is None
+    hashed = hashed_config_dict(config)
+    assert "table_element" not in hashed["mesh"]
+    assert compute_config_hash(hashed) == _PINNED_CONFIG_HASH
+    assert constitutive_hash(hashed) == _PINNED_CONSTITUTIVE_HASH
+    # once set, the key is part of the configuration hash; the cards and physics are not
+    config.mesh.table_element = "hex8_table"
+    hashed = hashed_config_dict(config)
+    assert hashed["mesh"]["table_element"] == "hex8_table"
+    assert compute_config_hash(hashed) != _PINNED_CONFIG_HASH
+    assert constitutive_hash(hashed) == _PINNED_CONSTITUTIVE_HASH
+
+
+def test_the_default_strain_offset_of_a_power_law_card_is_not_hashed():
+    """``Plastic.p0`` was added later with the value the law always used."""
+    from tifem.Sim_managers.strategies.checkpoint import (
+        compute_config_hash,
+        constitutive_hash,
+        hashed_config_dict,
+    )
+
+    def hashed(**extra):
+        card = {
+            "id": 0,
+            "regions": [1],
+            "type": "PowerLawSimp",
+            "Elastic": {"E": 210000, "nu": 0.3, "rho": 7850},
+            "Plastic": {"sigma0": 350.0, "K": 900.0, "n": 0.15, **extra},
+            "Thermal": {"specific_heat": 460.0},
+        }
+        return hashed_config_dict(SimConfig.model_validate({**_HASHED_CONFIG, "materials": [card]}))
+
+    unset = hashed()
+    assert "p0" not in unset["materials"][0]["Plastic"]
+    assert compute_config_hash(hashed(p0=1.0e-4)) == compute_config_hash(unset)
+    other = hashed(p0=2.0e-4)
+    assert compute_config_hash(other) != compute_config_hash(unset)
+    assert constitutive_hash(other) != constitutive_hash(unset)
+
+
+def test_the_default_drop_strain_of_a_gtn_card_is_not_hashed():
+    """``GTN.coalescence_drop_strain`` was added later: a card without it keeps its hash."""
+    from tifem.Sim_managers.strategies.checkpoint import (
+        compute_config_hash,
+        constitutive_hash,
+        hashed_config_dict,
+    )
+
+    def hashed(**extra):
+        card = {
+            "id": 0,
+            "regions": [1],
+            "type": "PowerLawModel",
+            "Elastic": {"E": 210000, "nu": 0.3, "rho": 7850},
+            "Plastic": {
+                "sigma0": 350.0,
+                "eps0": 0.002,
+                "n": 0.15,
+                "edot0": 1.0,
+                "m": 0.0,
+                "k": 0.0,
+                "T_melt": 1793.0,
+            },
+            "Thermal": {"specific_heat": 460.0, "QT_factor": 0.0},
+            "GTN": {
+                "q1": 1.5,
+                "q2": 1.0,
+                "fc": 0.15,
+                "ff": 0.25,
+                "f_N": 0.0,
+                "initial_void_fraction": 0.01,
+                "update_flag": "implicit",
+                **extra,
+            },
+        }
+        mechanics = {"analysis_type": "quasi_static", "formulation": "total_lagrangian"}
+        physics = {"mechanics": mechanics, "damage": {"enabled": True, "model": "gtn"}}
+        raw = {**_HASHED_CONFIG, "materials": [card], "physics": physics}
+        return hashed_config_dict(SimConfig.model_validate(raw))
+
+    unset = hashed()
+    assert "coalescence_drop_strain" not in unset["materials"][0]["GTN"]
+    default = hashed(coalescence_drop_strain=0.05)
+    assert compute_config_hash(default) == compute_config_hash(unset)
+    other = hashed(coalescence_drop_strain=0.1)
+    assert constitutive_hash(other) != constitutive_hash(unset)
+
+
+def test_an_unset_monolithic_block_is_not_hashed():
+    from tifem.Sim_managers.strategies.checkpoint import (
+        _drop_unset_solver_keys,
+        compute_config_hash,
+    )
+
+    def hashed(solver):
+        config = {"name": "a", "solver": solver}
+        _drop_unset_solver_keys(config)
+        return compute_config_hash(config)
+
+    # The hash of {"name": "a", "solver": {"time": {"dt": 0.1}}}, which has no such key.
+    without = compute_config_hash({"name": "a", "solver": {"time": {"dt": 0.1}}})
+    assert hashed({"time": {"dt": 0.1}, "monolithic": None}) == without
+    assert hashed({"time": {"dt": 0.1}, "monolithic": {"max_iters": 30}}) != without
 
 
 class TestStrategyCheckpointIntegration:
@@ -625,6 +817,84 @@ def test_switching_cutback_does_not_refuse_restart(
         manager.load(checkpoint_owner, controls={"_dt_base": 1e-6, "_unknown_control": 1.0})
 
 
+def test_stable_courant_state_is_optional_in_a_checkpoint(tmp_path, checkpoint_owner):
+    """A checkpoint without the values of a deformed-mesh measurement loads, and one with them
+    returns the array beside the state fields."""
+    from tifem.Sim_managers.strategies.checkpoint import CheckpointLayout, CheckpointManager
+
+    layout = CheckpointLayout({"storage": "global-original"}, True, "")
+    directory = tmp_path / "checkpoints"
+    restart = RestartConfig(checkpoint_directory=directory, restart_from=directory)
+    manager = CheckpointManager(restart, frozenset({"a", "b"}), layout=layout)
+    names = ("_stable_courant", "_shape_courant", "_shape_length")
+    old = {"_dt_base": 1e-6}
+    for prefix in ("", "_explicit"):
+        full = {**old, **{prefix + name: 0.5 for name in names}}
+        manager.save(checkpoint_owner, step=1, time=0.1, dt=0.1, controls=old)
+        manager.load(checkpoint_owner, controls=full)
+        assert manager.restored_controls == old
+        assert manager.restored_arrays == {}
+        reference = np.arange(6.0).reshape(2, 3)
+        manager.save(
+            checkpoint_owner,
+            step=1,
+            time=0.1,
+            dt=0.1,
+            controls=full,
+            arrays={"stable_courant_displacement": reference},
+        )
+        manager.load(checkpoint_owner, controls=full)
+        assert manager.restored_controls == full
+        np.testing.assert_array_equal(
+            manager.restored_arrays["stable_courant_displacement"], reference
+        )
+    with pytest.raises(ValueError, match="Unknown checkpoint arrays"):
+        manager.save(checkpoint_owner, step=1, time=0.1, dt=0.1, arrays={"other": reference})
+
+
+def test_reaction_tangents_are_optional_in_a_checkpoint_unless_one_was_lost(
+    tmp_path, checkpoint_owner
+):
+    """The strategy measures those that an earlier version did not write."""
+    manager, _ = _production_checkpoint(tmp_path, checkpoint_owner)
+    old = {"_dt_base": 1e-6}
+    full = {**old, "_reaction_k2_spall": 0.0, "_reaction_k2_shear": 2.5e9}
+    required = {**old, "_reaction_k2_spall": None, "_reaction_k2_shear": None}
+    for saved in (old, full):
+        path = manager.save(checkpoint_owner, step=1, time=0.1, dt=0.1, controls=saved)
+        manager.load(checkpoint_owner, controls=required)
+        assert manager.restored_controls == saved
+    metadata = json.loads((path / "metadata.json").read_text())
+    del metadata["controls"]["_reaction_k2_shear"]
+    (path / "metadata.json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="_reaction_k2_shear was written and is missing now"):
+        manager.load(checkpoint_owner, controls=required)
+
+
+def test_a_checkpoint_that_lost_a_recorded_control_is_refused(tmp_path, checkpoint_owner):
+    """Without the record of the written controls the same archive reads as one of a run
+    without cut-back and loads."""
+    manager, _ = _production_checkpoint(tmp_path, checkpoint_owner)
+    controls = {"_cutback_dt": 0.05, "_cutback_successes": 1}
+    path = manager.save(checkpoint_owner, step=1, time=0.1, dt=0.1, controls=controls)
+    metadata_path = path / "metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    assert metadata["control_names"] == sorted(controls)
+    metadata["controls"] = {}
+    metadata_path.write_text(json.dumps(metadata))
+    checkpoint_owner.a.data[:] = 0
+    lost = "_cutback_dt, _cutback_successes was written and is missing now"
+    with pytest.raises(ValueError, match=lost):
+        manager.load(checkpoint_owner, controls=controls)
+    np.testing.assert_array_equal(checkpoint_owner.a.data, [0, 0])
+
+    del metadata["control_names"]
+    metadata_path.write_text(json.dumps(metadata))
+    manager.load(checkpoint_owner, controls=controls)
+    assert manager.restored_controls == {}
+    np.testing.assert_array_equal(checkpoint_owner.a.data, [1, 2])
+
+
 def test_retired_damage_dt_scale_in_a_checkpoint_is_dropped(tmp_path, checkpoint_owner):
     # Checkpoints written while the forward-Euler damage limits carried a deformed-mesh scale
     # hold it in their controls. The phase-field operator is reference-mesh assembled, so the
@@ -785,29 +1055,177 @@ _RAMP = {"type": "ramp", "start": 0.0, "end": 1.0, "t_start": 0.0, "t_end": 1e-7
 
 
 @pytest.mark.parametrize(
-    ("dirichlet", "grouped", "expected"),
-    [
-        ([{"region": "top", "field": "velocity", "components": ["z"], "value": -1.0}], False, ()),
-        (
-            [{"region": "top", "field": "velocity", "components": ["z"], "value": _RAMP}],
-            False,
-            ("time-varying prescribed-motion history",),
-        ),
-        (
-            [{"region": "top", "field": "velocity", "components": ["z"], "value": _RAMP}],
-            True,
-            (),
-        ),
-    ],
+    ("after_ramp", "expected"), [("hold", ()), ("contact", ("rigid-wall contact state",))]
 )
-def test_uncaptured_state_names_prescribed_motion(dirichlet, grouped, expected):
+def test_uncaptured_state_names_contact_and_not_a_ramp(after_ramp, expected):
+    """The prescribed values are a function of time, which a restart evaluates again."""
     from types import SimpleNamespace
 
     from tifem.Sim_managers.strategies.checkpoint import uncaptured_checkpoint_state
 
+    stop = {**_RAMP, "start": 1.0, "end": 0.0}
+    push = {"region": "top", "field": "velocity", "components": ["z"], "value": stop}
+    dirichlet = [{**push, "after_ramp": after_ramp}]
     config = _explicit_config(boundary_conditions={"dirichlet": dirichlet, "loads": []})
-    op = SimpleNamespace(explicit_failure_flags=(True,) if grouped else ())
+    op = SimpleNamespace(explicit_failure_flags=())
     assert uncaptured_checkpoint_state(config, op, grouped_erosion=False) == expected
+
+
+_LAW_CARD = {
+    "id": 0,
+    "regions": [1],
+    "type": "Law",
+    "Physical": {"rho": 7850},
+    "Elastic": {"E": 210000, "nu": 0.3},
+    "Law": {
+        "name": "Chaboche",
+        "params": {
+            "sigma0": 200.0,
+            "Q": 100.0,
+            "b": 10.0,
+            "backstress": [{"C": 60000.0, "gamma": 600.0}],
+        },
+    },
+}
+
+
+def test_a_law_card_rebuilds_time_varying_prescribed_motion():
+    """The explicit route of a Law card evaluates the prescribed values again at the
+    checkpoint's time, so a ramp does not refuse its checkpoints."""
+    from types import SimpleNamespace
+
+    from tifem.Sim_managers.strategies.checkpoint import uncaptured_checkpoint_state
+
+    dirichlet = [{"region": "top", "field": "velocity", "components": ["z"], "value": _RAMP}]
+    config = _explicit_config(
+        allow_experimental=True,
+        physics={
+            "mechanics": {
+                "analysis_type": "explicit_dynamic",
+                "formulation": "small_strain",
+                "geometric_stiffness": False,
+            }
+        },
+        materials=[_LAW_CARD],
+        boundary_conditions={"dirichlet": dirichlet, "loads": []},
+        optimization={"ti_type": "f64"},
+    )
+    op = SimpleNamespace(explicit_failure_flags=())
+    assert uncaptured_checkpoint_state(config, op, grouped_erosion=False) == ()
+
+
+def _law_identity(**changes):
+    identity = {
+        "contract": "UserLaw_v1",
+        "name": "Chaboche",
+        "version": "1",
+        "dtype": "f64",
+        "state_layout": [
+            {"name": "p", "kind": "scalar", "shape": [], "frame": "invariant", "transport": "none"}
+        ],
+    }
+    identity.update(changes)
+    return identity
+
+
+@pytest.mark.parametrize(
+    ("saved", "current", "message"),
+    [
+        (_law_identity(), None, "the checkpoint holds the state of a Law card and this run has"),
+        (None, _law_identity(), "needs the law's state, and the checkpoint holds none"),
+        (_law_identity(), _law_identity(name="Other"), "'Chaboche' version '1' in the checkpoint"),
+        (_law_identity(), _law_identity(version="2"), "version '1' in the checkpoint, '2' now"),
+        (
+            _law_identity(),
+            _law_identity(state_layout=[]),
+            "the state layout is [p (scalar, shape (), invariant, none)] in the checkpoint",
+        ),
+        (
+            _law_identity(package={"distribution": "a", "files": {"law.py": "1"}}),
+            _law_identity(package={"distribution": "a", "files": {"law.py": "2"}}),
+            "package file 'law.py' has changed (sha256 1 in the checkpoint, 2 now)",
+        ),
+    ],
+)
+def test_a_law_identity_mismatch_is_named(saved, current, message):
+    from tifem.Sim_managers.strategies.checkpoint import user_law_mismatch
+
+    assert user_law_mismatch(saved, saved) is None
+    assert message in user_law_mismatch(saved, current)
+
+
+def test_a_run_without_a_law_card_keeps_its_identity(tmp_path, checkpoint_owner):
+    """A run without a Law card writes no law entry, so its checkpoints, old and new, restore as
+    before (its hashes are pinned above); a checkpoint of a Law card is refused before upload."""
+    identity = {"storage": "global-original", "boundary_hash": "bc", "solver_hash": "solver"}
+    manager, path = _identity_checkpoint(tmp_path, checkpoint_owner, identity)
+    metadata_path = path / "metadata.json"
+    meta = json.loads(metadata_path.read_text())
+    assert "user_law" not in meta["identity"]
+    checkpoint_owner.a.data[:] = 0
+    manager.load(checkpoint_owner)
+    np.testing.assert_array_equal(checkpoint_owner.a.data, [1, 2])
+
+    law = dict(identity, user_law=_law_identity())
+    metadata_path.write_text(json.dumps(dict(meta, identity=law)))
+    checkpoint_owner.a.data[:] = 0
+    with pytest.raises(ValueError, match="holds the state of a Law card and this run has none"):
+        manager.load(checkpoint_owner)
+    np.testing.assert_array_equal(checkpoint_owner.a.data, [0, 0])
+
+
+def test_a_production_identity_records_the_nodes_and_gains_user_law_only_with_a_law_card(
+    tmp_path, minimal_config_dict, monkeypatch
+):
+    """Built by the production code from the same mesh and boundary conditions: the identity
+    of a Law card has the entries of the elastic card's, with the same values outside the
+    material, and adds ``user_law`` only. Both record the nodes of the condition."""
+    from _helpers.tiny_hex8_mesh import hex8_box
+
+    from tifem.Sim_managers.factories.mesh_factory import MeshFactory
+    from tifem.Sim_managers.strategies.checkpoint import identity_array_digest
+    from tifem.Sim_managers.unified_manager import UnifiedSimManager
+
+    monkeypatch.setattr(
+        MeshFactory,
+        "create",
+        staticmethod(lambda _: hex8_box((2, 1, 1), (2, 1, 1), {"bottom": "x-"})),
+    )
+    raw = minimal_config_dict
+    raw["allow_experimental"] = True
+    raw["physics"]["mechanics"]["formulation"] = "small_strain"
+    raw["solver"]["mechanical"] = {
+        "type": "newton_krylov",
+        "linear_solver": "gmres",
+        "preconditioner": "diagonal",
+    }
+    raw["optimization"] = {"ti_type": "f64"}
+    raw["output"]["fields"] = []
+    raw["restart"] = {"checkpoint_frequency": 1, "checkpoint_directory": tmp_path / "ck"}
+
+    def identity(card):
+        config = SimConfig.model_validate(dict(raw, materials=[card]))
+        manager = UnifiedSimManager(config=config)
+        return manager, manager.strategy._checkpoint_mgr._layout.identity
+
+    # the box is material region 0
+    _, elastic = identity(dict(raw["materials"][0], regions=[0]))
+    manager, law = identity(dict(_LAW_CARD, regions=[0]))
+    assert "user_law" not in elastic
+    assert law.keys() == elastic.keys() | {"user_law"}
+    for key in elastic.keys() - {"constitutive_hash"}:
+        assert law[key] == elastic[key], key
+    assert law["user_law"]["name"] == "Chaboche"
+    bottom = manager.components.mesh.get_nodes_by_region("bottom")
+    assert law["boundary_bindings"] == [
+        {
+            "condition": "dirichlet[0]",
+            "field": "displacement",
+            "region": "bottom",
+            "components": [0, 1, 2],
+            "original_node_ids": identity_array_digest(bottom),
+        }
+    ]
 
 
 def test_step_snapshot_copies_in_place_archive_only_once(checkpoint_owner):

@@ -12,10 +12,12 @@ from pathlib import Path
 from tifem.capabilities.authoring_data.evidence import EvidenceLevel
 from tifem.capabilities.authoring_data.source_inventory import (
     REGRESSION_DIR_REL,
+    REGRESSION_FILES_NAMING_A_DEMO,
     crossref_regression_files,
     discover_demos,
-    find_repo_root,
+    source_root,
 )
+from tifem.capabilities.demo_sources import PACKAGED_DEMOS
 
 #: Combo/physics tokens matched case-insensitively as substrings; a discovery aid, not exhaustive.
 _PHYSICS_TOKENS: tuple[str, ...] = (
@@ -62,8 +64,18 @@ class RegressionHarvest:
 
 
 def harvest_regressions(repo_root: Path | None = None) -> RegressionHarvest:
-    """Harvest regression evidence for ``repo_root`` (default: real workspace root)."""
-    root = repo_root if repo_root is not None else find_repo_root()
+    """Harvest regression evidence for ``repo_root`` (default: :func:`source_root`).
+
+    Without the tests of a checkout, the records hold only the names of the files.
+    """
+    root = repo_root if repo_root is not None else source_root()
+    if root == PACKAGED_DEMOS:
+        return RegressionHarvest(
+            records=tuple(
+                RegressionEvidenceRecord(Path(REGRESSION_DIR_REL) / name, name, (), (), ())
+                for name in REGRESSION_FILES_NAMING_A_DEMO
+            )
+        )
     demos = discover_demos(root)
 
     demo_xref = {cr.path: cr for cr in crossref_regression_files(root, demos)}

@@ -40,6 +40,7 @@ from typing import Any
 
 import numpy as np
 
+from tipf.parallel.admission import SHARD_DIR
 from tipf.parallel.shard_io import (
     atomic_file,
     atomic_file_group,
@@ -51,7 +52,6 @@ from tipf.parallel.shard_io import (
 )
 from tipf.Sim_managers.handoff import CONTINUOUS_FILENAME, LABEL_FILENAME, SCHEMA_VERSION
 
-SHARD_DIR = "shards"
 SHARD_MANIFEST = "shards_manifest.json"
 HANDOFF_MANIFEST = "handoff_manifest.json"
 FIELDS_FORMAT = "tipf.x_slab.fields"

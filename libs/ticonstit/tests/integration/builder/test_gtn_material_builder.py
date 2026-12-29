@@ -165,6 +165,23 @@ class TestGtnMaterialBuilder:
         with pytest.raises(ValueError, match="corrector"):
             build_material_objects([_voce_gtn_material("voce_corr_bad", corrector="bogus")])
 
+    def test_coalesced_response_is_the_choice_of_the_caller(self, taichi_env):
+        """``build_materials`` hands it to the implicit GTN cards; by default points freeze."""
+        from ticonstit.Mat_Obj_builder import build_material, build_materials
+
+        card = _voce_gtn_material("voce_limit", update_flag="implicit")
+        assert build_material(card)._limit_surface is False
+        chosen = build_materials([card], gtn_coalesced_response="limit_surface")
+        assert chosen["voce_limit"]._limit_surface is True
+        assert chosen["voce_limit"].coalescence_drop_strain == 0.05
+
+    def test_the_drop_strain_of_the_card_reaches_the_law(self, taichi_env):
+        from ticonstit.Mat_Obj_builder import build_materials
+
+        card = _voce_gtn_material("voce_drop", update_flag="implicit", coalescence_drop_strain=0.2)
+        chosen = build_materials([card], gtn_coalesced_response="limit_surface")
+        assert chosen["voce_drop"].coalescence_drop_strain == 0.2
+
     def test_builds_param_palette_and_index(self, taichi_env):
         """The parsed GTN scalars land in the palette gather field; the element selects group 0."""
         from ticonstit.Mat_Obj_builder import build_material_objects

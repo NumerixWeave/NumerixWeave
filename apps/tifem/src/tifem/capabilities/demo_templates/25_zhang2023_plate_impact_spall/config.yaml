@@ -1,0 +1,152 @@
+# =============================================================================
+# Demo 25 — Zhang et al. (2023) sec. 4.2 / Fig. 6: plate-impact spall verification
+#   OFHC copper, symmetric flyer impact (Zhang 2021b experiment A3), Mie-Gruneisen
+#   EOS + Johnson-Cook (no thermal softening), single spall phase field (PF-CZM),
+#   explicit dynamics, total Lagrangian, explicit forward-Euler damage.
+#
+# Paper: H. Zhang et al., J. Mech. Phys. Solids 172 (2023) 105186, sec. 4.2: "The
+#   spall simulation was verified by the plate impact experiment in which the
+#   material was oxygen free high-conductivity copper. The configurations and
+#   material parameters refer to Zhang et al. (2021b)" (J. Appl. Phys. 129,
+#   125903). Fig. 6 overlays the coupled model, the noncoupled spall model and
+#   the measured free-surface velocity; with shear damage suppressed the coupled
+#   model is the spall-only model (eq. 11 degenerates to eq. 14), which is this
+#   config. See README for the full paper -> config mapping and what is inferred.
+#
+# Model (Zhang 2023 sec. 3, spall driver only):
+#   p  = Mie-Gruneisen, eqs. 29-30 (chi = 1/J - 1, E per reference volume)
+#   s  = J2 return in effective stress, yield q = A (eq. 28 without the thermal
+#        term; T_melt = 1e12 K makes (1 - T*^m) = 1 to 1e-10)
+#   sigma = s - [wt H(-p) + H(p)] p I (eqs. 31-32; spall-only, ws = 1)
+#   eta_t d' = 2 b^2 Lap d - w'(d) H_t - alpha'(d), alpha = 2d - d^2, c_alpha = pi,
+#   w = (1-d)^2.5 / ((1-d)^2.5 + a_t d (1 + 0.1748 d)), a_t = 4 l_ch/(pi b),
+#   l_ch = K0 G_f / f_t^2 with K0 = rho0 C0^2 (eq. 17)
+#   H_t = c_alpha b / G_f max psi+_vol, psi+_vol = -int H(-p) p dV/V of the FULL
+#   EOS pressure (eq. 19; drive eos_energy: full). J2 flow is isochoric, so psi+_vol
+#   has no plastic-work term (plastic: false is the only valid choice).
+#
+# Geometry / loading (Zhang 2021b Table I, A3): flyer 0.42 mm at V = 246 m/s onto a
+#   0.82 mm target at rest, same material; tied interface; lateral rollers
+#   (uniaxial strain). Mesh: gen_mesh.py, h = 2 um cubes (b/h = 4.1, the paper's
+#   "h within half of b").
+# =============================================================================
+
+name: demo25_zhang2023_ofhc_A3
+
+mesh:
+  # Built on first run by run.py (gen_mesh.py --h 2e-6; deterministic, gitignored).
+  file: meshes/a3_h2um.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0               # mesh already in SI metres
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: explicit_dynamic
+  damage:
+    enabled: true
+    model: phase_field
+    coupling: staggered
+    pf_type: spall
+    solver_approach: explicit     # one forward-Euler damage sweep per step (eq. 37)
+    pf_viscosity: 3.33e-9         # eta_t = 3.33e-3 us (Zhang 2021b Table III), TIME units
+
+materials:
+  - id: 0
+    regions: [0]
+    type: JohnsonCook
+    Physical:
+      rho: 8924.0                 # rho0 = 8.924 g/cm^3 (Zhang 2021b Table II)
+      cp: 385.0                   # [J/(kg K)] OFHC Cu (inferred; enters only El_Temp output)
+      taylor_quinney: 0.9         # chi: dissipated fraction of W_p heating E (inferred)
+    Elastic:
+      # G0 = 46.6 GPa (Table II). E, nu only set G here: the EOS owns the pressure.
+      # nu = 0.347 gives K_el = 136.7 GPa ~ rho0 C0^2 = 136.4 GPa (CFL / fallback only).
+      E: 125.5e9
+      nu: 0.347
+    Plastic:
+      # Table II gives the yield stress 0.23 GPa only: perfectly plastic J2 (B = C = 0).
+      # Eq. 28 has no thermal softening: T_melt = 1e12 K keeps (1 - T*^m) = 1.
+      A: 0.23e9
+      B: 0.0
+      n: 1.0
+      C: 0.0
+      m: 1.0
+      edot0: 1.0
+      T_ref: 293.0
+      T_melt: 1.0e12
+    EOS:
+      # Mie-Gruneisen, eqs. 29-30 (Table II): K0 = rho0 C0^2 = 136.4 GPa.
+      eos_type: Gruneisen
+      C0: 3910.0
+      S1: 1.51
+      gamma0: 2.0
+      a: 0.0
+    PF_model:
+      pf_type: spall
+      params:
+        # Zhang PF-CZM preset (eq. 16-17): xi = 2, c_alpha = pi, m = 2.5, a2 = 0.1748,
+        #   l_ch = K0 G_f/f_t^2 = 136.4e9 * 4500 / (1.3e9)^2 = 0.363 mm,
+        #   a_t = 4 l_ch/(pi b) = 4 * 3.63e-4/(pi * 8.2e-6) = 56.4
+        model: zhang_spall_pfczm
+        Gf: 4500.0                # G_f = 4.5 kJ/m^2 (Table III)
+        ft: 1.3e9                 # f_t = 1.3 GPa (Table III)
+        b: 8.2e-6                 # b = 8.2 um (Table III); h = 2 um resolves it
+        volumetric_tangent: eos   # K0 = rho0 C0^2 in l_ch (eq. 17)
+        kappa: 0.0                # no residual stiffness (eq. 22)
+        eta_d: 0.0
+        drive:
+          elastic: true
+          eos_energy: full        # eq. 19 path integral of the full EOS pressure
+
+boundary_conditions:
+  # Symmetric impact: the flyer moves at V into the target at rest; the shared interface
+  # nodes start at the impact particle velocity V/2. +z = into the target.
+  initial_velocity:
+    - region: flyer
+      components: [z]
+      value: 246.0                # V (Zhang 2021b Table I, A3)
+    - region: interface
+      components: [z]
+      value: 123.0                # V/2
+  dirichlet:
+    # Lateral rollers: uniaxial strain (centre of a wide plate).
+    - field: displacement
+      region: x_min
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: x_max
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: y_min
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: y_max
+      components: [y]
+      value: 0.0
+
+solver:
+  time:
+    total: 1.0e-6                 # shock arrival 0.20 us, pullback 0.4-0.5 us, spall reverberations
+    dt: auto                      # min(dt_mech, dt_damage): the viscous-damage limit
+                                  # cfl eta_t h^2/(12 b^2) = 9.9e-12 s governs (~1.0e5 steps)
+    cfl_factor: 0.6
+    integrator:
+      type: central_difference
+  mechanical:
+    type: explicit_central_diff
+
+output:
+  directory: results/demo25_zhang2023_A3
+  mode: time_interval
+  time_interval: 2.5e-8           # 40 frames over 1 us (run.py records v_fs every 10 steps)
+  format: vtu
+  fields: [displacement, velocity, stress, phase_field, peeq]
+
+optimization:
+  ti_type: f64

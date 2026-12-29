@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -18,7 +19,10 @@ from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOpera
 from tifem.Sim_managers.strategies.base import CutbackBudgetExhausted
 from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
-pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
+pytestmark = [
+    pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test"),
+    pytest.mark.no_cfg_optimization,
+]
 
 _OWNERS = (7, 101, 7)
 _THIRD = 205
@@ -234,6 +238,7 @@ def _step(manager):
     assert result.converged
     manager.strategy._time = result.time
     manager.strategy._step_count = result.step
+    manager.strategy._check_steps()
     return result
 
 
@@ -644,9 +649,10 @@ def test_grouped_gtn_start_failure_raises_and_restores_the_state(tmp_path, monke
     The start state is stretched beyond yield, so the start evaluation runs the exhausted return
     map. The step would report the failed material group; the start reads the same status
     before its guard restores the state, so the error names the owner and every field is as
-    before.
+    before. Only the bottom face is prescribed along z: the start evaluation puts ``U(0) = 0``
+    on displacement-prescribed nodes, so the stretch must be on free ones.
     """
-    manager, _, _ = _build(tmp_path, cutback=True)
+    manager, _, _ = _build(tmp_path, cutback=True, free_axial=True)
     strategy = manager.strategy
     law = _find_law(manager, 101)
     actual_update = law.Stress_Update_substepped_elem
@@ -677,6 +683,245 @@ def test_grouped_gtn_start_failure_raises_and_restores_the_state(tmp_path, monke
         strategy.initialize()
     assert len(snapshots) == 1
     _check_exact_state(_state(manager), snapshots[0])
+
+
+def _single_gtn(directory, **options):
+    """A run with one GTN card (three elements), and its law."""
+    manager, _, _ = _build(directory, single=True, **options)
+    operator = manager.components.fe_operators["mechanical"]
+    assert not isinstance(operator, GroupedMechanicalOperator)
+    return manager, operator.integrator._constit
+
+
+def test_one_card_run_stops_at_a_return_no_sub_step_recovers(tmp_path, monkeypatch):
+    """The error names the point and the reason; the point would otherwise keep its old stress."""
+    manager, law = _single_gtn(tmp_path)
+    strategy = manager.strategy
+    actual_update = law.Stress_Update_substepped_elem
+    armed = armed_after_start(strategy)
+
+    @ti.func
+    def exhaust(inp: ti.template(), element, max_substeps, cut_factor):
+        if armed[None] == 1 and element == 1:
+            inp.max_iter = -1
+        return actual_update(inp, element, max_substeps, cut_factor)
+
+    monkeypatch.setattr(law, "Stress_Update_substepped_elem", exhaust)
+    strategy.initialize()
+    with pytest.raises(
+        RuntimeError,
+        match=r"Explicit step at t=0\.01.*element 1 \(0-based.*Gauss point 7.*did not converge",
+    ):
+        _step(manager)
+
+
+def test_the_host_reads_the_failed_returns_of_several_steps_at_once(tmp_path, monkeypatch):
+    """A read in every step would leave the device idle. The error names the step that failed, and
+    the flags are clear afterwards."""
+    manager, law = _single_gtn(tmp_path, total=40 * _DT, ramp_end=40 * _DT)
+    strategy = manager.strategy
+    actual_update = law.Stress_Update_substepped_elem
+    armed = ti.field(ti.i32, shape=())
+
+    @ti.func
+    def exhaust(inp: ti.template(), element, max_substeps, cut_factor):
+        if armed[None] == 1 and element == 1:
+            inp.max_iter = -1
+        return actual_update(inp, element, max_substeps, cut_factor)
+
+    monkeypatch.setattr(law, "Stress_Update_substepped_elem", exhaust)
+    strategy.initialize()
+    integrator = manager.components.fe_operators["mechanical"].integrator
+    read = integrator.read_failed_return
+    reads = []
+    monkeypatch.setattr(integrator, "read_failed_return", lambda: reads.append(1) or read())
+    for number, fails in ((1, 0), (2, 1), (3, 0)):
+        armed[None] = fails
+        strategy._step_count = number
+        strategy._time = strategy._advance().time
+    assert not reads
+    with pytest.raises(
+        RuntimeError,
+        match=r"Explicit step at t=0\.02,.*element 1 .*\(found after the step to t=0\.03\)",
+    ):
+        strategy._check_steps()
+    assert len(reads) == 1
+    strategy._check_steps()
+    assert len(reads) == 1 and not integrator.explicit_return_flags().to_numpy().any()
+
+    # The kernel that measures the deformed mesh reduces the flags too, so a time-step refresh
+    # without a failure has no read of its own.
+    strategy._step_count = 9
+    strategy._time = strategy._advance().time
+    strategy._step_count = 10
+    strategy._time = strategy._advance().time
+    assert len(reads) == 1
+    armed[None] = 1
+    strategy._step_count = 19
+    strategy._time = strategy._advance().time
+    strategy._step_count = 20
+    with pytest.raises(RuntimeError, match=r"Explicit step at t=.*element 1 "):
+        strategy._advance()
+    assert len(reads) == 2
+
+
+def test_no_state_after_a_failed_return_is_written(tmp_path, monkeypatch):
+    manager, law = _single_gtn(tmp_path)
+    strategy = manager.strategy
+    actual_update = law.Stress_Update_substepped_elem
+    armed = armed_after_start(strategy)
+
+    @ti.func
+    def exhaust(inp: ti.template(), element, max_substeps, cut_factor):
+        if armed[None] == 1:
+            inp.max_iter = -1
+        return actual_update(inp, element, max_substeps, cut_factor)
+
+    monkeypatch.setattr(law, "Stress_Update_substepped_elem", exhaust)
+    written = []
+    monkeypatch.setattr(strategy._output_mgr, "write_step", lambda *args, **_: written.append(args))
+    with pytest.raises(RuntimeError, match=r"Explicit step at t=0\.01, .*local GTN return failed"):
+        manager.run()
+    assert not written
+
+
+def test_a_failed_return_stops_the_run_at_any_point_number(tmp_path):
+    """The flag holds the point number in an i32. A number too large for it is not named, but the
+    flag is still positive, so the run stops."""
+    manager, _law = _single_gtn(tmp_path)
+    integrator = manager.components.fe_operators["mechanical"].integrator
+
+    @ti.kernel
+    def fail(element: ti.i32, point: ti.i32):
+        integrator._record_failed_return(element, point, 1, 0)
+
+    for element, words in ((123, "element 123 .*Gauss point 5,"), (2**31 - 1, "or a later one")):
+        fail(element, 5)
+        assert integrator.explicit_return_flags()[0] > 0
+        integrator._unread_updates = 1
+        update, report = integrator.read_failed_return()
+        assert update == 0
+        assert re.search(words, report) and "no strength (at melt)" in report
+
+
+def test_the_run_reports_the_returns_that_the_search_solved(tmp_path, caplog):
+    """A yield stress of 1 MPa is small enough for the law to have the search. A stretch of 1 % in
+    one step is more than Newton can do from there."""
+    manager, law = _single_gtn(tmp_path, plastic={"sigma0": 1.0, "eps0": 1.0, "n": 0.1})
+    assert law._has_equilibrium_search
+    with caplog.at_level("INFO"):
+        manager.run()
+    searched, jumped = manager.components.fe_operators[
+        "mechanical"
+    ].integrator.return_search_counts()
+    assert searched > 0 and jumped == 0
+    assert f"a search found the state of {searched} local return(s)" in caplog.text
+
+
+def test_one_card_run_stops_where_the_matrix_has_no_strength(tmp_path):
+    """Above the melting temperature no sub-step has a yield surface to return to."""
+    manager, _law = _single_gtn(tmp_path, plastic={"k": 1.0})
+    manager.strategy.initialize()
+    manager.El_Temp.fill(1800.0)
+    with pytest.raises(RuntimeError, match=r"local GTN return failed.*no strength \(at melt\)"):
+        _step(manager)
+
+
+def test_one_card_run_reports_a_failed_return_at_the_start(tmp_path, monkeypatch):
+    """The start evaluation reads the same flag, here on a start state stretched beyond yield."""
+    manager, law = _single_gtn(tmp_path, free_axial=True)
+    actual_update = law.Stress_Update_substepped_elem
+
+    @ti.func
+    def exhaust(inp: ti.template(), element, max_substeps, cut_factor):
+        inp.max_iter = -1
+        return actual_update(inp, element, max_substeps, cut_factor)
+
+    monkeypatch.setattr(law, "Stress_Update_substepped_elem", exhaust)
+    u = manager.Displacement.to_numpy()
+    u[:, 2] = 0.05 * manager.position.to_numpy()[:, 2]
+    manager.Displacement.from_numpy(u)
+    with pytest.raises(
+        RuntimeError,
+        match=r"start-acceleration evaluation at t = 0 failed \(the local GTN return failed",
+    ):
+        manager.strategy.initialize()
+
+
+@pytest.mark.parametrize("update_flag", ["implicit", "rate_tangent"])
+def test_one_card_run_goes_on_after_sub_steps_recover(tmp_path, monkeypatch, update_flag):
+    """An attempt that fails sets the flags of the law; the run reads the terminal status."""
+    manager, law = _single_gtn(tmp_path, single_owner=101, update_flag=update_flag)
+    strategy = manager.strategy
+    actual_dispatch = law._stress_update_dispatch
+    armed = armed_after_start(strategy)
+
+    @ti.func
+    def reject_coarse(inp: ti.template(), parameters: ti.template()):
+        out = actual_dispatch(inp, parameters)
+        if inp.dt > 0.75 * _DT and armed[None] == 1:
+            ti.atomic_max(law.simulation_failed_flag[None], 1)
+            ti.atomic_max(law.rate_tangent_nonconv_flag[None], 1)
+            out.converged = 0
+        return out
+
+    monkeypatch.setattr(law, "_stress_update_dispatch", reject_coarse)
+    strategy.initialize()
+    assert _step(manager).time == _DT
+    assert law.rate_tangent_nonconv_flag[None] == 1
+    assert np.all(manager.PEEQ.to_numpy() > 0)
+
+
+def test_one_card_run_goes_on_with_coalesced_points(tmp_path):
+    """A point that starts coalesced is frozen, then vanishes; neither is a failed return."""
+    manager, law = _single_gtn(tmp_path, single_owner=101, deletion=True)
+    manager.strategy.initialize()
+    for step in range(1, 4):
+        assert _step(manager).step == step
+    assert law.simulation_failed_flag[None] == 1
+    np.testing.assert_array_equal(manager.Frac.to_numpy(), 8)
+    np.testing.assert_array_equal(manager.is_vanished.to_numpy(), 2)
+
+
+@pytest.mark.parametrize("grouped", [False, True], ids=["one_card", "grouped"])
+def test_a_deleted_point_at_melt_does_not_stop_the_run(tmp_path, grouped):
+    """Four of eight failed points delete an element, and with it four points that still carry load.
+
+    One of these reaches the melting temperature, where the law has no state to return. The run
+    goes on: the point keeps its history and its force goes to zero over the ramp. A live point
+    without strength still stops it.
+    """
+    manager, _, _ = _build(tmp_path, single=not grouped, plastic={"k": 1.0})
+    porosity = manager.VolFrc.to_numpy()
+    failed = np.arange(8) < 4
+    porosity[1, failed] = 0.95 * (0.21 if grouped else 0.25)
+    manager.VolFrc.from_numpy(porosity)
+    manager.strategy.initialize()
+    _step(manager)
+    np.testing.assert_array_equal(manager.Frac.to_numpy(), [0, 4, 0])
+    np.testing.assert_array_equal(manager.is_vanished.to_numpy()[1], 2)
+    temperature = manager.El_Temp.to_numpy()
+    temperature[1, 7] = 1800.0
+    manager.El_Temp.from_numpy(temperature)
+    names = ("PEEQ", "El_Temp", "SNUMX")
+    kept = {name: getattr(manager, name).to_numpy()[1] for name in names}
+    ramp = manager.Force_snapshot.to_numpy()[1]
+    assert np.abs(ramp[7]).max() > 1.0 and kept["PEEQ"][7] > 0.0
+    for number, share in ((2, 2.0 / 3.0), (3, 0.5)):
+        assert _step(manager).step == number
+        for name, value in kept.items():
+            np.testing.assert_array_equal(getattr(manager, name).to_numpy()[1], value, err_msg=name)
+        ramp = ramp * share
+        _compare(manager.Force_snapshot.to_numpy()[1], ramp, _E)
+        np.testing.assert_array_equal(manager.Stress.to_numpy()[1], 0.0)
+    assert (manager.PEEQ.to_numpy()[[0, 2]] > 0.0).all()
+
+    temperature = manager.El_Temp.to_numpy()
+    temperature[0, 5] = 1800.0
+    manager.El_Temp.from_numpy(temperature)
+    message = "material ID 7" if grouped else r"element 0 .*Gauss point 5.*no strength \(at melt\)"
+    with pytest.raises(RuntimeError, match=message):
+        _step(manager)
 
 
 def test_grouped_gtn_refuses_inverted_trial(tmp_path):

@@ -1,0 +1,16 @@
+# Hand-written stand-in for the MechDSL input of the example package.
+kind: local_residual/1
+name: J2SwiftResidual
+version: "1"
+licence: MIT
+parameters:
+  sigma0: {units: Pa, min: 0.0, min_open: true}
+  K: {units: Pa, min: 0.0}
+  n: {units: "1", min: 0.0, min_open: true, max: 1.0}
+  p0: {units: "1", min: 1.0e-8}
+state:
+  p: {kind: scalar, initial: 0.0, units: "1"}
+unknowns: [delta_p]
+trial: sigma_tr = sn + C_el : de; active = q_mises(sigma_tr) > R(p_n)
+residual: (q_tr - 3 G delta_p - R(p_n + delta_p)) / sigma0
+radius: sigma0 + K * ((p + p0)**n - p0**n)

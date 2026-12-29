@@ -14,7 +14,7 @@ with the rotations and the midpoint kinematics held constant. ``tl_tangent='cons
 
 import taichi as ti
 
-from ticonstit.GTN_Uni import CHI_UNSET
+from ticonstit.GTN_Uni import CHI_UNSET, RETURN_FAILURES
 from tisolvers.utils.reductions import finite_as
 
 from ._consistent_tl_tangent import (
@@ -22,6 +22,14 @@ from ._consistent_tl_tangent import (
     consistent_tl_tangent_porous_law_refusal,
 )
 from .FE_integrator_Disp_Plastic import MechanicalIntegrator as _PlasticIntegrator
+
+# Codes per point in the flag of a failed explicit return: 0 for none, then one per reason.
+_FAILURE_STRIDE = len(RETURN_FAILURES) + 1
+# Points from this number on share it in the flag, which is an i32: the run stops there too, but the
+# report cannot name the point.
+_FAILURE_POINT_MAX = (2**31 - 1) // _FAILURE_STRIDE - 1
+# Explicit updates whose failed returns are told apart until the host reads the flags.
+_FAILURE_UPDATES = 10
 
 
 @ti.data_oriented
@@ -44,7 +52,6 @@ class MechanicalIntegrator(_PlasticIntegrator):
 
     def __init__(self, Sim, *, tl_scratch=None, grouped_explicit=False, allocate_tl_scratch=True):
         super().__init__(Sim, tl_scratch=tl_scratch, allocate_tl_scratch=allocate_tl_scratch)
-        self._gtn_trial_failure = ti.field(ti.i32, shape=()) if grouped_explicit else None
         self._reports_gtn_trial = bool(grouped_explicit)
         # Rows of the GTN damage state (Gauss-point fields, Frac, Force_snapshot) when it is
         # stored on the GTN elements only. A bound group whose elements occupy one block reads
@@ -65,6 +72,25 @@ class MechanicalIntegrator(_PlasticIntegrator):
         self.has_gtn_committed_history = (
             hasattr(Sim, "VolFrc0") and hasattr(Sim, "PEEQ0") and hasattr(Sim, "El_Temp0")
         )
+        # Nonzero when a local return failed. The per-card integrators keep it over all
+        # assemblies of a trial and the strategy resets it. The one-card implicit residual sets
+        # it to 0 at the start of each assembly, so it describes the last assembled state.
+        self._records_returns = self._reports_gtn_trial or self.has_gtn_committed_history
+        self._gtn_trial_failure = ti.field(ti.i32, shape=()) if self._records_returns else None
+        # Local returns that the law's search solved, and those of them behind a drop of the
+        # strength, over all assemblies of the run (``return_search_counts``). Only a law that is
+        # compiled with the search has the field.
+        self._gtn_searches = None
+        # The one-card explicit update also names a point. A read of the host waits for the
+        # device, so an update has its own entry and one read covers several updates: 0, or
+        # 1 + reason + _FAILURE_STRIDE * (element * nGP + point) of the failed point with the
+        # highest number (at most _FAILURE_POINT_MAX). Any nonzero entry stops the run, so the
+        # field is reset only after a failure.
+        self._names_failed_return = not self._records_returns
+        self._gtn_return_failure = (
+            ti.field(ti.i32, shape=_FAILURE_UPDATES) if self._names_failed_return else None
+        )
+        self._unread_updates = 0
         # The implicit path also commits the stress-nucleation running maximum (SNUMX0) so the
         # residual and the tangent read chi_n from the accepted state, not from a Newton iterate.
         self.has_gtn_committed_chi = self.has_gtn_committed_history and hasattr(Sim, "SNUMX0")
@@ -79,6 +105,13 @@ class MechanicalIntegrator(_PlasticIntegrator):
                 "GTN stress nucleation on the implicit path needs the committed running maximum "
                 "SNUMX0; it is not allocated."
             )
+        # The same pair for the plastic strain since coalescence, from which the law takes the
+        # strength a failed point has left.
+        self.has_gtn_coalesced_strain = self.has_gtn_committed_history and (
+            hasattr(Sim, "CoalStrain") and hasattr(Sim, "CoalStrain0")
+        )
+        if not grouped_explicit:
+            self._require_coalesced_strain(constit)
         # Element-deletion knobs, read as ti.static. A GP vanishes when it fails or when
         # nfrct >= fraction * nGP GPs of its element failed (0.45 * 8 = 3.6, so >= 4 on the
         # 8-GP hex; nGP = 1 means the single GP failed). ramp_window is the force-ramp length.
@@ -97,6 +130,116 @@ class MechanicalIntegrator(_PlasticIntegrator):
         constit = self.Sim.Constit
         if not grouped_explicit and hasattr(constit, "set_param_group_index"):
             constit.set_param_group_index(self.NELM)
+        self._allocate_search_counts(constit)
+
+    def _allocate_search_counts(self, constit) -> None:
+        """Allocate the counters of ``return_search_counts`` for a law that has the search."""
+        if (
+            self._gtn_searches is None
+            and getattr(constit, "_has_equilibrium_search", False) is True
+        ):
+            self._gtn_searches = ti.field(ti.i64, shape=2)
+
+    def _require_coalesced_strain(self, constit):
+        """Refuse a law whose failed points lose strength when their strain is not stored."""
+        if (
+            self.has_gtn_committed_history
+            and getattr(constit, "tracks_coalesced_strain", False) is True
+            and not self.has_gtn_coalesced_strain
+        ):
+            raise ValueError(
+                "GTN on the implicit path needs the plastic strain since coalescence "
+                "(CoalStrain, CoalStrain0); it is not allocated."
+            )
+
+    def accepted_return_flag(self):
+        """Flag of the failed local returns of the last implicit residual assembly, or ``None``.
+
+        ``None`` for the per-card integrators, whose flag covers a whole trial and is read with
+        the residual norm, and for explicit dynamics (``read_failed_return``).
+        """
+        return None if self._reports_gtn_trial else self._gtn_trial_failure
+
+    def explicit_return_flags(self):
+        """Flags of the failed local returns of the one-card explicit ``Update``, or ``None``.
+
+        One entry per update since the last read, nonzero when a point was still rejected after
+        the last sub-step attempt. A point that sub-steps recover, and a coalesced or vanished
+        one, leave it at 0.
+        """
+        return self._gtn_return_failure
+
+    def read_failed_return(self) -> tuple[int, str] | None:
+        """The first update since the last read that left a failed return, as its number (from 0)
+        and a report of the point and the reason, or ``None``. One host read, none without a new
+        update."""
+        unread, self._unread_updates = self._unread_updates, 0
+        if self._gtn_return_failure is None or unread == 0:
+            return None
+        codes = self._gtn_return_failure.to_numpy()
+        if not codes.any():
+            return None
+        self._gtn_return_failure.fill(0)
+        update = int(codes.nonzero()[0][0])
+        return update, self._failed_return_report(int(codes[update]))
+
+    def forget_updates(self) -> None:
+        """Count the updates again from the first flag, for a caller that saw all flags at 0."""
+        self._unread_updates = 0
+
+    def _failed_return_report(self, flag: int) -> str:
+        """The point and the reason that one entry of ``explicit_return_flags`` holds."""
+        point, code = divmod(flag, _FAILURE_STRIDE)
+        element, gauss_point = divmod(point, int(self.Sim.element.nGP))
+        where = f"element {element} (0-based, mesh file order), Gauss point {gauss_point}"
+        if point == _FAILURE_POINT_MAX:
+            where = f"{where} or a later one"
+        return (
+            f"the local GTN return failed at {where}, also in {self._max_substeps} sub-steps: "
+            f"{RETURN_FAILURES[code - 1]}"
+        )
+
+    def return_search_counts(self) -> tuple[int, int]:
+        """Local returns solved by the law's search instead of Newton, and those of them whose state
+        lies behind a drop of the strength. Every update counts: each Newton iterate of an implicit
+        step and each attempt of a repeated one.
+        """
+        if self._gtn_searches is None:
+            return 0, 0
+        searched, jumped = self._gtn_searches.to_numpy()
+        return int(searched), int(jumped)
+
+    @ti.func
+    def _count_search(self, constit: ti.template(), search):
+        """Count one local return with the ``search`` value of its output."""
+        if ti.static(getattr(constit, "_has_equilibrium_search", False)):
+            if search > 0:
+                ti.atomic_add(self._gtn_searches[0], 1)
+            if search > 1:
+                ti.atomic_add(self._gtn_searches[1], 1)
+
+    @ti.func
+    def _record_failed_return(self, element, point, failure, update):
+        """Raise the one-card explicit flag of ``update`` for one Gauss point."""
+        number = ti.cast(_FAILURE_POINT_MAX, ti.i32)
+        if element < ti.static(_FAILURE_POINT_MAX // int(self.Sim.element.nGP)):
+            number = element * ti.static(int(self.Sim.element.nGP)) + point
+        ti.atomic_max(
+            self._gtn_return_failure[update], 1 + failure + ti.static(_FAILURE_STRIDE) * number
+        )
+
+    def _qt_point_form(self) -> str:
+        """The law symmetrises its modulus for the default tangent; ``'consistent'`` is ``dP/dF``."""
+        if not self.has_gtn_committed_history:
+            raise NotImplementedError(
+                "the quadrature-point tangent runs GTN on the implicit routes only"
+            )
+        if self._formulation != "total_lagrangian" and not self._gtn_small_strain:
+            raise NotImplementedError(
+                "the one-card GTN integrator is total Lagrangian in every formulation; the "
+                "quadrature-point tangent needs formulation='total_lagrangian' with it"
+            )
+        return "pk1" if self._tl_tangent_consistent else "symmetric"
 
     def consistent_tl_tangent_refusal(self) -> str:
         """Why this integrator cannot assemble the consistent TL tangent ("" when it can).
@@ -121,6 +264,7 @@ class MechanicalIntegrator(_PlasticIntegrator):
     def set_constitutive_group(self, constitutive, element_ids):
         """Scope the integrator to one group and locate its block of GTN state rows."""
         super().set_constitutive_group(constitutive, element_ids)
+        self._allocate_search_counts(constitutive)
         base = getattr(self._gtn_gp_view, "group_base", lambda _ids: None)(self._group_elem_host)
         self._gtn_group_rows = base is not None
         self._gtn_row_base = 0 if base is None else base
@@ -135,25 +279,37 @@ class MechanicalIntegrator(_PlasticIntegrator):
             index = self._gtn_gp_indices[element]
         return index
 
-    @ti.kernel
     def Update(self):
+        """Advance the stress and the GTN state of every point by the step (``_update_all``)."""
+        # Updates beyond the last entry share it: the first of them is named.
+        update = min(self._unread_updates, _FAILURE_UPDATES - 1)
+        self._unread_updates += 1
+        self._update_all(update)
+
+    @ti.kernel
+    def _update_all(self, update: ti.i32):
         """Per-GP GTN stress update through the lib, in the mid-step corotational frame.
 
         sigma_n is rotated to the mid frame (D, the midpoint rate, is already there),
         ``Stress_Update_substepped_elem`` integrates the step, and the result is rotated to the
         end frame and stored. No force is assembled here.
-        A GP whose step is still rejected at ``_max_substeps`` keeps its start-of-step state.
+        A GP whose step is still rejected at ``_max_substeps`` keeps its start-of-step state and
+        is recorded in entry ``update`` of ``explicit_return_flags``; the strategy stops the run
+        when it reads them.
         """
         ti.loop_config(block_dim=256)
         for element in ti.ndrange(self.NELM):
-            self._update_gtn_element(self.Sim.Constit, element, element, element, element)
+            self._update_gtn_element(self.Sim.Constit, element, element, element, element, update)
 
     @ti.func
-    def _update_gtn_element(self, constit: ti.template(), element, parameter_row, prow, grow):
+    def _update_gtn_element(
+        self, constit: ti.template(), element, parameter_row, prow, grow, update
+    ):
         """Advance the Gauss points of ``element``.
 
         ``prow`` is its row in the plastic state (PEEQ, EPrate, El_Temp) and ``grow`` its row
-        in the GTN damage state; stress and strain are indexed by the element itself.
+        in the GTN damage state; stress and strain are indexed by the element itself. ``update``
+        is the entry of ``explicit_return_flags`` (one-card route).
         """
         Nodes_xyz = self.Sim.get_el_pos(element)
         D2 = self.Sim.getU(element)
@@ -192,16 +348,17 @@ class MechanicalIntegrator(_PlasticIntegrator):
                 R_half = R_mid
                 F_end = F
 
-            # A vanished GP is integrated at zero rate (Dv * live_f), so the lib takes the elastic exit
-            # and its state stays frozen without a branch; its stress is then zeroed and its force comes
-            # only from the ramped snapshot in Force_update. Dead GPs still cost one cheap eval per
-            # step (a live/dead SNode partition is tracked in issue #565). is_vanished is a latch
-            # (0 live, 1 snapshot pending, 2 ramping); Update reads last step's value, so the vanish
-            # step itself still runs live.
-            live_f = ti.cast(self.Sim.is_vanished[grow, GPi] == 0, self.float_ti)
+            # A vanished GP has no constitutive update: its state is kept, its stress is zeroed and
+            # its force comes only from the ramped snapshot in Force_update. The cascade also
+            # vanishes points that have not failed; the law could reject such a point (without
+            # strength at melt, say) and stop the run. is_vanished is a latch (0 live, 1 snapshot
+            # pending, 2 ramping); Update reads last step's value, so the vanish step itself still
+            # runs live.
+            live = self.Sim.is_vanished[grow, GPi] == 0
+            live_f = ti.cast(live, self.float_ti)
 
             inp = constit._make_input(
-                Dv * live_f,
+                Dv,
                 sigv_prev,
                 self.Sim.PEEQ[prow, GPi],
                 self.Sim.VolFrc[grow, GPi],
@@ -215,12 +372,17 @@ class MechanicalIntegrator(_PlasticIntegrator):
                 # the law cuts the increment there; isnuc only switches a vanished GP off.
                 inp.chi_n = chi_n
                 inp.isnuc = ti.cast(live_f > 0.5, ti.i32)
-            out, _n_sub = constit.Stress_Update_substepped_elem(
-                inp,
-                parameter_row,
-                ti.static(int(self._max_substeps)),
-                ti.static(int(self._cut_factor)),
-            )
+            out = constit._make_output_default()
+            if live:
+                out_live, _n_sub = constit.Stress_Update_substepped_elem(
+                    inp,
+                    parameter_row,
+                    ti.static(int(self._max_substeps)),
+                    ti.static(int(self._cut_factor)),
+                )
+                out = out_live
+            else:
+                out = constit.unchanged_state_elem(inp, parameter_row)
 
             sigv_end = out.stress
             if ti.static(self._formulation != "small_strain"):
@@ -242,6 +404,10 @@ class MechanicalIntegrator(_PlasticIntegrator):
                     valid = valid and finite_as(strain[component], self.float_ti)
                 if not valid:
                     ti.atomic_or(self._gtn_trial_failure[None], 1)
+            if ti.static(self._names_failed_return):
+                if out.converged != 1:
+                    self._record_failed_return(element, GPi, out.failure, update)
+            self._count_search(constit, out.search)
 
             # Stress is zeroed for a vanished GP; the rest of its state is already frozen.
             self.Sim.Stress[element, GPi] = sigv_end * live_f
@@ -354,8 +520,11 @@ class MechanicalIntegrator(_PlasticIntegrator):
         """Assemble F_int = int B^T sigma dV with the GTN stress update fused in (implicit residual).
 
         Each Newton iterate re-runs the update on the current displacement. Element-deletion
-        degradation is not applied on this path.
+        degradation is not applied on this path. ``_gtn_trial_failure`` tells afterwards whether
+        a local return of this assembly failed.
         """
+        if ti.static(self._records_returns):
+            self._gtn_trial_failure[None] = 0
         ti.loop_config(block_dim=256)
         for element in ti.ndrange(self.NELM):
             self._implicit_gtn_element_force(self.Sim.Constit, element, element, element, element)
@@ -431,9 +600,13 @@ class MechanicalIntegrator(_PlasticIntegrator):
             if ti.static(constit.stress_nucleation):
                 inp.chi_n = chi_n
                 inp.isnuc = 1
+            if ti.static(constit.tracks_coalesced_strain and self.has_gtn_coalesced_strain):
+                inp.coalesced_strain = self.Sim.CoalStrain0[grow, GPi]
             out = constit.Stress_Update_elem(inp, parameter_row)
-            if ti.static(self._reports_gtn_trial):
-                # A grouped trial reports a failed or nonfinite return to the step control.
+            self._count_search(constit, out.search)
+            if ti.static(self._records_returns):
+                # A failed or nonfinite return is reported to the step control. A coalesced
+                # point that is solved on its limit surface has converged = 1.
                 valid = out.converged == 1 and finite_as(_detF, self.float_ti) and _detF > 0.0
                 for value in ti.static((out.f, out.peeq, out.El_Temp, out.p)):
                     valid = valid and finite_as(value, self.float_ti)
@@ -465,6 +638,7 @@ class MechanicalIntegrator(_PlasticIntegrator):
             self.Sim.El_Temp[prow, GPi] = out.El_Temp
             self._publish_plastic_heat(element, GPi, temp_n, out.El_Temp)
             self.Sim.Hydro[grow, GPi] = out.p
+            self.Sim.Fstar[grow, GPi] = out.fstar
             if ti.static(self._gtn_small_strain):
                 self.Sim.Strain[element, GPi] = strain_lin
             else:
@@ -473,6 +647,9 @@ class MechanicalIntegrator(_PlasticIntegrator):
                 # Trial running maximum; committed to SNUMX0 when the step is accepted.
                 self.Sim.SNUMX[grow, GPi] = out.chi
                 self.Sim.IsNuc[grow, GPi] = ti.cast(out.chi > chi_n, ti.i8)
+            if ti.static(constit.tracks_coalesced_strain and self.has_gtn_coalesced_strain):
+                # Trial value; committed to CoalStrain0 when the step is accepted.
+                self.Sim.CoalStrain[grow, GPi] = out.coalesced_strain
 
         for i in range(self.nverts):
             node = self.Sim.ICON[element, i]
@@ -489,13 +666,18 @@ class MechanicalIntegrator(_PlasticIntegrator):
         """
         ti.loop_config(block_dim=256)
         for element, GPi in ti.ndrange(self.NELM, self.Sim.element.nGP):
-            self._gtn_store_cmat_point(self.Sim.Constit, element, GPi, element, element, element)
+            self._gtn_store_cmat_point(
+                self.Sim.Constit, element, element, GPi, element, element, element
+            )
 
     @ti.func
     def _gtn_store_cmat_point(
-        self, constit: ti.template(), element, GPi, parameter_row, prow, grow
+        self, constit: ti.template(), index, element, GPi, parameter_row, prow, grow
     ):
-        """Store the algorithmic tangent and PK2 stress of one Gauss point of ``element``."""
+        """Hand over the algorithmic tangent and PK2 stress of one Gauss point of ``element``.
+
+        ``index`` is the position of the element in the launch.
+        """
         Nodes_xyz = self.Sim.get_el_pos(element)
         D2 = self.Sim.getU(element)
         D1 = self.Sim.getU0(element)
@@ -524,23 +706,37 @@ class MechanicalIntegrator(_PlasticIntegrator):
         chi_n = self._gtn_chi_row(constit, grow, GPi)
         if ti.static(constit.stress_nucleation):
             isnuc = 1
-        Cep_mid = constit.get_Cep_elem(
-            Dv,
-            sigv_mid_prev,
-            peeq_n,
-            f_n,
-            temp_n,
-            self.Sim.dt_field[None],
-            parameter_row,
-            isnuc=isnuc,
-            chi_n=chi_n,
-        )
+        Cep_mid = ti.Matrix.zero(self.float_ti, 6, 6)
+        if ti.static(constit.tracks_coalesced_strain and self.has_gtn_coalesced_strain):
+            Cep_mid = constit.get_Cep_elem(
+                Dv,
+                sigv_mid_prev,
+                peeq_n,
+                f_n,
+                temp_n,
+                self.Sim.dt_field[None],
+                parameter_row,
+                isnuc=isnuc,
+                chi_n=chi_n,
+                coalesced_strain=self.Sim.CoalStrain0[grow, GPi],
+            )
+        else:
+            Cep_mid = constit.get_Cep_elem(
+                Dv,
+                sigv_mid_prev,
+                peeq_n,
+                f_n,
+                temp_n,
+                self.Sim.dt_field[None],
+                parameter_row,
+                isnuc=isnuc,
+                chi_n=chi_n,
+            )
         Cep_end = self._rotate_store_tangent(Cep_mid, R_half)
         C_mat = self._push_store_tangent(Cep_end, F)
         sigma_end = self.Sim.element.from_voigt(self.Sim.Stress[element, GPi])
         S_pk2 = self._kinematics.spatial_to_PK2(sigma_end, F)
-        self._tl_Cmat[element, GPi] = C_mat
-        self._tl_Spk2[element, GPi] = S_pk2
+        self._tl_store_point(index, element, GPi, C_mat, S_pk2)
 
     @ti.kernel
     def _tl_store_pk1_range_kernel(self, stop: ti.i32, base: ti.i32):
@@ -550,9 +746,10 @@ class MechanicalIntegrator(_PlasticIntegrator):
         VolFrc0, El_Temp0 and, with stress nucleation, SNUMX0) at the current displacement,
         with one return solve, and differentiates it along the nine ``dF`` basis directions.
         The porosity and the matrix state the step updates do not enter its own stress, so
-        they are held at their committed values. A coalesced (frozen) point returns its trial
-        stress and is differentiated as such; element deletion does not act on this path.
-        Writes only the ``_tl_Apk1`` scratch. ``base`` is the launch's first plastic state row,
+        they are held at their committed values. A coalesced point is differentiated as the law
+        updates it (``coalesced_response``), at the strength it has at the step start, plus the
+        law's small ``limit_surface_tangent_floor``; element deletion does not act on this path.
+        Writes only the point's ``dP/dF``. ``base`` is the launch's first plastic state row,
         unused here: this route keeps its state on every element in original order.
         """
         ti.loop_config(block_dim=256)
@@ -583,12 +780,19 @@ class MechanicalIntegrator(_PlasticIntegrator):
             if ti.static(self.Sim.Constit.stress_nucleation):
                 inp.chi_n = self._gtn_chi_n(element, GPi)
                 inp.isnuc = 1
+            if ti.static(
+                self.Sim.Constit.tracks_coalesced_strain and self.has_gtn_coalesced_strain
+            ):
+                inp.coalesced_strain = self.Sim.CoalStrain0[element, GPi]
             out, dsig_dsig_n, dsig_dstrain = self.Sim.Constit.implicit_update_jacobians_elem(
                 inp, element
             )
+            if ti.static(self.Sim.Constit.tracks_coalesced_strain):
+                dsig_dstrain += self.Sim.Constit.limit_surface_tangent_floor(inp, out, element)
             sigma_mid = self._kinematics.from_voigt_tensorial_2nd(out.stress)
             sigma_end = R @ sigma_mid @ R.transpose()
             self._tl_store_pk1_directions(
+                element,
                 element,
                 GPi,
                 F,
@@ -608,7 +812,9 @@ class MechanicalIntegrator(_PlasticIntegrator):
         """TL tangent, continuum variant for the element dump (``tangent_kind == 'continuum'``).
 
         Dumps the symmetric continuum operator C - (C:m)⊗(C:m)/H at the end-of-step state,
-        evaluated in the end frame and pushed to the material PK2 frame.
+        evaluated in the end frame and pushed to the material PK2 frame. A coalesced point gets
+        the elastic stiffness: this operator does not know the surface it flows on nor the
+        strength it has left.
         """
         ti.loop_config(block_dim=256)
         for element, GPi in ti.ndrange(self.NELM, self.Sim.element.nGP):
@@ -743,6 +949,7 @@ class GroupedExplicitGTNIntegrator(MechanicalIntegrator):
                 0,
                 self._plastic_state_index(element, row, plastic_base),
                 self._gtn_state_index(element, row, gtn_base),
+                0,
             )
 
     @ti.kernel
@@ -793,6 +1000,7 @@ class GroupedImplicitGTNIntegrator(MechanicalIntegrator):
                 "GTN stress nucleation on the implicit path needs the committed running "
                 "maximum SNUMX0; it is not allocated."
             )
+        self._require_coalesced_strain(constitutive)
         super().set_constitutive_group(constitutive, element_ids)
 
     def Calc_Inner_Force(self):
@@ -819,12 +1027,20 @@ class GroupedImplicitGTNIntegrator(MechanicalIntegrator):
         Small strain: ``B^T C B`` with the derivative of the return map in the strain
         increment. Total Lagrangian: the corotational store and contraction of the base.
         """
-        if self._gtn_small_strain:
+        if self._gtn_small_strain and not self._quadrature_tangent:
             self._launch_ranges(
                 self._small_strain_group_stiffness, self._plastic_row_base, self._gtn_row_base
             )
         else:
             super().Calc_Element_Stiffness()
+
+    def _qt_store_points(self):
+        if self._gtn_small_strain:
+            self._launch_ranges(
+                self._small_strain_group_stiffness, self._plastic_row_base, self._gtn_row_base
+            )
+        else:
+            super()._qt_store_points()
 
     @ti.kernel
     def _small_strain_group_stiffness(self, stop: ti.i32, plastic_base: ti.i32, gtn_base: ti.i32):
@@ -833,7 +1049,8 @@ class GroupedImplicitGTNIntegrator(MechanicalIntegrator):
         Each point repeats the residual's return from the committed state and takes the
         library's derivative of the stress in the strain increment. The Voigt-metric product
         ``G C`` is symmetrized: the element matrix is stored for symmetric solvers, and the
-        Aravas linearization is not symmetric once the porosity evolves.
+        Aravas linearization is not symmetric once the porosity evolves. With the
+        quadrature-point tangent the points are kept and no element matrix is formed.
         """
         ti.loop_config(block_dim=256)
         for row in range(stop):
@@ -844,8 +1061,7 @@ class GroupedImplicitGTNIntegrator(MechanicalIntegrator):
             D2 = self.Sim.getU(element)
             D1 = self.Sim.getU0(element)
             dt = self.Sim.dt_field[None]
-            for i, j in ti.ndrange(self.nverts * self.dim, self.nverts * self.dim):
-                self.Sim.Ktangent[element, i, j] = 0.0
+            K_local = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, self.nverts * self.dim)
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 B, strain_new = self.Sim.element.get_small_strain(GPi, Nodes_xyz, D2)
                 _B0, strain_old = self.Sim.element.get_small_strain(GPi, Nodes_xyz, D1)
@@ -861,30 +1077,36 @@ class GroupedImplicitGTNIntegrator(MechanicalIntegrator):
                 if ti.static(self._constit.stress_nucleation):
                     inp.chi_n = self._gtn_chi_row(self._constit, grow, GPi)
                     inp.isnuc = 1
-                _out, _dsig_dsig_n, dsig_dstrain = self._constit.implicit_update_jacobians_elem(
+                if ti.static(
+                    self._constit.tracks_coalesced_strain and self.has_gtn_coalesced_strain
+                ):
+                    inp.coalesced_strain = self.Sim.CoalStrain0[grow, GPi]
+                out, _dsig_dsig_n, dsig_dstrain = self._constit.implicit_update_jacobians_elem(
                     inp, 0
                 )
+                if ti.static(self._constit.tracks_coalesced_strain):
+                    # Keeps the matrix regular where a failed point has no strength left.
+                    dsig_dstrain += self._constit.limit_surface_tangent_floor(inp, out, 0)
                 GC = self._constit._voigt_metric() @ dsig_dstrain
                 GC = 0.5 * (GC + GC.transpose())
                 weight = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
-                BTC = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, 6)
-                for i in range(self.nverts * self.dim):
-                    for k in ti.static(range(6)):
-                        for m in ti.static(range(6)):
-                            BTC[i, m] += B[k, i] * GC[k, m]
-                for i in range(self.nverts * self.dim):
-                    for j in range(self.nverts * self.dim):
-                        entry = 0.0
-                        for m in ti.static(range(6)):
-                            entry += BTC[i, m] * B[m, j]
-                        self.Sim.Ktangent[element, i, j] += entry * weight
-            for v in range(self.nverts):
-                node = self.Sim.ICON[element, v]
-                for c in ti.static(range(self.dim)):
-                    ti.atomic_add(
-                        self.Sim.GlobalDiag[node][c],
-                        self.Sim.Ktangent[element, v * self.dim + c, v * self.dim + c],
-                    )
+                # Undo the row metric after symmetrisation. Assembly applies it once.
+                for i, j in ti.static(ti.ndrange((3, 6), 6)):
+                    GC[i, j] *= ti.cast(ti.f64(0.5), self.float_ti)
+                if ti.static(self._quadrature_tangent):
+                    no_stress = ti.Matrix.zero(self.float_ti, 3, 3)
+                    self._qt_keep_point(row, GPi, no_stress, GC)
+                else:
+                    self._small_strain_point(K_local, GC, B, weight, False)
+            if ti.static(not self._quadrature_tangent):
+                self._store_tangent(element, K_local)
+                for v in range(self.nverts):
+                    node = self.Sim.ICON[element, v]
+                    for c in ti.static(range(self.dim)):
+                        ti.atomic_add(
+                            self.Sim.GlobalDiag[node][c],
+                            self.Sim.Ktangent[element, v * self.dim + c, v * self.dim + c],
+                        )
 
     def _tl_store_cmat_kernel(self):
         """Store the algorithmic tangents of the owned elements."""
@@ -897,6 +1119,7 @@ class GroupedImplicitGTNIntegrator(MechanicalIntegrator):
             element = self._group_elem[row]
             self._gtn_store_cmat_point(
                 self._constit,
+                row,
                 element,
                 GPi,
                 0,

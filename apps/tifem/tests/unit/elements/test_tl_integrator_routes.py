@@ -345,21 +345,17 @@ def _vpf(formulation):
     return sim, _with_route(MechanicalVPFIntegrator(sim), formulation, False)
 
 
-def _trace_get_G_calls(sim):
-    """Wrap ``sim.element.get_G`` so every kernel compile that traces it appends to the returned list.
-
-    ``ti.static`` runs at compile time, so the list length counts compiled ``get_G`` call sites, not
-    runtime evaluations. Must be installed before the integrator's first kernel launch.
-    """
+def _trace_geometric_calls(integrator):
+    """Count compiled geometric contractions, independent of the quadrature rule."""
     calls = []
-    original = sim.element.get_G
+    original = integrator._tl_accumulate_geometric
 
     @ti.func
-    def traced_get_G(GPi, Nodes_xyz):
+    def traced(K: ti.template(), S, grad, weight):
         ti.static(calls.append(1))
-        return original(GPi, Nodes_xyz)
+        original(K, S, grad, weight)
 
-    sim.element.get_G = traced_get_G
+    integrator._tl_accumulate_geometric = traced
     return calls
 
 
@@ -466,13 +462,13 @@ class TestElasticSvkRoute:
         np.testing.assert_allclose(K_geo, K_geo.T, atol=1e-10)
         np.testing.assert_allclose(K_off, K_off.T, atol=1e-8)
 
-    def test_geometric_stiffness_off_never_compiles_get_G(self):
-        """Disabling geometric stiffness leaves get_G out of the TL tangent kernel; enabling it keeps get_G in."""
+    def test_geometric_stiffness_off_skips_contraction(self):
+        """Only the enabled kernel should contain the geometric contraction."""
         U = _uniaxial_stretch(1.3)
 
         def traced_calls(geom):
             sim, it = _elastic("total_lagrangian", geometric_stiffness=geom)
-            calls = _trace_get_G_calls(sim)
+            calls = _trace_geometric_calls(it)
             sim.set_displacement(U)
             it.Calc_Element_Stiffness()
             return len(calls)
@@ -588,15 +584,15 @@ class TestImplicitPlasticCorotationalRoute:
         np.testing.assert_allclose(K_geo, K_geo.T, atol=1e-12)
         np.testing.assert_allclose(K_pullback, K_pullback.T, atol=1e-12)
 
-    def test_geometric_stiffness_off_never_compiles_get_G(self):
-        """Disabling geometric stiffness leaves get_G and the PK2 read out of the TL contraction kernel."""
+    def test_geometric_stiffness_off_skips_contraction(self):
+        """Disabling geometric stiffness removes the stress contraction."""
         U0 = np.zeros((NVERTS, 3))
         U2 = _uniaxial_stretch(1.04)
         sig0 = np.array([0.20, 0.0, 0.0, 0.0, 0.0, 0.0])
 
         def traced_calls(geom):
             sim, it = _plastic("total_lagrangian", geometric_stiffness=geom)
-            calls = _trace_get_G_calls(sim)
+            calls = _trace_geometric_calls(it)
             _start_plastic_step(sim, U0, U2, sig0)
             sim.inner_force(it)
             it.Calc_Element_Stiffness()

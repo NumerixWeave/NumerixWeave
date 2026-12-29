@@ -6,6 +6,19 @@ pins it per voxel. f64 only; 6x6 solves are unrolled partial-pivot elimination, 
 results match to round-off, not bitwise. Failures go to per-voxel ``status``. Records
 are dense SoA with the voxel index outermost; input strain is symmetrised on entry.
 
+Compile time: every ``ti.func`` is inlined where it is called. The scalar block kernels loop
+over their six columns at run time, so each inlines the two constituent laws once instead of
+once per column (about 4 s of compile in place of 35 s on a CPU). The column arithmetic is
+that of the static columns operation for operation (bitwise equal with ``fast_math=False``).
+Under fast math the compiler may contract the two shapes differently: the results were
+bitwise equal on the tifem composite-boxel decks and laminates measured (axis-aligned
+normals) and differ in the last bits on general normals (about 1e-15 relative). For the
+same reason Newton evaluates the residual at one call site (the start point and every
+line-search trial), and the reference 6x6 eliminations of Newton and of the tangent are
+runtime loops, the tangent solving one right-hand column per pass. Each is the unrolled
+computation operation for operation (bitwise equal with ``fast_math=False``); under fast math
+the results move in the last bits.
+
 ``FACTOR_REUSE`` (default ``False``) selects, for scalar constituent laws, a path that
 factors ``g_q`` once at the state Newton returns and reuses that LU after Newton, in solves
 that request a tangent or a drive derivative.
@@ -87,6 +100,8 @@ class _Geometry:
     f_over: _F
     a_over: _F
     free_is_yarn: ti.i32
+    #: Parameter slot of the voxel (stiffness pair and Chen card), see LocalCZMDeviceSolver.
+    slot: ti.i32
 
 
 @ti.dataclass
@@ -120,10 +135,70 @@ class _LocalState:
 
 _LU_FACTOR_OPERATION = "solvers.lu_factor"
 _LU_SOLVE_OPERATION = "solvers.lu_solve"
-# (operation, dtype, backend) triples; a triple is added only with measured native evidence.
-_LU_QUALIFIED = frozenset()
-# Unscaled LU and matrix right-hand sides exist from this engine capabilities version on.
-_LU_MIN_CAPABILITIES_VERSION = 7
+# (operation, dtype, backend) triples that take the native path by default: f64 (the only
+# working dtype here) on x64, arm64 and CUDA.
+_LU_QUALIFIED = frozenset(
+    (operation, "f64", arch)
+    for operation in (_LU_FACTOR_OPERATION, _LU_SOLVE_OPERATION)
+    for arch in ("x64", "arm64", "cuda")
+)
+# Capabilities version 8 fixes the CUDA alignment of an f64 LU factor that is used across
+# a parallel loop; earlier engines (unscaled LU and matrix right-hand sides exist from 7)
+# take the reference.
+_LU_MIN_CAPABILITIES_VERSION = 8
+
+
+# ``C = A - B J^-1 D`` from an LU factor of ``J``, without forming ``J^-1 D`` (the condensed
+# tangent): provisional engine operation, from this capabilities version on. Not qualified:
+# the native branch exists so that a newer engine can be measured against the reference.
+_CONDENSE_OPERATION = "solvers.condense_tangent"
+_CONDENSE_QUALIFIED = frozenset()
+_CONDENSE_MIN_CAPABILITIES_VERSION = 25
+
+# 6x6 times 6-vector in the tangent's column loop (``tensors.tensor4_apply`` on a 6x6 operand
+# is the plain matrix-vector product). Not qualified; measured with the path override only.
+_APPLY6_OPERATION = "tensors.tensor4_apply"
+_APPLY6_QUALIFIED = frozenset()
+_APPLY6_MIN_CAPABILITIES_VERSION = 10
+
+
+def _gated_path(operation: str, qualified, min_version: int, label: str) -> str:
+    """``select_path`` for one operation, with the reference below ``min_version``.
+
+    Call it while the kernel is compiled. An engine older than ``min_version`` takes the
+    reference, and raises ``RuntimeError`` when the native path is forced.
+    """
+    nw = _nw_engine.engine()
+    ready = nw is not None and min_version <= nw.CAPABILITIES_VERSION
+    query = {
+        "dtype": str(_F),
+        "arch": _nw_engine.current_arch_name(),
+        "differentiated": _nw_engine.compiling_differentiated_kernel(),
+    }
+    path = _nw_engine.select_path(operation, qualified if ready else frozenset(), **query)
+    if path == _nw_engine.NATIVE and not ready:
+        raise RuntimeError(
+            f"native {label} was requested but needs NW_Engine capabilities version "
+            f">= {min_version}"
+        )
+    return path
+
+
+def _condense_tangent_path() -> str:
+    """Path of the condensed tangent (``solvers.condense_tangent``); reference by default."""
+    return _gated_path(
+        _CONDENSE_OPERATION,
+        _CONDENSE_QUALIFIED,
+        _CONDENSE_MIN_CAPABILITIES_VERSION,
+        "condensed tangent",
+    )
+
+
+def _apply6_path() -> str:
+    """Path of the tangent's 6x6 matrix-vector product (``tensors.tensor4_apply``)."""
+    return _gated_path(
+        _APPLY6_OPERATION, _APPLY6_QUALIFIED, _APPLY6_MIN_CAPABILITIES_VERSION, "6x6 apply"
+    )
 
 
 def _lu_engine_ready() -> bool:
@@ -236,6 +311,52 @@ def _gauss_solve6_reference(A, B):
 
 
 @ti.func
+def _gauss_solve6_loops(A, B):
+    """:func:`_gauss_solve6` with runtime loops over rows and columns (compile time).
+
+    The reference's pivot rule, row swap, elimination and back substitution, operation for
+    operation; only the static unrolling is gone. Takes the native path like
+    :func:`_gauss_solve6`.
+    """
+    if ti.static(_gauss_solve6_path() == _nw_engine.NATIVE):
+        return _gauss_solve6_native(A, B)
+    else:
+        sing = 0
+        for k in range(6):
+            p = k
+            amax = ti.abs(A[k, k])
+            for r in range(k + 1, 6):
+                if ti.abs(A[r, k]) > amax:
+                    amax = ti.abs(A[r, k])
+                    p = r
+            if p != k:
+                for c in range(k, 6):
+                    tmp = A[k, c]
+                    A[k, c] = A[p, c]
+                    A[p, c] = tmp
+                for c in ti.static(range(B.m)):
+                    tmp = B[k, c]
+                    B[k, c] = B[p, c]
+                    B[p, c] = tmp
+            if A[k, k] == ti.f64(0.0):
+                sing = 1
+            else:
+                for r in range(k + 1, 6):
+                    m = A[r, k] / A[k, k]
+                    for c in range(k + 1, 6):
+                        A[r, c] -= m * A[k, c]
+                    for c in ti.static(range(B.m)):
+                        B[r, c] -= m * B[k, c]
+        for c in ti.static(range(B.m)):
+            for ii in range(6):
+                i = 5 - ii
+                for j in range(i + 1, 6):
+                    B[i, c] -= A[i, j] * B[j, c]
+                B[i, c] = B[i, c] / A[i, i]
+        return B, sing
+
+
+@ti.func
 def _lu_factor6(A):
     """LU of 6x6 ``A`` with the pivot rule and elimination order of :func:`_gauss_solve6_reference`.
 
@@ -318,13 +439,16 @@ def _stored_factor_solve(blocks: ti.template(), k, B):
 
 
 @ti.func
-def _contract_c4(C: ti.template(), e):
-    """``sigma_ij = C_ijkl e_kl`` over all nine ``(k, l)`` (oracle ``einsum``)."""
+def _contract_c4(C: ti.template(), slot, e):
+    """``sigma_ij = C_slot,ijkl e_kl`` over all nine ``(k, l)`` (oracle ``einsum``)."""
     sig = mat3(0.0)
     for i, j in ti.static(ti.ndrange(3, 3)):
         acc = 0.0
         for k, l in ti.static(ti.ndrange(3, 3)):
-            acc += C[i, j, k, l] * e[k, l]
+            if ti.static(len(C.shape) == 4):
+                acc += C[i, j, k, l] * e[k, l]
+            else:
+                acc += C[slot, i, j, k, l] * e[k, l]
         sig[i, j] = acc
     return sig
 
@@ -364,31 +488,39 @@ class ScalarConstituentLaw:
     state_dependent = False
 
     def __init__(self, C4):
+        """``C4``: one ``(3, 3, 3, 3)`` stiffness, or ``(n_slots, 3, 3, 3, 3)``, one per slot."""
         c = np.ascontiguousarray(C4, dtype=np.float64)
-        if c.shape != (3, 3, 3, 3):
-            raise ValueError("constituent stiffness must be a (3, 3, 3, 3) tensor")
+        if c.shape == (3, 3, 3, 3):
+            c = c[None]
+        if c.ndim != 5 or c.shape[1:] != (3, 3, 3, 3) or c.shape[0] < 1:
+            raise ValueError(
+                "constituent stiffness must be a (3, 3, 3, 3) or (n_slots, 3, 3, 3, 3) tensor"
+            )
         self.C_host = c
-        self.C = ti.field(_F, shape=(3, 3, 3, 3))
-        self.C.from_numpy(c)
+        self.n_slots = int(c.shape[0])
+        # One slot keeps the (3, 3, 3, 3) field of 0.18 and its indexing (the same kernels).
+        shape = c.shape[1:] if self.n_slots == 1 else c.shape
+        self.C = ti.field(_F, shape=shape)
+        self.C.from_numpy(c.reshape(shape))
 
     @ti.func
-    def response(self, eps, g):
-        """``(sigma, psi_plus, psi_minus, closed_mask)`` at ``eps``."""
-        ce = _contract_c4(self.C, eps)
+    def response(self, eps, g, slot):
+        """``(sigma, psi_plus, psi_minus, closed_mask)`` at ``eps`` with slot ``slot``'s stiffness."""
+        ce = _contract_c4(self.C, slot, eps)
         psi = 0.0
         for i, j in ti.static(ti.ndrange(3, 3)):
             psi += eps[i, j] * ce[i, j]
         return g * ce, 0.5 * psi, 0.0, 0
 
     @ti.func
-    def linearize(self, eps, g):
+    def linearize(self, eps, g, slot):
         """The linearisation handle at ``eps``: just ``g`` for this law."""
         return g
 
     @ti.func
-    def apply(self, lin, deps):
-        """``lin (C : deps)``."""
-        return lin * _contract_c4(self.C, deps)
+    def apply(self, lin, deps, slot):
+        """``lin (C_slot : deps)``."""
+        return lin * _contract_c4(self.C, slot, deps)
 
 
 @ti.data_oriented
@@ -413,14 +545,15 @@ class ModalAmorConstituentLaw:
             raise TypeError("modes must be a ModalAmorModes image of this constituent's basis")
         self.modes = modes
         self.basis = modes.basis
+        self.n_slots = 1
 
     @ti.func
     def _flags(self, eps_mandel):
         return self.modes.closed_flags(self.modes.modal_coefficients(eps_mandel))
 
     @ti.func
-    def response(self, eps, g):
-        """``(sigma, psi_plus, psi_minus, closed_mask)`` at ``eps`` and degradation ``g``."""
+    def response(self, eps, g, slot):
+        """``(sigma, psi_plus, psi_minus, closed_mask)`` at ``eps`` and degradation ``g`` (one slot)."""
         eps_mandel = self.modes.mandel_from_tensor(eps)
         coefficients = self.modes.modal_coefficients(eps_mandel)
         flags = self.modes.closed_flags(coefficients)
@@ -440,12 +573,12 @@ class ModalAmorConstituentLaw:
         return sigma, psi_plus, psi_minus, mask
 
     @ti.func
-    def linearize(self, eps, g):
+    def linearize(self, eps, g, slot):
         """Mandel 6x6 consistent tangent at the closed set selected by ``eps``."""
         return self.modes.tangent_mandel(self._flags(self.modes.mandel_from_tensor(eps)), g)
 
     @ti.func
-    def apply(self, lin, deps):
+    def apply(self, lin, deps, slot):
         return self.modes.tensor_from_mandel(lin @ self.modes.mandel_from_tensor(deps))
 
 
@@ -459,7 +592,7 @@ def constituent_law(C4, split: str = "scalar"):
 
 
 @ti.func
-def _geometry_ti(n_raw, f_y, f_m, a_gamma, z_n, g_y, g_m) -> _Geometry:
+def _geometry_ti(n_raw, f_y, f_m, a_gamma, z_n, g_y, g_m, slot=0) -> _Geometry:
     """``interface_frame`` + ``_anti_tensors`` + the ``_BatchContext`` fractions."""
     n = n_raw / n_raw.norm()
     helper = vec3([1.0, 0.0, 0.0])
@@ -496,6 +629,7 @@ def _geometry_ti(n_raw, f_y, f_m, a_gamma, z_n, g_y, g_m) -> _Geometry:
         f_over=f_free / f_oth,
         a_over=a_gamma / f_oth,
         free_is_yarn=free_is_yarn,
+        slot=slot,
     )
 
 
@@ -510,7 +644,55 @@ def _geometry_at(inp: ti.template(), k) -> _Geometry:
         inp.z_accepted[k],
         inp.g_yarn[k],
         inp.g_matrix[k],
+        _slot_at(inp, k),
     )
+
+
+def _has_slots(inp) -> bool:
+    return getattr(inp, "slot", None) is not None
+
+
+@ti.func
+def _slot_at(inp: ti.template(), k):
+    """Parameter slot of voxel ``k``: ``inp.slot[k]``, or 0 for a record without slots."""
+    slot = 0
+    if ti.static(_has_slots(inp)):
+        slot = inp.slot[k]
+    return slot
+
+
+#: Columns of the per-slot Chen table (:attr:`LocalCZMDeviceSolver.chen`).
+CHEN_K_N, CHEN_K_T, CHEN_S0N, CHEN_S0T, CHEN_ETA, CHEN_RESIDUAL_TOL, CHEN_RES_SCALE = range(7)
+CHEN_COLUMNS = 7
+
+
+def _has_table(chen) -> bool:
+    return chen is not None
+
+
+@ti.func
+def _chen_at(chen: ti.template(), slot, K_n, K_t, s0n, s0t, eta):
+    """``(K_n, K_t, s0n, s0t, eta)`` of slot ``slot`` from the per-slot table, or the launch
+    arguments of a one-slot solver (``chen`` is ``None``: the kernels of 0.18, bit for bit)."""
+    if ti.static(_has_table(chen)):
+        return (
+            chen[slot, CHEN_K_N],
+            chen[slot, CHEN_K_T],
+            chen[slot, CHEN_S0N],
+            chen[slot, CHEN_S0T],
+            chen[slot, CHEN_ETA],
+        )
+    else:
+        return (K_n, K_t, s0n, s0t, eta)
+
+
+@ti.func
+def _tol_at(chen: ti.template(), slot, residual_tol, res_scale):
+    """``(residual_tol, res_scale)`` of slot ``slot`` (table) or the launch arguments."""
+    if ti.static(_has_table(chen)):
+        return (chen[slot, CHEN_RESIDUAL_TOL], chen[slot, CHEN_RES_SCALE])
+    else:
+        return (residual_tol, res_scale)
 
 
 @ti.func
@@ -540,8 +722,8 @@ def _residual_ti(
     if geo.free_is_yarn == 0:
         eps_y = eps_oth
         eps_m = eps_free
-    sig_y, psi_yp, psi_ym, closed_y = law_y.response(eps_y, geo.g_y)
-    sig_m, psi_mp, psi_mm, closed_m = law_m.response(eps_m, geo.g_m)
+    sig_y, psi_yp, psi_ym, closed_y = law_y.response(eps_y, geo.g_y, geo.slot)
+    sig_m, psi_mp, psi_mm, closed_m = law_m.response(eps_m, geo.g_m, geo.slot)
     t_y = sig_y @ n
     t_m = sig_m @ n
     t_basis, dt_ds, z, zhat, opening_q = chen2021_trial(
@@ -608,8 +790,8 @@ def _column_blocks(
     if geo.free_is_yarn == 0:
         deps_y = deps_oth
         deps_m = deps_free
-    dsig_y = law_y.apply(lin_y, deps_y)
-    dsig_m = law_m.apply(lin_m, deps_m)
+    dsig_y = law_y.apply(lin_y, deps_y, geo.slot)
+    dsig_m = law_m.apply(lin_m, deps_m, geo.slot)
     dty = dsig_y @ geo.n
     dtm = dsig_m @ geo.n
     dsig = geo.f_y * dsig_y + geo.f_m * dsig_m
@@ -732,6 +914,70 @@ def _gather_sym_strain(eps_bar: ti.template(), k):
     return 0.5 * (e + e.transpose())
 
 
+@ti.func
+def _q_column_strains_rt(col, geo):
+    """``d eps_free`` / ``d eps_oth`` of ``q_l`` column ``col`` (a runtime index).
+
+    The runtime twin of the static columns of :func:`_q_blocks_ti`, same arithmetic: the
+    scalar block kernels loop over the columns at run time, so the constituent laws are
+    inlined once per kernel rather than once per column (compile time).
+    """
+    idx = col
+    if col >= 3:
+        idx = col - 3
+    base = geo.n_n
+    if idx == 1:
+        base = geo.s1
+    elif idx == 2:
+        base = geo.s2
+    deps_free = mat3(0.0)
+    deps_oth = mat3(0.0)
+    if col < 3:
+        deps_free = base
+        deps_oth = -geo.f_over * base
+    else:
+        scale = 0.5
+        if idx == 0:
+            scale = 1.0
+        deps_oth = -(geo.a_over * scale) * base
+    return deps_free, deps_oth
+
+
+@ti.func
+def _eps_column_strains_rt(alpha, geo):
+    """:func:`_eps_column_strains` for a runtime column ``alpha`` (same arithmetic)."""
+    i = 0
+    j = 0
+    if alpha == 1:
+        i = 1
+        j = 1
+    elif alpha == 2:
+        i = 2
+        j = 2
+    elif alpha == 3:
+        j = 1
+    elif alpha == 4:
+        j = 2
+    elif alpha == 5:
+        i = 1
+        j = 2
+    e_a = mat3(0.0)
+    for a, b in ti.static(ti.ndrange(3, 3)):
+        if (a == i and b == j) or (a == j and b == i):
+            e_a[a, b] = 1.0
+    n = geo.n
+    proj = ti.Matrix.identity(_F, 3) - geo.n_n
+    deps_par = (proj @ e_a) @ proj
+    anti = vec3([_bilinear(n, e_a, n), _bilinear(geo.t1, e_a, n), _bilinear(geo.t2, e_a, n)])
+    deps_free = deps_par
+    deps_oth = deps_par + (
+        (anti[0] / geo.f_oth) * geo.n_n
+        + (anti[1] / geo.f_oth) * geo.s1
+        + (anti[2] / geo.f_oth) * geo.s2
+    )
+    return deps_free, deps_oth
+
+
 @ti.kernel
 def _scalar_q_blocks_kernel(
     n_vox: ti.i32,
@@ -740,12 +986,23 @@ def _scalar_q_blocks_kernel(
     law_m: ti.template(),
     blocks: ti.template(),
 ):
-    """``G0`` and ``sig_q`` per voxel under the SCALAR laws (``lin_a = g_a``)."""
+    """``G0`` and ``sig_q`` per voxel under the SCALAR laws (``lin_a = g_a``).
+
+    The columns are a runtime loop: one inlined copy of the laws (compile time).
+    """
     for k in range(n_vox):
         geo = _geometry_at(inp, k)
-        G0, sig_q = _q_blocks_ti(law_y, law_m, geo.g_y, geo.g_m, geo)
-        _store_mat6(blocks.G0, k, G0)
-        _store_mat6(blocks.sig_q, k, sig_q)
+        for col in range(6):
+            deps_free, deps_oth = _q_column_strains_rt(col, geo)
+            dty, dtm, dsig = _column_blocks(
+                deps_free, deps_oth, law_y, law_m, geo.g_y, geo.g_m, geo
+            )
+            for a in ti.static(range(3)):
+                blocks.G0[k, a, col] = dty[a] - dtm[a]
+                blocks.G0[k, 3 + a, col] = dty[a]
+            v = _voigt6(dsig)
+            for a in ti.static(range(6)):
+                blocks.sig_q[k, a, col] = v[a]
 
 
 @ti.kernel
@@ -756,14 +1013,23 @@ def _scalar_eps_blocks_kernel(
     law_m: ti.template(),
     blocks: ti.template(),
 ):
-    """``g_eps`` and ``sig_eps`` per voxel under the SCALAR laws (``lin_a = g_a``)."""
+    """``g_eps`` and ``sig_eps`` per voxel under the SCALAR laws (``lin_a = g_a``).
+
+    The columns are a runtime loop: one inlined copy of the laws (compile time).
+    """
     for k in range(n_vox):
         geo = _geometry_at(inp, k)
-        for alpha in ti.static(range(6)):
-            g_col, sig_col = _eps_column_ti(alpha, law_y, law_m, geo.g_y, geo.g_m, geo)
+        for alpha in range(6):
+            deps_free, deps_oth = _eps_column_strains_rt(alpha, geo)
+            dty, dtm, dsig = _column_blocks(
+                deps_free, deps_oth, law_y, law_m, geo.g_y, geo.g_m, geo
+            )
+            for a in ti.static(range(3)):
+                blocks.g_eps[k, a, alpha] = dty[a] - dtm[a]
+                blocks.g_eps[k, 3 + a, alpha] = dty[a]
+            v = _voigt6(dsig)
             for a in ti.static(range(6)):
-                blocks.g_eps[k, a, alpha] = g_col[a]
-                blocks.sig_eps[k, a, alpha] = sig_col[a]
+                blocks.sig_eps[k, a, alpha] = v[a]
 
 
 @ti.kernel
@@ -776,13 +1042,14 @@ def _newton_kernel(
     blocks: ti.template(),
     store_factor: ti.template(),
     out: ti.template(),
-    K_n: _F,
-    K_t: _F,
-    s0n: _F,
-    s0t: _F,
-    eta: _F,
-    residual_tol: _F,
-    res_scale: _F,
+    chen: ti.template(),
+    K_n_arg: _F,
+    K_t_arg: _F,
+    s0n_arg: _F,
+    s0t_arg: _F,
+    eta_arg: _F,
+    residual_tol_arg: _F,
+    res_scale_arg: _F,
     max_iter: ti.i32,
     ls_max: ti.i32,
 ):
@@ -803,6 +1070,10 @@ def _newton_kernel(
     for k in range(n_vox):
         e = _gather_sym_strain(eps_bar, k)
         geo = _geometry_at(inp, k)
+        K_n, K_t, s0n, s0t, eta = _chen_at(
+            chen, geo.slot, K_n_arg, K_t_arg, s0n_arg, s0t_arg, eta_arg
+        )
+        residual_tol, res_scale = _tol_at(chen, geo.slot, residual_tol_arg, res_scale_arg)
         G0 = mat6(0.0)
         if ti.static(not rebuild):
             G0 = _load_mat6(blocks.G0, k)
@@ -814,11 +1085,39 @@ def _newton_kernel(
             q[0] = _bilinear(geo.n, e, geo.n)
             q[1] = _bilinear(geo.t1, e, geo.n)
             q[2] = _bilinear(geo.t2, e, geo.n)
-        st = _residual_ti(q, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
-        rnorm = st.g.norm()
+        # One residual call site (compile time): every pass of this loop evaluates the residual
+        # at ``q_try``. The first pass is the start point; a later pass is a line-search trial,
+        # and an accepted trial (or the start point) begins the next Newton iteration. The
+        # iterates, the iteration count and the statuses are those of a Newton loop over
+        # ``max_iter`` iterations with a nested line search of ``ls_max + 1`` trials.
+        q_try = q
+        dq = vec6(0.0)
+        st = _LocalState()
+        rnorm = ti.f64(0.0)
+        alpha = ti.f64(1.0)
+        ls = 0
+        start = 1
         it = 0
         status = STATUS_NOT_CONVERGED
-        for _ in range(max_iter):
+        while True:
+            st_try = _residual_ti(q_try, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
+            r_try = st_try.g.norm()
+            accept = start
+            if start == 0 and (
+                ls == ls_max or r_try <= rnorm * (ti.f64(1.0) - ti.f64(_LS_C) * alpha)
+            ):
+                accept = 1
+            start = 0
+            if accept == 0:
+                alpha *= ti.f64(0.5)
+                ls += 1
+                q_try = q + alpha * dq
+                continue
+            q = q_try
+            st = st_try
+            rnorm = r_try
+            if it >= max_iter:
+                break
             it += 1
             if finite_as(rnorm, _F) and rnorm <= residual_tol:
                 status = STATUS_CONVERGED
@@ -826,27 +1125,19 @@ def _newton_kernel(
             elif finite_as(rnorm, _F) and ti.abs(rnorm) < _FINITE_BIG:
                 if ti.static(rebuild):
                     # Semi-smooth Newton: branch flags at the accepted iterate are frozen in this Jacobian.
-                    lin_y = law_y.linearize(st.eps_y, geo.g_y)
-                    lin_m = law_m.linearize(st.eps_m, geo.g_m)
+                    lin_y = law_y.linearize(st.eps_y, geo.g_y, geo.slot)
+                    lin_m = law_m.linearize(st.eps_m, geo.g_m, geo.slot)
                     G0, _sig_q = _q_blocks_ti(law_y, law_m, lin_y, lin_m, geo)
                 g_q = _jacobian_from_blocks(G0, geo, st.dt_ds)
                 rhs = mat6x1([[st.g[0]], [st.g[1]], [st.g[2]], [st.g[3]], [st.g[4]], [st.g[5]]])
-                sol, sing = _gauss_solve6(g_q, rhs)
+                sol, sing = _gauss_solve6_loops(g_q, rhs)
                 if sing != 0:
                     status = STATUS_SINGULAR_JACOBIAN
                     break
                 dq = -vec6([sol[0, 0], sol[1, 0], sol[2, 0], sol[3, 0], sol[4, 0], sol[5, 0]])
-                alpha = 1.0
-                for ls in range(ls_max + 1):
-                    q_try = q + alpha * dq
-                    st_try = _residual_ti(q_try, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
-                    r_try = st_try.g.norm()
-                    if ls == ls_max or r_try <= rnorm * (1.0 - _LS_C * alpha):
-                        q = q_try
-                        st = st_try
-                        rnorm = r_try
-                        break
-                    alpha *= 0.5
+                alpha = ti.f64(1.0)
+                ls = 0
+                q_try = q + alpha * dq
             else:
                 status = STATUS_NONFINITE
                 break
@@ -928,17 +1219,45 @@ def _accumulate_stats_kernel(
     stats[STATS_LAST_ABNORMAL] = red[3]
 
 
+@ti.func
+def _apply6(M, v):
+    """``M @ v`` for a 6x6 ``M``: the reference product or ``tensors.tensor4_apply``."""
+    if ti.static(_apply6_path() == _nw_engine.NATIVE):
+        return ti.nw.tensors.tensor4_apply(M, v)
+    else:
+        return M @ v
+
+
+@ti.func
+def _condense_tangent_native(J, A, B, D):
+    """``(sing, A - B J^-1 D)`` by ``solvers.condense_tangent`` on a native unscaled LU of ``J``.
+
+    Written against the provisional engine description (capabilities 25): the operation takes
+    ``(A, B, factor, D)`` and returns the condensed matrix and a status, a zero pivot giving
+    status 19 rather than the factor's ``STATUS_ZERO_PIVOT``. Any status other than
+    ``STATUS_OK`` is a singular tangent (the stored tangent is kept). Unverified on this
+    machine's engine (capabilities 20).
+    """
+    factor = ti.nw.solvers.lu_factor(J, equilibrate=False, pivot_tol=ti.f64(0.0))
+    cond, status = ti.nw.solvers.condense_tangent(A, B, factor, D)
+    sing = 0
+    if factor.status != ti.nw.solvers.STATUS_OK or status != ti.nw.solvers.STATUS_OK:
+        sing = 1
+    return sing, cond
+
+
 @ti.kernel
 def _tangent_kernel(
     n_vox: ti.i32,
     inp: ti.template(),
     blocks: ti.template(),
     out: ti.template(),
-    K_n: _F,
-    K_t: _F,
-    s0n: _F,
-    s0t: _F,
-    eta: _F,
+    chen: ti.template(),
+    K_n_arg: _F,
+    K_t_arg: _F,
+    s0n_arg: _F,
+    s0t_arg: _F,
+    eta_arg: _F,
 ):
     """Condensed Pattern-2 tangent at the stored ``q_l`` under the scalar laws.
 
@@ -947,16 +1266,50 @@ def _tangent_kernel(
     """
     for k in range(n_vox):
         geo = _geometry_at(inp, k)
+        K_n, K_t, s0n, s0t, eta = _chen_at(
+            chen, geo.slot, K_n_arg, K_t_arg, s0n_arg, s0t_arg, eta_arg
+        )
         _t, dt_ds, _z, _zhat, _q = chen2021_trial(
             out.q_l[k, 3], out.q_l[k, 4], out.q_l[k, 5], geo.z_n, K_n, K_t, s0n, s0t, eta
         )
         g_q = _jacobian_from_blocks(_load_mat6(blocks.G0, k), geo, dt_ds)
-        x, sing = _gauss_solve6(g_q, _load_mat6(blocks.g_eps, k))
-        if sing != 0:
-            out.status[k] = STATUS_SINGULAR_TANGENT
+        if ti.static(_condense_tangent_path() == _nw_engine.NATIVE):
+            sing, cond = _condense_tangent_native(
+                g_q,
+                _load_mat6(blocks.sig_eps, k),
+                _load_mat6(blocks.sig_q, k),
+                _load_mat6(blocks.g_eps, k),
+            )
+            if sing != 0:
+                out.status[k] = STATUS_SINGULAR_TANGENT
+            else:
+                _store_mat6(out.C_alg_p2, k, cond)
+        elif ti.static(_gauss_solve6_path() == _nw_engine.NATIVE):
+            # One factor for the six right-hand columns.
+            x, sing = _gauss_solve6(g_q, _load_mat6(blocks.g_eps, k))
+            if sing != 0:
+                out.status[k] = STATUS_SINGULAR_TANGENT
+            else:
+                cond = _load_mat6(blocks.sig_eps, k) - _load_mat6(blocks.sig_q, k) @ x
+                _store_mat6(out.C_alg_p2, k, cond)
         else:
-            cond = _load_mat6(blocks.sig_eps, k) - _load_mat6(blocks.sig_q, k) @ x
-            _store_mat6(out.C_alg_p2, k, cond)
+            # One right-hand column per pass of a runtime loop (compile time): the elimination
+            # of each column is that of the six-column solve, operation for operation.
+            sig_q = _load_mat6(blocks.sig_q, k)
+            sing = 0
+            for c in range(6):
+                rhs = mat6x1(0.0)
+                for a in ti.static(range(6)):
+                    rhs[a, 0] = blocks.g_eps[k, a, c]
+                x, sing_c = _gauss_solve6_loops(g_q, rhs)
+                sing = sing_c
+                if sing_c == 0:
+                    xv = vec6([x[0, 0], x[1, 0], x[2, 0], x[3, 0], x[4, 0], x[5, 0]])
+                    sx = _apply6(sig_q, xv)
+                    for a in ti.static(range(6)):
+                        out.C_alg_p2[k, a, c] = blocks.sig_eps[k, a, c] - sx[a]
+            if sing != 0:
+                out.status[k] = STATUS_SINGULAR_TANGENT
 
 
 @ti.kernel
@@ -987,8 +1340,8 @@ def _drive_solve(
     if ti.static(blocks.factor_reuse):
         return _stored_factor_solve(blocks, k, rhs)
     else:
-        lin_y = law_y.linearize(st.eps_y, geo.g_y)
-        lin_m = law_m.linearize(st.eps_m, geo.g_m)
+        lin_y = law_y.linearize(st.eps_y, geo.g_y, geo.slot)
+        lin_m = law_m.linearize(st.eps_m, geo.g_m, geo.slot)
         G0, _sig_q = _q_blocks_ti(law_y, law_m, lin_y, lin_m, geo)
         g_q = _jacobian_from_blocks(G0, geo, st.dt_ds)
         return _gauss_solve6(g_q, rhs)
@@ -1016,11 +1369,12 @@ def _drive_derivative_kernel(
     law_m: ti.template(),
     blocks: ti.template(),
     out: ti.template(),
-    K_n: _F,
-    K_t: _F,
-    s0n: _F,
-    s0t: _F,
-    eta: _F,
+    chen: ti.template(),
+    K_n_arg: _F,
+    K_t_arg: _F,
+    s0n_arg: _F,
+    s0t_arg: _F,
+    eta_arg: _F,
 ):
     """IFT ``d/dd`` of the recovered constituent drive: ``dq/dd = -g_q^-1 dg/dd``.
 
@@ -1042,16 +1396,19 @@ def _drive_derivative_kernel(
         if (dgy != 0.0 or dgm != 0.0) and out.status[k] == STATUS_CONVERGED:
             e = _gather_sym_strain(eps_bar, k)
             geo = _geometry_at(inp, k)
+            K_n, K_t, s0n, s0t, eta = _chen_at(
+                chen, geo.slot, K_n_arg, K_t_arg, s0n_arg, s0t_arg, eta_arg
+            )
             q = vec6(0.0)
             for i in ti.static(range(6)):
                 q[i] = out.q_l[k, i]
             st = _residual_ti(q, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
 
             # dsigma/dg, exact because the laws are affine in g.
-            sig_y1, _a, _b, _c = law_y.response(st.eps_y, 1.0)
-            sig_y0, _d, _e2, _f = law_y.response(st.eps_y, 0.0)
-            sig_m1, _g, _h, _i = law_m.response(st.eps_m, 1.0)
-            sig_m0, _j, _k2, _l = law_m.response(st.eps_m, 0.0)
+            sig_y1, _a, _b, _c = law_y.response(st.eps_y, 1.0, geo.slot)
+            sig_y0, _d, _e2, _f = law_y.response(st.eps_y, 0.0, geo.slot)
+            sig_m1, _g, _h, _i = law_m.response(st.eps_m, 1.0, geo.slot)
+            sig_m0, _j, _k2, _l = law_m.response(st.eps_m, 0.0, geo.slot)
             sig_y_plus = sig_y1 - sig_y0
             sig_m_plus = sig_m1 - sig_m0
             dty = sig_y_plus @ geo.n
@@ -1104,11 +1461,12 @@ def _schur_local_sensitivity_kernel(
     factor_once: ti.template(),
     out: ti.template(),
     sens: ti.template(),
-    K_n: _F,
-    K_t: _F,
-    s0n: _F,
-    s0t: _F,
-    eta: _F,
+    chen: ti.template(),
+    K_n_arg: _F,
+    K_t_arg: _F,
+    s0n_arg: _F,
+    s0t_arg: _F,
+    eta_arg: _F,
 ):
     """The two off-diagonal local blocks of the reduced Schur complement.
 
@@ -1140,20 +1498,23 @@ def _schur_local_sensitivity_kernel(
         else:
             e = _gather_sym_strain(eps_bar, k)
             geo = _geometry_at(inp, k)
+            K_n, K_t, s0n, s0t, eta = _chen_at(
+                chen, geo.slot, K_n_arg, K_t_arg, s0n_arg, s0t_arg, eta_arg
+            )
             q = vec6(0.0)
             for i in ti.static(range(6)):
                 q[i] = out.q_l[k, i]
             st = _residual_ti(q, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
-            lin_y = law_y.linearize(st.eps_y, geo.g_y)
-            lin_m = law_m.linearize(st.eps_m, geo.g_m)
+            lin_y = law_y.linearize(st.eps_y, geo.g_y, geo.slot)
+            lin_m = law_m.linearize(st.eps_m, geo.g_m, geo.slot)
             G0, sig_q = _q_blocks_ti(law_y, law_m, lin_y, lin_m, geo)
             g_q = _jacobian_from_blocks(G0, geo, st.dt_ds)
 
             # dsigma_a/dg_a, exact since laws are affine in g; also dpsi_a^+/deps_a.
-            sig_y1, _a, _b, _c = law_y.response(st.eps_y, 1.0)
-            sig_y0, _d, _e2, _f = law_y.response(st.eps_y, 0.0)
-            sig_m1, _g, _h, _i = law_m.response(st.eps_m, 1.0)
-            sig_m0, _j, _k2, _l = law_m.response(st.eps_m, 0.0)
+            sig_y1, _a, _b, _c = law_y.response(st.eps_y, 1.0, geo.slot)
+            sig_y0, _d, _e2, _f = law_y.response(st.eps_y, 0.0, geo.slot)
+            sig_m1, _g, _h, _i = law_m.response(st.eps_m, 1.0, geo.slot)
+            sig_m0, _j, _k2, _l = law_m.response(st.eps_m, 0.0, geo.slot)
             sig_y_plus = sig_y1 - sig_y0
             sig_m_plus = sig_m1 - sig_m0
             sig_free_plus = sig_y_plus
@@ -1267,22 +1628,26 @@ def _tangent_split_kernel(
     law_y: ti.template(),
     law_m: ti.template(),
     out: ti.template(),
-    K_n: _F,
-    K_t: _F,
-    s0n: _F,
-    s0t: _F,
-    eta: _F,
+    chen: ti.template(),
+    K_n_arg: _F,
+    K_t_arg: _F,
+    s0n_arg: _F,
+    s0t_arg: _F,
+    eta_arg: _F,
 ):
     """:func:`_tangent_kernel` under a split: all blocks rebuilt at the converged closed set."""
     for k in range(n_vox):
         e = _gather_sym_strain(eps_bar, k)
         geo = _geometry_at(inp, k)
+        K_n, K_t, s0n, s0t, eta = _chen_at(
+            chen, geo.slot, K_n_arg, K_t_arg, s0n_arg, s0t_arg, eta_arg
+        )
         q = vec6(0.0)
         for i in ti.static(range(6)):
             q[i] = out.q_l[k, i]
         st = _residual_ti(q, e, law_y, law_m, geo, K_n, K_t, s0n, s0t, eta)
-        lin_y = law_y.linearize(st.eps_y, geo.g_y)
-        lin_m = law_m.linearize(st.eps_m, geo.g_m)
+        lin_y = law_y.linearize(st.eps_y, geo.g_y, geo.slot)
+        lin_m = law_m.linearize(st.eps_m, geo.g_m, geo.slot)
         G0, sig_q = _q_blocks_ti(law_y, law_m, lin_y, lin_m, geo)
         g_eps = mat6(0.0)
         sig_eps = mat6(0.0)
@@ -1317,6 +1682,8 @@ class LocalCZMDeviceInputs:
     #: ``dg_a/dd`` per voxel; 0.0 at allocation, which makes every exported derivative zero.
     dg_yarn: ti.Field
     dg_matrix: ti.Field
+    #: Per-voxel parameter slot (i32) of a multi-slot solver; ``None``: every voxel is slot 0.
+    slot: ti.Field | None = None
 
 
 @dataclass(frozen=True)
@@ -1432,7 +1799,9 @@ class LocalCZMDeviceResult:
     sigma_matrix: np.ndarray | None = None
 
 
-def allocate_device_inputs(n_voxels: int, *, fill_defaults: bool = True) -> LocalCZMDeviceInputs:
+def allocate_device_inputs(
+    n_voxels: int, *, fill_defaults: bool = True, slots: bool = False
+) -> LocalCZMDeviceInputs:
     """Dense SoA input record with the ``local_czm_fields._allocate_record`` shapes.
 
     ``fill_defaults`` sets the intact degradations (``g = 1``, ``dg = 0``), which launches
@@ -1456,6 +1825,10 @@ def allocate_device_inputs(n_voxels: int, *, fill_defaults: bool = True) -> Loca
     builder.dense(ti.i, n).place(
         a_gamma, f_yarn, f_matrix, z_accepted, g_yarn, g_matrix, dg_yarn, dg_matrix
     )
+    slot = None
+    if slots:
+        slot = ti.field(ti.i32)
+        builder.dense(ti.i, n).place(slot)
     builder.finalize()
     inputs = LocalCZMDeviceInputs(
         n_unit=n_unit,
@@ -1469,6 +1842,7 @@ def allocate_device_inputs(n_voxels: int, *, fill_defaults: bool = True) -> Loca
         g_matrix=g_matrix,
         dg_yarn=dg_yarn,
         dg_matrix=dg_matrix,
+        slot=slot,
     )
     if fill_defaults:
         fill_device_input_defaults(inputs)
@@ -1773,6 +2147,19 @@ def upload_degradation_slopes(inputs: LocalCZMDeviceInputs, dg_yarn, dg_matrix, 
     return k
 
 
+def upload_slots(inputs: LocalCZMDeviceInputs, slots) -> None:
+    """Set the per-voxel parameter slots of a record allocated with ``slots=True``."""
+    if inputs.slot is None:
+        raise ValueError("this record has no slot field; allocate it with slots=True")
+    arr = np.ascontiguousarray(slots, dtype=np.int32).reshape(-1)
+    n = int(inputs.slot.shape[0])
+    if arr.size > n:
+        raise ValueError(f"{arr.size} slots for a record of {n} voxels")
+    full = np.zeros(n, dtype=np.int32)
+    full[: arr.size] = arr
+    inputs.slot.from_numpy(full)
+
+
 def upload_strain(eps_field: ti.Field, eps_bar) -> int:
     """Push an ``(n, 3, 3)`` macrostrain block (raw; the kernel symmetrises)."""
     e = np.ascontiguousarray(eps_bar, dtype=np.float64).reshape(-1, 3, 3)
@@ -1854,7 +2241,7 @@ class LocalCZMDeviceSolver:
         self,
         C_yarn,
         C_matrix,
-        params: Chen2021HostParams,
+        params,
         *,
         split_yarn: str = "scalar",
         split_matrix: str = "scalar",
@@ -1862,13 +2249,43 @@ class LocalCZMDeviceSolver:
         residual_tol: float | None = None,
         scratch_voxels: int | None = None,
     ):
-        """``scratch_voxels`` allocates the block scratch (:meth:`allocate_scratch`) before the
+        """One solver over ``n_slots`` parameter slots.
+
+        ``C_yarn`` / ``C_matrix``: ``(3, 3, 3, 3)`` with one ``Chen2021HostParams`` (one
+        slot, as before 0.19), or ``(n_slots, 3, 3, 3, 3)`` with a sequence of ``n_slots``
+        params. A voxel takes slot ``inputs.slot[k]`` (a record allocated with
+        ``allocate_device_inputs(..., slots=True)``), or slot 0 in a record without slots.
+        Slot ``s`` has ``tol_s = 1e-10 * max(min(t0n_s, t0t_s), 1)`` unless ``residual_tol``
+        is given (then for every slot). Split laws take one slot only.
+
+        ``scratch_voxels`` allocates the block scratch (:meth:`allocate_scratch`) before the
         constituent laws upload their stiffness, so a caller can have every field allocated
         before the first kernel launch; ``None`` leaves it to the first :meth:`solve`."""
         c_y = np.ascontiguousarray(C_yarn, dtype=np.float64)
         c_m = np.ascontiguousarray(C_matrix, dtype=np.float64)
-        if c_y.shape != (3, 3, 3, 3) or c_m.shape != (3, 3, 3, 3):
-            raise ValueError("C_yarn / C_matrix must be (3, 3, 3, 3) tensors")
+        if c_y.shape == (3, 3, 3, 3) and c_m.shape == (3, 3, 3, 3):
+            if not isinstance(params, Chen2021HostParams):
+                raise TypeError("one stiffness pair takes one Chen2021HostParams")
+            slot_params = (params,)
+            c_y, c_m = c_y[None], c_m[None]
+        elif (
+            c_y.ndim == 5
+            and c_y.shape == c_m.shape
+            and c_y.shape[1:] == (3, 3, 3, 3)
+            and c_y.shape[0] >= 1
+        ):
+            slot_params = tuple(params)
+            if len(slot_params) != c_y.shape[0] or not all(
+                isinstance(p, Chen2021HostParams) for p in slot_params
+            ):
+                raise ValueError(
+                    f"{c_y.shape[0]} stiffness slots need {c_y.shape[0]} Chen2021HostParams"
+                )
+        else:
+            raise ValueError(
+                "C_yarn / C_matrix must be (3, 3, 3, 3) tensors or equal (n_slots, 3, 3, 3, 3) stacks"
+            )
+        n_slots = int(c_y.shape[0])
         self._blocks: LocalCZMDeviceBlocks | None = None
         self._blocks_capacity = 0
         laws = {"scalar": ScalarConstituentLaw, "modal_amor": ModalAmorConstituentLaw}
@@ -1877,21 +2294,47 @@ class LocalCZMDeviceSolver:
             getattr(laws.get(split), "state_dependent", False)
             for split in (split_yarn, split_matrix)
         )
+        if n_slots > 1 and (split_yarn != "scalar" or split_matrix != "scalar"):
+            raise ValueError("a solver with several slots takes scalar constituent laws only")
         self.factor_reuse = bool(FACTOR_REUSE) and not state_dependent
         if scratch_voxels is not None:
             if split_yarn not in laws or split_matrix not in laws:
                 raise ValueError(f"unknown constituent split; expected one of {CONSTITUENT_SPLITS}")
             self._allocate_blocks(1 if state_dependent else int(scratch_voxels))
-        self.law_y = constituent_law(c_y, split_yarn)
-        self.law_m = constituent_law(c_m, split_matrix)
+        self.n_slots = n_slots
+        #: Per-slot Chen table of a solver with several slots; ``None`` with one slot, whose
+        #: kernels take the parameters as launch arguments (the 0.18 kernels).
+        self.chen = ti.field(_F, shape=(n_slots, CHEN_COLUMNS)) if n_slots > 1 else None
+        if n_slots == 1:
+            self.law_y = constituent_law(c_y[0], split_yarn)
+            self.law_m = constituent_law(c_m[0], split_matrix)
+        else:
+            self.law_y = ScalarConstituentLaw(c_y)
+            self.law_m = ScalarConstituentLaw(c_m)
         self.split_yarn = str(split_yarn)
         self.split_matrix = str(split_matrix)
-        self.params = params
-        self.scale = float(min(params.t0n, params.t0t))
-        self.res_scale = max(self.scale, 1.0)
-        self.residual_tol = (
-            1.0e-10 * self.res_scale if residual_tol is None else float(residual_tol)
+        self.slot_params = slot_params
+        self.params = slot_params[0]
+        scales = [float(min(p.t0n, p.t0t)) for p in slot_params]
+        res_scales = [max(sc, 1.0) for sc in scales]
+        tols = [1.0e-10 * rs if residual_tol is None else float(residual_tol) for rs in res_scales]
+        table = np.array(
+            [
+                [float(p.K_n), float(p.K_t), float(p.s0n), float(p.s0t), float(p.eta), tol, rs]
+                for p, tol, rs in zip(slot_params, tols, res_scales, strict=True)
+            ],
+            dtype=np.float64,
         )
+        if self.chen is not None:
+            self.chen.from_numpy(table)
+        # Launch arguments: slot 0's values with one slot; unread placeholders with a table.
+        first = table[0] if self.chen is None else np.zeros(CHEN_COLUMNS)
+        self._law_args = tuple(float(v) for v in first[:5])
+        self._tol_args = (float(first[CHEN_RESIDUAL_TOL]), float(first[CHEN_RES_SCALE]))
+        #: Slot 0's values (the only slot of a one-slot solver).
+        self.scale = scales[0]
+        self.res_scale = res_scales[0]
+        self.residual_tol = tols[0]
         self.max_iter = int(max_iter)
 
     @property
@@ -1944,7 +2387,6 @@ class LocalCZMDeviceSolver:
         (``return_tangent`` or ``drive_derivative``); the kernels that read it run below, in
         this same call, so they never see a factor from another solve.
         """
-        p = self.params
         it = self.max_iter if max_iter is None else int(max_iter)
         blocks = self._scratch(inputs)
         store_factor = bool(blocks.factor_reuse and (return_tangent or drive_derivative))
@@ -1964,31 +2406,43 @@ class LocalCZMDeviceSolver:
             blocks,
             store_factor,
             out,
-            float(p.K_n),
-            float(p.K_t),
-            float(p.s0n),
-            float(p.s0t),
-            float(p.eta),
-            float(self.residual_tol),
-            float(self.res_scale),
+            self.chen,
+            *self._law_args,
+            *self._tol_args,
             it,
             int(_LS_MAX),
         )
-        law = (float(p.K_n), float(p.K_t), float(p.s0n), float(p.s0t), float(p.eta))
         if drive_derivative:
             # Before any early return: callers skipping the tangent may still want this.
             # On factor-reuse scratch it reads the factor stored above (store_factor is set).
             _drive_derivative_kernel(
-                int(n_voxels), eps_bar, inputs, self.law_y, self.law_m, blocks, out, *law
+                int(n_voxels),
+                eps_bar,
+                inputs,
+                self.law_y,
+                self.law_m,
+                blocks,
+                out,
+                self.chen,
+                *self._law_args,
             )
         if not return_tangent:
             return
         if self.rebuilds_blocks_per_iteration:
-            _tangent_split_kernel(int(n_voxels), eps_bar, inputs, self.law_y, self.law_m, out, *law)
+            _tangent_split_kernel(
+                int(n_voxels),
+                eps_bar,
+                inputs,
+                self.law_y,
+                self.law_m,
+                out,
+                self.chen,
+                *self._law_args,
+            )
         elif store_factor:
             _tangent_stored_factor_kernel(int(n_voxels), blocks, out)
         else:
-            _tangent_kernel(int(n_voxels), inputs, blocks, out, *law)
+            _tangent_kernel(int(n_voxels), inputs, blocks, out, self.chen, *self._law_args)
 
     def schur_sensitivity(
         self,
@@ -2004,7 +2458,6 @@ class LocalCZMDeviceSolver:
 
         Call after :meth:`solve` with the same inputs. ``strict`` raises if any voxel failed.
         """
-        p = self.params
         _schur_local_sensitivity_kernel(
             int(n_voxels),
             eps_bar,
@@ -2014,11 +2467,8 @@ class LocalCZMDeviceSolver:
             self.factor_reuse,
             out,
             sens,
-            float(p.K_n),
-            float(p.K_t),
-            float(p.s0n),
-            float(p.s0t),
-            float(p.eta),
+            self.chen,
+            *self._law_args,
         )
         if strict:
             bad = sens.failure_count()
@@ -2038,6 +2488,7 @@ class LocalCZMDeviceSolver:
 
 
 __all__ = [
+    "CHEN_COLUMNS",
     "FACTOR_REUSE",
     "STATS_ABNORMAL_VOXELS",
     "STATS_LAST_ABNORMAL",
@@ -2075,5 +2526,6 @@ __all__ = [
     "upload_constituent_degradation",
     "upload_degradation_slopes",
     "upload_device_inputs",
+    "upload_slots",
     "upload_strain",
 ]

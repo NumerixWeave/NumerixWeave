@@ -33,11 +33,12 @@ keywords:
   - phase-field
   - constitutive models
   - solvers
-# version is the repository-level release tag (public-beta-YYYY.MM). doi is the
+# version is the repository-level release tag (public-beta-YYYY.MM, with a
+# number behind it for a further release in the same month). doi is the
 # Zenodo concept DOI, which always resolves to the latest release; identifiers
 # lists the DOI of each archived release.
-version: public-beta-2026.12
-date-released: 2026-12-12
+version: public-beta-2026.12.2
+date-released: 2026-12-30
 doi: 10.5281/zenodo.25119540
 identifiers:
   - type: doi

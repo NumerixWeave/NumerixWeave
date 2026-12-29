@@ -62,7 +62,7 @@ def _print_headlines(results: list[Any], loadpath_id: int = LOADPATH_ID) -> None
     PF convergence is read off each stagger's own inner-solver
     ``fista_diagnostics[i]["converged"]`` (FISTA's box-constrained
     optimality check), NOT ``diagnostics["pff"]["converged"]``. That
-    outer flag is ``final_delta < stagger_tol`` — a cross-stagger
+    outer flag is ``final_delta < stagger_phi_tol`` — a cross-stagger
     fixed-point check meant for ``max_stagger > 1`` coupling. At
     ``max_stagger: 1`` (this demo, matching the proven demo 01/02
     recipe) it degenerates to "did phi stop changing this step", which

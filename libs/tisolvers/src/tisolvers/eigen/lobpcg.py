@@ -20,6 +20,13 @@ from .scales import INFINITY_BITS, SMALLEST_NORMAL_BITS, magnitude_bits
 
 @ti.data_oriented
 class LOBPCGSolver:
+    """Block LOBPCG for a few extreme eigenpairs of a matrix-free operator.
+
+    Runs on one rank only: it takes no reduction provider, so on fields split
+    between ranks its block inner products, Rayleigh quotients and residual norms
+    are rank-local and the eigenpairs are wrong.
+    """
+
     def __init__(
         self,
         layout,
@@ -747,11 +754,11 @@ class LOBPCGSolver:
         Drift is reset by a fresh basis application every ``image_refresh_interval``.
         """
         for i, j in self.AU:
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             zero = self.orth.opaque_zero()
             if self.status[None] == 0 and j < self.orth.rank[None]:
                 for k in range(self.c):
-                    image = 0.0
+                    image = ti.cast(0.0, ti.f64)
                     if k < self.b:
                         image = self.AX[i, k]
                     elif k < 2 * self.b:
@@ -787,7 +794,7 @@ class LOBPCGSolver:
                             )
             self.gram_partials[p, q, chunk] = lanes_total(acc, zero, self.orth.guarded)
         for p, q in self.projected.matrix:
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             zero = self.orth.opaque_zero()
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
@@ -827,7 +834,7 @@ class LOBPCGSolver:
     @ti.func
     def _update(self, full: ti.template(), metric: ti.template()):
         for i, j in self.next_X:
-            x, p, ax = 0.0, 0.0, 0.0
+            x, p, ax = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             if ti.static(metric):
                 self._update_metric_image_entry(i, j)
             if self.status[None] == 0:
@@ -838,12 +845,12 @@ class LOBPCGSolver:
                 for k in range(self.orth.rank[None]):
                     x += self.orth.basis[i, k] * self.projected.vectors[k, index]
                     ax += self.AU[i, k] * self.projected.vectors[k, index]
-                ap = 0.0
+                ap = ti.cast(0.0, ti.f64)
                 if ti.static(full):
                     if ti.static(self.reuse_operator_images and self.image_refresh_interval > 1):
                         # Form the search image from new directions directly;
                         # AX_new - AX_old Cx loses digits near convergence.
-                        correction = 0.0
+                        correction = ti.cast(0.0, ti.f64)
                         zero = self.orth.opaque_zero()
                         for k in range(self.b):
                             ap, correction = kahan_add(
@@ -897,7 +904,7 @@ class LOBPCGSolver:
         # Shares the update task; reads only orth.image and the projected vectors.
         if self.status[None] == 0:
             index = self._ritz_index(j)
-            bx = 0.0
+            bx = ti.cast(0.0, ti.f64)
             for k in range(self.orth.rank[None]):
                 bx += self.orth.image[i, k] * self.projected.vectors[k, index]
             self.BX[i, j] = bx
@@ -960,7 +967,12 @@ class LOBPCGSolver:
         for j in range(self.b):
             if self.reorthogonalized[None]:
                 zero = self.orth.opaque_zero()
-                numerator, nc, denominator, dc = 0.0, 0.0, 0.0, 0.0
+                numerator, nc, denominator, dc = (
+                    ti.cast(0.0, ti.f64),
+                    ti.cast(0.0, ti.f64),
+                    ti.cast(0.0, ti.f64),
+                    ti.cast(0.0, ti.f64),
+                )
                 for chunk in range(self.chunks):
                     numerator, nc = kahan_add(
                         numerator, nc, self.cert_partials[0, j, chunk], zero, self.orth.guarded
@@ -1033,7 +1045,7 @@ class LOBPCGSolver:
         for row, j, chunk in ti.ndrange(rows, self.b, self.chunks):
             acc = ti.Matrix.zero(ti.f64, 2, lanes)
             zero = self.orth.opaque_zero()
-            scale = 0.0
+            scale = ti.cast(0.0, ti.f64)
             if row < 3:
                 scale = self._certificate_scale(row, j)
             for step in range(256 // lanes):
@@ -1071,7 +1083,7 @@ class LOBPCGSolver:
     def _certificate_fold(self, image: ti.template(), metric: ti.template()):
         rows = ti.static(3 + 2 * self.b if metric else 3 + self.b)
         for row, j in ti.ndrange(rows, self.b):
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             zero = self.orth.opaque_zero()
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
@@ -1107,7 +1119,7 @@ class LOBPCGSolver:
                 nx = self.scales[2, j] * ti.sqrt(self.norm_sums[2, j])
                 denominator = na + ti.abs(self.values[j]) * nx
                 self.residuals[j] = nr
-                self.normalized_residuals[j] = nr / ti.max(denominator, 1e-300)
+                self.normalized_residuals[j] = nr / ti.max(denominator, ti.f64(1e-300))
                 self.converged[j] = ti.cast(
                     nr <= self.atol + self.rtol * denominator and nx > 0, ti.i32
                 )
@@ -1126,7 +1138,7 @@ class LOBPCGSolver:
             self.converged_count[None] += self.converged[j]
         # CONVERGED is terminal inside the loop; only the final certificate may revise it.
         if self.status[None] == 0 or (final and self.status[None] <= 2):
-            if self.converged_count[None] == self.nev and orthogonality[None] < 1e-8:
+            if self.converged_count[None] == self.nev and orthogonality[None] < ti.f64(1e-8):
                 self.status[None] = 1
             elif final:
                 self.status[None] = 2

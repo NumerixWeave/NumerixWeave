@@ -144,6 +144,9 @@ class ResourceLimits(BaseModel):
     memory_bytes: int | None = Field(default=None, gt=0)
     max_output_bytes: int | None = Field(default=None, gt=0)
     cpu_count: int | None = Field(default=None, gt=0)
+    #: Time between the request to stop and the kill. Absent means the service's own;
+    #: the service caps it, and shortens it when it is itself ending.
+    terminate_grace_seconds: float | None = Field(default=None, gt=0)
 
 
 class ArtifactDeclaration(BaseModel):
@@ -173,6 +176,8 @@ class RunSpec(BaseModel):
     keys a shell string would arrive under are rejected outright.
     """
 
+    # A provider can add ``diagnostics``, a list of ``Diagnostic``, with what the engineer
+    # should know about a case that can run. A case check shows them.
     model_config = ConfigDict(frozen=True, extra="allow")
 
     argv: tuple[str, ...]
@@ -184,6 +189,9 @@ class RunSpec(BaseModel):
     staging: tuple[StagingEntry, ...] = ()
     limits: ResourceLimits = ResourceLimits()
     artifacts: tuple[ArtifactDeclaration, ...] = ()
+    #: Give the program a standard input that ends when the run must end, instead of an
+    #: empty one. ``nw_capabilities.rank_guard`` needs it; nothing can be read from it.
+    lifeline: bool = False
 
     @model_validator(mode="after")
     def _structured_not_shelled(self) -> RunSpec:
@@ -238,6 +246,8 @@ class RunLog(BaseModel):
 
     stream: LogStream
     text: str
+    #: The process of a multi-process run that wrote it, when that is known.
+    rank: int | None = Field(default=None, ge=0)
 
 
 class RunArtifact(BaseModel):

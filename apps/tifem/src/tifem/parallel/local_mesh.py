@@ -1,4 +1,4 @@
-"""A rank's local HEX8 mesh, built from the global mesh arrays in piece order.
+"""A rank's local mesh, built from the global mesh arrays in piece order.
 
 Local node row ``i`` is global node ``node_ids[i]`` (ascending) and local element row ``j``
 is global element ``element_ids[j]`` (global order), the order of the rank's
@@ -7,29 +7,28 @@ keep the order they are listed in. A set named by a nodal load (``traction`` or
 ``body_force``, applied once per listed node) keeps only the nodes this rank owns, so each
 nodal load is applied once over all ranks. Every other set keeps all of its local nodes:
 essential conditions are replicated on every incident piece. A face on a cut looks like a
-boundary face to the piece's own connectivity, so the piece carries the faces of its elements
+boundary face to the piece's own connectivity, so a piece carries the faces of its elements
 that are exterior in the global mesh (``exterior_faces``), and face loads such as pressure
-take their faces from :func:`pressure_faces`; each exterior face is on exactly one rank, the
+take their faces from :func:`surface_faces`; each exterior face is on exactly one rank, the
 one holding its element.
 
 The flow of a distributed run:
 
-1. rank 0 reads :class:`GlobalMesh`, decomposes it (:func:`tifem.parallel.decomposition.
-   centroid_slab`) and writes each rank's :class:`LocalMesh` (:func:`write_local_meshes`);
+1. rank 0 reads :class:`GlobalMesh`, decomposes it (:mod:`tifem.parallel.decomposition`) and
+   writes each rank's :class:`LocalMesh` (:func:`write_local_meshes`);
    :func:`scatter_local_meshes` does this collectively and returns each rank its own piece;
-2. each rank writes its mesh file (:meth:`LocalMesh.write_abaqus`) and runs with
-   :func:`local_config`, the configuration pointed at that file and its own output directory;
-3. after the mesh is loaded, the manager calls :func:`mesh_order_problem` to check that the
-   loaded mesh has the piece's node and element order.
+2. each rank runs with :func:`local_config`, the configuration with its own conditions and
+   output directory, and ``MeshFactory`` builds the mesh from the piece's arrays
+   (:meth:`LocalMesh.to_meshio`) by the steps it takes after reading a file;
+3. the manager calls :func:`mesh_order_problem` to check that the built mesh has the piece's
+   node and element order.
 
 Coordinates stay in the units of the mesh file; ``mesh.scale_factor`` is applied when the
-local file is read, exactly as for the global file, and the file keeps every float64 bit
-(``%.17g``).
+mesh is built, exactly as for the global file.
 """
 
 from __future__ import annotations
 
-import io
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -39,14 +38,22 @@ from typing import Any
 import numpy as np
 
 from tidist.partition import NodePartition
-from tifem.Mesh.partition import check_hex8_mesh, hex8_exterior_faces, hex8_face_table
-from tifem.parallel.decomposition import CentroidSlab
+from tifem.Mesh.partition import (
+    CELL_TYPES,
+    FACE_TYPES,
+    HEX8_NODES,
+    check_mesh,
+    element_faces,
+    exterior_faces,
+    face_corners,
+    inverted_elements,
+)
+from tifem.parallel.decomposition import Decomposition
 
 NODAL_LOAD_TYPES = ("traction", "body_force")
 """Load types applied once per listed node: their sets keep only owned nodes on a piece."""
 
 PIECE_FILE = "piece.npz"
-MESH_FILE = "mesh.inp"
 
 
 def rank_directory(root: Path | str, rank: int) -> Path:
@@ -56,10 +63,13 @@ def rank_directory(root: Path | str, rank: int) -> Path:
 
 @dataclass(frozen=True, eq=False)
 class GlobalMesh:
-    """The arrays of a single-block HEX8 mesh file, in file order and file units.
+    """The arrays of a single-block mesh file (HEX8, HEX20, TET4, TET10 or 6-node wedges), in
+    file order and file units.
 
     ``element_sets`` maps a region ID (the integer ``tifem.Mesh.Mesh_base`` resolves a cell
     set name to) to its element rows; ``point_sets`` maps a node set name to its node rows.
+    ``region_names`` maps a region ID to the name of its cell set, and ``empty_regions`` the
+    number of a numbered cell set without cells to its name.
     ``dropped_surfaces`` names face sets the file carries; local meshes do not carry them.
     """
 
@@ -68,35 +78,48 @@ class GlobalMesh:
     element_sets: dict[int, np.ndarray] = field(default_factory=dict)
     point_sets: dict[str, np.ndarray] = field(default_factory=dict)
     dropped_surfaces: tuple[str, ...] = ()
+    region_names: dict[int, str] = field(default_factory=dict)
+    empty_regions: dict[int, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        points, connectivity = check_hex8_mesh(self.points, self.connectivity)
+        points, connectivity = check_mesh(self.points, self.connectivity)
         object.__setattr__(self, "points", points)
         object.__setattr__(self, "connectivity", connectivity)
 
     @classmethod
     def read(cls, path: Path | str) -> GlobalMesh:
-        """Read a mesh file with meshio, resolving cell sets to region IDs as tifem does.
+        """Read a mesh file (``read_mesh_file``), resolving cell sets to region IDs as tifem does.
 
         Raises:
-            ValueError: the file has no ``hexahedron`` block, or a second volume block.
+            ValueError: the file has no volume block of one of these element families, or a
+                second volume block.
         """
-        import meshio
+        from tifem.Mesh.Mesh_base import (
+            GMSH_BOUNDARY_TAGS,
+            _canonical_cell_type,
+            _resolve_region_id,
+            empty_regions,
+            table_cell_sets,
+        )
+        from tifem.Mesh.mesh_files import read_mesh_file
 
-        from tifem.Mesh.Mesh_base import _canonical_cell_type, _resolve_region_id
-
-        mesh = meshio.read(str(path))
+        mesh = read_mesh_file(path)
+        mesh.cell_sets.pop(GMSH_BOUNDARY_TAGS, None)
         volume = [c for c in mesh.cells if c.dim == 3]
-        if len(volume) != 1 or _canonical_cell_type(volume[0].type) != "hexahedron":
+        if len(volume) != 1 or _canonical_cell_type(volume[0].type) not in CELL_TYPES.values():
             kinds = [c.type for c in volume]
             raise ValueError(
-                f"{path}: centroid_slab needs exactly one hexahedron block, got {kinds}"
+                f"{path}: a decomposed run needs exactly one volume block of "
+                f"{', '.join(CELL_TYPES.values())} cells, got {kinds}"
             )
         block = volume[0].type
+        # Wedges run as table elements only, whose regions the reader names in its own way.
+        named = table_cell_sets(mesh, path) if block == "wedge" else mesh.cell_sets_dict
         element_sets: dict[int, np.ndarray] = {}
+        region_names: dict[int, str] = {}
         surfaces = []
         fallback = 0
-        for name, by_type in mesh.cell_sets_dict.items():
+        for name, by_type in named.items():
             rows = by_type.get(block)
             if rows is None or len(rows) == 0:
                 if any(len(v) for v in by_type.values()):
@@ -107,6 +130,10 @@ class GlobalMesh:
             if region in element_sets:
                 raise ValueError(f"{path}: two cell sets map to region ID {region}")
             element_sets[region] = np.asarray(rows, dtype=np.int64)
+            region_names[region] = name
+        # Kept as empty sets, so that every rank knows the region is no wrong name.
+        empty = empty_regions(named, region_names)
+        element_sets.update((region, np.empty(0, dtype=np.int64)) for region in empty)
         point_sets = {
             name: np.asarray(rows, dtype=np.int64) for name, rows in (mesh.point_sets or {}).items()
         }
@@ -116,6 +143,8 @@ class GlobalMesh:
             element_sets=element_sets,
             point_sets=point_sets,
             dropped_surfaces=tuple(sorted(surfaces)),
+            region_names=region_names,
+            empty_regions=empty,
         )
 
 
@@ -124,11 +153,10 @@ class LocalMesh:
     """One rank's mesh arrays in piece order, with its exchange rows.
 
     ``node_owners`` holds the owning rank of each local node; ``owned_rows_by_peer`` and
-    ``ghost_rows_by_owner`` are keyed by rank (labels equal ranks under centroid_slab).
-    ``exterior_faces`` lists ``(local element row, face)`` for every face of the piece's
-    elements on the boundary of the global mesh, face ``f`` being row ``f`` of
-    :func:`tifem.Mesh.partition.hex8_face_table`. Node sets the piece does not touch are
-    empty arrays.
+    ``ghost_rows_by_owner`` are keyed by rank. ``exterior_faces`` lists ``(local element row,
+    face)`` for every face of the piece's elements on the boundary of the global mesh, face
+    ``f`` being entry ``f`` of :func:`tifem.Mesh.partition.element_faces`. Node sets the piece
+    does not touch are empty arrays.
     """
 
     rank: int
@@ -218,46 +246,27 @@ class LocalMesh:
                 exterior_faces=data["exterior_faces"],
             )
 
-    def write_abaqus(self, path: Path | str) -> Path:
-        """Write the local mesh as an Abaqus ``.inp`` file that ``MeshFactory`` reads.
+    def to_meshio(self) -> Any:
+        """The piece as a ``meshio.Mesh``, what a mesh file of it would be read as.
 
-        Nodes and elements are numbered from 1 in local order; each element set is written
-        as ``*ELSET, ELSET=<region ID>`` and each non-empty node set under its own name.
-        Empty sets are not written (see :func:`local_config`).
+        Nodes, elements and the nodes of each element are in the piece's order, and each set
+        keeps its order and repeats. An element set is named by its region ID. Empty sets are
+        left out (see :func:`local_config`), and the piece has no face sets.
         """
-        buffer = io.StringIO()
-        buffer.write("*NODE\n")
-        ids = np.arange(1, len(self.points) + 1)
-        np.savetxt(
-            buffer,
-            np.column_stack((ids, self.points)),
-            fmt=["%d", "%.17g", "%.17g", "%.17g"],
-            delimiter=", ",
-        )
-        buffer.write("*ELEMENT, TYPE=C3D8\n")
-        np.savetxt(
-            buffer,
-            np.column_stack((np.arange(1, len(self.connectivity) + 1), self.connectivity + 1)),
-            fmt="%d",
-            delimiter=", ",
-        )
-        for region, rows in self.element_sets.items():
-            if len(rows):
-                _write_set(buffer, f"*ELSET, ELSET={region}", rows + 1)
-        for name, rows in self.point_sets.items():
-            if len(rows):
-                _write_set(buffer, f"*NSET, NSET={name}", rows + 1)
-        path = Path(path)
-        text = buffer.getvalue()
-        atomic_write(path, lambda stream: stream.write(text.encode()))
-        return path
+        import meshio
 
+        from tifem.Mesh.Mesh_base import _MESHIO_CELL_TYPE_ALIASES
 
-def _write_set(buffer: io.StringIO, header: str, ids: np.ndarray) -> None:
-    buffer.write(header + "\n")
-    ids = np.asarray(ids, dtype=np.int64)
-    for start in range(0, len(ids), 16):
-        buffer.write(", ".join(str(i) for i in ids[start : start + 16]) + "\n")
+        cell = CELL_TYPES[self.connectivity.shape[1]]
+        meshio_names = {tifem: name for name, tifem in _MESHIO_CELL_TYPE_ALIASES.items()}
+        return meshio.Mesh(
+            self.points,
+            [(meshio_names.get(cell, cell), self.connectivity)],
+            point_sets={name: rows for name, rows in self.point_sets.items() if len(rows)},
+            cell_sets={
+                str(region): [rows] for region, rows in self.element_sets.items() if len(rows)
+            },
+        )
 
 
 def atomic_write(path: Path, write: Callable[[Any], Any]) -> Path:
@@ -296,8 +305,8 @@ def build_local_mesh(
     ``owned_only_sets`` names the node sets that keep only owned nodes: pass the sets of the
     nodal loads, :func:`nodal_load_regions` of the config, or a node on a cut receives its
     load once per incident rank. Node sets the piece does not touch are kept as empty arrays.
-    ``exterior`` is :func:`tifem.Mesh.partition.hex8_exterior_faces` of the global mesh,
-    computed here when not given.
+    ``exterior`` is :func:`tifem.Mesh.partition.exterior_faces` of the global mesh, computed
+    here when not given.
 
     Raises:
         ValueError: the piece was not built from elements, does not list them in ascending
@@ -325,7 +334,7 @@ def build_local_mesh(
             local = local[owned[local]]
         point_sets[name] = local
     if exterior is None:
-        exterior = hex8_exterior_faces(mesh.connectivity)
+        exterior = exterior_faces(mesh.connectivity)
     local_rows, slots = np.nonzero(exterior[element_ids])
     return LocalMesh(
         rank=piece.label,
@@ -343,31 +352,56 @@ def build_local_mesh(
     )
 
 
-def pressure_faces(local: LocalMesh, node_rows: np.ndarray) -> np.ndarray:
-    """Outward-ordered exterior quads of ``local`` whose four nodes all lie in ``node_rows``.
+def surface_faces(local: LocalMesh, node_rows: np.ndarray) -> dict[str, np.ndarray]:
+    """Outward-ordered exterior faces of ``local`` whose nodes all lie in ``node_rows``.
 
-    The piece form of ``tifem.bc_loads.pressure.hex8_boundary_faces``: only faces exterior in
-    the global mesh are candidates, so a face on a cut never carries pressure, and each
-    exterior face is found on exactly one rank. Faces come in element order and then face
-    order, as in the serial search; the orientation is checked against the element centroid
-    in the same way. An empty array (not an error) when the piece has no such face; whether
-    the run has any is a collective question for the caller.
+    The piece form of ``tifem.bc_loads.pressure.hex8_boundary_faces``, for every element
+    family: only faces exterior in the global mesh are candidates, so a face on a cut never
+    carries a load, and each exterior face is found on exactly one rank. A quadratic face
+    needs its mid-side nodes in the set too. Faces come in element order and then face order,
+    as in the serial search. HEX8 faces are checked against the element centroid in the same
+    way. The faces of the other families are turned round where the element is inverted
+    (:func:`tifem.Mesh.partition.inverted_elements`): the corners of a curved quadratic face
+    can lie on the other side of the mean of the nodes. An array is empty (not an error) when
+    the piece has no such face; whether the run has any is a collective question for the caller.
 
     Returns:
-        ``(Nf, 4)`` int32 local node rows.
+        ``{face type: (Nf, n) int32 local node rows}`` for each face type of the element
+        family (:data:`tifem.Mesh.partition.FACE_TYPES`), corners first, then the mid-side
+        nodes as in :func:`tifem.Mesh.partition.element_faces`.
     """
     in_set = np.zeros(len(local.points), dtype=bool)
     in_set[np.asarray(node_rows, dtype=np.int64)] = True
-    elements, slots = local.exterior_faces[:, 0], local.exterior_faces[:, 1]
-    faces = local.connectivity[elements[:, None], hex8_face_table()[slots]]
-    keep = in_set[faces].all(axis=1)
-    faces, elements = faces[keep], elements[keep]
-    p = local.points[faces]
-    area = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
-    outward = p.mean(axis=1) - local.points[local.connectivity[elements]].mean(axis=1)
-    flip = np.einsum("ij,ij->i", area, outward) < 0.0
-    faces[flip] = faces[flip][:, ::-1]
-    return faces.astype(np.int32)
+    table = element_faces(local.connectivity.shape[1])
+    found = {}
+    for width in sorted({len(face) for face in table}):
+        nodes = np.array([face if len(face) == width else (0,) * width for face in table])
+        of_type = np.array([len(face) == width for face in table])
+        elements, slots = local.exterior_faces[of_type[local.exterior_faces[:, 1]]].T
+        faces = local.connectivity[elements[:, None], nodes[slots]]
+        keep = in_set[faces].all(axis=1)
+        faces, elements = faces[keep], elements[keep]
+        rows = local.connectivity[elements]
+        if rows.shape[1] == HEX8_NODES:
+            p = local.points[faces]
+            area = np.cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1])
+            outward = p.mean(axis=1) - local.points[rows].mean(axis=1)
+            flip = np.einsum("ij,ij->i", area, outward) < 0.0
+        else:
+            flip = inverted_elements(local.points, rows)
+        faces[flip] = faces[flip][:, _turned_round(width)]
+        found[FACE_TYPES[width]] = faces.astype(np.int32)
+    return found
+
+
+def _turned_round(width: int) -> list[int]:
+    """The order that lists a face of ``width`` nodes the other way round: the corners
+    backwards, each mid-side node still between the corners it lies between."""
+    corners = face_corners(width)
+    order = list(range(corners))[::-1]
+    if width > corners:
+        order += [*range(width - 2, corners - 1, -1), width - 1]
+    return order
 
 
 def nodal_load_regions(config: Any) -> frozenset[str]:
@@ -379,7 +413,7 @@ def nodal_load_regions(config: Any) -> frozenset[str]:
 def write_local_meshes(
     directory: Path | str,
     mesh: GlobalMesh,
-    decomposition: CentroidSlab,
+    decomposition: Decomposition,
     *,
     owned_only_sets: Iterable[str],
 ) -> list[Path]:
@@ -388,7 +422,7 @@ def write_local_meshes(
     ``owned_only_sets`` as for :func:`build_local_mesh`. Returns the files in rank order.
     """
     owned_only = tuple(owned_only_sets)
-    exterior = hex8_exterior_faces(mesh.connectivity)
+    exterior = exterior_faces(mesh.connectivity)
     paths = []
     for rank, piece in sorted(decomposition.pieces.items()):
         local = build_local_mesh(
@@ -409,7 +443,7 @@ def _agree(ctx: Any, error: str | None) -> None:
 def scatter_local_meshes(
     ctx: Any,
     directory: Path | str,
-    build: Callable[[], tuple[GlobalMesh, CentroidSlab]],
+    build: Callable[[], tuple[GlobalMesh, Decomposition]],
     *,
     owned_only_sets: Iterable[str],
 ) -> LocalMesh:
@@ -454,24 +488,49 @@ def _region_present(region: str, local: LocalMesh) -> bool:
     return rows is None or len(rows) > 0
 
 
-def local_config(
-    config: Any, local: LocalMesh, *, mesh_file: Path | str, output_directory: Path | str
-) -> Any:
-    """``config`` for one rank: its mesh file, its output directory, its own conditions.
+def _element_region_present(region: int, local: LocalMesh) -> bool:
+    rows = local.element_sets.get(int(region))
+    return rows is None or len(rows) > 0
 
-    A deep copy with ``mesh.file`` and ``output.directory`` replaced. Dirichlet conditions,
-    loads and initial velocities on a node set that is empty on this rank are dropped (on a
-    piece that does not touch the set they act on nothing; a load builder refuses an empty
-    set). A set the global mesh does not have is left in place, so the run still reports it
-    as missing.
+
+def local_config(config: Any, local: LocalMesh, *, output_directory: Path | str) -> Any:
+    """``config`` for one rank: its output directory and its own conditions.
+
+    A deep copy with ``output.directory`` replaced; ``mesh.file`` still names the global
+    mesh, which the ranks do not read. Dirichlet conditions, loads and initial velocities on
+    a node set that is empty on this rank are dropped (on a piece that does not touch the set
+    they act on nothing; a load builder refuses an empty set). Orientation assignments lose
+    the region IDs whose element set is empty on this rank, and an assignment left without
+    regions is dropped: the piece's mesh leaves out empty sets, so the orientation resolver
+    would take such a region for a typo. A node set or region the global mesh does not have
+    is left in place, so the run still reports it as missing.
+
+    ``debug.step_diagnostics_csv`` and ``debug.solver_iteration_csv`` keep their file names
+    but move into ``output_directory``, so that every rank writes its own rows to its own
+    file.
     """
     cfg = config.model_copy(deep=True)
-    cfg.mesh.file = Path(mesh_file)
     cfg.output.directory = Path(output_directory)
     bc = cfg.boundary_conditions
     bc.dirichlet = [d for d in bc.dirichlet if _region_present(d.region, local)]
     bc.loads = [load for load in bc.loads if _region_present(load.region, local)]
     bc.initial_velocity = [v for v in bc.initial_velocity if _region_present(v.region, local)]
+    for material in cfg.materials:
+        orientation = getattr(material, "orientation", None)
+        if orientation is None:
+            continue
+        kept = []
+        for assignment in orientation.assignments:
+            regions = [r for r in assignment.regions if _element_region_present(r, local)]
+            if regions:
+                assignment.regions = regions
+                kept.append(assignment)
+        orientation.assignments = kept
+    debug = getattr(cfg, "debug", None)
+    for name in ("step_diagnostics_csv", "solver_iteration_csv"):
+        csv_path = getattr(debug, name, None)
+        if csv_path is not None and Path(csv_path).name:
+            setattr(debug, name, Path(output_directory) / Path(csv_path).name)
     return cfg
 
 
@@ -481,16 +540,20 @@ def mesh_order_problem(mesh: Any, local: LocalMesh, *, scale_factor: float | Non
     ``mesh`` is a ``tifem.Mesh.Mesh_base.MeshClass_base`` (or anything with
     ``get_connectivity_per_type()`` and ``XYZnp``); ``scale_factor`` is ``mesh.scale_factor``
     of the config it was read with. The comparison is exact: the same element type block,
-    the same connectivity rows and the same coordinates to the bit. The result is a local
-    fact; the caller agrees on it collectively.
+    the same connectivity rows (in the table's node order when the mesh was built for a table
+    element with a cell of its own) and the same coordinates to the bit. The result is a
+    local fact; the caller agrees on it collectively.
     """
     blocks = mesh.get_connectivity_per_type()
     if len(blocks) != 1:
         return f"rank {local.rank}: the mesh has {len(blocks)} element blocks, expected one"
     connectivity = np.asarray(next(iter(blocks.values())))
-    if connectivity.shape != local.connectivity.shape or not np.array_equal(
-        connectivity, local.connectivity
-    ):
+    expected, table = local.connectivity, getattr(mesh, "_table", None)
+    if table is not None:
+        from tifem.Mesh.table_cells import to_table_order
+
+        expected = to_table_order(expected, table)
+    if not np.array_equal(connectivity, expected):
         return f"rank {local.rank}: the mesh connectivity differs from its piece"
     points = local.points * scale_factor if scale_factor else local.points
     xyz = np.asarray(mesh.XYZnp)
@@ -500,7 +563,6 @@ def mesh_order_problem(mesh: Any, local: LocalMesh, *, scale_factor: float | Non
 
 
 __all__ = [
-    "MESH_FILE",
     "NODAL_LOAD_TYPES",
     "PIECE_FILE",
     "GlobalMesh",
@@ -509,8 +571,8 @@ __all__ = [
     "local_config",
     "mesh_order_problem",
     "nodal_load_regions",
-    "pressure_faces",
     "rank_directory",
     "scatter_local_meshes",
+    "surface_faces",
     "write_local_meshes",
 ]

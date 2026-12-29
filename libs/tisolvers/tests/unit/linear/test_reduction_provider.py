@@ -30,6 +30,7 @@ from tisolvers.linear import (
     LayoutSpec,
     LinearSolverBase,
     MINRESSolver,
+    SparseDirectSolver,
 )
 from tisolvers.nonlinear import (
     ArcLengthSolver,
@@ -305,6 +306,7 @@ UNROUTED = {
     "GMRESSolverFused": lambda red: GMRESSolverFused(LAYOUT, reductions=red),
     "GMRESSolverFusedV2": lambda red: GMRESSolverFusedV2(LAYOUT, reductions=red),
     "FGMRESSolver": lambda red: FGMRESSolver(LAYOUT, reductions=red),
+    "SparseDirectSolver": lambda red: SparseDirectSolver(LAYOUT, reductions=red),
     "FISTASolver": lambda red: FISTASolver(DAMAGE_LAYOUT, reductions=red),
     "PDASCGSolver": lambda red: PDASCGSolver(DAMAGE_LAYOUT, reductions=red),
     "PDASVISolver": lambda red: PDASVISolver(DAMAGE_LAYOUT, reductions=red),

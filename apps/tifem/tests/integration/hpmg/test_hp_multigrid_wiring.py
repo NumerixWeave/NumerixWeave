@@ -59,6 +59,15 @@ class TestSchema:
                 hp_multigrid={"theta": 0.08, "not_a_real_key": 7},
             )
 
+    def test_hp_multigrid_refresh_route(self):
+        """refresh_route defaults to 'auto', accepts 'host' and nothing else."""
+        from tifem.Sim_managers.config.schema import HpMultigridOptions
+
+        assert HpMultigridOptions().refresh_route == "auto"
+        assert HpMultigridOptions(refresh_route="host").refresh_route == "host"
+        with pytest.raises(ValidationError):
+            HpMultigridOptions(refresh_route="device")
+
     def test_hp_multigrid_missing_options_block_rejected(self):
         """preconditioner=hp_multigrid without an options block fails."""
         from tifem.Sim_managers.config.schema import MechanicalSolverConfig
@@ -202,7 +211,7 @@ def _ti_f64():
     ti.init(default_fp=ti.f64, arch=ti.cpu)
 
 
-def _wire(fe_operators=None, refresh=None):
+def _wire(fe_operators=None, refresh=None, refresh_route=None):
     """Run the hp_multigrid wiring helper against a mocked SolverSet, returning
     (solvers, sim, mesh, constrained_nodes, conn, nnodes, dim)."""
     from types import SimpleNamespace
@@ -233,6 +242,7 @@ def _wire(fe_operators=None, refresh=None):
                     num_levels=10,
                     near_nullspace=True,
                     **({"refresh": refresh} if refresh else {}),
+                    **({"refresh_route": refresh_route} if refresh_route else {}),
                 ),
             )
         )
@@ -254,6 +264,28 @@ def _wire(fe_operators=None, refresh=None):
 
 
 class TestComponentWiring:
+    def test_refresh_route_is_chosen_at_wiring(self, _ti_f64):
+        """The route is decided before the first solve; 'host' records why on the backend.
+        Where the device route is not qualified, as on the CPU, 'auto' stays on the host too."""
+        from tisolvers.linear import EngineSpGEMMNumericRefresh, TaichiRAPNumericRefresh
+        from tisolvers.linear.engine_rap import refresh_path
+
+        solvers, *_ = _wire(refresh_route="host")
+        prec = solvers.preconditioner
+        assert type(prec.numeric_backend) is TaichiRAPNumericRefresh
+        assert prec.numeric_backend.last_fallback_reason == "hp_multigrid.refresh_route is 'host'"
+        assert prec.device_fine_source is None
+        solvers, *_ = _wire()
+        prec = solvers.preconditioner
+        path, _ = refresh_path(prec.dtype)
+        if path == "native":
+            assert type(prec.numeric_backend) is EngineSpGEMMNumericRefresh
+            assert prec.device_fine_source is not None
+        else:
+            assert prec.device_fine_source is None
+            assert prec.numeric_backend.last_fallback_reason
+        assert not hasattr(prec, "enable_device_tangent_assembly")
+
     def test_revision_provider_is_the_mechanical_tangent_revision(self, _ti_f64):
         """#899: the AMG setup is keyed on the mechanical operator's tangent revision."""
         from types import SimpleNamespace

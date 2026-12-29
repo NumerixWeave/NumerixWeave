@@ -66,6 +66,20 @@ def test_write_vtu_with_point_and_cell_data(tmp_path):
         assert token in content
 
 
+def test_write_vtu_declares_the_number_type_of_each_array(tmp_path):
+    meshio = pytest.importorskip("meshio")
+    pts = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]], np.float32)
+    conn = np.array([[0, 1, 2, 3], [1, 4, 5, 2]], dtype=np.int32)
+    ids = np.arange(1, 7, dtype=np.int32)[:, None]
+    cell = {"q": np.array([[0.5], [1.5]]), "flag": np.array([[1], [0]], dtype=np.int8)}
+    out = tmp_path / "types.vtu"
+    VTUWriter.write_vtu(out, pts, conn, np.array([9, 9], dtype=np.uint8), {"id": ids}, cell)
+    back = meshio.read(out)
+    np.testing.assert_array_equal(np.ravel(back.point_data["id"]), ids.ravel())
+    np.testing.assert_array_equal(np.ravel(back.cell_data["q"][0]), [0.5, 1.5])
+    np.testing.assert_array_equal(np.ravel(back.cell_data["flag"][0]), [1, 0])
+
+
 def test_write_pvd_lists_entries(tmp_path):
     pvd = tmp_path / "series.pvd"
     VTUWriter.write_pvd(pvd, [(0.0, "step_000000.vtu"), (1.0, "step_000001.vtu")])
@@ -113,6 +127,84 @@ def test_vtu_files_named_by_time_and_step(tmp_path):
     assert (out_dir / expected_name).exists()
     assert not (out_dir / "step_000000.vtu").exists()
     assert expected_name in (out_dir / "series.pvd").read_text(encoding="utf-8")
+
+
+def _drop_from_manifest(dump_dir, key):
+    manifest = dump_dir / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data.pop(key)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_manifest_without_the_node_count_is_refused(tmp_path):
+    dump_dir = tmp_path / "dump"
+    _write_hex_dump(dump_dir, [(0, 1.0, 1.0)])
+    _drop_from_manifest(dump_dir, "nverts")
+    with pytest.raises(ValueError, match="does not give nverts"):
+        VTUAssembler(dump_dir)
+
+
+def test_an_old_dump_of_hexahedra_without_the_point_count_converts_with_a_warning(tmp_path):
+    """Dumps written before the manifest gave ``nGP`` hold 8-point hexahedra: the files are
+    the same as with the count."""
+    dump_dir = tmp_path / "dump"
+    _one_element_dump(dump_dir, "hex8")
+    now = VTUAssembler(dump_dir, tmp_path / "now").assemble()
+    _drop_from_manifest(dump_dir, "nGP")
+    with pytest.warns(UserWarning, match="does not give nGP; its 8-node hexahedra are read"):
+        assembler = VTUAssembler(dump_dir, tmp_path / "old")
+    assert assembler.nGP == 8
+    old = assembler.assemble()
+    names = sorted(path.name for path in now.iterdir())
+    assert len(names) == 3  # the cells, the point cloud and the series
+    assert sorted(path.name for path in old.iterdir()) == names
+    assert b'Name="q_cell_spr"' in (now / "time_0.000000000000e00_step_000000.vtu").read_bytes()
+    for name in names:
+        assert (old / name).read_bytes() == (now / name).read_bytes()
+
+
+def test_a_dump_of_other_cells_without_the_point_count_is_refused(tmp_path):
+    dump_dir = tmp_path / "dump"
+    _one_element_dump(dump_dir, "wedge6")
+    _drop_from_manifest(dump_dir, "nGP")
+    with pytest.raises(ValueError, match="does not give nGP, the number of integration points"):
+        VTUAssembler(dump_dir)
+
+
+@pytest.mark.parametrize("name", ["stress", "p", "q_gp", "strain_gp"])
+def test_the_spr_array_never_takes_the_name_of_the_cell_average(name):
+    assembler = VTUAssembler.__new__(VTUAssembler)
+    assembler.Ne, assembler.nGP = 2, 8
+    averages = assembler._gp_to_cell_avg(name, np.ones((2, 8, 6), dtype=np.float32))
+    (spr,) = VTUAssembler._spr_names([name]).values()
+    assert set(averages) and spr not in averages
+    assert spr.endswith("_cell_spr")
+
+
+def test_the_spr_name_of_a_field_leaves_the_names_of_other_fields_alone():
+    names = ["p", "p_cell_spr", "p_gp", "p_gp_gp"]
+    spr = VTUAssembler._spr_names(names, reserved=["p_gp_cell_spr"])
+    assert len(set(spr.values())) == len(names)
+    assert not set(spr.values()) & {*names, "p_cell", "p_gp_cell", "p_gp_cell_spr"}
+
+
+def test_the_spr_arrays_of_p_and_p_gp_have_names_of_their_own():
+    assembler = VTUAssembler.__new__(VTUAssembler)
+    assembler.Ne, assembler.nGP = 2, 6
+    names = ["p", "p_gp", "stress_gp", "q"]
+    spr = VTUAssembler._spr_names(names)
+    assert spr == {
+        "p": "p_cell_spr",
+        "p_gp": "p_gp_cell_spr",
+        "stress_gp": "stress_cell_spr",
+        "q": "q_cell_spr",
+    }
+    averages = [
+        key
+        for name in names
+        for key in assembler._gp_to_cell_avg(name, np.ones((2, 6), dtype=np.float32))
+    ]
+    assert len({*spr.values(), *averages}) == 2 * len(names)
 
 
 def test_expand_voigt6_to_9_is_row_major_symmetric():
@@ -163,3 +255,72 @@ def test_spr_method_from_string(name, method):
 def test_spr_method_unknown_string_raises():
     with pytest.raises(ValueError, match="Unknown SPR method"):
         SPRMethod.from_string("invalid_method")
+
+
+def _one_element_dump(dump_dir, cell):
+    """A dump of one HEX8 or one 6-node wedge with a point field ``q`` linear in ``x``;
+    returns the number of points of the element. The wedge carries its point rule, written
+    for its nodes in the order of the connectivity."""
+    from _helpers import wedge_mesh as wm
+
+    from tifem.IOPost.Output_New import FastDumpManager
+
+    if cell == "hex8":
+        nodes = np.array(
+            [
+                [0, 0, 0],
+                [1, 0, 0],
+                [1, 1, 0],
+                [0, 1, 0],
+                [0, 0, 1],
+                [1, 0, 1],
+                [1, 1, 1],
+                [0, 1, 1],
+            ],
+            dtype=float,
+        )
+        conn, code, quadrature = np.arange(8)[None, :], 12, None
+        points = QuadratureTable(nv=8, nGP=8).Ng.astype(float) @ nodes
+    else:
+        nodes, conn, _ = wm.wedge_grid(1, 1, 1)
+        nodes, conn, code = nodes[conn[0]], np.arange(6)[None, :], 13
+        shapes = [wm.shape(*point) for point in wm.POINTS]
+        quadrature = {
+            "points": wm.POINTS,
+            "weights": [1.0 / 6.0] * 6,
+            "N": [N for N, _ in shapes],
+            "dN": [dN for _, dN in shapes],
+        }
+        points = np.array([N for N, _ in shapes]) @ nodes
+    n_points = len(points)
+    writer = FastDumpManager(dump_dir, nGP=n_points, use_async=False, quadrature=quadrature)
+    writer.write_mesh_once(nodes, conn, np.array([code], dtype=np.uint8))
+    writer.begin_step(0, time=0.0, dt=1.0)
+    writer.dump_field((1.0 + points[:, 0])[None, :], "q")
+    writer.end_step()
+    writer.close()
+    return n_points
+
+
+@pytest.mark.parametrize("cell", ["hex8", "wedge6"])
+def test_spr_runs_on_a_mesh_of_one_element(tmp_path, capsys, cell):
+    """The patch statistics have a buffer of their own: on a mesh of fewer than three
+    elements they do not write past the per-element one (Taichi's debug mode checks)."""
+    import taichi as ti
+
+    ti.reset()
+    ti.init(arch=ti.cpu, debug=True)
+    try:
+        n_points = _one_element_dump(tmp_path / "dump", cell)
+        assembler = VTUAssembler(tmp_path / "dump")
+        out_dir = assembler.assemble(deformed=False, gp_mode="none")
+        # every node lies in the one element: its patch holds that element's points
+        assert assembler._spr.patch_row_stats() == (n_points, n_points, n_points)
+        assert f"patch rows (max/min/avg): {n_points} {n_points} {float(n_points)}" in (
+            capsys.readouterr().out
+        )
+        assert len(list(out_dir.glob("*.vtu"))) == 1
+        # the recovered values of the last field, written as q_cell_spr
+        assert np.isfinite(assembler.cell_out.to_numpy()).all()
+    finally:
+        ti.reset()

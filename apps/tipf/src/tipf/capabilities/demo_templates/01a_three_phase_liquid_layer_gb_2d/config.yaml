@@ -1,0 +1,94 @@
+version: "2.0"
+name: 01a_three_phase_liquid_layer_gb_2d
+
+# Physics from examples/pf/legacy_analysis/cases/Case_1.yaml (Initialization_case: CASE_2).
+# Domain shrunk to 60x30 nm for CI tractability (plan B.4.9 table).
+# Upstream domain was 1000x100 nm; all physics parameters unchanged.
+
+grid:
+  dims: 2
+  physical_domain:
+  - 6.0e-08   # 60 nm
+  - 3.0e-08   # 30 nm
+  space_step: 1.0e-09
+  stencil_scheme: 3
+  n_cells_interface: 14
+
+# Schema v2 field-keyed boundary policies. Homogeneous Neumann (zero-flux) on
+# every active 2-D face for both the phase-fraction vector `phis` and the
+# concentration `c` (independent per-field maps carrying identical values here).
+bc:
+  fields:
+    phis:
+      x_min: {kind: neumann}
+      x_max: {kind: neumann}
+      y_min: {kind: neumann}
+      y_max: {kind: neumann}
+    c:
+      x_min: {kind: neumann}
+      x_max: {kind: neumann}
+      y_min: {kind: neumann}
+      y_max: {kind: neumann}
+
+materials:
+  n_phases: 3
+  n_species: 1
+  gas_constant: 8.31446
+  molar_volume: 1.0e-05
+  solvent_melting_temp: 1000.0
+  interactions:
+    "12":
+      interface_energy: 1.0
+      mobility: 1.0e-14
+      antitrapping_correction: false
+      mobility_correction: false
+    "13":
+      interface_energy: 1.0
+      mobility: 1.0e-12
+      antitrapping_correction: true
+      mobility_correction: true
+    "23":
+      interface_energy: 1.0
+      mobility: 1.0e-12
+      antitrapping_correction: true
+      mobility_correction: true
+  phase_species:
+    "1_1":
+      diffusion: 1.0e-12
+      slope: -10000.0
+    "2_1":
+      diffusion: 1.0e-12
+      slope: -10000.0
+    "3_1":
+      diffusion: 1.0e-10
+      slope: -105.0
+
+time:
+  dt: 1.0e-09
+  n_steps: 5000
+
+# Model-level initial state (SimConfig physics block). initial_condition selects
+# the KKS InitialConditionRegistry case (CASE_2); temperature is the uniform
+# isothermal T [K] seeded into the KKS temperature field.
+physics:
+  model: multiphase_kks
+  initial_condition: CASE_2
+  temperature: 900.0
+
+solver:
+  kind: explicit_fd
+  newton_max_iter: 100
+  newton_norm_tol: 1.0e-06
+  newton_res_tol: 1.0e-06
+
+output:
+  directory: results/
+  frequency: 1000
+  format: npz
+  fields:
+  - phis
+  - c
+  handoff: both
+
+optimization:
+  ti_type: f64

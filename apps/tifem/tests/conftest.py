@@ -106,6 +106,11 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "tier_d: Benchmark/regression tests")
     config.addinivalue_line("markers", "slow: Slow tests (> 10s)")
     config.addinivalue_line("markers", "gpu: Requires GPU")
+    config.addinivalue_line(
+        "markers",
+        "small_models: compile without the control-flow optimization and run on four threads "
+        "(needs fresh_taichi_cpu_runtime_per_test)",
+    )
 
 
 def pytest_collection_modifyitems(items):
@@ -262,6 +267,12 @@ def fresh_taichi_cpu_runtime_per_test(taichi_initialized, request):
             # Some manager builders reinitialize Taichi between the two solves.
             if request.node.get_closest_marker("bit_identity"):
                 env.setenv("TI_FAST_MATH", "0")
+            if request.node.get_closest_marker("no_cfg_optimization"):
+                env.setenv("TI_CFG_OPTIMIZATION", "0")
+            if request.node.get_closest_marker("small_models"):
+                env.setenv("TI_CFG_OPTIMIZATION", "0")
+                # They also compile the kernels; waking more of them costs a small loop its time.
+                env.setenv("TI_CPU_MAX_NUM_THREADS", "4")
             ti.init(default_fp=ti.f64, arch=ti.cpu)
             yield ti
     finally:

@@ -79,6 +79,13 @@ def set_path_override(path: str | None) -> str | None:
     return previous
 
 
+def path_override() -> str | None:
+    """The path forced by :func:`set_path_override`, or ``None``. A caller whose qualified
+    set is empty can return its reference path when this is ``None`` without probing the
+    engine, since :func:`select_path` would then return ``"reference"`` anyway."""
+    return _override
+
+
 def select_path(
     operation: str, qualified, *, dtype: str, arch: str, differentiated: bool = False, **query
 ) -> str:

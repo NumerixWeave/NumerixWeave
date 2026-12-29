@@ -1,8 +1,8 @@
-"""Unified matrix-free FE operator interface for single-field and block multi-field systems.
+"""Unified matrix-free FE operator interface for single-field systems.
 
-Entry points: :class:`FEOperatorBase`, :class:`FEOpWork`, :class:`BlockLayout`,
-:class:`LayoutSpec`, :class:`SwitchableFEOperator`, :class:`BlockOperator`,
-:class:`CouplingOperatorBase`, :class:`BCHandler`, and the integrator adapters.
+Entry points: :class:`FEOperatorBase`, :class:`FEOpWork`, :class:`LayoutSpec`,
+:class:`SwitchableFEOperator`, :class:`BCHandler`, and the integrator adapters. Systems of
+several fields use ``tisolvers.nonlinear.BlockOperator``.
 """
 
 from .adapters import (
@@ -14,9 +14,7 @@ from .adapters import (
 )
 from .base import FEOperatorBase, FEOpWork
 from .bc import BCHandler
-from .block import BlockOperator
-from .couplings import CouplingOperatorBase
-from .layouts import BlockLayout, LayoutSpec
+from .layouts import LayoutSpec
 from .switchable import SwitchableFEOperator
 from .tangent_csr import (
     MixedElementAssemblyError,
@@ -27,9 +25,6 @@ from .tangent_csr import (
 
 __all__ = [
     "BCHandler",
-    "BlockLayout",
-    "BlockOperator",
-    "CouplingOperatorBase",
     "FEOpWork",
     "FEOperatorBase",
     "LayoutSpec",

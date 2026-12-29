@@ -314,10 +314,13 @@ def spgemm_product(A, B, dtype=ti.f64):
 
 
 def galerkin_rap(A, P, dtype=ti.f64):
-    """Galerkin coarse operator ``A_c = P^T A P`` as ``NpCSR`` (sorted, symmetrised, zeros dropped).
+    """Galerkin coarse operator ``A_c = P^T A P`` as ``NpCSR`` (sorted, symmetrised, zeros kept).
 
     Computed as ``R @ (A @ P)`` with the structural transpose ``R = P^T``, then
-    ``0.5 (A_c + A_c^T)`` to remove triple-product round-off.
+    ``0.5 (A_c + A_c^T)`` to remove triple-product round-off. Entries that come out
+    exactly zero stay stored, so the pattern of ``A_c`` depends only on the patterns
+    of ``A`` and ``P``: a numeric refresh over a fixed ``P`` keeps every coarse
+    pattern, and the V-cycle is refreshed in place instead of rebuilt.
     """
     from ._csr import NpCSR, as_npcsr
 
@@ -355,7 +358,5 @@ def galerkin_rap(A, P, dtype=ti.f64):
     A_c = NpCSR((ac_data, ac_indices, ac_indptr), shape=(n_coarse, n_coarse))
     A_c.sort_indices()
     A_c = 0.5 * (A_c + A_c.T)
-    A_c.sort_indices()
-    A_c.eliminate_zeros()
     A_c.sort_indices()
     return A_c

@@ -26,9 +26,13 @@ from nw_capabilities.contracts import (
     Workflow,
     WorkflowStep,
 )
+from nw_capabilities.experimental import OPT_IN_FIELD
+from nw_capabilities.strict_yaml import about_case
 from tifft.Sim_managers.config.loader import ConfigLoader
 
+from .demo_sources import demo_tree
 from .documents import APP_ID, DOCUMENT_VERSION
+from .guided_setup import seed_groups
 
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
 _DEMO_HEADING = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
@@ -338,8 +342,9 @@ def build_catalogs() -> tuple[Catalog, ...]:
             (
                 _entry(
                     "Elastic",
-                    "Isotropic elastic",
-                    "Bulk/shear or Young's-modulus/Poisson-ratio parameterization.",
+                    "Elastic",
+                    "Isotropic with bulk/shear or Young's-modulus/Poisson-ratio values, or "
+                    "anisotropic with a 6x6 stiffness (model: anisotropic).",
                     _evidence(
                         EvidenceKind.DEMO,
                         "examples/fft/demos/03_linear_elasticity_homogenization/config.yaml",
@@ -358,7 +363,8 @@ def build_catalogs() -> tuple[Catalog, ...]:
                 _entry(
                     "ElasticAnisotropic",
                     "Anisotropic elastic",
-                    "Material-frame anisotropic elastic law with the oriented stateless route.",
+                    "Finite-strain anisotropic elastic law in the material frame; the same law as "
+                    "type Elastic with an anisotropic Elastic block.",
                     _evidence(
                         EvidenceKind.TEST,
                         "apps/tifft/tests/integration/aniso/test_stateless_oriented_route.py",
@@ -965,7 +971,36 @@ def build_catalogs() -> tuple[Catalog, ...]:
     )
 
 
+#: Folder and file of a demo -> the title that a user picks it by.
+DEMO_TITLES: dict[str, str] = {
+    "01_elastic_pff_random_spheres/config.yaml": (
+        "Penny crack held fixed in a matrix with random spheres"
+    ),
+    "01_elastic_pff_random_spheres/config_wu_pfczm_24.yaml": (
+        "Wu cohesive crack law in a matrix with random spheres"
+    ),
+    "02_constrained_damage/config.yaml": "Crack growth through a matrix with random spheres",
+    "03_linear_elasticity_homogenization/config.yaml": (
+        "Stiff cube in an elastic matrix under shear"
+    ),
+    "04_linear_elasticity_spheres/config.yaml": (
+        "Stiff random spheres in an elastic matrix under shear"
+    ),
+    "05_hyperelasticity_homogenization/config.yaml": (
+        "Stiff cube in a hyperelastic matrix under large shear"
+    ),
+    "06_woven_fibre_orientation/config.yaml": "Woven ply with hyperelastic fiber tows under shear",
+    "06_woven_fibre_orientation/config_hill.yaml": "Woven ply with plastic Hill tows under shear",
+    "07_anisotropic_plasticity/config.yaml": "Two plastic phases with Hill48 anisotropy",
+    "07_seeded_damage_npz/config.yaml": "Crack growth from a notch read from a file",
+}
+
+
 def _title(path: Path) -> str:
+    """The title in ``DEMO_TITLES``; else the heading of the README, else the folder name."""
+    title = DEMO_TITLES.get(f"{path.parent.name}/{path.name}")
+    if title is not None:
+        return title
     readme = path.parent / "README.md"
     if readme.is_file():
         match = _DEMO_HEADING.search(readme.read_text(encoding="utf-8"))
@@ -978,12 +1013,18 @@ def _portable(path: Path, repository_root: Path) -> str:
     return path.resolve().relative_to(repository_root.resolve()).as_posix()
 
 
-def _test_evidence(repository_root: Path, source_path: Path) -> tuple[EvidenceRef, ...]:
+def _test_evidence(
+    repository_root: Path | None, source_path: Path, relative: str
+) -> tuple[EvidenceRef, ...]:
     """Discover tests mentioning a demo path/name instead of maintaining an allowlist."""
-    relative = _portable(source_path, repository_root)
+    if repository_root is None:
+        return ()
     demo_name = source_path.parent.name
     matches: list[EvidenceRef] = []
-    for test_path in sorted((repository_root / "apps/tifft/tests").rglob("test_*.py")):
+    tests_root = repository_root / "apps/tifft/tests"
+    if not tests_root.is_dir():
+        return ()
+    for test_path in sorted(tests_root.rglob("test_*.py")):
         text = test_path.read_text(encoding="utf-8")
         if relative in text or demo_name in text:
             matches.append(_evidence(EvidenceKind.TEST, _portable(test_path, repository_root)))
@@ -993,7 +1034,8 @@ def _test_evidence(repository_root: Path, source_path: Path) -> tuple[EvidenceRe
 def _classification(
     document: dict[str, Any],
     source_path: Path,
-    repository_root: Path,
+    repository_root: Path | None,
+    relative: str,
 ) -> tuple[
     tuple[str, ...],
     tuple[EvidenceRef, ...],
@@ -1005,20 +1047,24 @@ def _classification(
     categories: list[str] = []
     notes: list[str] = []
     try:
-        ConfigLoader.from_dict(document, source=_portable(source_path, repository_root))
+        ConfigLoader.from_dict(document, source=relative)
     except Exception as exception:
         validation_status = "broken"
         notes.append(f"Authoritative configuration evaluation rejected this template: {exception}")
     else:
         validation_status = "valid"
-        if (source_path.parent / "run.py").is_file():
+        # The wheel ships the case files, not the demo drivers. A checkout still
+        # looks for run.py; a packaged tree treats a valid demo as runnable.
+        driver = source_path.parent / "run.py"
+        packaged = "demo_templates" in source_path.parts
+        if driver.is_file() or packaged:
             categories.append("runnable")
         else:
             categories.append("scaffolded")
             notes.append("No runnable demo driver accompanies this configuration.")
     if source_path.name != "config.yaml":
         categories.append("specialized")
-    tests = _test_evidence(repository_root, source_path)
+    tests = _test_evidence(repository_root, source_path, relative)
     if tests:
         categories.append("regression_backed")
     maturity = (
@@ -1034,22 +1080,21 @@ def _classification(
 
 def build_templates(*, repository_root: str | Path) -> tuple[Template, ...]:
     """Discover every TiFFT ``config*.yaml`` demo source without an allowlist."""
-    root = Path(repository_root).expanduser().resolve()
-    demo_root = root / "examples/fft/demos"
+    tree = demo_tree(repository_root)
     templates: list[Template] = []
-    for source_path in sorted(demo_root.glob("*/config*.yaml")):
+    for source_path in sorted(tree.demos_dir.glob("*/config*.yaml")):
         loaded = yaml.safe_load(source_path.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
             loaded = {}
+        relative = tree.logical_path(source_path)
         categories, tests, maturity, status, runnable, diagnostics = _classification(
-            loaded, source_path, root
+            loaded, source_path, tree.checkout, relative
         )
-        relative = _portable(source_path, root)
         templates.append(
             Template(
                 id=f"tifft.demo.{source_path.parent.name}.{source_path.stem}",
                 title=_title(source_path),
-                description=f"Discovered TiFFT demo document from {relative}.",
+                description=about_case(source_path) or f"Demonstration case {relative}.",
                 applies_to=_compatibility(),
                 body=DocumentBody(document=loaded),
                 evidence=(
@@ -1064,6 +1109,7 @@ def build_templates(*, repository_root: str | Path) -> tuple[Template, ...]:
                 runnable=runnable,
                 diagnostics=diagnostics,
                 source_path=relative,
+                source_file=str(source_path),
             )
         )
     return tuple(templates)
@@ -1075,6 +1121,12 @@ def build_workflows(*, repository_root: str | Path) -> tuple[Workflow, ...]:
     for template in build_templates(repository_root=repository_root):
         extra = template.model_extra or {}
         categories = tuple(str(item) for item in extra.get("classification", ()))
+        # A demo backed by tests can still select an option that the schema marks experimental.
+        maturity = (
+            SupportMaturity.EXPERIMENTAL.value
+            if template.body.document.get(OPT_IN_FIELD) is True
+            else extra.get("maturity", SupportMaturity.EXPERIMENTAL.value)
+        )
         workflows.append(
             Workflow(
                 id=f"{template.id}.guided",
@@ -1083,6 +1135,7 @@ def build_workflows(*, repository_root: str | Path) -> tuple[Workflow, ...]:
                 applies_to=_compatibility(),
                 seed=template.body,
                 evidence=template.evidence,
+                **seed_groups(template.id, template.body.document),
                 steps=(
                     WorkflowStep(
                         id="guided-setup",
@@ -1091,7 +1144,7 @@ def build_workflows(*, repository_root: str | Path) -> tuple[Workflow, ...]:
                         view_id="tifft-guided",
                     ),
                 ),
-                maturity=extra.get("maturity", SupportMaturity.EXPERIMENTAL.value),
+                maturity=maturity,
                 gate="source_evidence",
                 gate_satisfied=template.runnable,
                 notes=template.diagnostics,
@@ -1102,4 +1155,4 @@ def build_workflows(*, repository_root: str | Path) -> tuple[Workflow, ...]:
     return tuple(workflows)
 
 
-__all__ = ["build_catalogs", "build_templates", "build_workflows"]
+__all__ = ["DEMO_TITLES", "build_catalogs", "build_templates", "build_workflows"]

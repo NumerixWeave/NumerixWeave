@@ -28,6 +28,8 @@ from nw_capabilities.contracts import (
     RecoveryHint,
     RenderProfile,
     RenderResult,
+    RunOptions,
+    RunOptionsDescriptor,
     RunSpec,
     SchemaBundle,
     SchemaRef,
@@ -57,16 +59,18 @@ from .documents import (
 )
 from .legacy import migrate_legacy_document
 from .operations import invoke_tipf_operation, operation_schema_bundles, operation_specs
-from .runs import prepare_tipf_run
+from .runs import prepare_tipf_run, tipf_run_options
 from .templates import build_templates, build_workflows
 
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
+# Minor version 1 added run options.
+_V1_1 = SemanticVersion(major=1, minor=1, patch=0)
 
 
 def _versions() -> DomainVersions:
     return DomainVersions(
         protocol=_V1,
-        provider=_V1,
+        provider=_V1_1,
         document_schema=DOCUMENT_VERSION,
         authoring_profile=_V1,
         run_event=_V1,
@@ -110,7 +114,7 @@ class TipfCapabilityProvider:
             app_id=APP_ID,
             title="TiPF phase-field simulation",
             description=(
-                "TiPF schema-v2 authoring, model catalogs, validation, migration, and rendering."
+                "Moving interfaces between phases or grains, with diffusion of a dissolved element."
             ),
             versions=_versions(),
             provider=descriptor,
@@ -281,7 +285,7 @@ class TipfCapabilityProvider:
         )
 
     def normalize(self, document: DocumentEnvelope) -> DocumentEnvelope:
-        return normalize_document(document)
+        return normalize_document(document, repository_root=self._repository_root)
 
     def render(
         self,
@@ -297,8 +301,11 @@ class TipfCapabilityProvider:
             repository_root=self._repository_root,
         )
 
-    def prepare_run(self, document: DocumentEnvelope) -> RunSpec:
-        return prepare_tipf_run(document, repository_root=self._repository_root)
+    def run_options(self) -> RunOptionsDescriptor:
+        return tipf_run_options()
+
+    def prepare_run(self, document: DocumentEnvelope, options: RunOptions | None = None) -> RunSpec:
+        return prepare_tipf_run(document, repository_root=self._repository_root, options=options)
 
 
 __all__ = ["TipfCapabilityProvider"]

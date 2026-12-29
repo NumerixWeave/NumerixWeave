@@ -14,7 +14,7 @@
 | Temperature | `Temperature`, `Temperature0`, `dTemperature` | Taichi fields | Thermal scalar state. |
 | Phase field | `Phi` | Taichi field | Damage/fracture scalar where enabled. |
 | Domain | `DomainManager`, `DomainInfo` | Python objects plus Taichi fields | Grouping by element type, material and physics ids. |
-| Solver layout | `Layout`, `BlockLayout`, `LayoutSpec` | Python descriptors | DOF shapes passed to operators/solvers. |
+| Solver layout | `Layout`, `LayoutSpec`, `tisolvers.nonlinear.BlockLayout` | Python descriptors | DOF shapes passed to operators/solvers. |
 | Output manifest | `manifest.json` | JSON | FastDump manifest consumed by `tifem-to-vtu`. |
 
 Symbols and shapes are source-derived. Units are user-configured and must remain

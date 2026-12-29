@@ -12,7 +12,7 @@ import taichi as ti
 
 from tipf.integrators import ForwardEulerIntegrator, TimeIntegrator
 from tipf.Models.contracts import ExplicitFDStepModel
-from tipf.Sim_managers.strategies.base import StepResult, Strategy
+from tipf.Sim_managers.strategies.base import StepResult, Strategy, dump_model_fields
 from tipf.Sim_managers.strategies.guards import (
     check_concentration_dt,
     check_finite_state,
@@ -139,21 +139,7 @@ class ExplicitFDStrategy(Strategy):
         dt = float(model.dt[None])
         t = (step_index + 1) * dt
 
-        if self._output_managers:
-            viz_manager = self._output_managers[0]
-            if viz_manager is not None and viz_manager.should_dump(step_index, t):
-                fields = {"phis": model.phis}
-                if model.n_species > 0:
-                    fields["c"] = model.c
-                if self._has_T:
-                    fields["T"] = model.T
-                # Drop unrequested fields before anything leaves the device.
-                requested = getattr(viz_manager, "fields", None)
-                if isinstance(requested, (list, tuple, set, frozenset)):
-                    fields = {name: v for name, v in fields.items() if name in requested}
-                if not getattr(viz_manager, "accepts_device_fields", False):
-                    fields = {name: value.to_numpy() for name, value in fields.items()}
-                viz_manager.dump(step=step_index, t=t, fields=fields)
+        dump_model_fields(self._output_managers, model, step_index, t, has_temperature=self._has_T)
 
         return StepResult(step=step_index, t=t, dt=dt)
 

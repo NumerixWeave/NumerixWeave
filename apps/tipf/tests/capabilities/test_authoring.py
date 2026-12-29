@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from nw_capabilities.contracts import (
+    SUMMARIZE_RUN_OPERATION_ID,
     CoreCapability,
     DocumentEnvelope,
     DocumentSource,
@@ -206,14 +207,21 @@ def test_demo_template_discovery_preserves_scaffold_run_gate() -> None:
     assert all(step.view_id == "tipf-guided" for step in workflow.steps)
 
 
-def test_template_discovery_is_contained_to_the_configured_repository_root(
+def test_template_discovery_falls_back_to_packaged_demos_outside_a_checkout(
     tmp_path: Path,
 ) -> None:
     provider = TipfCapabilityProvider(repository_root=tmp_path)
-    with pytest.raises(FileNotFoundError, match="Packaged installs do not bundle repository demos"):
-        provider.templates()
-    with pytest.raises(FileNotFoundError, match="Packaged installs do not bundle repository demos"):
-        provider.workflows()
+    templates = provider.templates()
+    workflows = provider.workflows()
+    assert templates
+    assert workflows
+    assert all(
+        not Path(str(item.model_extra["source_file"])).is_relative_to(tmp_path)
+        for item in templates
+    )
+    assert all(
+        str(item.model_extra["source_path"]).startswith("examples/pf/demos/") for item in templates
+    )
 
 
 def test_microstructure_inspection_uses_opaque_resources(tmp_path: Path) -> None:
@@ -253,7 +261,10 @@ def test_declared_operation_schemas_and_manifest_capabilities_are_closed() -> No
     manifest = provider.manifest()
     operations = provider.operations()
     schema_ids = {bundle.schema_id for bundle in provider.schemas()}
-    assert {operation.id for operation in operations} == {MICROSTRUCTURE_INSPECT_OPERATION_ID}
+    assert {operation.id for operation in operations} == {
+        MICROSTRUCTURE_INSPECT_OPERATION_ID,
+        SUMMARIZE_RUN_OPERATION_ID,
+    }
     assert all(operation.input_schema.schema_id in schema_ids for operation in operations)
     assert all(operation.output_schema.schema_id in schema_ids for operation in operations)
     assert {

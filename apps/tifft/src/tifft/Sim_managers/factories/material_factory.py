@@ -92,7 +92,7 @@ def _e_nu_to_bulk_shear(E: float, nu: float) -> tuple[float, float]:
 
 
 def _bulk_shear_for_stvk(cfg: MaterialConfig) -> tuple[float, float]:
-    """``(K, mu)`` for StVK from a ``{K, G}`` or ``{E, nu}`` block; ``ValueError`` if absent or unknown."""
+    """``(K, mu)`` for StVK from an isotropic ``{K, G}`` or ``{E, nu}`` block; ``ValueError`` if absent."""
     elastic = cfg.Elastic
     if elastic is None:
         raise ValueError(
@@ -340,12 +340,12 @@ class _SmallStrainStressCarrier:
         self.plastic = legacy_stress_model.plastic
 
 
+# Types that read the ``Elastic`` block at finite strain: isotropic StVK, or the anisotropic law.
+_STVK_TYPES = frozenset({"elastic", "stvenantkirchhoff", "stvk"})
+
 # Finite-strain stateless types (matched case-insensitively; unknown types raise).
-_FINITE_STRAIN_ELASTIC_TYPES = frozenset(
+_FINITE_STRAIN_ELASTIC_TYPES = _STVK_TYPES | frozenset(
     {
-        "elastic",
-        "stvenantkirchhoff",
-        "stvk",
         "elasticanisotropic",
         "hyperelastichgo",
         "hgo",
@@ -358,18 +358,32 @@ _FINITE_STRAIN_ELASTIC_TYPES = frozenset(
 _FINITE_STRAIN_PLASTIC_TYPES = frozenset({"j2finitestrain", "logstrainhill"})
 
 
-def _build_elastic_anisotropic(cfg: MaterialConfig, ti_type: Any) -> ElasticAnisotropic:
-    """Material-frame ``ElasticAnisotropic`` (exposes ``eval_pk2`` only, no ``eval_pk1``)."""
-    if cfg.Anisotropic is None:  # pragma: no cover - validator-guaranteed
-        raise ValueError(
-            f"Material id={cfg.id}: type='ElasticAnisotropic' requires an "
-            "'Anisotropic' block with a 6×6 material-frame 'C_voigt'."
-        )
+def _anisotropic_elastic_block(cfg: MaterialConfig) -> ElasticAnisotropicParams | None:
+    """The block with ``C_voigt`` of a finite-strain elastic card, or ``None`` for another law.
+
+    ``type: ElasticAnisotropic`` with an ``Anisotropic`` block and ``type: Elastic`` with an
+    anisotropic ``Elastic`` block are two ways to write one law.
+    """
+    kind = str(cfg.type).strip().lower()
+    if kind == "elasticanisotropic":
+        if cfg.Anisotropic is None:
+            raise ValueError(
+                f"Material id={cfg.id}: type='ElasticAnisotropic' requires an "
+                "'Anisotropic' block with a 6×6 material-frame 'C_voigt'."
+            )
+        return cfg.Anisotropic
+    if kind in _STVK_TYPES and isinstance(cfg.Elastic, ElasticAnisotropicParams):
+        return cfg.Elastic
+    return None
+
+
+def _build_elastic_anisotropic(block: ElasticAnisotropicParams, ti_type: Any) -> ElasticAnisotropic:
+    """Material-frame ``ElasticAnisotropic``, ``S = C:E``, stateless ``eval_pk1(F)``.
+
+    ``E`` and ``nu`` of the block are calibration values of the phase field; the law has only ``C_voigt``.
+    """
     # no baked R: the kernel rotates per voxel via R_palette[orient_id]
-    return ElasticAnisotropic(
-        params={"C_voigt": cfg.Anisotropic.C_voigt},
-        ti_type=ti_type,
-    )
+    return ElasticAnisotropic(params={"C_voigt": block.C_voigt}, ti_type=ti_type)
 
 
 def _build_hgo(cfg: MaterialConfig, ti_type: Any) -> HyperElasticHGO:
@@ -731,8 +745,9 @@ class MaterialFactory:
                         f"{sorted(_FINITE_STRAIN_PLASTIC_TYPES)}; "
                         f"got type={m.type!r}."
                     )
-                if m_type == "elasticanisotropic":
-                    models[m.id] = _build_elastic_anisotropic(m, ti_type)
+                anisotropic = _anisotropic_elastic_block(m)
+                if anisotropic is not None:
+                    models[m.id] = _build_elastic_anisotropic(anisotropic, ti_type)
                     continue
                 if m_type in ("hyperelastichgo", "hgo"):
                     models[m.id] = _build_hgo(m, ti_type)

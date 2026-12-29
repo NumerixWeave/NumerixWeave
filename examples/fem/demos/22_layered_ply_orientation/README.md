@@ -24,7 +24,7 @@ in the Total-Lagrangian integrator.
   - ply 1 (0°, fibre along X): maximum axial stiffness E₁ = 140 GPa → stiffest.
   - ply 3 (90°, fibre along Y): minimum axial stiffness E₂ = 9 GPa → softest.
   - plies 2/4 (±45°): intermediate coupled response; `σ_xy ≠ 0`.
-  The σ_xx ratio between ply 1 and ply 3 is ≈ 15:1 — easily distinguishable.
+  The σ_xx ratio between ply 1 and ply 3 is ≈ 16:1 — easily distinguishable.
 
 ## Mesh
 
@@ -64,7 +64,8 @@ Carbon/epoxy-like UD ply (representative values):
 | ρ        | 1600   | kg/m³ |
 
 The 6×6 Voigt stiffness `C_voigt` is specified directly in the `Elastic` block
-(material frame, fibre along X).  The ply angle is applied at runtime via the
+(material frame, fibre along X), with its rows in the order 11, 22, 33, 12, 13, 23:
+row 4 holds G₁₂ and row 6 holds G₂₃.  The ply angle is applied at runtime via the
 `orientation` palette — **not** baked into `C_voigt`.
 
 ## Boundary conditions
@@ -73,7 +74,7 @@ The 6×6 Voigt stiffness `C_voigt` is specified directly in the `Elastic` block
 - `bottom` face (z=0): clamped in Y and Z (`u_y = u_z = 0`), removing rigid-body
   modes in Y and Z.
 - `right` face (x=10 mm): uniaxial X-stretch ramp from 0 to 1×10⁻⁵ m over
-  5 QS steps (0.001 % nominal strain in X).
+  5 QS steps (0.1 % nominal strain in X).
 
 All fibre orientations are in-plane (X-Y), so X-loading directly probes the
 orientation-dependent axial stiffness of each ply.
@@ -100,11 +101,11 @@ Expected wall-clock time: < 60 s on CPU (elastic, 16 elements, 5 steps).
 - Output in `results/sim22_layered_ply_orientation/`: VTU field files +
   manifest.  Post-process with ParaView.
 - The `stress` field should show **distinct per-ply σ_xx**:
-  - Ply 1 (0°): σ_xx ≈ E₁·ε ≈ 140 GPa × 0.001 % = 1.40 MPa (maximum).
-  - Ply 3 (90°): σ_xx ≈ E₂·ε ≈ 9 GPa × 0.001 % = 0.09 MPa (minimum).
+  - Ply 1 (0°): σ_xx ≈ E₁·ε ≈ 140 GPa × 0.1 % = 140 MPa (maximum).
+  - Ply 3 (90°): σ_xx ≈ E₂·ε ≈ 9 GPa × 0.1 % = 9 MPa (minimum).
   - Plies 2/4 (±45°): σ_xx intermediate; additionally σ_xy ≠ 0 (shear–normal
     coupling from the off-axis fibre).
-- The ratio between ply 1 and ply 3 σ_xx is ≈ 15:1 — a clear, unambiguous
+- The ratio between ply 1 and ply 3 σ_xx is ≈ 16:1 — a clear, unambiguous
   demonstration that per-ply orientation is active.
 
 ## Troubleshooting

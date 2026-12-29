@@ -4,6 +4,10 @@ For ``format='vti'`` the hot loop only stages raw ``.bin`` chunks; :meth:`finali
 converts them into ``.vti`` files and one ``.pvd`` time series after the run. Built on
 the tiprpo writers (``VTIAssembler``, ``NPZWriter``); ``tiprpo.post.output_manager.Output``
 targets FFT homogenization and has a different interface.
+
+A run started by the manager records its dumps in ``dumps_manifest.json``: the step, the time and
+the file of each, and the ``identity`` of the run (the configuration digests its checkpoints
+carry). A restarted run continues that list, and refuses the folder of another run.
 """
 
 from __future__ import annotations
@@ -15,10 +19,37 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from tidist.files import atomic_write_text
 from tiprpo.post import ManifestEntry, NPZWriter, VoxelManifest, VTIAssembler
 
 if TYPE_CHECKING:
     from tipf.Sim_managers.config.schema import OutputConfig
+
+DUMP_MANIFEST = "dumps_manifest.json"
+DUMPS_FORMAT = "tipf.fields"
+DUMPS_VERSION = 1
+
+
+def check_continues(directory: Path, found: dict[str, Any], expected: dict[str, Any]) -> None:
+    """Refuse to continue the dumps ``found`` records in ``directory`` unless they have the
+    ``expected`` values; without a recorded ``identity`` the run they are of is not checked.
+
+    Raises:
+        ValueError: they are of another run, or one value differs; the message names it.
+    """
+    theirs, mine = found.get("identity"), expected.get("identity")
+    if theirs is not None and mine is not None and theirs != mine:
+        keys = [key for key in sorted({*theirs, *mine}) if theirs.get(key) != mine.get(key)]
+        raise ValueError(
+            f"the dumps in {directory} are of another run: {', '.join(keys)} not the same there "
+            "as in this run. Set another output.directory."
+        )
+    for key, value in expected.items():
+        if key != "identity" and found.get(key) != value:
+            raise ValueError(
+                f"the dumps in {directory} cannot be continued: {key} is {found.get(key)!r} there "
+                f"and {value!r} in this run. Set another output.directory."
+            )
 
 
 @dataclass
@@ -26,7 +57,8 @@ class TipfOutputManager:
     """Frequency-gated field writer used by the strategies' step loop.
 
     ``dims`` and ``spacing`` are always 3-tuples (``nz = 1`` for 2-D runs). ``mode`` is
-    ``'step_count'`` (every ``frequency`` steps) or ``'time_interval'``.
+    ``'step_count'`` (every ``frequency`` steps) or ``'time_interval'``. Without ``identity``
+    no dump manifest is written.
     """
 
     directory: Path
@@ -39,6 +71,7 @@ class TipfOutputManager:
     spacing: tuple[float, float, float] = (1.0, 1.0, 1.0)
     dims: tuple[int, int, int] = (1, 1, 1)
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    identity: dict[str, str] | None = None
 
     _chunk_root: Path | None = field(default=None, init=False, repr=False)
     _manifest_entries: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
@@ -59,6 +92,75 @@ class TipfOutputManager:
             return abs(quotient - round(quotient)) < 1e-9
         return False
 
+    def prepare(self) -> None:
+        """Start the dump manifest of a new run; one of an earlier run is replaced."""
+        self._manifest_entries = []
+        self._write_manifest()
+
+    def plan_resume(self, completed: int) -> None:
+        """Find the dumps of the first ``completed`` steps in ``directory``; no file changes.
+
+        The dump manifest names them; the schedule of this run does not matter, since the
+        earlier run may have had another. Without a manifest they are the VTI steps staged
+        there. A VTI step whose staged data is gone cannot be assembled again and is left out.
+
+        Raises:
+            ValueError: the dumps are of another run or have another format.
+        """
+        path = self.directory / DUMP_MANIFEST
+        if path.is_file():
+            found = json.loads(path.read_text(encoding="utf-8"))
+            check_continues(self.directory, found, self._manifest_head())
+            entries = found["steps"]
+        else:
+            entries = self._staged_steps()
+        self._manifest_entries = [
+            entry
+            for entry in entries
+            if entry["step"] < completed
+            and (self._chunk_root is None or self._staged_meta(entry["step"]).is_file())
+        ]
+
+    def resume(self) -> None:
+        """Continue the dumps :meth:`plan_resume` found: the manifest and the final ``.pvd``
+        list them together with the new ones. The file of a later step stays until that step
+        is written again."""
+        self._write_manifest()
+
+    def _staged_meta(self, step: int) -> Path:
+        """The file that completes the staged VTI data of ``step``."""
+        assert self._chunk_root is not None
+        return self._chunk_root / f"step_{step:06d}" / "meta.json"
+
+    def _staged_steps(self) -> list[dict[str, Any]]:
+        """The manifest entries of the VTI steps staged in ``directory``; none for NPZ."""
+        if self._chunk_root is None:
+            return []
+        metas = [
+            json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(self._chunk_root.glob("step_*/meta.json"))
+        ]
+        entries = [self._entry(meta["step"], meta["time"], "vti") for meta in metas]
+        return sorted(entries, key=lambda entry: entry["step"])
+
+    def _entry(self, step: int, t: float, suffix: str) -> dict[str, Any]:
+        file = f"{self.sim_name}_t{step:06d}.{suffix}"
+        return {"step": int(step), "time": float(t), "file": file}
+
+    def _manifest_head(self) -> dict[str, Any]:
+        return {
+            "format": DUMPS_FORMAT,
+            "format_version": DUMPS_VERSION,
+            "sim_name": self.sim_name,
+            "output_format": self.format,
+            "identity": self.identity,
+        }
+
+    def _write_manifest(self) -> None:
+        if self.identity is not None:
+            manifest = {**self._manifest_head(), "steps": self._manifest_entries}
+            atomic_write_text(self.directory / DUMP_MANIFEST, json.dumps(manifest, indent=2))
+
     def dump(
         self,
         step: int,
@@ -72,13 +174,17 @@ class TipfOutputManager:
         selected = {k: v for k, v in fields.items() if k in self.fields}
 
         if self.format == "vti":
-            return self._stage_vti_chunk(step, t, selected)
-        if self.format == "npz":
+            written = self._stage_vti_chunk(step, t, selected)
+        elif self.format == "npz":
             path = self.directory / f"{self.sim_name}_t{step:06d}"
-            return NPZWriter.write(path=path, fields=selected)
-        raise ValueError(
-            f"TipfOutputManager: unsupported format={self.format!r}; expected 'vti' or 'npz'."
-        )
+            written = NPZWriter.write(path=path, fields=selected)
+        else:
+            raise ValueError(
+                f"TipfOutputManager: unsupported format={self.format!r}; expected 'vti' or 'npz'."
+            )
+        self._manifest_entries.append(self._entry(step, t, self.format))
+        self._write_manifest()
+        return written
 
     def _ensure_3d_spatial(self, arr: np.ndarray) -> np.ndarray:
         """Insert an ``nz = 1`` axis into a 2-D field so its leading shape is ``(nx, ny, nz)``."""
@@ -97,8 +203,8 @@ class TipfOutputManager:
         selected: dict[str, Any],
     ) -> Path:
         """Stage ``_chunks/step_<n>/<field>.bin`` plus ``meta.json`` (shapes, dtypes, time)."""
-        assert self._chunk_root is not None
-        step_dir = self._chunk_root / f"step_{step:06d}"
+        meta_path = self._staged_meta(step)
+        step_dir = meta_path.parent
         step_dir.mkdir(parents=True, exist_ok=True)
 
         meta: dict[str, Any] = {
@@ -115,11 +221,7 @@ class TipfOutputManager:
                 "shape": list(arr.shape),
                 "dtype": str(arr.dtype),
             }
-        meta_path = step_dir / "meta.json"
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
-
-        vti_filename = f"{self.sim_name}_t{step:06d}.vti"
-        self._manifest_entries.append({"step": int(step), "time": float(t), "file": vti_filename})
         return meta_path
 
     def finalize(self) -> Path | None:
@@ -152,10 +254,13 @@ class TipfOutputManager:
         return assembler.assemble(pvd_name=f"{self.sim_name}.pvd")
 
 
-def build_output_manager(cfg: OutputConfig, sim_name: str, model: Any) -> TipfOutputManager:
+def build_output_manager(
+    cfg: OutputConfig, sim_name: str, model: Any, *, identity: dict[str, str] | None = None
+) -> TipfOutputManager:
     """Build a :class:`TipfOutputManager` for ``model``'s grid from the validated ``OutputConfig``.
 
     Output goes to ``cfg.directory / sim_name``; a 2-D grid becomes a single-layer 3-D slab.
+    With ``identity`` the dumps are recorded in :data:`DUMP_MANIFEST` there.
     """
     directory = Path(cfg.directory) / sim_name
     directory.mkdir(parents=True, exist_ok=True)
@@ -183,7 +288,8 @@ def build_output_manager(cfg: OutputConfig, sim_name: str, model: Any) -> TipfOu
         spacing=spacing,
         dims=dims,
         origin=(0.0, 0.0, 0.0),
+        identity=identity,
     )
 
 
-__all__ = ["TipfOutputManager", "build_output_manager"]
+__all__ = ["DUMP_MANIFEST", "TipfOutputManager", "build_output_manager", "check_continues"]

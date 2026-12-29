@@ -63,6 +63,19 @@ _RTOL = 1.0e-10
 # Looser, because the solution is amplified by the conditioning of the near-singular g_q.
 # Measured maximum on CPU f64: 1.3e-16.
 _RTOL_NEAR_SINGULAR = 1.0e-6
+# The converged solution and its tangent, relative to the field's peak over the regular points.
+_RTOL_CONVERGED = 1.0e-12
+_CONVERGED_FIELDS = ("q_l", "stress_bar", "t", "C_alg_p2")
+# Why the traction residual is not compared between the paths: Newton stops once the residual
+# norm is at or below the solver's tolerance, and the field reports that norm divided by the
+# residual scale. Below the tolerance it is the round-off of the converged iterate (about 1e-16
+# here), so two paths whose solutions agree to 1e-15 report residuals that differ by 100 % of
+# themselves. Each path's residual is checked against the tolerance instead.
+_RESIDUAL = "traction_residual"
+# What is left of ``eps_bar - (f_y eps_y + f_m eps_m + jump)``: zero but for the rounding of about
+# a dozen operations on strains, so it is checked on the scale of the strain, not between the paths.
+_KINEMATICS = "kinematics_residual"
+_KINEMATICS_EPS = 8.0
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -152,10 +165,39 @@ def runs(records, solvers):
     return results
 
 
-def _assert_fields_agree(reference, reuse):
+def _assert_residuals_converged(snapshot, solver):
+    """The reported residual of every converged point is within the solver's tolerance."""
+    converged = snapshot["status"] == STATUS_CONVERGED
+    bound = solver.residual_tol / solver.res_scale
+    residual = snapshot[_RESIDUAL][converged]
+    assert np.isfinite(residual).all()
+    assert np.all(residual <= bound), (residual, bound)
+
+
+def _assert_kinematics_closed(snapshot, amplitude):
+    """The strains of the constituents and the jump add up to the applied strain."""
+    strain = amplitude * float(np.max(np.abs(_strain_directions())))
+    residual = snapshot[_KINEMATICS]
+    bound = _KINEMATICS_EPS * _EPS * strain
+    assert np.all(residual <= bound), (residual, bound)
+
+
+def _assert_fields_agree(reference, reuse, amplitude):
     assert reference.keys() == reuse.keys()
+    for snapshot in (reference, reuse):
+        _assert_kinematics_closed(snapshot, amplitude)
+    for name in _CONVERGED_FIELDS:
+        if name not in reference:
+            continue
+        ref, new = reference[name][REGULAR], reuse[name][REGULAR]
+        peak = float(np.max(np.abs(ref)))
+        np.testing.assert_allclose(new, ref, rtol=0.0, atol=_RTOL_CONVERGED * peak, err_msg=name)
     for name, ref in reference.items():
         new = reuse[name]
+        if name in (_RESIDUAL, _KINEMATICS):
+            # Fail-closed values at a zero pivot are still equal on both paths.
+            np.testing.assert_array_equal(new[SINGULAR], ref[SINGULAR], err_msg=name)
+            continue
         if np.issubdtype(ref.dtype, np.integer):
             np.testing.assert_array_equal(new, ref, err_msg=name)
             continue
@@ -185,11 +227,17 @@ def _assert_fields_agree(reference, reuse):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("amplitude", AMPLITUDES)
-def test_factor_reuse_matches_reference(runs, amplitude):
+def test_factor_reuse_matches_reference(runs, solvers, amplitude):
     ref_schur, ref_tangent = runs[False, amplitude]
     new_schur, new_tangent = runs[True, amplitude]
-    _assert_fields_agree(ref_schur, new_schur)
-    _assert_fields_agree(ref_tangent, new_tangent)
+    for factor_reuse, snapshots in (
+        (False, (ref_schur, ref_tangent)),
+        (True, (new_schur, new_tangent)),
+    ):
+        for snapshot in snapshots:
+            _assert_residuals_converged(snapshot, solvers[factor_reuse])
+    _assert_fields_agree(ref_schur, new_schur, amplitude)
+    _assert_fields_agree(ref_tangent, new_tangent, amplitude)
 
 
 @pytest.mark.slow
@@ -288,7 +336,7 @@ def test_solve_without_tangent_or_drive_derivative_matches_reference_and_stores_
     unrequested_runs,
 ):
     reference, reuse = unrequested_runs[False], unrequested_runs[True]
-    _assert_fields_agree(reference["no_request"], reuse["no_request"])
+    _assert_fields_agree(reference["no_request"], reuse["no_request"], _TARGET_AMPLITUDE)
     np.testing.assert_array_equal(reuse["no_request"]["status"][REGULAR], STATUS_CONVERGED)
     assert reference["factor_before"] is None
     before, after = reuse["factor_before"], reuse["factor_after"]
@@ -303,7 +351,7 @@ def test_tangent_after_a_solve_without_tangent_is_not_built_from_a_stale_factor(
     unrequested_runs,
 ):
     reference, reuse = unrequested_runs[False], unrequested_runs[True]
-    _assert_fields_agree(reference["tangent"], reuse["tangent"])
+    _assert_fields_agree(reference["tangent"], reuse["tangent"], _TARGET_AMPLITUDE)
     # The case discriminates: the tangent of the stale state is far from the target one.
     target = reference["tangent"]["C_alg_p2"][REGULAR]
     stale = reference["stale_tangent"][REGULAR]

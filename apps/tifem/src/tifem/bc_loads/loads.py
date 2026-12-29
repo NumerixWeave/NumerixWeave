@@ -25,6 +25,30 @@ class ExternalLoadBase(ABC):
         """If ``contributes_tangent()``, accumulate ``out_y += Kext * v``."""
         raise NotImplementedError
 
+    def update_tangent(self, state: Any) -> None:
+        """Refresh a stored load tangent at the current state; called with the bulk tangent."""
+        return None
+
+    def add_Kext_diagonal(self, out_diag, scale: float) -> None:
+        """Accumulate ``out_diag[node][c] += scale * Kext[c, c]`` for the Jacobi diagonal."""
+        return None
+
+    def add_Kext_blocks(self, out_blocks, scale: float, positive_only: bool = False) -> None:
+        """Accumulate ``out_blocks[node] += scale * Kext`` nodal 3x3 blocks (block Jacobi).
+
+        ``positive_only`` asks for the positive part of ``-Kext`` only. A load whose tangent
+        couples nodes has no such form and keeps this refusal.
+        """
+        raise NotImplementedError(f"load {self.name!r} gives no nodal tangent blocks")
+
+    def tangent_node_blocks(self, positive_only: bool = False) -> Any:
+        """Host ``(blocks, nodes)`` of the tangent the residual gains (``-Kext``), or ``None``.
+
+        ``blocks`` is ``(n, 3, 3)`` and ``nodes`` is ``(n,)``; each block acts on one node.
+        ``positive_only`` asks for its positive part only.
+        """
+        return None
+
 
 @ti.data_oriented
 class NodalLoadScalar(ExternalLoadBase):

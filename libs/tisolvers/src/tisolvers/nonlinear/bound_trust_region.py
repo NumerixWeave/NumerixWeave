@@ -7,9 +7,11 @@ vector interface; identity is the only qualified PCG preconditioner.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import zlib
+from dataclasses import asdict, dataclass
 from typing import Any
 
+from ..utils.collective import agree_solve_options
 from .lbfgs_mixed_box import TrialEvaluationFailure
 
 
@@ -136,6 +138,27 @@ class BoundTrustRegion:
     ``freeze_hessian``, ``apply_hessian(out, direction, generation)``,
     ``free_face``, ``box_step_limit`` and ``curvature_diagnostic`` (returning
     ``status``, ``hvps``, ``objective_evaluations``).
+
+    Distributed use: the region takes its :class:`~tisolvers.utils.collective.CollectiveSpace`
+    from the vectors of ``vector_factory`` (``collective``), so its products and norms are those
+    of the whole problem. The state given to :meth:`solve` must have the same ``collective``.
+    :meth:`solve` starts with an agreement on the settings. Every rank calls every operation of the
+    problem in the same order. Of the problem's results
+
+    * ``box_step_limit`` may be the limit of the entries this rank owns (infinity for none): the
+      smallest one counts;
+    * the objective, ``energy_change`` and ``energy_resolution`` are of the whole problem. One
+      that is not finite on some rank is not finite on all; finite ones that differ raise
+      ``CollectiveFailure`` on every rank, and so do a curvature report or a certificate that
+      differ in status or work;
+    * ``evaluate``, ``energy_change``, ``energy_resolution`` and the copy of a trial gradient may
+      raise ``TrialEvaluationFailure`` or ``FloatingPointError`` on some ranks only, each after
+      its own last collective. Every rank then fails as a serial solve does: a
+      ``FloatingPointError`` on any rank ends the solve as ``"nonfinite"``. Otherwise the
+      evaluation is invalid, with the status of the failure if all ranks agree on it, else
+      ``"evaluation_failed"``.
+
+    Any other operation must fail on all ranks or on none.
     """
 
     def __init__(self, problem, settings=None, *, preconditioner=None):
@@ -164,6 +187,59 @@ class BoundTrustRegion:
         )
         self.v = {name: problem.vector_factory() for name in names}
         self.work = TrustRegionWork()
+        self.space = getattr(self.v["step"], "collective", None)
+        self._distributed = self.space is not None and self.space.provider.world_size() > 1
+
+    def _agree(self, error=None, **options) -> None:
+        """Raise this rank's ``error``, or ``CollectiveFailure`` where ``options`` differ.
+
+        Every rank raises when one does.
+        """
+        if self.space is not None:
+            agree_solve_options(
+                self.space, type(self).__name__, self.space._reduce_dtype, error, options
+            )
+        elif error is not None:
+            raise error
+
+    def _whole(self, **values) -> tuple[float, ...]:
+        """Numbers the problem returned, as all ranks hold them (NaN if one has no finite one)."""
+        if not self._distributed:
+            return tuple(values.values())
+        settled, _ = self.space.agree_values(
+            tuple(values.values()), names=tuple(values), what=f"{type(self).__name__}.solve"
+        )
+        return settled
+
+    def _together(self, operation, *args):
+        """``operation(*args)``, whose recoverable failure on one rank is one on every rank.
+
+        One operation per call: after a failure this rank goes to the reduction below, where the
+        others arrive only after all collectives of theirs.
+        """
+        if not self._distributed:
+            return operation(*args)
+        result = error = None
+        code = 0.0
+        try:
+            result = operation(*args)
+        except (TrialEvaluationFailure, FloatingPointError) as exc:
+            error = exc
+            name = str(getattr(exc, "status", ""))
+            code = float(zlib.crc32(name.encode("utf-8", "backslashreplace")))
+        nonfinite = isinstance(error, FloatingPointError)
+        failed, passed, any_nonfinite, largest, smallest = self.space.provider.max_floats(
+            (float(error is not None), float(error is None), float(nonfinite), code, -code)
+        )
+        if any_nonfinite > 0.0:
+            if nonfinite:
+                raise error
+            raise FloatingPointError("nonfinite value on a peer rank") from error
+        if failed > 0.0:
+            if passed == 0.0 and largest == -smallest:
+                raise error
+            raise TrialEvaluationFailure("evaluation_failed") from error
+        return result
 
     def _hvp(self, out, direction, generation, kind):
         setattr(self.work, kind, getattr(self.work, kind) + 1)
@@ -182,7 +258,13 @@ class BoundTrustRegion:
         point.copy_from(state)
         point.axpy(1.0, step)
         box = self.problem.box_step_limit(point, direction)
-        if math.isnan(box) or box < 0:
+        invalid = math.isnan(box) or box < 0
+        if self._distributed:
+            box, valid = self.space.provider.min_floats(
+                (0.0 if invalid else box, float(not invalid))
+            )
+            invalid = valid == 0.0
+        if invalid:
             raise ValueError("box intersection must be nonnegative")
         return min(box, _ball_limit(step, direction, radius))
 
@@ -299,23 +381,29 @@ class BoundTrustRegion:
         self.work = TrustRegionWork()
         settings, problem, v = self.settings, self.problem, self.v
         reserve = problem.certificate_evaluation_cost()
+        misfit = None
+        if getattr(state, "collective", None) is not self.space:
+            misfit = ValueError("the state and the problem's vectors must share one collective=")
+        self._agree(misfit, reserve=reserve, **asdict(settings))
         limit = settings.max_objective_evaluations - reserve
         if limit < 1:
             raise ValueError("budget must reserve initial evaluation and certificate")
         radius, log, curvature = settings.initial_radius, [], None
         self.problem.project(state, state)
         evaluation, certificate = None, None
+        objective = math.nan
         status = "max_iterations"
         iterations = 0
         try:
             self.work.objective_evaluations += 1
-            evaluation = problem.evaluate(state)
+            evaluation = self._together(problem.evaluate, state)
+            (objective,) = self._whole(objective=evaluation.objective)
             self.work.gradient_evaluations += 1
             for iteration in range(settings.max_iterations + 1):
                 iterations = iteration
                 gradient = v["gradient"]
                 problem.copy_gradient(gradient, evaluation)
-                if not gradient.all_finite() or not math.isfinite(evaluation.objective):
+                if not gradient.all_finite() or not math.isfinite(objective):
                     status = "nonfinite"
                     break
                 projected = v["projected"]
@@ -336,6 +424,11 @@ class BoundTrustRegion:
                         evaluation,
                         generation,
                         max(0, limit - self.work.objective_evaluations),
+                    )
+                    self._agree(
+                        curvature_status=curvature.status,
+                        curvature_hvps=curvature.hvps,
+                        curvature_evaluations=curvature.objective_evaluations,
                     )
                     if (
                         not 0
@@ -373,21 +466,33 @@ class BoundTrustRegion:
                     actual.axpy(-1, state)
                     self._hvp(v["scratch"], actual, generation, "prediction_hvps")
                     pred = -self._model(gradient, actual, v["scratch"])
-                    resolution = problem.energy_resolution(evaluation, evaluation)
-                    if not math.isfinite(pred) or pred <= resolution:
+                    (resolution,) = self._whole(
+                        energy_resolution=self._together(
+                            problem.energy_resolution, evaluation, evaluation
+                        )
+                    )
+                    # A resolution that is not finite resolves no decrease.
+                    if not math.isfinite(pred) or not pred > resolution:
                         status = "energy_resolution_limit"
                         break
                     trial_evaluation = None
                     self.work.objective_evaluations += 1
                     try:
-                        trial_evaluation = problem.evaluate(trial)
+                        trial_evaluation = self._together(problem.evaluate, trial)
                         self.work.gradient_evaluations += 1
-                        ared = -problem.energy_change(evaluation, trial_evaluation)
-                        resolution = problem.energy_resolution(evaluation, trial_evaluation)
+                        pair = (evaluation, trial_evaluation)
+                        change = self._together(problem.energy_change, *pair)
+                        resolution = self._together(problem.energy_resolution, *pair)
+                        self._together(problem.copy_gradient, v["candidate"], trial_evaluation)
+                        change, resolution, trial_objective = self._whole(
+                            energy_change=change,
+                            energy_resolution=resolution,
+                            objective=trial_evaluation.objective,
+                        )
+                        ared = -change
                         rho = ared / pred
-                        problem.copy_gradient(v["candidate"], trial_evaluation)
                         valid = v["candidate"].all_finite() and all(
-                            math.isfinite(x) for x in (ared, rho, trial_evaluation.objective)
+                            math.isfinite(x) for x in (ared, rho, trial_objective)
                         )
                     except TrialEvaluationFailure:
                         valid, ared, rho = False, math.nan, -math.inf
@@ -411,7 +516,7 @@ class BoundTrustRegion:
                     )
                     if accept:
                         state.copy_from(trial)
-                        evaluation = trial_evaluation
+                        evaluation, objective = trial_evaluation, trial_objective
                         self.work.accepted_steps += 1
                         accepted = True
                         break
@@ -430,6 +535,12 @@ class BoundTrustRegion:
             status = "nonfinite"
         if evaluation is not None:
             certificate = problem.certify(evaluation)
+            self._agree(
+                certificate_passed=certificate.passed,
+                certificate_status=certificate.status,
+                certificate_evaluations=certificate.objective_evaluations,
+                certificate_gradients=certificate.gradient_evaluations,
+            )
             if not 0 <= certificate.objective_evaluations <= reserve:
                 raise ValueError("certificate work exceeds reserved budget")
             self.work.certificate_evaluations += certificate.objective_evaluations
@@ -438,7 +549,7 @@ class BoundTrustRegion:
         return TrustRegionResult(
             status,
             iterations,
-            math.nan if evaluation is None else evaluation.objective,
+            objective,
             certificate is not None and certificate.passed,
             status if certificate is None else certificate.status,
             self.work,

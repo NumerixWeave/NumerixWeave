@@ -7,13 +7,16 @@ implements the tangent, else the reason it does not), by answering
 ``consistent_tl_tangent_refusal()`` for its configured instance, and by providing a store
 kernel ``_tl_store_pk1_range_kernel(stop)`` that repeats its residual's Gauss-point
 step and hands the pieces to ``_tl_store_pk1_directions``. The mixin owns the per-point
-``dP/dF`` scratch and its contraction into ``Sim.Ktangent``.
+``dP/dF`` scratch and its contraction into ``Sim.Ktangent``. With the quadrature-point tangent
+the values go to ``_qt_points`` instead, and nothing is contracted.
 
 The declaration is read from the class's own ``__dict__``: a subclass that overrides the
 residual does not inherit its parent's claim, so it is refused until it declares one.
 """
 
 import taichi as ti
+
+from ticonstit.utils import native_inverse3
 
 
 def consistent_tl_tangent_class_refusal(integrator_type) -> str:
@@ -75,33 +78,55 @@ class ConsistentTLTangentMixin:
     ``_kinematics`` (``TLCorotated``) and the ``TLAssemblerMixin`` helpers.
     """
 
+    # Hosts with QuadratureTangentMixin switch it on; the others always contract the scratch.
+    _quadrature_tangent = False
+
     def _init_consistent_tl_tangent(self):
         # Pre-JIT bool: assemble the derivative of the discrete Hughes-Winget step. Set by
-        # enable_consistent_tl_tangent, which also attaches the dP/dF scratch.
+        # enable_consistent_tl_tangent, which also attaches the dP/dF scratch of the stored form.
         self._tl_tangent_consistent = False
         self._tl_Apk1 = None
 
-    def enable_consistent_tl_tangent(self, scratch=None):
+    def enable_consistent_tl_tangent(self, scratch=None, *, stored=True):
         """Select the consistent TL tangent before the first JIT, after formulation and grouping.
 
         ``scratch`` is the per-Gauss-point dP/dF field, shape (NELM, nGP), original element
-        order; grouped integrators share one and write only their own rows. Raises
-        ``NotImplementedError`` when the route or the bound law is not covered.
+        order; grouped integrators share one and write only their own rows. Allocated here when
+        not given. ``stored=False`` allocates none: ``enable_quadrature_tangent`` then provides
+        the values of the integrator's own elements. The workspace of the split assembly is
+        requested by ``setup_tangent_workspace``. Raises ``NotImplementedError`` when the route
+        or the bound law is not covered.
         """
         reason = self.consistent_tl_tangent_refusal()
         if reason:
             raise NotImplementedError(f"tl_tangent='consistent' is not available: {reason}.")
-        shape = (self.NELM, self.Sim.element.nGP)
-        if scratch is None:
-            scratch = ti.Vector.field(81, self.float_ti, shape=shape)
-        if tuple(scratch.shape) != shape or scratch.n != 81 or scratch.dtype != self.float_ti:
-            raise ValueError("consistent TL tangent scratch does not match the GP layout or dtype")
-        self._tl_Apk1 = scratch
+        if stored:
+            shape = (self.NELM, self.Sim.element.nGP)
+            if scratch is None:
+                scratch = ti.Vector.field(81, self.float_ti, shape=shape)
+            if tuple(scratch.shape) != shape or scratch.n != 81 or scratch.dtype != self.float_ti:
+                raise ValueError(
+                    "consistent TL tangent scratch does not match the GP layout or dtype"
+                )
+            self._tl_Apk1 = scratch
         self._tl_tangent_consistent = True
+
+    @ti.func
+    def _tl_pk1_at(self, element, GPi):
+        """dP/dF of one point for the split assembly."""
+        return self._tl_Apk1[element, GPi]
+
+    def _tl_contract_pk1_range(self, stop):
+        """Pass 2 over range entries ``[0, stop)``, in the split form where the rule selects it."""
+        if self._split_selected(pk1=True):
+            self._tl_assemble_split(stop, pk1=True)
+        else:
+            self._tl_contract_pk1_range_kernel(stop)
 
     @ti.func
     def _tl_store_pk1_directions(
         self,
+        index,
         element,
         GPi,
         F,
@@ -115,7 +140,10 @@ class ConsistentTLTangentMixin:
         dsig_dsig_n,
         dsig_dstrain,
     ):
-        """Write ``dP/dF`` of one Gauss point into ``_tl_Apk1``, flat ``[i*27 + j*9 + k*3 + l] = dP_ij/dF_kl``.
+        """Write ``dP/dF`` of one Gauss point, flat ``[i*27 + j*9 + k*3 + l] = dP_ij/dF_kl``.
+
+        It goes to row ``element`` of ``_tl_Apk1``, or with the quadrature-point tangent to row
+        ``index`` of ``_qt_points``, the position of the element in the launch.
 
         ``H``, ``R``, ``A_inv``, ``Fm_inv`` come from ``hw_increment``. ``sigma_n_mid`` is the
         stress the law carries, rotated to the midpoint frame; ``sigma_end`` the end-frame
@@ -124,8 +152,13 @@ class ConsistentTLTangentMixin:
         need not be the same tensor: a damaged law carries the effective stress and returns
         the degraded one.
         """
-        F_inv = F.inverse()
-        J = F.determinant()
+        F_inv = F * 0
+        J = F[0, 0] * 0
+        if ti.static(native_inverse3.use_native(F)):
+            F_inv, J, _status = native_inverse3.native_inverse3_det(F)
+        else:
+            F_inv = F.inverse()
+            J = F.determinant()
         # Run-time loop over the dF basis: the direction body appears once in the IR.
         for k, l in ti.ndrange(3, 3):
             dF = ti.Matrix.zero(self.float_ti, 3, 3)
@@ -145,7 +178,10 @@ class ConsistentTLTangentMixin:
                 dsig_dstrain,
             )
             for i, j in ti.static(ti.ndrange(3, 3)):
-                self._tl_Apk1[element, GPi][i * 27 + j * 9 + k * 3 + l] = dP[i, j]
+                if ti.static(self._quadrature_tangent):
+                    self._qt_points[index, GPi][i * 27 + j * 9 + k * 3 + l] = dP[i, j]
+                else:
+                    self._tl_Apk1[element, GPi][i * 27 + j * 9 + k * 3 + l] = dP[i, j]
 
     @ti.kernel
     def _tl_contract_pk1_range_kernel(self, stop: ti.i32):
@@ -156,12 +192,12 @@ class ConsistentTLTangentMixin:
             if ti.static(self._grouped):
                 element = self._group_elem[_k]
             Nodes_xyz = self.Sim.get_el_pos(element)
-            for _zi, _zj in ti.ndrange(self.nverts * self.dim, self.nverts * self.dim):
-                self.Sim.Ktangent[element, _zi, _zj] = 0.0
+            K_local = ti.Matrix.zero(self.float_ti, self.nverts * self.dim, self.nverts * self.dim)
             for GPi in ti.ndrange(self.Sim.element.nGP):
                 vol0 = self.Sim.Vol0[element, GPi] * self.Sim.element.GPs[GPi][3]
                 _J, dN_dX = self.Sim.element.Jacobian_mat(GPi, Nodes_xyz)
-                self._tl_accumulate_pk1(element, self._tl_Apk1[element, GPi], dN_dX, vol0)
+                self._tl_accumulate_pk1(K_local, self._tl_Apk1[element, GPi], dN_dX, vol0)
+            self._store_tangent(element, K_local)
             for v in range(self.nverts):
                 node = self.Sim.ICON[element, v]
                 for c in ti.static(range(self.dim)):

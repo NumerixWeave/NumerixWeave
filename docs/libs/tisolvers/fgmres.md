@@ -51,10 +51,11 @@ assert residual <= 1e-8 * (128 ** 0.5)
 
 Library defaults are `restart=20`, `reduction_mode="kahan"`, `dtype=ti.f64`,
 `host_stop_check=True`. `max_restart` is an allocation capacity, defaulting to
-`restart`; the restart-escalation hooks (`escalate_restart`,
+`restart`, with no fixed upper bound (a `restart` above 40 warns about the
+quadratic orthogonalization cost); the restart-escalation hooks (`escalate_restart`,
 `reset_effective_restart`) adjust the effective cycle length, and
-`NewtonKrylov` drives them on inner stagnation (see "Newton-Krylov restart
-escalation" in `document.md`). `host_stop_check` is a constructor argument (not a
+`NewtonKrylov` and `ArcLengthSolver` drive them on inner stagnation (see
+"Newton-Krylov restart escalation" in `document.md` and `arc_length.md`). `host_stop_check` is a constructor argument (not a
 per-`solve()` one) that controls whether `solve()` reads the device "still
 active" flag between restart blocks and stops launching further blocks once
 it clears — see "Device residency and callbacks" below. An attached
@@ -85,12 +86,17 @@ threshold = max(atol, rtol * reference)
 
 Only a finite, fresh **unpreconditioned** residual can authorize success. It is
 checked at restart boundaries, including the final partial block. The Givens
-estimate is a diagnostic, not an acceptance gate. A finite candidate that does
-not pass becomes the next restart point. An invalid candidate or failed
+estimate does not accept a solution; it only ends the basis: once it meets the
+threshold, the remaining slots of the block do no work. Further basis vectors
+would be normalized rounding errors, and on a singular consistent system they
+lie in the null space, where no residual shows them. A finite candidate that
+does not pass becomes the next restart point. An invalid candidate or failed
 triangular solve preserves the last verified solution and its matching norm.
 The return tuple is `(info, useful_iterations, final_true_residual)`; normal
 status codes are zero for convergence, one for iteration exhaustion, and two
-for numerical failure. A missing operator follows the existing library error
+for numerical failure. A NaN or infinite `rtol` or `atol` also returns two, with
+`x` unchanged and the initial true residual, as `GMRESSolver` does; a negative
+tolerance raises `ValueError`. A missing operator follows the existing library error
 convention. See `last_solve_diagnostics` for the detailed stop reason and work.
 
 `last_solve_diagnostics` is the exact terminal export: `info`, `iterations`,
@@ -210,4 +216,7 @@ The gap between 612 and 184 is block-granular certification: FGMRES only
 certifies convergence at restart-block boundaries, so when GMRES would have
 stopped at iteration 10 inside a block, FGMRES pays for the rest of that
 30-slot block before its next certification point; a smaller restart tightens
-this gap.
+this gap. These counts are from before the estimate ended the basis; a masked
+operator now does no work in the rest of the block, an unmasked one is still
+called there. The GMRES count was measured with two residual evaluations per
+product; a product costs one.

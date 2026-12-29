@@ -3,7 +3,8 @@
 ``G`` is PSD with ``G 1 = 0``.
 
 The caller's analytic bound must cover ``max(m) + ||G||``; one operator application per
-relinearization recovers ``m`` on device. see lesson L252
+relinearization recovers ``m`` on device. On x slabs (``slab``) the bound and the check of ``m``
+cover the whole grid, and ``build`` is a collective. see lesson L252
 """
 
 import math
@@ -13,7 +14,8 @@ import taichi as ti
 
 @ti.data_oriented
 class DamageMajorizer:
-    def __init__(self, phi):
+    def __init__(self, phi, *, slab=None):
+        self._slab = slab
         self.ones = ti.field(phi.dtype, shape=phi.shape)
         self.metric = ti.field(phi.dtype, shape=phi.shape)
         self.stats = ti.field(phi.dtype, shape=4)
@@ -40,10 +42,12 @@ class DamageMajorizer:
             raise ValueError("Invalid analytic damage bound or safety factor")
         apply_A(self.metric, self.ones)
         self._mass_stats()
-        mass_max, invalid = self.stats.to_numpy()[:2]
+        if self._slab is not None:
+            self._slab.reduce_lanes(self.stats, 2, "max")
+        mass_max, invalid = (float(value) for value in self.stats.to_numpy()[:2])
         if invalid:
             raise ValueError("Damage operator must have finite nonnegative A*1")
-        beta = lipschitz / safety - float(mass_max)
+        beta = lipschitz / safety - mass_max
         # Tiny cushion against cancellation in ``bound - max(m)``; only makes M more conservative.
         cushion = max(abs(lipschitz) * (1e-14 if self.metric.dtype == ti.f64 else 1e-6), 1e-30)
         if beta < -cushion:

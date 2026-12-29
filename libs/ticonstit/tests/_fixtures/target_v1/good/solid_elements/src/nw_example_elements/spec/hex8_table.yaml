@@ -1,0 +1,10 @@
+# Hand-written stand-in for the MechDSL input of the example package.
+kind: element/1
+name: hex8_table
+version: "1"
+licence: MIT
+cell: hex
+nodes: abaqus C3D8 order
+basis: [1, xi, eta, zeta, xi eta, xi zeta, eta zeta, xi eta zeta]
+stiffness: gauss 2x2x2
+mass: gauss 2x2x2

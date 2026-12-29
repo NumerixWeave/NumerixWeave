@@ -12,8 +12,18 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .runs import DEFAULT_TAICHI_PRECISION, SUPPORTED_BACKENDS
+import yaml
 
+from nw_capabilities.rank_launcher import add_launch_arguments, parse_launch, run_decomposed
+
+from .runs import DEFAULT_TAICHI_PRECISION, RANK_MANIFESTS, SUPPORTED_BACKENDS
+
+_RANK_ARTIFACTS = (
+    ("results", "results/*"),
+    ("results", RANK_MANIFESTS),
+    ("diagnostics", "diagnostics/*"),
+    ("results", "results/rank*/*"),
+)
 _EVENT_PREFIX = "NW_RUN_EVENT "
 _ARTIFACT_ROOTS = (
     ("element-dumps", Path("results/element_dumps")),
@@ -47,6 +57,7 @@ def _media_type(path: Path) -> str:
     return {
         ".csv": "text/csv",
         ".json": "application/json",
+        ".log": "text/plain",
         ".npz": "application/x-npz",
         ".vtu": "application/vnd.vtk.vtu+xml",
     }.get(path.suffix.lower(), "application/octet-stream")
@@ -78,17 +89,33 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("config", type=Path)
     parser.add_argument("--backend", required=True, choices=sorted(SUPPORTED_BACKENDS))
     parser.add_argument("--default-fp", default=DEFAULT_TAICHI_PRECISION, choices=("f64",))
+    add_launch_arguments(parser)
     return parser
 
 
+def _run_ranks(args: argparse.Namespace) -> int:
+    staged = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    return run_decomposed(
+        args,
+        app_id="tifem",
+        module="tifem.parallel",
+        transport=staged["parallel"].get("transport", "auto"),
+        artifacts=_RANK_ARTIFACTS,
+        media_type=_media_type,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    args = parse_launch(_parser(), argv)
+    if args.processes > 1:
+        return _run_ranks(args)
     os.environ["TI_BACKEND"] = args.backend
     config = args.config.resolve()
     run_directory = Path.cwd().resolve()
 
     _progress(0.0, "initializing", f"Initializing TiFEM on {args.backend} ({args.default_fp})")
-    result = _legacy_main([str(config)])
+    options = ["--require-backend"] if args.require_backend else []
+    result = _legacy_main([str(config), *options])
     if result != 0:
         _emit(
             "diagnostic",

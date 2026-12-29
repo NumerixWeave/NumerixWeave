@@ -7,6 +7,7 @@ two-sided equilibrated matrix. Success flags must be equal.
 """
 
 import gc
+import os
 
 import numpy as np
 import pytest
@@ -23,7 +24,12 @@ _DTYPES = {"f64": (ti.f64, np.float64), "f32": (ti.f32, np.float32)}
 def _taichi_cpu_runtime():
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, unrolling_limit=0, offline_cache=False)
+    ti.init(
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
+        default_fp=ti.f64,
+        unrolling_limit=0,
+        offline_cache=False,
+    )
     yield
     gc.collect()
     ti.reset()
@@ -140,18 +146,25 @@ def test_native_matches_reference(dtype_name, multi):
         assert np.isfinite(x_nat[k]).all()
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == dense7.QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype_name", list(_DTYPES))
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype_name):
+    """On an engine that provides the LU pair the default is native in f32 and f64 on x64,
+    arm64 and CUDA and the reference elsewhere; the reference override and upstream Taichi
+    always give the reference."""
+    dtype = _DTYPES[dtype_name][0]
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(dense7.MIN_CAPABILITIES_VERSION))
     previous = _nw_engine.set_path_override(None)
     try:
-        arch = _nw_engine.current_arch_name()
-        for dtype_name in _DTYPES:
-            for operation in (dense7.FACTOR_OPERATION, dense7.SOLVE_OPERATION):
-                path = _nw_engine.select_path(
-                    operation, dense7.QUALIFIED, dtype=dtype_name, arch=arch
-                )
-                assert path == _nw_engine.REFERENCE
-            assert dense7.selected_path(_DTYPES[dtype_name][0]) == _nw_engine.REFERENCE
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert dense7.selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert dense7.selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert dense7.selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 
@@ -166,18 +179,18 @@ class _FakeEngine:
         return True
 
 
-@pytest.mark.parametrize("version", [6, 7])
-def test_native_needs_capabilities_version_7(monkeypatch, version):
+@pytest.mark.parametrize("version", [7, 8])
+def test_native_needs_capabilities_version_8(monkeypatch, version):
     monkeypatch.setattr(_nw_engine, "engine", lambda: _FakeEngine(version))
     arch = _nw_engine.current_arch_name()
     triples = {(op, "f64", arch) for op in (dense7.FACTOR_OPERATION, dense7.SOLVE_OPERATION)}
     monkeypatch.setattr(dense7, "QUALIFIED", frozenset(triples))
     previous = _nw_engine.set_path_override(None)
     try:
-        expected = _nw_engine.NATIVE if version >= 7 else _nw_engine.REFERENCE
+        expected = _nw_engine.NATIVE if version >= 8 else _nw_engine.REFERENCE
         assert dense7.selected_path(ti.f64) == expected
         _nw_engine.set_path_override(_nw_engine.NATIVE)
-        if version >= 7:
+        if version >= 8:
             assert dense7.selected_path(ti.f64) == _nw_engine.NATIVE
         else:
             with pytest.raises(RuntimeError, match="capabilities version"):

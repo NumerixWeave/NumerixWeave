@@ -233,6 +233,24 @@ def test_typed_cards_parse_to_the_same_objects(law):
     )
 
 
+def test_power_law_card_passes_its_strain_offset_to_the_law():
+    """``R(p) = sigma0 + K ((p + p0)^n - p0^n)`` with the ``p0`` of the card."""
+    from ticonstit.Stress_models.PlasticityModels import PowerLawSimp
+    from tifem.Sim_managers.factories.material_factory import _material_config_to_dict
+
+    _cls, plastic = TYPED["PowerLawSimp"]
+
+    def row(**extra):
+        card = MaterialConfig.model_validate(_card("PowerLawSimp", {**plastic, **extra}))
+        return PowerLawSimp.make_params(_material_config_to_dict(card)["Plastic"]).values
+
+    # A card without p0 gives the row the law fills in itself.
+    assert tuple(row()) == tuple(PowerLawSimp.make_params(plastic).values)
+    assert tuple(row(p0=0.02)) == (250.0e6, 500.0e6, 0.25, 0.02)
+    with pytest.raises(ValidationError, match="p0"):
+        MaterialConfig.model_validate(_card("PowerLawSimp", {**plastic, "p0": 0.0}))
+
+
 def test_typed_card_errors_still_come_from_the_typed_class():
     _cls, plastic = TYPED["JohnsonCook"]
     with pytest.raises(ValidationError, match="Johnson-Cook m must be > 0"):

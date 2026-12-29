@@ -1,0 +1,31 @@
+{
+  "id": "L20261218-vtqh",
+  "date_found": "2026-12-18",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-18",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.gmres, tisolvers.linear.fgmres, tisolvers.utils.partials",
+    "file": "libs/tisolvers/src/tisolvers/utils/partials.py",
+    "symbol": "ReductionPartials._reduce_lanes_kernel; GMRESSolver._calc_prod / _norm_term, _axpy_V, _scale_V, _init_cycle_and_seed_V0, _finish_column, _back_solve_and_accumulate; FGMRESSolver._finish_column, _build_candidate, _setup_initial",
+    "line_hint": "locals written as `acc = 0.0`, `comp = 0.0`, `den = 0.0`, `rowmax = 0.0`; kernel arguments annotated `float` (alpha, inv_beta, rtol, atol); `ti.cast(y[i], float)`; products `a * b` of field-dtype operands accumulated into an f64 lane"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "External reviews of the distributed GMRES and FGMRES work read the reduction and update kernels for f32 operands and for f64 fields under default_fp=ti.f32. Each claim was then reproduced on CPU before the fix: an f64 partial lane holding 1e40 read back as NaN after the lane fold; A = 2^-140 I with f64 fields under an f32 default returned x = inf, info 2; FGMRES with Hessenberg entries near 1e80 returned info 2 and near 1e-80 ran to maxiter; f32 fields with A = 1e20 [[0,1],[1,0]] reported a numerical breakdown on a well-conditioned system."
+  },
+  "symptom": "With default_fp=ti.f32 (f32 fields with f64 reductions, or f64 fields under an f32 default), restarted Krylov solves on well-scaled-in-f64 problems returned NaN or inf, reported numerical breakdown, or ran to maxiter. Every existing test used default_fp=ti.f64 or moderate magnitudes, where the narrowing only cost last-bit accuracy and went unseen. The defects were in the serial solvers and predate the multi-rank work.",
+  "root_cause": "In a Taichi kernel a float literal (`acc = 0.0`) and a `float` annotation take default_fp, not the dtype of the field or of the reduction they serve. A local initialised from a literal therefore stays default_fp for the whole kernel: every later assignment is rounded into it, even from f64 partials. The same holds for a kernel argument annotated `float` and for `ti.cast(x, float)`. A product of two field-dtype operands is also formed in the field dtype before it reaches an f64 accumulator. So an f64 reduction path was f64 only in its storage: the compensated fold of the partial lanes, the Gram products, the QR scalars `den` and `rowmax`, and the coefficients 1/beta, 1/h_next and y that multiply the basis all passed through f32 when default_fp was f32.",
+  "fix": "Locals of a reduction or small-solve kernel start from `ti.cast(0.0, <reduction or coefficient dtype>)`; operands are cast to the reduction dtype before they are multiplied on the paths that accumulate in it; coefficients that multiply the basis keep the field dtype (f64 kernels are selected for f64 fields under a non-f64 default, the original kernels otherwise, so Metal and Vulkan never compile f64). Results under default_fp=ti.f64 are bitwise unchanged; under an f32 default they change in the last bits and the overflow cases converge. The solve agreement of the collective solvers now also compares default_fp and the reduction dtype, because a tolerance passed as a `float` argument rounds differently on ranks with different defaults.",
+  "prevention": "In any kernel that accumulates, folds or solves in a wider dtype than default_fp may be, type every local and argument explicitly (ti.cast on the initial value, an explicit dtype annotation) and cast operands before multiplying; never rely on a literal or on `float`. Test each reduction and small-solve path under default_fp=ti.f32 as well, with f64 fields and with magnitudes whose square or reciprocal is outside f32 (1e20 operands, 2^104 and 2^-140 scales): a test at default_fp f64 cannot see this class. When reviewing a kernel, read `x = 0.0` and `: float` as 'default_fp' and ask whether that is the intended precision.",
+  "references": {
+    "commit": "3c20d7a02, ab0a55cf0, 31c368a1b, dcfb0aea8, 207748fa7",
+    "issue": "",
+    "pr": "",
+    "plan": "multi-GPU plan, distributed GMRES and FGMRES"
+  },
+  "related": [],
+  "notes": "Left as found: FGMRES `_setup_initial(rtol: float, atol: float)` still rounds the tolerances to default_fp (an atol below about 1e-45 becomes 0 under f32); the agreement entry makes ranks with different defaults refuse, the argument was not retyped so that f32-default serial results stay bitwise. tisolvers' other solvers pass `float` step lengths the same way (base `_axpy`, `_xpay`; BiCGSTAB `_s_from_r_v`, `_r_from_s_t`) and were not changed. Regression tests: libs/tisolvers/tests/integration/linear/test_gmres_space_ranks.py (1e40 overflow, extreme corrections), tests/unit/linear/test_fgmres.py (QR scalars), tests/integration/linear/test_fgmres_space_ranks.py."
+}

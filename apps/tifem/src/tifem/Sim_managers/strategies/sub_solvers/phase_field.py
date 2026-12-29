@@ -23,6 +23,7 @@ from tifem.Sim_managers.strategies._pf_helper import (
 )
 from tifem.Sim_managers.strategies._prescribed_phase import prescribed_phase_of
 from tifem.Sim_managers.strategies.sub_solvers._result import SubSolveResult
+from tifem.Sim_managers.strategies.sub_solvers.thermal import linear_solve_failed
 
 if TYPE_CHECKING:
     from tifem.Sim_managers.config.schema import SimConfig
@@ -137,7 +138,8 @@ class PFFSubSolver:
 
         A box damage solver (``set_rhs``; ``phi_solver.type`` fista / pdas / hybrid) takes the
         constrained path of ``solve_phase_field`` instead: the same increment as a box QP on
-        ``[phi0, 1]``, with the history drive.
+        ``[phi0, 1]``, with the history drive. ``converged`` is False when the linear solve
+        reported failure; its increment is applied, and the caller decides what the step does.
         """
         sim = self._sim
         op = self._operator
@@ -199,6 +201,7 @@ class PFFSubSolver:
             and dphi_field is not None
         )
 
+        outcome: Any = None
         if can_use_canonical:
             assert damage_solver is not None
             assert rhs_field is not None
@@ -214,7 +217,7 @@ class PFFSubSolver:
                 else:
                     _copy_field(out, v)
 
-            _linear_history_pf_solve(
+            outcome = _linear_history_pf_solve(
                 sim,
                 damage_solver,
                 apply_operator,
@@ -232,7 +235,7 @@ class PFFSubSolver:
             field_change = 0.0
 
         return SubSolveResult(
-            converged=True,
+            converged=not linear_solve_failed(outcome),
             iterations=1,
             residual_norm=residual_norm,
             field_change=field_change,

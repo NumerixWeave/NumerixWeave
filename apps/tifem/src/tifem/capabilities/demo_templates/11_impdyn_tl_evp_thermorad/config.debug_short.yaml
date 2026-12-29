@@ -1,0 +1,114 @@
+name: sim02_impdyn_tl_evp_thermorad_debug_short
+
+mesh:
+  file: meshes/block.inp
+  element_type: hex8
+  dim: 3
+  scale_factor: 1.0e-3
+
+physics:
+  mechanics:
+    enabled: true
+    formulation: total_lagrangian
+    analysis_type: implicit_dynamic
+  thermal:
+    enabled: true
+    coupling: staggered
+    initial_temperature: 293.15
+
+materials:
+  - id: 0
+    regions: [0]
+    type: PowerLawModel
+    Elastic:
+      E: 200.0e9
+      nu: 0.3
+      rho: 7850.0
+    Plastic:
+      sigma0: 350.0e6
+      eps0: 1.0e-3
+      n: 0.30
+      edot0: 1.0
+      m: 0.02
+      k: 1.0
+      T_ref: 293.0
+      T_melt: 1793.0
+    Thermal:
+      thermal_expansion: 12.0e-6
+      specific_heat: 460.0
+      QT_factor: 0.9
+      conductivity: 45.0
+
+boundary_conditions:
+  dirichlet:
+    - field: displacement
+      region: sym_x
+      components: [x]
+      value: 0.0
+    - field: displacement
+      region: sym_y
+      components: [y]
+      value: 0.0
+    - field: displacement
+      region: sym_z
+      components: [z]
+      value: 0.0
+    - field: displacement
+      region: top_face
+      components: [z]
+      value:
+        type: tabular                  # smooth start from rest over 0.02 s, as in config.yaml
+        table:
+          - [0.000, 0.000000e+00]
+          - [0.002, 1.020408e-06]
+          - [0.004, 4.081633e-06]
+          - [0.006, 9.183673e-06]
+          - [0.008, 1.632653e-05]
+          - [0.010, 2.551020e-05]
+          - [0.012, 3.673469e-05]
+          - [0.014, 5.000000e-05]
+          - [0.016, 6.530612e-05]
+          - [0.018, 8.265306e-05]
+          - [0.020, 1.020408e-04]
+          - [0.500, 5.000000e-03]
+  loads: []
+
+solver:
+  time:
+    total: 40.0e-3
+    dt: 2.0e-3
+    integrator:
+      type: newmark_average_accel
+  mechanical:
+    type: newton_krylov
+    linear_solver: cg
+    preconditioner: block_jacobi
+    rtol: 1.0e-7
+    atol: 1.0e-9
+    maxiter: 500
+    line_search: armijo
+    nk_eta_choice: eisenstat_walker
+  thermal:
+    type: implicit
+    linear_solver: cg
+    preconditioner: diagonal
+    rtol: 1.0e-7
+    maxiter: 500
+  newmark:
+    beta: 0.25
+    gamma: 0.5
+  n_T_skip: 1
+
+output:
+  directory: results/sim02_impdyn_tl_evp_thermorad_debug_short
+  frequency: 10
+  format: vtu
+  fields: [displacement, stress, temperature, peeq]
+
+debug:
+  print_solver_diagnostics: true
+  solver_iteration_csv: results/sim02_impdyn_tl_evp_thermorad_debug_short/solver_iteration_diagnostics.csv
+  step_diagnostics_csv: results/sim02_impdyn_tl_evp_thermorad_debug_short/step_diagnostics.csv
+
+optimization:
+  ti_type: f64

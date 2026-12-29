@@ -1,0 +1,36 @@
+{
+  "target": "numerixweave-target/1",
+  "revision": 1,
+  "generator": {"name": "hand-written", "version": "1"},
+  "items": [
+    {
+      "kind": "hardening/1",
+      "name": "SwiftJ2",
+      "version": "1",
+      "licence": "MIT",
+      "device": "swift.py:SwiftRadius",
+      "parameters": [
+        {
+          "name": "sigma0",
+          "units": "Pa",
+          "min": 0.0,
+          "min_open": true,
+          "doc": "initial yield radius"
+        },
+        {"name": "K", "units": "Pa", "min": 0.0, "doc": "hardening factor"},
+        {"name": "n", "units": "1", "min": 0.0, "min_open": true, "max": 1.0, "doc": "exponent"},
+        {"name": "p0", "units": "1", "min": 1e-08, "doc": "strain shift; keeps dR finite at p = 0"}
+      ],
+      "less_than": [],
+      "p_max": 10.0,
+      "guards": [],
+      "spec": "spec/swift.yaml",
+      "reference": "reference/swift.json",
+      "sha256": {
+        "reference/swift.json": "59ea9e7391443cde5c03d78deed31ba542e28bfa1a3f40e3b5f15fdcae45ad27",
+        "spec/swift.yaml": "9c3113b769c1cf547cdb1044fcd117c1b545c12bb7cf3b5be9e904b381fe2a6a",
+        "swift.py": "16db76569310a38fb1d91b5e3c6e8f6df237be476bf7be52035a30b71660657a"
+      }
+    }
+  ]
+}

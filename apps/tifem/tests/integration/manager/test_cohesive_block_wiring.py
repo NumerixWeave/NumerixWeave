@@ -55,8 +55,8 @@ _COHESIVE_PARAMS = {
     "sigma_s": 60.0e6,
     "G_Ic": 280.0,
     "G_IIc": 800.0,
-    "K_n": 1.0e12,
-    "K_s": 1.0e12,
+    "K_n": 1.0e14,
+    "K_s": 1.0e14,
 }
 
 
@@ -487,8 +487,8 @@ class TestCohesiveBlockInComponentFactory:
                 sigma_s=60e6,
                 G_Ic=280.0,
                 G_IIc=800.0,
-                K_n=1e12,
-                K_s=1e12,
+                K_n=1e14,
+                K_s=1e14,
             ),
         )
         # Bulk passed FIRST in the input list — the partition still builds cohesive

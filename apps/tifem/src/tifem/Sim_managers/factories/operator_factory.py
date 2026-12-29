@@ -27,15 +27,22 @@ from tifem.fe_operators.residual_scale import ResidualAbsScale, supports_abs_for
 from tifem.Sim_managers.config.material_traits import is_plain_spall_at2
 from tifem.Sim_managers.config.predicates import (
     ROOM_TEMPERATURE_K,
+    bound_law,
+    card_label,
+    cohesive_block_names,
+    has_cohesive_interface,
     has_finite_strain_state_plasticity,
     has_gtn,
     has_plasticity,
+    has_user_law,
     hp_multigrid_release_refusal,
     material_pf_drive_specs,
+    owner_indices,
     uses_crack_normal_spall_closure,
     uses_grouped_generalized_gtn,
     uses_partial_explicit_spall,
     uses_partial_spall_history,
+    uses_quadrature_tangent,
 )
 
 if TYPE_CHECKING:
@@ -78,14 +85,15 @@ def _honours_tl_tangent_variant(
 
 
 def _apply_consistent_tl_tangent(
-    integrator_type: type, integrator: Any, finite_strain_state: bool
+    integrator_type: type, integrator: Any, finite_strain_state: bool, stored: bool = True
 ) -> None:
     """Arm ``tl_tangent='consistent'`` on ``integrator``, or refuse the route.
 
     Each integrator class declares whether it implements the tangent, and why not
     (``consistent_tl_tangent_class_refusal``); the configured instance then checks its own
     route flags and law. With ``integrator=None`` (grouped builders, which arm each group
-    after binding its law) only the class is checked.
+    after binding its law) only the class is checked. ``stored`` is False when the
+    quadrature-point tangent keeps the values.
     """
     from tifem.FE_integrators._consistent_tl_tangent import consistent_tl_tangent_class_refusal
 
@@ -103,7 +111,7 @@ def _apply_consistent_tl_tangent(
             "Use 'symmetric' or 'exact' here."
         )
     if integrator is not None:
-        integrator.enable_consistent_tl_tangent()
+        integrator.enable_consistent_tl_tangent(stored=stored)
 
 
 #: Routes whose builders arm or refuse ``tl_tangent='consistent'`` themselves.
@@ -138,7 +146,12 @@ def _apply_tl_tangent_variant(
     mechanics = config.physics.mechanics
     tl_tangent = getattr(mechanics, "tl_tangent", "symmetric")
     if tl_tangent == "consistent":
-        _apply_consistent_tl_tangent(integrator_type, integrator, finite_strain_state)
+        _apply_consistent_tl_tangent(
+            integrator_type,
+            integrator,
+            finite_strain_state,
+            stored=not uses_quadrature_tangent(config),
+        )
         return
     if _honours_tl_tangent_variant(integrator_type, finite_strain_state, constit):
         if integrator is not None:
@@ -544,8 +557,8 @@ def _import_integrator(key: str, config: SimConfig | None = None) -> type[Any]:
                     "isotropic-elastic with density and specific heat, a VoceHardening, "
                     "PowerLawModel, PowerLawSimp or JohnsonCook law and a hill48, yld2004_18p "
                     "or yld2011_27p criterion; strain nucleation and QT_factor heating are "
-                    "allowed, but not stress nucleation, GTN palette/shear/gld/eos blocks, "
-                    "per-point nucleation, Behaviour.options beyond mode/max_iter/rel_tol, "
+                    "allowed, but not stress nucleation, GTN shear/gld/eos blocks, "
+                    "Behaviour.options beyond mode/max_iter/rel_tol, "
                     "thermal expansion, yield scatter or EOS/PF/hyperelastic/cohesive blocks. "
                     "The run must be global f64 full HEX8 TL explicit central difference with "
                     "a positive nominal step, no adaptive control, thermal PDE, erosion, "
@@ -582,6 +595,9 @@ def _import_integrator(key: str, config: SimConfig | None = None) -> type[Any]:
         )
 
         return GTNMechanicalIntegrator
+
+    if config is not None and has_user_law(config):
+        raise NotImplementedError("a Law card runs on its own route (MechanicalRoute.USER_LAW)")
 
     if key == "disp":
         # A log_strain_associative material has no Plastic block but needs the plastic integrator
@@ -637,6 +653,7 @@ class MechanicalRoute(Enum):
     GROUPED_HYPERELASTIC = "grouped_hyperelastic"
     GROUPED_FINITE_STRAIN_STATE = "grouped_finite_strain_state"
     COMPOSITE_BOXEL = "composite_boxel"
+    USER_LAW = "user_law"
     SINGLE = "single"
 
 
@@ -691,11 +708,18 @@ def select_mechanical_route(config: SimConfig, sim: Any) -> RouteSelection:
             MechanicalRoute.COMPOSITE_BOXEL, formulation=config.physics.mechanics.formulation
         )
 
+    if has_user_law(config):
+        # The schema has refused every setting this route does not run.
+        return RouteSelection(MechanicalRoute.USER_LAW, formulation="small_strain")
+
     _require_implemented_formulation(config)
     integrator_key = _select_integrator_class(config)
     _check_crack_normal_route(config, integrator_key)
     _check_hyperelastic_pf_route(config, integrator_key)
-    integrator_cls = _import_integrator(integrator_key, config)
+    # The displacement integrator follows the laws that run, not a card without elements.
+    integrator_cls = _import_integrator(
+        integrator_key, _config_of_owners(config, sim) if integrator_key == "disp" else config
+    )
     _check_eos_drive_route(config, integrator_key, integrator_cls)
     if integrator_key != "vpf" and any(
         getattr(m, "EOS", None) is not None for m in getattr(config, "materials", ()) or ()
@@ -749,6 +773,7 @@ def select_mechanical_route(config: SimConfig, sim: Any) -> RouteSelection:
         )
     _check_eos_energy_route(config, integrator_key)
     material_groups = _per_material_groups(sim)
+    _refuse_cohesive_with_several_bulk_cards(config, sim)
     grouped_gtn = integrator_key == "disp_gtn" and len(material_groups) > 1
     grouped_generalized_gtn = integrator_key == "disp_gtn" and uses_grouped_generalized_gtn(config)
     if grouped_generalized_gtn:
@@ -894,6 +919,8 @@ def select_mechanical_route(config: SimConfig, sim: Any) -> RouteSelection:
         "generalized_gtn": grouped_generalized_gtn,
     }
     if kind is not None:
+        if kind is MechanicalRoute.VPF_PHASE_FIELD:
+            _require_one_bound_law(config, sim, material_groups, has_phase_field)
         return RouteSelection(kind, **common)
 
     # Displacement routes. The route is decided before constructing an integrator: each one
@@ -972,6 +999,7 @@ def select_mechanical_route(config: SimConfig, sim: Any) -> RouteSelection:
         kind = MechanicalRoute.GROUPED_FINITE_STRAIN_STATE
     else:
         kind = MechanicalRoute.SINGLE
+        _require_one_bound_law(config, sim, material_groups, has_phase_field)
     return RouteSelection(
         kind,
         **common,
@@ -1251,6 +1279,14 @@ def _build_composite_boxel_route(config: SimConfig, sim: Any, route: RouteSelect
     return build_composite_boxel_operator(config, sim)
 
 
+def _build_user_law_route(config: SimConfig, sim: Any, route: RouteSelection) -> dict:
+    """The ``UserLawIntegrator`` for the one Law card, on the whole mesh."""
+    from tifem.FE_integrators.FE_integrator_Disp_UserLaw import UserLawIntegrator
+
+    integrator = UserLawIntegrator(sim, getattr(sim, "Constit", None))
+    return {"mechanical": MechanicalOperatorPartial(sim, integrator, formulation="small_strain")}
+
+
 def _build_single_route(config: SimConfig, sim: Any, route: RouteSelection) -> dict:
     """One integrator for the whole mesh; on the PF path it also serves the phase field."""
     integrator_cls = route.integrator_cls
@@ -1260,7 +1296,10 @@ def _build_single_route(config: SimConfig, sim: Any, route: RouteSelection) -> d
     element_dump_tangent_kind = route.element_dump_tangent_kind
     fs_state = route.fs_state
     operators: dict[str, Any] = {}
-    integrator = integrator_cls(sim)
+    # A plastic card with the quadrature-point tangent keeps its own point values instead of
+    # the scratch of the two-pass assembly.
+    without_scratch = uses_quadrature_tangent(config) and has_plasticity(config)
+    integrator = integrator_cls(sim, **({"allocate_tl_scratch": False} if without_scratch else {}))
     integrator._formulation = formulation
     integrator._geometric_stiffness = geometric_stiffness
     # pre-JIT pull-back stress modulus variant (#929)
@@ -1306,6 +1345,13 @@ def _build_single_route(config: SimConfig, sim: Any, route: RouteSelection) -> d
         and formulation == "total_lagrangian"
         and _constit_has_finite_strain_history(getattr(sim, "Constit", None))
     )
+    # after the tangent and history flags: allocates only on the routes that use the workspace
+    if (
+        _assembles_tangent(config)
+        and not uses_quadrature_tangent(config)
+        and hasattr(integrator, "setup_tangent_workspace")
+    ):
+        integrator.setup_tangent_workspace()
     # GTN element deletion (#537): compile-time constants for the deletion kernels
     if hasattr(integrator, "_gp_failure_fraction"):
         gtn_damage = config.physics.damage
@@ -1328,6 +1374,8 @@ def _build_single_route(config: SimConfig, sim: Any, route: RouteSelection) -> d
     _configure_hourglass_control(config, sim, integrator)
     # after every route flag (hourglass included): the binding refuses routes it cannot serve
     _bind_route_eigenstrains(config, sim, integrator, _route_cards(config, route.material_groups))
+    if uses_quadrature_tangent(config):
+        integrator.enable_quadrature_tangent()
     operators["mechanical"] = MechanicalOperatorPartial(sim, integrator, formulation=formulation)
 
     # the shared integrator carries the PF kernels too; the grouped branch never has PF
@@ -1350,6 +1398,7 @@ _ROUTE_BUILDERS = {
     MechanicalRoute.GROUPED_HYPERELASTIC: _build_grouped_elastic_route,
     MechanicalRoute.GROUPED_FINITE_STRAIN_STATE: _build_grouped_finite_strain_route,
     MechanicalRoute.COMPOSITE_BOXEL: _build_composite_boxel_route,
+    MechanicalRoute.USER_LAW: _build_user_law_route,
     MechanicalRoute.SINGLE: _build_single_route,
 }
 
@@ -1788,7 +1837,7 @@ def _require_grouped_registered_state_trial(config: SimConfig, sim: Any, groups:
         or config.mesh.element_type != "hex8"
         or config.mesh.dim != 3
         or config.mesh.integration != "full"
-        or config.mesh.cohesive_block is not None
+        or has_cohesive_interface(config.mesh)
         or getattr(config.physics.thermal, "enabled", False)
         or getattr(config.physics.damage, "enabled", False)
         or getattr(config.output.element_dump, "enabled", False)
@@ -1897,6 +1946,8 @@ class GroupedMechanicalOperator(FEOperatorBase):
         # with sim: this layer owns the zero of Force / GlobalDiag / Mass and the copy to out_r
         self.sim = sim
         self._external_work = None
+        # Scratch for the load-tangent matvec, built on the first matvec with a tangent load.
+        self._tangent_work = None
         force = getattr(sim, "Force", None)
         if force is not None:
             from tifem.Sim_managers.allocation.execution_storage import ExecutionStorageRegistry
@@ -1970,7 +2021,10 @@ class GroupedMechanicalOperator(FEOperatorBase):
                 flags.append((material_id, gtn_flag))
                 labels.append(self.explicit_failure_label)
                 self._gtn_trial_fields[f"gtn_trial_failure_{material_id}"] = gtn_flag
-                if not generalized:
+                # The law's flag is raised for coalesced points too. An implicit solve rejects a
+                # trial at any nonzero field of ``trial_state_fields``, so there it is left out:
+                # ``gtn_flag`` holds every failed return and no coalesced point.
+                if not generalized and not integrator.has_gtn_committed_history:
                     self._gtn_trial_fields[f"gtn_library_flag_{material_id}"] = (
                         integrator._constit.simulation_failed_flag
                     )
@@ -2001,11 +2055,6 @@ class GroupedMechanicalOperator(FEOperatorBase):
         if loads and any(isinstance(load, PressureLoad) for load in loads):
             raise NotImplementedError(
                 "Follower pressure has no implicit load tangent. Use the explicit pressure path."
-            )
-        if loads and any(load.contributes_tangent() for load in loads):
-            raise NotImplementedError(
-                "Grouped mechanics does not assemble external-load tangents or their "
-                "preconditioner contribution"
             )
         if self.sim is not None and _resolve_cohesive_element(self.sim) is not None:
             raise NotImplementedError(
@@ -2051,6 +2100,8 @@ class GroupedMechanicalOperator(FEOperatorBase):
                 gdiag.fill(0.0)
         for op in self.group_operators:
             op.update_operator(state, policy)
+        if self._tangent_loads():
+            self._refresh_load_tangents(self.sim, getattr(self.sim, "GlobalDiag", None))
         self._stats["n_operator_updates"] += 1
 
     def enable_residual_scale(self) -> bool:
@@ -2105,6 +2156,12 @@ class GroupedMechanicalOperator(FEOperatorBase):
             out_y.fill(0.0)
         for op in self.group_operators:
             op.apply_A(v, state, out_y)
+        if self._tangent_loads():
+            if self._tangent_work is None:
+                from tifem.fe_operators.adapters import _make_field_like_force
+
+                self._tangent_work = _make_field_like_force(self.sim.Force)
+            self._subtract_load_tangent(v, self.sim, out_y, self._tangent_work)
         self._stats["n_matvec_evals"] += 1
 
     def apply_precond(self, r: Any, state: Any, out_z: Any) -> None:
@@ -2116,7 +2173,9 @@ class GroupedMechanicalOperator(FEOperatorBase):
         """Scatter the nodal 3x3 diagonal blocks of the shared ``Sim.Ktangent`` into ``D``.
 
         Every group fills the ``Ktangent`` rows of its own elements, and the scatter runs over the
-        whole mesh, so the first group's integrator assembles the full block diagonal.
+        whole mesh, so the first group's integrator assembles the full block diagonal. With the
+        quadrature-point tangent there is no such field and every group adds the blocks of its
+        own elements. The roller blocks of the last :meth:`update_operator` are added once, here.
         """
         self._validate_assembly()
         if getattr(self.sim, "element_blocks", None):
@@ -2130,6 +2189,10 @@ class GroupedMechanicalOperator(FEOperatorBase):
                 "not expose assemble_block_jacobi(D)."
             )
         integrator.assemble_block_jacobi(D)
+        if getattr(integrator, "_quadrature_tangent", False) is True:
+            for op in self.group_operators[1:]:
+                op.integrator.assemble_block_jacobi(D)
+        self._add_load_tangent_blocks(D)
 
     def rebuild_lumped_mass(self):
         """Clear the shared nodal mass once and accumulate the active owners."""
@@ -2254,6 +2317,45 @@ def _per_material_groups(sim: Any) -> list[Any]:
     return out
 
 
+def _config_of_owners(config: SimConfig, sim: Any) -> SimConfig:
+    """``config`` with the cards that own elements only; ``config`` itself if all do or none is known.
+
+    Its list positions differ from ``config.materials``, so it serves the predicates only.
+    """
+    owners = owner_indices(getattr(sim, "domain_manager", None))
+    if owners is None or len(owners) == len(config.materials):
+        return config
+    cards = [card for index, card in enumerate(config.materials) if index in owners]
+    return config.model_copy(update={"materials": cards})
+
+
+def _require_one_bound_law(config: SimConfig, sim: Any, groups: Any, phase_field: bool) -> None:
+    """Raise when a route that binds one law to every element serves cards with different laws.
+
+    Every such route ends here, so a combination no earlier check names cannot run all elements
+    with ``Sim.Constit``. ``groups`` has one entry per distinct card that owns elements. The card
+    of ``Sim.Constit`` counts in any case, because its law is the one that runs; other cards
+    without elements do not. ``bound_law`` says what cards may differ in.
+    """
+    counted = {group.param_rows[0]["id"] for group in groups}
+    if not counted:
+        return
+    bound = getattr(sim, "Constit", None)
+    built = getattr(sim, "_materials", None) or {}
+    counted.update(key for key, law in built.items() if law is bound)
+    cards = [card for card in config.materials if getattr(card, "id", None) in counted]
+    if len(cards) < 2:
+        return
+    laws = [bound_law(card, phase_field=phase_field) for card in cards]
+    if any(law != laws[0] for law in laws[1:]):
+        raise NotImplementedError(
+            f"materials {', '.join(card_label(card) for card in cards)} have different laws, but "
+            "the mechanical route of this configuration evaluates one law on every element. Give "
+            "them the same model and parameters (regions, orientation and, for cards that do not "
+            "yield, density may differ), or use cards that have a per-material route."
+        )
+
+
 def _material_label(groups: Any) -> str:
     """``id (type)`` of each group's material, for error messages."""
     labels = []
@@ -2303,9 +2405,7 @@ def _require_grouped_explicit_gtn(config, sim, groups) -> None:
             and gtn.q1 * gtn.fc < 0.9
             and math.isfinite(gtn.q2)
             and gtn.q2 > 0.0
-            and all(getattr(gtn, name) is None for name in ("palette", "shear", "gld", "eos"))
-            and not gtn.per_gp_f_N_strain
-            and not gtn.per_gp_f_N_stress
+            and all(getattr(gtn, name) is None for name in ("shear", "gld", "eos"))
             and all(
                 getattr(card, name) is None
                 for name in (
@@ -2376,7 +2476,7 @@ def _require_grouped_explicit_gtn(config, sim, groups) -> None:
         and is_grouped_hexahedral_mesh(mesh)
         and (mesh.element_type == "hex8" or mixed_owners)
         and mesh.volumetric == "standard"
-        and mesh.cohesive_block is None
+        and not has_cohesive_interface(mesh)
         and _resolve_cohesive_element(sim) is None
         and not getattr(config.output.element_dump, "enabled", False)
         and options.ti_type == "f64"
@@ -2403,8 +2503,7 @@ def _require_grouped_explicit_gtn(config, sim, groups) -> None:
             "Newton steps with the default tangent, with full 3D HEX8, "
             "a positive "
             "nominal step without adaptive control, and isotropic PowerLaw GTN cards, each "
-            "owning elements, with flat implicit (Aravas) GTN parameters, no parameter palette "
-            "or per-point nucleation. "
+            "owning elements, with implicit (Aravas) GTN parameters. "
             "Cards without a GTN law beside them must be isotropic Elastic, PowerLaw or "
             "Johnson–Cook cards without EOS, phase field, criterion or orientation; with such "
             "cards the mesh may also be 3D HEX20. "
@@ -2538,6 +2637,38 @@ def _mixed_elastic_limitation(config: SimConfig, sim: Any, elastic_cards: list[A
         analyses=_CONSTANT_ELASTIC_ANALYSES,
         thermal_pde=True,
     )
+
+
+def _refuse_cohesive_with_several_bulk_cards(config: SimConfig, sim: Any) -> None:
+    """Raise when a cohesive block runs beside more than one active bulk card.
+
+    Only the single-integrator route assembles the cohesive terms, and it binds one bulk law;
+    the grouped routes refuse a cohesive element. Several bulk cards with a cohesive block
+    therefore have no route that computes both. An interface of pre-cracked faces only
+    (``mesh.precrack_block`` without ``mesh.cohesive_block``) counts like any other.
+
+    The active cards are the distinct material indices of the bulk elements
+    (``domain_manager.mat_id_orig``). The parameter rows of the constitutive groups cannot be
+    used: cards with equal parameters share one row. Without a domain manager every bulk
+    card counts.
+    """
+    blocks = cohesive_block_names(getattr(config, "mesh", None))
+    if not blocks:
+        return
+    key, block = blocks[0]
+    cards = list(getattr(config, "materials", ()) or ())
+    mat_index = getattr(getattr(sim, "domain_manager", None), "mat_id_orig", None)
+    if mat_index is not None:
+        active = {int(i) for i in np.unique(np.asarray(mat_index).reshape(-1))}
+        cards = [card for index, card in enumerate(cards) if index in active]
+    bulk = [card for card in cards if getattr(card, "Cohesive", None) is None]
+    if len(bulk) > 1:
+        names = ", ".join(f"id {card.id} ({card.type})" for card in bulk)
+        raise NotImplementedError(
+            f"mesh.{key}={block!r} runs with one bulk material card only; got "
+            f"{len(bulk)}: {names}. Merge them into one card (per-element orientations "
+            "can still differ)."
+        )
 
 
 def _stateless_elastic_models(cards) -> set[str]:
@@ -2755,7 +2886,7 @@ def _supports_grouped_explicit_spall(config, sim, groups) -> bool:
         and mesh.integration == "full"
         and mesh.volumetric == "standard"
         and mesh.hourglass_control == "none"
-        and mesh.cohesive_block is None
+        and not has_cohesive_interface(mesh)
         and _resolve_cohesive_element(sim) is None
         and not getattr(config.output.element_dump, "enabled", False)
         and options.ti_type == "f64"
@@ -2941,7 +3072,9 @@ def _requires_grouped_phase_field(config, sim, integrator_key, groups) -> bool:
         or any(not is_plain_spall_at2(card) for card in cards)
     ):
         raise NotImplementedError(
-            f"Distinct elastic phase-field laws ({_material_label(groups)}) run only on the "
+            f"Distinct elastic phase-field laws ({_material_label(groups)}): cards that own "
+            "elements differ in materials[].Elastic or materials[].PF_model (pf_type, "
+            "mechanical_degradation and params included). Such cards run only on the "
             "grouped spall history route: isotropic Elastic cards with canonical spall AT2 and "
             "elastic drive on every element, global f64 small-strain quasi-static full HEX8, "
             "Newton–Krylov or Newton–Raphson mechanics with identity, diagonal, block-Jacobi "
@@ -3082,7 +3215,7 @@ def _grouped_elastic_limitation(
         return release_refusal
     if oriented and (not hasattr(sim, "R_palette") or not hasattr(sim, "orient_id")):
         return "the orientation palette is not allocated"
-    if config.mesh.cohesive_block is not None:
+    if has_cohesive_interface(config.mesh):
         return "the grouped operator does not assemble cohesive interface forces"
     if (
         not thermal_pde
@@ -3151,14 +3284,23 @@ def _grouped_reads_tl_scratch(
     tangent assembly, and the registered finite-strain route, whose force pass also contracts
     the cached PK2. The consistent tangent assembles from its own dP/dF scratch instead, and
     explicit dynamics never assembles a tangent, so neither needs it; small strain never does.
+    The quadrature-point tangent keeps its own point values.
     Without a ``SimConfig`` the analysis is unknown and the scratch is kept.
     """
     if formulation != "total_lagrangian":
         return False
     if finite_strain_state:
         return True
-    if tl_tangent_consistent:
+    if tl_tangent_consistent or uses_quadrature_tangent(config):
         return False
+    return _assembles_tangent(config)
+
+
+def _assembles_tangent(config: Any) -> bool:
+    """False for explicit dynamics, which never assembles an element tangent.
+
+    True when ``config`` carries no analysis type.
+    """
     analysis = getattr(
         getattr(getattr(config, "physics", None), "mechanics", None), "analysis_type", None
     )
@@ -3376,8 +3518,12 @@ def build_grouped_mechanical_operator(
             groups, group_ids, bindings, config.materials, sim.NELM
         )
     else:
-        if np.any(np.bincount(np.concatenate(group_ids)) > 1):
+        visits = np.bincount(np.concatenate(group_ids), minlength=sim.NELM)
+        if np.any(visits > 1):
             raise ValueError("Grouped mechanical scratch requires disjoint original element IDs")
+        # No group writes the tangent rows of an element left out: they keep an earlier assembly.
+        if not np.all(visits):
+            raise ValueError("Grouped execution does not cover every original element")
         execution_groups = tuple(
             (group.constitutive, ids) for group, ids in zip(groups, group_ids, strict=True)
         )
@@ -3420,8 +3566,12 @@ def build_grouped_mechanical_operator(
             finite_strain_state=finite_strain_state,
             tl_tangent_consistent=tl_tangent_consistent,
         ):
-            tl_scratch = storage.tl_scratch(shape, sim.default_fp)
-        if tl_tangent_consistent:
+            # The finite-strain residual reads the stress; the quadrature-point tangent keeps
+            # its moduli with the points.
+            tl_scratch = storage.tl_scratch(
+                shape, sim.default_fp, tangent=not uses_quadrature_tangent(analysis_config)
+            )
+        if tl_tangent_consistent and not uses_quadrature_tangent(analysis_config):
             pk1_tangent = storage.tl_pk1_tangent(shape, sim.default_fp)
     import taichi as ti
 
@@ -3477,7 +3627,9 @@ def build_grouped_mechanical_operator(
             integrator.enable_tl_jacobian_guard(ti.field(ti.i32, shape=()))
         integrator.set_constitutive_group(constitutive, ids)
         if tl_tangent_consistent and not group_elastic:
-            integrator.enable_consistent_tl_tangent(pk1_tangent)
+            integrator.enable_consistent_tl_tangent(
+                pk1_tangent, stored=not uses_quadrature_tangent(eig_config)
+            )
         # arm the finite-strain route after binding, so its validation sees this group's block
         if finite_strain_state:
             integrator.enable_finite_strain_state_route(
@@ -3486,6 +3638,12 @@ def build_grouped_mechanical_operator(
         if group_cards is not None:
             # each group binds its own card's coupling (distinct alpha / T_sf per material)
             _bind_route_eigenstrains(eig_config, sim, integrator, group_cards[index])
+        # after every route flag; the groups share one workspace, or one kept displacement
+        if uses_quadrature_tangent(eig_config):
+            kept = [op.integrator._qt_displacement for op in sub_ops]
+            integrator.enable_quadrature_tangent(next((u for u in kept if u is not None), None))
+        elif _assembles_tangent(eig_config):
+            integrator.setup_tangent_workspace()
         sub_ops.append(_GroupMechanicalSubOperator(sim, integrator))
 
     operator = GroupedMechanicalOperator(sub_ops, sim=sim, tl_kinematic_status=tl_kinematic_status)

@@ -108,6 +108,24 @@ def _march(strategy, n):
     return results
 
 
+def test_a_sub_step_kept_without_convergence_shows_in_the_whole_step(tmp_path):
+    s = _ScriptedStrategy(_config(tmp_path), dt_ok=0.125)
+    s.initialize()
+    step = s._step
+
+    def first_kept_unconverged():
+        result = step()
+        if s._time == 0.0:
+            result.converged = False
+        return result
+
+    s._step = first_kept_unconverged
+    first, second = _march(s, 2)
+    assert not first.converged and first.metadata["cutback"]["substeps"] == 2
+    assert first.metadata["cutback"]["unconverged_substeps"] == 1
+    assert second.converged and second.metadata["cutback"]["unconverged_substeps"] == 0
+
+
 def test_defaults_are_on_and_bounded():
     cfg = CutbackConfig()
     assert cfg.enabled and cfg.factor == 0.5 and cfg.max_cuts == 6
@@ -161,12 +179,82 @@ def test_exhausted_budget_raises_with_the_last_accepted_state(tmp_path):
     assert s._time == 0.5 and s._dt == 0.25
 
 
+def test_a_cut_that_does_not_advance_time_is_refused(tmp_path):
+    """Deep cuts at a late time reach ``t + dt == t`` before the floor ``0.25 / 2**60``."""
+    s = _ScriptedStrategy(_config(tmp_path, {"max_cuts": 60}), dt_ok=0.0)
+    s.initialize()
+    s._time = 1.0e3
+    s.sim.Displacement.from_numpy(np.full(3, 0.5))
+    with pytest.raises(CutbackBudgetExhausted, match=r"does not advance .*t \+ dt == t"):
+        _march_from(s)
+    assert s.attempts and all(t + dt > t for t, dt, _ok in s.attempts)
+    t, dt, _ok = s.attempts[-1]
+    assert t + dt * 0.5 == t  # the refused cut
+    np.testing.assert_array_equal(s.sim.Displacement.data, 0.5)
+    assert s._time == 1.0e3 and s._dt == 0.25
+
+
+def _march_from(strategy):
+    strategy._step_count += 1
+    result = strategy._advance()
+    strategy._time = result.time
+    return result
+
+
 def test_dt_min_bounds_the_cuts(tmp_path):
     s = _ScriptedStrategy(_config(tmp_path, {"dt_min": 0.1}), dt_ok=0.0625)
     s.initialize()
     with pytest.raises(CutbackBudgetExhausted):
         _march(s, 1)
     assert [dt for _t, dt, _ok in s.attempts] == [0.25, 0.125]
+
+
+class _FailsNearTheStepEnd(_ScriptedStrategy):
+    """Takes sub-steps of ``carried``; the last one of a nominal step only up to ``last_ok``."""
+
+    def __init__(self, config, carried, last_ok):
+        super().__init__(config, dt_ok=carried)
+        self.carried = carried
+        self.last_ok = last_ok
+        self.end = 0.0
+
+    def march_from(self, start, dt):
+        self.dt = dt
+        self._time, self.end = start, start + dt
+        self._cutback_dt = self.carried
+        self._step_count += 1
+        self.attempts.clear()
+        return self._advance()
+
+    def _step(self):
+        near_end = self._time > self.end - self.carried * (1.0 + 1e-6)
+        self.dt_ok = (self.last_ok if near_end else self.carried) * (1.0 + 1e-9)
+        return super()._step()
+
+
+@pytest.mark.parametrize("start", [0.0, 1.0e3])
+def test_a_failed_remainder_that_differs_by_rounding_cuts_the_carried_step(tmp_path, start):
+    """The last sub-step takes the remainder to the nominal end, which holds the rounding of the
+    clock. Its cut is half the carried step exactly, and at the floor it is still allowed."""
+    dt, carried = 0.1, 0.1 / 8
+    options = {"grow_after": 100, "max_cuts": 4}  # the floor is carried / 2
+    s = _FailsNearTheStepEnd(_config(tmp_path, options), carried, last_ok=carried / 2)
+    remainders = []
+    for k in range(20):
+        result = s.march_from(start + k * dt, dt)
+        assert result.metadata["cutback"]["cuts"] == 1
+        remainders += [h for _t, h, ok in s.attempts if not ok]
+        assert s._cutback_dt == carried / 2
+    assert len(remainders) == 20
+    assert any(h != carried for h in remainders)  # the rounding is there
+
+
+def test_a_failed_short_remainder_is_cut_itself(tmp_path):
+    options = {"grow_after": 100, "max_cuts": 4}
+    s = _FailsNearTheStepEnd(_config(tmp_path, options), carried=0.04, last_ok=0.01)
+    s.march_from(0.0, 0.1)
+    np.testing.assert_allclose([h for _t, h, _ok in s.attempts], [0.04, 0.04, 0.02, 0.01, 0.01])
+    assert s._cutback_dt == pytest.approx(0.01)
 
 
 def test_disabled_policy_stops_the_run_at_a_failed_step_and_commits_nothing(tmp_path):

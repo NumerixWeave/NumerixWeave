@@ -77,7 +77,7 @@ physics:
     model: phase_field
     coupling: staggered
     pf_type: spall              # single-field spall (vol+/tensile driver)
-    solver_approach: explicit   # → ExplicitForwardEulerPFFStrategy (P1-4/P1-5)
+    solver_approach: explicit   # → ExplicitForwardEulerPFFStrategy
     pf_viscosity: 1.0e-7        # η_t [Pa·s] MUST be > 0 (forward-Euler stability)
 
 materials:
@@ -185,8 +185,8 @@ solver:
 # NOTE: solver.damage is intentionally ABSENT.
 # solver_approach="explicit" performs a single forward-Euler pass per step —
 # there is no inner stagger-to-tolerance loop and no FISTA/CG solve.
-# Including a solver.damage block would cause a UserWarning (schema validator
-# P1-1) because stagger_tol/max_stagger/phi_solver are silently ignored.
+# Including a solver.damage block would cause a UserWarning (schema validator)
+# because stagger_tol/max_stagger/phi_solver are silently ignored.
 
 output:
   directory: results/demo20_spall_explicit

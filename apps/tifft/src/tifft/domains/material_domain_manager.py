@@ -439,8 +439,8 @@ class VoxelDomain:
 
     Attributes:
         voxel_indices: ``i32`` flat lattice indices, ``i * ny * nz + j * nz + k``.
-        pf_assembly: ``"hom"`` if every PFF domain shares ``(Gc, lc)``, ``"het"`` if
-            not, ``"none"`` for non-PFF domains.
+        pf_assembly: ``"hom"`` if every PFF domain shares ``(Gc, lc)`` and none has crack
+            planes (``yarn_cohesive``), ``"het"`` if not, ``"none"`` for non-PFF domains.
         composite_pf: Homogenized-boxel PF carrier duck-typing ``has_spall`` /
             ``PF_Spall``; ``None`` keeps the boxel damage-free.
     """
@@ -467,6 +467,28 @@ class DofMap:
 
     ndof: int
     voxel_to_dof: ti.Field
+
+
+@dataclass(frozen=True)
+class GlobalMaterialFacts:
+    """What the whole grid contains, the same on every rank.
+
+    A slab can lack a material. A choice of branch, solver or collective made from the local
+    domains then differs between the ranks, so such choices read this record.
+
+    Attributes:
+        mat_ids: materials with at least one voxel, ascending.
+        voxel_counts: their voxels in the whole grid.
+        pf_assembly: the tag every PFF domain gets (see :class:`VoxelDomain`).
+        pff_ndof: PFF voxels of the whole grid.
+        plastic_ndof: plastic voxels of the whole grid.
+    """
+
+    mat_ids: tuple[int, ...]
+    voxel_counts: tuple[int, ...]
+    pf_assembly: Literal["hom", "het", "none"]
+    pff_ndof: int
+    plastic_ndof: int
 
 
 def _elastic_to_K_G_Lame_rho(
@@ -556,7 +578,13 @@ def _compute_phys_bitmask(mat: MaterialConfig) -> int:
 
 
 class MaterialDomainManager:
-    """Partition the voxel lattice by material, build DOF maps, iterate domains."""
+    """Partition the voxel lattice by material, build DOF maps, iterate domains.
+
+    On x slabs (``x_range``) the fields, voxel lists and DOF maps cover the planes of one rank
+    and use its flat indices. Material ids stay those of the ``materials`` list on every rank,
+    while ``domain_id`` is the position in the local ``domains``: a rank has no domain for a
+    material it does not hold.
+    """
 
     PHYS_ELASTIC = PHYS_ELASTIC
     PHYS_PLASTIC = PHYS_PLASTIC
@@ -570,12 +598,15 @@ class MaterialDomainManager:
         phases: np.ndarray,
         materials: list[MaterialConfig],
         ti_type: Any = ti.f64,
+        *,
+        x_range: tuple[int, int] | None = None,
     ) -> None:
         """Allocate and upload per-material parameter and per-voxel id fields.
 
         Args:
             phases: ``(nx, ny, nz)`` per-voxel material ids, each a list index into
-                ``materials`` (the material slot).
+                ``materials`` (the material slot). Always the whole grid.
+            x_range: the x planes ``[begin, end)`` to keep; ``None`` keeps all.
         """
         if phases.ndim != 3:
             raise ValueError(f"phases must be a 3D (nx, ny, nz) array; got shape {phases.shape}")
@@ -599,10 +630,20 @@ class MaterialDomainManager:
                     f"that only references registered ids."
                 )
 
-        self._phases_np = phases.astype(np.int32)
+        whole = phases.astype(np.int32)
+        if x_range is None:
+            self._phases_np = whole
+        else:
+            begin, end = x_range
+            if not 0 <= begin < end <= phases.shape[0]:
+                raise ValueError(
+                    f"x_range must be a non-empty range inside [0, {phases.shape[0]}); "
+                    f"got {x_range!r}"
+                )
+            self._phases_np = whole[begin:end].copy()  # a view would keep the whole grid
         self._materials = list(materials)
         self._ti_type = ti_type
-        self._shape = tuple(int(s) for s in phases.shape)
+        self._shape = tuple(int(s) for s in self._phases_np.shape)
 
         self.mat_id_ti = ti.field(ti.i32, shape=self._shape)
         self.phys_id_ti = ti.field(ti.i32, shape=self._shape)
@@ -688,6 +729,7 @@ class MaterialDomainManager:
                     f"c_alpha_by_mat[{p}] must be > 0 for PFF material; got {self._c_alpha_np[p]}"
                 )
 
+        self.facts = self._global_facts(whole)
         self._phys_id_np = self._compute_phys_id_np(self._phases_np)
 
         self._setup_orient()
@@ -713,6 +755,34 @@ class MaterialDomainManager:
         self.domains: list[VoxelDomain] = []
         self.pff_dof_map: DofMap | None = None
         self.plastic_dof_map: DofMap | None = None
+
+    def _global_facts(self, phases: np.ndarray) -> GlobalMaterialFacts:
+        counts = np.bincount(phases.ravel(), minlength=len(self._materials))
+        present = [int(m) for m in np.flatnonzero(counts)]
+
+        def having(flag: int) -> list[int]:
+            return [m for m in present if _compute_phys_bitmask(self._materials[m]) & flag]
+
+        pff = having(PHYS_PFF)
+        pf_assembly: Literal["hom", "het", "none"] = "none"
+        if pff:
+            same = all(
+                self._Gc_np[m] == self._Gc_np[pff[0]] and self._lc_np[m] == self._lc_np[pff[0]]
+                for m in pff
+            )
+            # A crack plane scales the gradient term of each voxel, which one constant k0 cannot.
+            same = same and not any(
+                getattr(_pf_params_for_material(self._materials[m]), "yarn_cohesive", None)
+                for m in pff
+            )
+            pf_assembly = "hom" if same else "het"
+        return GlobalMaterialFacts(
+            mat_ids=tuple(present),
+            voxel_counts=tuple(int(counts[m]) for m in present),
+            pf_assembly=pf_assembly,
+            pff_ndof=int(sum(counts[m] for m in pff)),
+            plastic_ndof=int(sum(counts[m] for m in having(PHYS_PLASTIC))),
+        )
 
     def _compute_phys_id_np(self, phases: np.ndarray) -> np.ndarray:
         flags_by_mat = np.array([_compute_phys_bitmask(m) for m in self._materials], dtype=np.int32)
@@ -778,19 +848,6 @@ class MaterialDomainManager:
         flat_phases = self._phases_np.flatten()
         unique_mat_ids = sorted(int(m) for m in np.unique(flat_phases))
 
-        pff_mat_ids = [
-            m for m in unique_mat_ids if (_compute_phys_bitmask(self._materials[m]) & PHYS_PFF) != 0
-        ]
-        if len(pff_mat_ids) == 0:
-            pff_assembly_tag: Literal["hom", "het", "none"] = "none"
-        else:
-            ref_Gc = self._Gc_np[pff_mat_ids[0]]
-            ref_lc = self._lc_np[pff_mat_ids[0]]
-            all_equal = all(
-                (self._Gc_np[m] == ref_Gc) and (self._lc_np[m] == ref_lc) for m in pff_mat_ids
-            )
-            pff_assembly_tag = "hom" if all_equal else "het"
-
         domains: list[VoxelDomain] = []
         for did, mat_id in enumerate(unique_mat_ids):
             voxel_indices_np = np.where(flat_phases == mat_id)[0].astype(np.int32)
@@ -803,7 +860,7 @@ class MaterialDomainManager:
             voxel_indices_ti.from_numpy(voxel_indices_np)
 
             phys_flags = _compute_phys_bitmask(self._materials[mat_id])
-            pf_assembly = pff_assembly_tag if phys_flags & PHYS_PFF != 0 else "none"
+            pf_assembly = self.facts.pf_assembly if phys_flags & PHYS_PFF != 0 else "none"
 
             domains.append(
                 VoxelDomain(

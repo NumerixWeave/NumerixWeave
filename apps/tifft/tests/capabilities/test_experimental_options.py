@@ -63,9 +63,14 @@ MARKED_POINTERS = {
     "/solver/mechanical/nonlinear_mode",
     "/solver/mechanical/fixed_point",
     "/composite_boxel/bulk_pf",
+    "/composite_boxel/interface/0/pair",
+    "/composite_boxel/interface/0/bodies",
     "/solver/route",
     "/solver/variational_energy",
     "/optimization/cache_cohesive_jump_inverses",
+    "/parallel/decomposition",
+    "/restart/checkpoint_frequency",
+    "/restart/restart_from",
 }
 
 
@@ -125,6 +130,7 @@ def test_experimental_capabilities_match_the_schema_markers() -> None:
         ("/solver/mechanical/fixed_point", "mechanics.anderson_fixed_point"),
         ("/composite_boxel/bulk_pf", "phase_field.composite_bulk_pf"),
         ("/solver/variational_energy", "solver.variational_energy"),
+        ("/parallel/decomposition", "parallel.x_slab"),
     ):
         assert schema_marks_experimental(root, pointer)
         assert capabilities[capability].maturity is SupportMaturity.EXPERIMENTAL

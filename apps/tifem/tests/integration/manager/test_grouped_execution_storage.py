@@ -18,7 +18,7 @@ def _sim(dtype):
         NELM=8,
         Nnodes=12,
         nverts=8,
-        element=SimpleNamespace(nGP=2),
+        element=SimpleNamespace(nGP=2, nverts=8, IS_ENG=0.5),
     )
 
 
@@ -59,6 +59,14 @@ def test_grouped_factory_rejects_overlapping_ownership_before_allocating(ids):
     sim = _sim(ti.f64)
     with pytest.raises(ValueError, match="disjoint original element IDs"):
         build_grouped_mechanical_operator(sim, [_group(group) for group in ids])
+    assert not hasattr(sim, "_execution_storage")
+
+
+def test_grouped_factory_rejects_uncovered_elements_before_allocating():
+    """Element 3 has no group, so its tangent rows would keep an earlier assembly."""
+    sim = _sim(ti.f64)
+    with pytest.raises(ValueError, match="does not cover every original element"):
+        build_grouped_mechanical_operator(sim, [_group([0, 1, 2]), _group([4, 5, 6, 7])])
     assert not hasattr(sim, "_execution_storage")
 
 

@@ -3,15 +3,18 @@ import math
 import taichi as ti
 
 from ..utils import transfer_guard
+from ..utils.backend import as_local, local_dtype
+from ..utils.collective import DistributedReductionsUnsupported
 from ..utils.reductions import finite_as
 from ..utils.snode_trees import finalize_tree
-from ._device_recurrence import DeviceRecurrenceMixin
+from ._device_recurrence import DeviceRecurrenceMixin, space_recurrence_request
 from .base import (
     DiagonalPreconditioner,
     IdentityPreconditioner,
     LayoutSpec,
     LinearSolverBase,
     PreconditionerBase,
+    has_pointwise_apply,
 )
 
 _CONT, _CONV, _BREAK_PRE, _BREAK_POST = range(4)
@@ -37,7 +40,35 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
     Above 64 partial sums, device reductions in Kahan mode use a two-level compensated fold.
     A preconditioner using the default apply_masked runs one extra apply on the
     convergence or curvature-breakdown iteration.
+
+    Distributed use: with a ``space`` (a ``CollectiveSpace``) every scalar the recurrence
+    divides by, updates with, or stops, replaces or breaks down on (``p.Ap``, ``r.r``, the
+    old and new ``r.z``, the replacement norm and ``r.z``) is a global reduction over owned
+    entries, read before it is used, so every rank takes the same branch at the same
+    iteration. The solve then runs the host recurrence with the unfused update and never
+    calls ``apply_and_rz``: those fused kernels sum every stored entry rank-locally.
+    ``recurrence_backend="auto"`` resolves to ``"host"``; ``"device"`` and
+    :meth:`enable_device_diagonal_pcg` raise ``DistributedReductionsUnsupported``. The
+    operator is the caller's to qualify: it must refresh the halo entries of ``x`` it reads
+    and complete ``A x`` on owned entries, on every call; the solver does not check it.
+    Where ownership matters (more than one rank, or a space that excludes entries) only
+    preconditioners that declare ``POINTWISE_APPLY`` are accepted (identity, diagonal, block
+    Jacobi), with their data completed on owned entries, and on a space without ghosts those
+    that declare ``COLLECTIVE_APPLY``, with ghosts only those that also declare
+    ``EXCHANGES_GHOSTS``. Each solve starts with one agreement collective on its
+    controls and admission (``agree_solve``).
+
+    Where the provider of the space reduces on the device (``space.on_device``), the sums and
+    the coefficients ``alpha`` and ``beta`` stay in fields and the breakdown tests run in the
+    kernels. The host reads one number per iteration, ``r.r`` for the stopping test. CG makes
+    two collectives per iteration. PCG makes two with a pointwise preconditioner, because
+    ``r.r`` and ``r.z`` then share one, and three otherwise. The iterates, ``info``, ``iters``
+    and ``rnorm`` are those of the host route, bit for bit. After a bad ``r.z`` the operator is
+    applied once more than there, and a pointwise preconditioner once more in a solve that ends
+    by convergence or a bad curvature.
     """
+
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -49,9 +80,10 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
         use_precond: bool = False,
         *,
         reductions=None,
+        space=None,
         recurrence_backend: str = "auto",
     ):
-        self.recurrence_backend = recurrence_backend
+        self.recurrence_backend = space_recurrence_request(self, recurrence_backend, space)
         self.residual_replace_period = residual_replace_period
         self.fused = True
         self._use_precond = use_precond
@@ -63,6 +95,7 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
             reduction_mode=reduction_mode,
             name=name,
             reductions=reductions,
+            space=space,
         )
 
     def allocate_workspace(self):
@@ -83,6 +116,16 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
         if self.recurrence_backend == "device":
             self._active_dev = ti.field(ti.i32)
             self.builder.place(self._active_dev)
+        if self.space is not None and self.space.on_device:
+            # The coefficients of :meth:`_solve_on_device_space`; the update dtype is the one
+            # the host update kernels give theirs (see ``coefficient_kernel``).
+            self._update_dtype = local_dtype(self.dtype)
+            for name in ("rho", "new_rho", "r2", "curvature", "alpha", "beta"):
+                field = ti.field(self._reduce_dtype)
+                setattr(self, f"_space_{name}", field)
+                self.builder.place(field)
+            self._space_going = ti.field(ti.i32)
+            self.builder.place(self._space_going)
         self.fields = finalize_tree(self.builder)
 
     def enable_device_diagonal_pcg(self) -> None:
@@ -91,9 +134,17 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
         Diagonal PCG keeps its recurrence scalars on the device and uses the
         same curvature and Euclidean-residual observations as plain CG.
         An already converged initial residual returns without applying the diagonal.
+
+        Raises:
+            DistributedReductionsUnsupported: the solver has a ``space``.
         """
         if self._device_diagonal_pcg:
             return
+        if self.space is not None:
+            raise DistributedReductionsUnsupported(
+                "Device diagonal PCG reduces rank-local entries on the device and cannot "
+                "use a CollectiveSpace"
+            )
         if self._solve_started:
             raise RuntimeError("Enable device diagonal PCG before the first solve")
         if (
@@ -231,6 +282,122 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
                         return 2, it, float(self._r2_dev[None]) ** 0.5
         return 1, it, float(self._r2_dev[None]) ** 0.5
 
+    @ti.kernel
+    def _start_on_space(self, rho: ti.f64):
+        self._space_rho[None] = rho
+        self._space_going[None] = 1
+
+    @ti.kernel
+    def _update_on_space(self, x: ti.template()):
+        """``alpha = rho / p.Ap``, then ``x`` and ``r``; a bad curvature stops the recurrence."""
+        curvature = self._space_curvature[None]
+        valid = 0
+        if finite_as(curvature, self._reduce_dtype):  # noqa: SIM102
+            if curvature > 0.0:
+                valid = 1
+        if valid == 0:
+            self._space_going[None] = 0
+        if self._space_going[None] == 1:
+            self._space_alpha[None] = self._space_rho[None] / curvature
+        ti.loop_config(block_dim=256)
+        for I in ti.grouped(x):
+            if self._space_going[None] == 1:
+                alpha = ti.cast(self._space_alpha[None], self._update_dtype)
+                x[I] += alpha * self.p[I]
+                self.r[I] -= alpha * self.Ap[I]
+
+    @ti.kernel
+    def _observe_on_space(self) -> ti.f64:
+        """``r.r``, or -1 once the recurrence has stopped. The one read of an iteration."""
+        value = ti.cast(self._space_r2[None], ti.f64)
+        if self._space_going[None] == 0:
+            value = -1.0
+        return value
+
+    @ti.kernel
+    def _advance_on_space(self, source: ti.template(), new_rho: ti.template(), check: ti.i32):
+        """``beta = new_rho / rho``, then ``p = beta p + source``.
+
+        With ``check`` a ``new_rho`` that is not positive and finite stops the recurrence.
+        """
+        rho = new_rho[None]
+        if check == 1:
+            valid = 0
+            if finite_as(rho, self._reduce_dtype):  # noqa: SIM102
+                if rho > 0.0:
+                    valid = 1
+            if valid == 0:
+                self._space_going[None] = 0
+        if self._space_going[None] == 1:
+            self._space_beta[None] = rho / ti.max(self._space_rho[None], ti.f64(1e-300))
+            self._space_rho[None] = rho
+        ti.loop_config(block_dim=256)
+        for I in ti.grouped(self.p):
+            if self._space_going[None] == 1:
+                beta = ti.cast(self._space_beta[None], self._update_dtype)
+                self.p[I] = beta * self.p[I] + source[I]
+
+    def _solve_on_device_space(self, b, x, r2, rho, r0, bnorm, rtol, atol, maxiter, precond=None):
+        """The host recurrence of CG or PCG with its scalars in fields; see the class docstring.
+
+        A breakdown clears ``_space_going``; the kernels then leave ``x``, ``r`` and ``p`` as
+        they are, and the next observation reports it. So a bad ``r.z`` is seen one iteration
+        later than on the host, with the same iterate and the same count.
+        """
+        space = self.space
+        product = (self.r, self.r)
+        joined = precond is not None and has_pointwise_apply(precond)
+        source = self.r if precond is None else self.z
+        new_rho = self._space_r2 if precond is None else self._space_new_rho
+        self._start_on_space(rho)
+        info, it = 1, 0
+        while it < maxiter:
+            if transfer_guard.iteration_started:
+                transfer_guard.iteration_started()
+            self.apply_A(self.Ap, self.p)
+            space.dots_into((self._space_curvature,), ((self.p, self.Ap),))
+            self._update_on_space(x)
+            if joined:
+                self.apply_precond(self.z, self.r)
+                space.dots_into((self._space_r2, new_rho), (product, (self.r, self.z)))
+            else:
+                space.dots_into((self._space_r2,), (product,))
+            r2_new = float(self._observe_on_space())
+            if r2_new < 0.0:
+                info = 2
+                break
+            it += 1
+            if LinearSolverBase.stopping(r2_new**0.5, r0, bnorm, rtol, atol):
+                self.recompute_residual(self.r, b, x)
+                r2 = self.dot(self.r, self.r, _label="space:residual_replace")
+                info = 0
+                break
+
+            if precond is not None and not joined:
+                self.apply_precond(self.z, self.r)
+                space.dots_into((new_rho,), ((self.r, self.z),))
+            self._advance_on_space(source, new_rho, int(precond is not None))
+            r2 = r2_new
+
+            if self.residual_replace_period > 0 and (it % self.residual_replace_period == 0):
+                if precond is not None and self._space_going[None] == 0:
+                    info = 2
+                    break
+                self.recompute_residual(self.r, b, x)
+                r2 = rho = self.dot(self.r, self.r, _label="space:residual_replace")
+                if precond is not None:
+                    self.apply_precond(self.z, self.r)
+                    rho = self.dot(self.r, self.z, _label="space:rho_replace")
+                    if not (0.0 < rho < float("inf")):
+                        info = 2
+                        break
+                self._start_on_space(rho)
+        else:
+            if precond is not None and self._space_going[None] == 0:
+                info = 2
+
+        return info, it, (r2**0.5)
+
     def _solve_cg(self, b, x, rtol, atol, maxiter):
         self.recompute_residual(self.r, b, x)
         r2 = self.dot(self.r, self.r, _label="cg:r0_norm")
@@ -244,6 +411,10 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
         if self.fused and self.recurrence_backend == "device":
             self._init_cg_device(self._device_threshold(r0, bnorm, rtol, atol), r2, r2)
             return self._solve_device(b, x, maxiter)
+        if self.space is not None and self.space.on_device:
+            return self._solve_on_device_space(b, x, r2, r2, r0, bnorm, rtol, atol, maxiter)
+        # The fused update sums r.r over every stored entry; a space needs its own dot.
+        fused = self.fused and self.space is None
         info, it = 1, 0
         while it < maxiter:
             if transfer_guard.iteration_started:
@@ -254,7 +425,7 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
                 info = 2
                 break
             alpha = r2 / pAp
-            if self.fused:
+            if fused:
                 self._update_x_r_and_r2(x, self.r, alpha, self.p, self.Ap, self.dot_acc)
                 r2_new = float(self.dot_acc[None])
             else:
@@ -281,9 +452,12 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
 
     def _solve_pcg(self, b, x, rtol, atol, maxiter, precond: PreconditionerBase):
         # Fused ``apply_and_rz`` (z and r.z in one pass) only under "pairwise": it
-        # reduces into one atomic scalar, which the two-phase mode avoids.
+        # reduces into one atomic scalar, which the two-phase mode avoids. It sums every
+        # stored entry, so a space bypasses it.
+        fused_rz = self.reduction_mode == "pairwise" and self.space is None
+
         def apply_precond_and_dot(z, r, label="pcg:rho") -> float:
-            if self.reduction_mode == "pairwise" and precond.apply_and_rz(z, r, self.dot_acc):
+            if fused_rz and precond.apply_and_rz(z, r, self.dot_acc):
                 return float(self.dot_acc[None])
             self.apply_precond(z, r)
             return self.dot(r, z, _label=label)
@@ -304,6 +478,11 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
         if self.fused and self.recurrence_backend == "device":
             self._init_cg_device(self._device_threshold(r0, bnorm, rtol, atol), r2, rho)
             return self._solve_device(b, x, maxiter, precond)
+        if self.space is not None and self.space.on_device:
+            return self._solve_on_device_space(
+                b, x, r2, rho, r0, bnorm, rtol, atol, maxiter, precond
+            )
+        fused = self.fused and self.space is None
         info, it = 1, 0
 
         while it < maxiter:
@@ -316,7 +495,7 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
                 break
 
             alpha = rho / pAp
-            if self.fused:
+            if fused:
                 self._update_x_r_and_r2(x, self.r, alpha, self.p, self.Ap, self.dot_acc)
                 r2_new = float(self.dot_acc[None])
             else:
@@ -399,7 +578,7 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
     @ti.kernel
     def _advance_device_pcg_direction(self, restart: ti.template()):
         rho = self._pcg_next_rho[None]
-        beta = 0.0
+        beta = as_local(0.0, self.dtype)
         if ti.static(not restart):
             beta = rho / self._pcg_rho[None]
         for I in ti.grouped(self.p):
@@ -472,10 +651,25 @@ class CGPCGSolver(DeviceRecurrenceMixin, LinearSolverBase):
         maxiter=500,
         precond: PreconditionerBase | None = None,
     ):
+        """Solve ``A x = b`` from the given ``x``; see the class docstring for ``info``.
+
+        Raises:
+            DistributedReductionsUnsupported: with a space, ``precond`` is refused by
+                :meth:`refuse_unqualified_preconditioner` on some rank (on every rank).
+            CollectiveFailure: with a space on more than one rank, the ranks disagree on
+                the solve's controls or one failed its admission (see :meth:`agree_solve`).
+        """
         self._solve_started = True
+        if self.space is not None:
+            self.agree_solve(precond, rtol, atol, maxiter, fields={"b": b, "x": x})
         if self._A_apply is None:
             return -1, 0, float("nan")
-        if precond is None or isinstance(precond, IdentityPreconditioner):
+        # With a space only exactly the identity takes plain CG: a subclass may change apply.
+        if precond is None or (
+            type(precond) is IdentityPreconditioner
+            if self.space is not None
+            else isinstance(precond, IdentityPreconditioner)
+        ):
             self.set_preconditioner(None)
             self.finalize()
             return self._solve_cg(b, x, rtol, atol, maxiter)

@@ -66,3 +66,8 @@ Lipschitz constant); pass `stop_units="gradient"` (`FISTASolver`,
 operator's own units, so one `atol_state` means the same thing for every
 solver. `inner_atol=` gives the active-set solvers' Krylov stage an absolute
 floor `max(inner_atol, tol * r0)` instead of a `||b||`-relative stop.
+
+`PDASCGSolver` tests the residual of its free unknowns against `tol_pdas`. By
+default this tolerance is relative to the load, `max(tol_cg, 1e-6)` times the
+larger of `||b||` and `||A d||`, so it does not depend on units; a given
+`tol_pdas` is absolute, in the units of the right-hand side.

@@ -9,6 +9,7 @@ import os
 import numpy as np
 import pytest
 import taichi as ti
+from _helpers.fletcher_reeves import conjugate_gradients, take_exact_steps
 
 from tisolvers.nonlinear.base import NonlinLayout
 from tisolvers.nonlinear.fr_ncg import FRNCGOptimizer
@@ -185,6 +186,81 @@ class TestQuadraticObjective:
 
         x_result = x.to_numpy()
         assert np.allclose(x_result, target_np, rtol=1e-5, atol=1e-6)
+
+
+class TestLinearConjugateGradients:
+    """With the exact step on a quadratic function Fletcher-Reeves is the linear CG method."""
+
+    @pytest.mark.parametrize("restart, steps", [(10, 4), (3, 7)])
+    def test_the_iterates_are_those_of_linear_cg(self, ti_init, restart, steps):
+        """Four distinct eigenvalues: CG ends after four steps. With a restart every third step
+        the fifth step divides by the gradient norm at the restart before it."""
+        eigenvalues = np.array([1.0, 2.0, 5.0, 10.0, 1.0, 2.0])
+        rotation, _ = np.linalg.qr(np.random.default_rng(3).standard_normal((6, 6)))
+        a = rotation @ np.diag(eigenvalues) @ rotation.T
+        b = rotation @ np.array([1.0, -2.0, 3.0, -4.0, 2.0, 1.0])
+        start = np.zeros(6)
+        expected = conjugate_gradients(a, b, start, restart=restart, tol=1e-9, max_iters=steps)
+        assert len(expected) == steps
+
+        layout = NonlinLayout(ndim=1, dims=(6,), kind="scalar")
+        solver = FRNCGOptimizer(layout, restart_period=restart)
+        x, g = ti.field(ti.f64, shape=6), ti.field(ti.f64, shape=6)
+        loss = ti.field(ti.f64, shape=())
+        solver.finalize()
+
+        def energy():
+            v = x.to_numpy()
+            loss[None] = float(0.5 * v @ a @ v - b @ v)
+
+        solver.set_objective(energy, lambda: g.from_numpy(a @ x.to_numpy() - b))
+        x.from_numpy(start)
+        iterates = take_exact_steps(solver, a, lambda field: field.to_numpy())
+        result = solver.solve(x, g, loss, max_iters=steps, tol=1e-9)
+
+        assert result["iters"] == steps
+        assert result["status"] == ("converged" if restart == 10 else "max_iters")
+        np.testing.assert_allclose(iterates, expected, rtol=0.0, atol=1e-11)
+
+    @pytest.mark.parametrize(
+        "dtype, scale, rtol",
+        [(ti.f64, 1e-8, 1e-12), (ti.f64, 1e-100, 1e-12), (ti.f32, 1e-12, 1e-5)],
+    )
+    def test_the_coefficient_does_not_depend_on_the_units(self, ti_init, dtype, scale, rtol):
+        """``A = diag(1, 2)`` and the first gradient ``s (1, 1)``: the exact step 2/3 leaves
+        ``s (1, -1) / 3``, so the second coefficient is ``(2/9) / 2`` for every ``s``."""
+        a, start = np.diag([1.0, 2.0]), scale * np.array([1.0, 0.5])
+        np_dtype = np.float32 if dtype == ti.f32 else np.float64
+        solver = FRNCGOptimizer(NonlinLayout(ndim=1, dims=(2,), kind="scalar"), dtype=dtype)
+        x, g = ti.field(dtype, shape=2), ti.field(dtype, shape=2)
+        loss = ti.field(ti.f64, shape=())
+        solver.finalize()
+
+        def energy():
+            v = x.to_numpy().astype(np.float64)
+            loss[None] = float(0.5 * v @ a @ v)
+
+        def gradient():
+            g.from_numpy((a @ x.to_numpy().astype(np.float64)).astype(np_dtype))
+
+        solver.set_objective(energy, gradient)
+        x.from_numpy(start.astype(np_dtype))
+        iterates = take_exact_steps(solver, a, lambda field: field.to_numpy().astype(np.float64))
+        result = solver.solve(x, g, loss, max_iters=2, tol=0.0, verbose=True)
+
+        assert result["history"][1]["beta"] == pytest.approx(1.0 / 9.0, rel=rtol)
+        # Two eigenvalues: CG ends after two steps.
+        assert np.abs(iterates[1]).max() <= 10.0 * rtol * scale
+
+    @pytest.mark.parametrize("old, entry", [(np.nan, 1.0), (1e-10, 1e150)])
+    def test_a_quotient_that_is_not_finite_gives_a_restart(self, ti_init, old, entry):
+        solver = FRNCGOptimizer(NonlinLayout(ndim=1, dims=(1,), kind="scalar"))
+        solver.g = ti.field(ti.f64, shape=1)
+        solver.finalize()
+        solver.g[0] = entry
+        solver.g_old_norm_sq[None] = old
+        assert solver._compute_fr_coefficient() == 0.0
+        assert solver.beta_fr[None] == 0.0
 
 
 # ============================================================================

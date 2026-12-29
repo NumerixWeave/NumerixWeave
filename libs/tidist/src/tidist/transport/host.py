@@ -47,12 +47,24 @@ HOST_BACKEND_ENV = "NW_TIDIST_HOST_BACKEND"
 """Forces the ``host`` backend: ``gloo`` or ``mpi``."""
 
 _MPI_ENV_MARKERS = ("OMPI_COMM_WORLD_SIZE", "PMI_SIZE", "PMIX_RANK", "MPI_LOCALNRANKS")
+_TORCHRUN_ENV_MARKER = "TORCHELASTIC_RUN_ID"
 _MPI_CHUNK_ELEMENTS = 1 << 30
+
+_POLL_SPIN_S = 1e-4
+"""An MPI wait does not sleep before it has lasted this long [s]."""
+_POLL_SLEEP_MAX_S = 1e-2
+"""Longest sleep between two completion tests of an MPI wait [s]."""
 
 
 def launched_under_mpi(environ: Mapping[str, str] | None = None) -> bool:
-    """Whether the process carries the environment of an MPI launcher (Open MPI, PMI, PMIx)."""
+    """Whether an MPI launcher started this process (Open MPI, PMI, PMIx).
+
+    Processes of torchrun inherit the variables of the ``srun`` around it, but each of them is
+    alone in ``COMM_WORLD``, so they do not count.
+    """
     env = os.environ if environ is None else environ
+    if _TORCHRUN_ENV_MARKER in env:
+        return False
     return any(name in env for name in _MPI_ENV_MARKERS)
 
 
@@ -221,14 +233,20 @@ class MpiTransport(BaseTransport):
         os._exit(errorcode)  # Abort does not return; this keeps the NoReturn promise regardless
 
     def _poll(self, requests: list[Any], deadline: float, what: str) -> None:
-        MPI = self._MPI
-        delay = 0.0
-        while not MPI.Request.Testall(requests):
-            if time.monotonic() >= deadline:
+        """Wait for ``requests``; raise :class:`TransportTimeout` once ``deadline`` has passed.
+
+        A sleep delays the completion by up to its own length, so it is a tenth of the time
+        already waited, at most :data:`_POLL_SLEEP_MAX_S`. A short wait spins.
+        """
+        Testall = self._MPI.Request.Testall
+        start = time.monotonic()
+        while not Testall(requests):
+            now = time.monotonic()
+            if now >= deadline:
                 raise TransportTimeout(f"rank {self._rank}: timed out on {what}")
-            if delay:
-                time.sleep(delay)
-            delay = min(1e-2, max(1e-5, delay * 2))
+            waited = now - start
+            if waited >= _POLL_SPIN_S:
+                time.sleep(min(_POLL_SLEEP_MAX_S, 0.1 * waited))
 
     def _close(self) -> None:
         for comm in (self._p2p, self._coll):

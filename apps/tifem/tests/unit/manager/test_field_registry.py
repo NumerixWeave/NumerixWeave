@@ -515,9 +515,46 @@ class TestAllocationRoute:
         on = {name for name in gated if getattr(route, FIELD_TYPES[name].route)}
         assert set(kept) <= on
 
+    @pytest.mark.parametrize("analysis", ["quasi_static", "implicit_dynamic", "explicit_dynamic"])
+    @pytest.mark.parametrize("card", ["none", "classical", "generalized"])
+    def test_the_strain_since_coalescence_is_kept_where_the_law_reads_it(self, analysis, card):
+        from types import SimpleNamespace
+
+        from tifem.Sim_managers.config.predicates import allocation_route
+
+        config = _route_config(analysis_type=analysis, damage_model="gtn")
+        behaviour = SimpleNamespace(model="gtn_nahshon_hutchinson")
+        gtn = {
+            "none": SimpleNamespace(GTN=None),
+            "classical": SimpleNamespace(GTN=SimpleNamespace(), Behaviour=None),
+            "generalized": SimpleNamespace(GTN=SimpleNamespace(), Behaviour=behaviour),
+        }[card]
+        config.materials = [SimpleNamespace(GTN=None), gtn]
+        physics = _mech(analysis, damage=DamageConfig(enabled=True, model="gtn"))
+        fields = compute_required_fields(
+            physics, has_plasticity=True, route=allocation_route(config)
+        )
+        expected = analysis != "explicit_dynamic" and card == "classical"
+        assert ({"CoalStrain", "CoalStrain0"} <= fields) is expected
+        assert expected or not {"CoalStrain", "CoalStrain0"} & fields
+        assert current_field_name("CoalStrain0") == "CoalStrain"
+
     def test_explicit_routes_drop_the_mechanical_tangent(self):
         from tifem.Sim_managers.config.predicates import allocation_route
 
         for damage_model in (None, "gtn", "phase_field"):
             route = allocation_route(_route_config(damage_model=damage_model))
             assert route.mech_tangent is False
+            assert route.element_tangent is False
+
+    @pytest.mark.parametrize("analysis", ["quasi_static", "implicit_dynamic"])
+    def test_the_quadrature_tangent_drops_the_element_matrices_only(self, analysis):
+        from tifem.Sim_managers.config.predicates import allocation_route
+
+        config = _route_config(analysis_type=analysis, damage_model=None)
+        physics = _mech(analysis)
+        stored = compute_required_fields(physics, route=allocation_route(config))
+        config.physics.mechanics.element_tangent = "quadrature"
+        quadrature = compute_required_fields(physics, route=allocation_route(config))
+        assert stored - quadrature == {"Ktangent"}
+        assert quadrature < stored and {"GlobalDiag", "dU"} <= quadrature

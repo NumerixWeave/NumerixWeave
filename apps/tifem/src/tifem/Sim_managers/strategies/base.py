@@ -8,16 +8,20 @@ stops on NaN/Inf, ``swap_state_fields`` archives old-state fields.
 from __future__ import annotations
 
 import csv
+import json
 import logging
+import math
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from tifem.Sim_managers.strategies._csv_resume import kept_csv_rows
 from tifem.Sim_managers.strategies._inner_solve_report import describe_newton, newton_summary
 from tifem.Sim_managers.strategies._material_trial import (
     first_failed_flag,
@@ -30,7 +34,6 @@ from tisolvers.utils.partials import InvalidResidual
 
 if TYPE_CHECKING:
     from tifem.Sim_managers.config.schema import OutputConfig, SimConfig
-    from tifem.Sim_managers.strategies.checkpoint import CheckpointManager
 
 logger = logging.getLogger(__name__)
 
@@ -73,13 +76,37 @@ def _vtk_cell_types_from_mesh(mesh: Any) -> np.ndarray | None:
     return codes
 
 
+def _vtk_order(table: Any) -> np.ndarray:
+    """``order[i]``: the local node of ``table`` at VTK position ``i`` (``vtk.permutation``)."""
+    order = np.asarray(table.vtk[1], dtype=np.int64)
+    if sorted(order.tolist()) != list(range(int(table.n_nodes))):
+        raise ValueError(
+            f"element {table.name!r}: vtk.permutation {order.tolist()} is not a permutation of its nodes"
+        )
+    return order
+
+
 @dataclass
 class _DumpMeshView:
-    """Expose ``X0``/``ICON``/``vtk_cell_types``/``nGP`` from the sim and mesh for VTU output."""
+    """Expose ``X0``/``ICON``/``vtk_cell_types``/``nGP`` from the sim and mesh for VTU output.
+
+    The cells of a table element are written in the order of the table's ``vtk.permutation``:
+    the connectivity and the columns of the recorded shape functions both go through it, so
+    the dump is consistent in itself whichever of VTK's wedge orders (before 9.7 or from 9.7)
+    the table holds; nothing here depends on which. The points of the rule keep the table's
+    order, which is the order of every per-point field.
+    """
 
     sim: Any
     mesh: Any
     append_output: bool = False
+    #: Output names of fields with a value per integration point whatever their shape (the
+    #: state variables of a Law card).
+    point_fields: frozenset[str] = frozenset()
+
+    @property
+    def _table(self) -> Any:
+        return getattr(getattr(self.sim, "element", None), "table", None)
 
     @property
     def X0(self) -> Any:
@@ -87,11 +114,35 @@ class _DumpMeshView:
 
     @property
     def ICON(self) -> Any:
-        return self.sim.ICON
+        table = self._table
+        if table is None:
+            return self.sim.ICON
+        icon = self.sim.ICON
+        icon = icon.to_numpy() if hasattr(icon, "to_numpy") else np.asarray(icon)
+        return np.ascontiguousarray(icon[:, _vtk_order(table)], dtype=np.int32)
 
     @property
     def vtk_cell_types(self) -> np.ndarray | None:
-        return _vtk_cell_types_from_mesh(self.mesh)
+        table = self._table
+        if table is None:
+            return _vtk_cell_types_from_mesh(self.mesh)
+        icon = self.sim.ICON
+        count = int(icon.shape[0])
+        return np.full(count, int(table.vtk[0]), dtype=np.uint8)
+
+    def field_locations(self, fields: Mapping[str, Any]) -> dict[str, str | None]:
+        """``node``, ``element`` or ``point`` for each field, as the dump records it; None
+        when its shape and name do not tell (``_output_fields.field_locations``)."""
+        from tifem.Sim_managers.strategies._output_fields import field_locations
+
+        n_gp = self.nGP
+        return field_locations(
+            fields,
+            int(np.shape(self.X0)[0]),
+            int(np.shape(self.sim.ICON)[0]),
+            -1 if n_gp is None else n_gp,
+            self.point_fields,
+        )
 
     @property
     def nGP(self) -> int | None:
@@ -101,12 +152,27 @@ class _DumpMeshView:
         n_gp = getattr(element, "nGP", None)
         return int(n_gp) if n_gp is not None else None
 
+    @property
+    def quadrature(self) -> dict[str, Any] | None:
+        """The stiffness rule of a table element, in the order its per-point fields are
+        stored, as ``points``, ``weights``, ``N`` and ``dN`` with the nodes in the order of
+        the written connectivity; None for a class element, whose rule the converter rebuilds
+        itself."""
+        table = self._table
+        if table is None:
+            return None
+        rule = table.stiffness
+        order = _vtk_order(table)
+        N = np.asarray(rule.N, dtype=np.float64)[:, order]
+        dN = np.asarray(rule.dN, dtype=np.float64)[:, order, :]
+        return {"points": rule.points, "weights": rule.weights, "N": N, "dN": dN}
+
 
 @dataclass
 class StepResult:
     """Outcome of one time/load step, reported to the main loop.
 
-    ``solver_failed`` marks a mechanical Newton solve that did not converge: on a strategy with
+    ``solver_failed`` marks a rejected trial (including a cohesive damage cut). On a strategy with
     ``_supports_cutback`` the step is rolled back and retried with a smaller dt
     (``solver.time.cutback``). ``converged`` alone also covers softer outcomes (an exhausted PF
     stagger under ``on_stagger_failure: accept_best``) that keep the step. ``metadata['newton']``
@@ -144,6 +210,43 @@ _CUTBACK_LIVE_STATE_FIELDS: tuple[str, ...] = (
 #: takes the remainder too and ends on the nominal end time itself.
 _CUTBACK_LANDING_RTOL: float = 1.0e-9
 
+#: Rounded operations behind a remainder ``t_end - t`` besides the time additions of the
+#: sub-steps: the sum that formed the end time and the subtraction itself.
+_CUTBACK_CLOCK_ROUNDINGS: int = 2
+
+
+def _clock_rounding(t_start: float, t_end: float, additions: int) -> float:
+    """Bound [s] of the rounding error of a remainder to ``t_end`` after ``additions`` steps.
+
+    Each rounded operation on times up to ``max(|t_start|, |t_end|)`` is off by at most one ulp
+    of that size (half an ulp when rounded to nearest).
+    """
+    ulp = math.ulp(max(abs(t_start), abs(t_end)))
+    return ulp * (additions + _CUTBACK_CLOCK_ROUNDINGS)
+
+
+#: A remainder of ``total / dt`` up to this fraction of a step is rounding and gets no step of
+#: its own: the last step takes it. It also bounds the shortest last step from below; the
+#: Newmark acceleration divides by ``dt**2`` and is pure round-off in a much shorter one.
+_STEP_COUNT_RTOL: float = 1.0e-6
+
+
+def fixed_step_count(span: float, dt: float, *, drift: float = 0.0) -> int:
+    """Number of steps of ``dt`` [s] that cover ``span`` [s], the last one shorter if need be.
+
+    A whole number of steps up to ``_STEP_COUNT_RTOL`` of a step gives exactly that number.
+    ``drift`` [s] is the rounding error ``span`` may carry on top (a start time summed step by
+    step); it widens the tolerance, to half a step at most. A ``span`` within the tolerance of
+    zero, or negative, needs no step.
+    """
+    if not (math.isfinite(dt) and dt > 0.0):
+        raise ValueError(f"a fixed time step must be finite and > 0, got dt={dt!r}")
+    ratio = span / dt
+    if not math.isfinite(ratio):
+        raise ValueError(f"no finite number of steps of dt={dt!r} covers {span!r}")
+    return max(0, math.ceil(ratio - min(_STEP_COUNT_RTOL + drift / dt, 0.5)))
+
+
 # Wall-clock cadence [s] of the run loop's INFO progress line (step, t, dt, wall). It reads only
 # host scalars, so it never synchronises the device; the first step (JIT included) always logs.
 _PROGRESS_INTERVAL_S: float = 60.0
@@ -151,12 +254,17 @@ _wall_clock = time.monotonic
 
 
 def mechanical_failure_text(result: StepResult) -> str:
-    """Why the mechanical solve of ``result`` failed, with the Newton status when known.
+    """Why the trial was rejected, with the Newton status when relevant.
 
-    Reads ``metadata['newton']``, else the mechanical sub-solver metadata of a transient
-    coupled step (``metadata['solver_diagnostics']['mechanical']``).
+    ``metadata['cohesive_cutback']``, ``['coupled_failure']`` (a field solve or the stagger of a
+    coupled step) and ``['material_failure']`` hold the reason itself. Otherwise reads
+    ``metadata['newton']``, else the mechanical sub-solver metadata of a transient coupled step
+    (``metadata['solver_diagnostics']['mechanical']``).
     """
     metadata = result.metadata or {}
+    for key in ("cohesive_cutback", "coupled_failure", "material_failure"):
+        if metadata.get(key):
+            return str(metadata[key])
     summary = metadata.get("newton")
     if summary is None:
         mech = (metadata.get("solver_diagnostics") or {}).get("mechanical")
@@ -298,6 +406,57 @@ class OutputManager:
 
         self._dump_mgr: Any = None
         self._mesh_written = False
+        self._names_compared = False
+        self._unplaced_warned = False
+        self._kept: set[str] = set()
+        self._resumed_at: int | None = None
+
+    def resume(self, step: int, mesh: Any = None) -> None:
+        """Continue the output of the run a checkpoint was taken from; ``step`` comes first.
+
+        VTU output in the directory is then added to and not cleared: a step from ``step`` on is
+        replaced when it is written again, all else stays. What is there already is checked now,
+        before any step is computed and before another file of the run changes; ``ValueError``
+        when it is damaged (also when only its manifest is gone) or of another mesh. NumPy output
+        never clears the directory.
+        """
+        self._resumed_at = int(step)
+        if self._format != "vtu" or mesh is None:
+            return
+        later = [n for n in self._listed_steps() if n >= step]
+        if later:
+            logger.warning(
+                "%s holds output of step %d and later, past the checkpoint; each of these steps "
+                "is replaced when this run writes it again",
+                self._directory,
+                later[0],
+            )
+        self._open_dump(mesh, append=True)
+
+    @property
+    def _manifest_path(self) -> Path:
+        return self._directory / "manifest.json"
+
+    def _listed_steps(self) -> list[int]:
+        """Steps in the manifest of an existing dump; none if it cannot be read (the check on
+        opening it says why)."""
+        try:
+            steps = json.loads(self._manifest_path.read_text())["steps"]
+            return sorted(int(step) for step in steps)
+        except (OSError, ValueError, TypeError, KeyError):
+            return []
+
+    def keep_on_reuse(self, path: str | Path) -> None:
+        """Keep ``path``, a file or folder of this run or one it must not delete, when the first
+        VTU output clears a previous run's dump from the output directory. Of a path in a
+        subfolder the whole subfolder stays; a path outside the directory is not in danger."""
+        path = Path(path)
+        try:
+            # Only the parent is resolved: a link in the directory is itself what stays.
+            inside = (path.parent.resolve() / path.name).relative_to(self._directory.resolve())
+        except ValueError:
+            return
+        self._kept.update(inside.parts[:1])
 
     @property
     def directory(self) -> Path:
@@ -344,6 +503,19 @@ class OutputManager:
         while time + eps >= self._next_output_time:
             self._next_output_time += interval
 
+    def resume_after(self, time: float) -> None:
+        """Advance the time schedule past ``time``, the restored time of a restart.
+
+        The run that wrote the checkpoint wrote every output due up to that time (output is
+        written before the checkpoint of a step), so the restarted run writes at the times
+        it would have written next. The schedule advances by the same additions, so the
+        times are the same bits. Nothing changes under ``mode: step_count``.
+        """
+        if self._mode != "time_interval" or self._time_interval is None:
+            return
+        if self._next_output_time is not None:
+            self._mark_written(time)
+
     def write_step(
         self,
         step: int,
@@ -351,10 +523,24 @@ class OutputManager:
         fields: dict[str, np.ndarray],
         mesh: Any = None,
         dt: float | None = None,
+        *,
+        force: bool = False,
     ) -> None:
-        """Write the configured subset of ``fields`` if output is due at this step/time."""
-        if not self.should_write(step, time):
+        """Write the configured subset of ``fields`` if output is due at this step/time.
+
+        ``force`` writes a step the schedule does not list (the last step of a run).
+        """
+        if not (force or self.should_write(step, time)):
             return
+        if not self._names_compared:
+            self._names_compared = True
+            missing = sorted(self._output_fields.difference(fields))
+            if missing:
+                logger.warning(
+                    "output.fields %s are not written: this analysis has no such fields. It has %s.",
+                    missing,
+                    sorted(fields),
+                )
 
         if self._format == "vtu" and mesh is not None:
             self._write_vtu(step, time, fields, mesh, dt=dt)
@@ -392,31 +578,14 @@ class OutputManager:
         dt: float | None = None,
     ) -> None:
         """Stream fields through ``FastDumpManager`` with the output mesh."""
-        append = getattr(mesh, "append_output", False) is True
+        append = self._resumed_at is not None or getattr(mesh, "append_output", False) is True
         try:
-            from tifem.IOPost.Output_New import FastDumpManager
-
-            if self._dump_mgr is None:
-                n_gp = getattr(mesh, "nGP", None) if mesh is not None else None
-                options = {"delete_existing": False, "append_existing": True} if append else {}
-                self._dump_mgr = FastDumpManager(
-                    str(self._directory),
-                    nGP=8 if n_gp is None else int(n_gp),
-                    **options,
-                )
-
-            if not self._mesh_written and mesh is not None:
-                X0 = mesh.X0 if hasattr(mesh, "X0") else None
-                conn = mesh.ICON if hasattr(mesh, "ICON") else None
-                vtk_types = mesh.vtk_cell_types if hasattr(mesh, "vtk_cell_types") else None
-                if X0 is not None and conn is not None and vtk_types is not None:
-                    self._dump_mgr.write_mesh_once(X0, conn, vtk_types)
-                    self._mesh_written = True
-
+            self._open_dump(mesh, append=append)
             self._dump_mgr.begin_step(step, time=time, dt=dt)
-            for name, data in fields.items():
-                if name in self._output_fields:
-                    self._dump_mgr.dump_field(data, name)
+            written = {name: data for name, data in fields.items() if name in self._output_fields}
+            locations = self._field_locations(written, mesh)
+            for name, data in written.items():
+                self._dump_mgr.dump_field(data, name, location=locations.get(name))
             self._dump_mgr.end_step()
 
             logger.debug("Output written (fast-dump): step=%d, time=%.6e", step, time)
@@ -429,6 +598,60 @@ class OutputManager:
                 "Falling back to npz format."
             )
             self._write_npz(step, time, fields)
+
+    def _open_dump(self, mesh: Any, *, append: bool) -> None:
+        """Open the VTU dump and write its mesh, unless that is done; ``append`` keeps the dump
+        that is in the directory and checks it against ``mesh``."""
+        from tifem.IOPost.Output_New import FastDumpManager
+
+        if self._dump_mgr is None:
+            n_gp = getattr(mesh, "nGP", None) if mesh is not None else None
+            if n_gp is None:
+                # The converter reads per-point fields by this count; no element is assumed.
+                raise ValueError(
+                    "VTU output needs the number of integration points of the element; the "
+                    "output mesh does not give it (nGP)"
+                )
+            options: dict[str, Any] = {}
+            if append:
+                options = {"delete_existing": False, "append_existing": True}
+                if self._resumed_at is not None:
+                    options["replace_from"] = self._resumed_at
+            quadrature = getattr(mesh, "quadrature", None)
+            if isinstance(quadrature, dict):
+                options["quadrature"] = quadrature
+            if self._kept and not append:
+                options["keep"] = tuple(sorted(self._kept))
+            self._dump_mgr = FastDumpManager(
+                str(self._directory),
+                nGP=int(n_gp),
+                **options,
+            )
+
+        if not self._mesh_written and mesh is not None:
+            X0 = mesh.X0 if hasattr(mesh, "X0") else None
+            conn = mesh.ICON if hasattr(mesh, "ICON") else None
+            vtk_types = mesh.vtk_cell_types if hasattr(mesh, "vtk_cell_types") else None
+            if X0 is not None and conn is not None and vtk_types is not None:
+                self._dump_mgr.write_mesh_once(X0, conn, vtk_types)
+                self._mesh_written = True
+
+    def _field_locations(self, fields: dict[str, Any], mesh: Any) -> dict[str, str | None]:
+        """Where each written field lives, from the output mesh; warns once of the fields
+        whose place neither shape nor name tells, which the dump then records without it."""
+        locate = getattr(mesh, "field_locations", None)
+        if not callable(locate):
+            return {}
+        locations = locate(fields)
+        unknown = sorted(name for name, place in locations.items() if place is None)
+        if unknown and not self._unplaced_warned:
+            self._unplaced_warned = True
+            logger.warning(
+                "output fields %s are written without their place (nodes, elements or points): "
+                "their shapes fit several places or none; tifem-to-vtu guesses it from the shape",
+                unknown,
+            )
+        return locations
 
     def close(self) -> None:
         """Flush queued writes and shut down the background writer thread."""
@@ -493,6 +716,22 @@ def copy_state_pairs(sim: Any, pairs: list[tuple[str, str]]) -> None:
             dst.from_numpy(src.to_numpy())
 
 
+@contextmanager
+def time_increment(operator: Any, dt: float) -> Iterator[None]:
+    """Give an operator that takes one (the mechanical operator's cohesive law) the time
+    increment ``dt`` for the duration of one step attempt, and 0 again when the attempt ends,
+    accepted, failed or raised; other operators are left alone."""
+    setter = getattr(operator, "set_time_increment", None)
+    if not callable(setter):
+        yield
+        return
+    setter(dt)
+    try:
+        yield
+    finally:
+        setter(0.0)
+
+
 def swap_state_fields(sim: Any, pairs: list[tuple[str, str]]) -> None:
     """Archive state using the legacy full-state kernel when available."""
     if sim is None:
@@ -505,6 +744,18 @@ def swap_state_fields(sim: Any, pairs: list[tuple[str, str]]) -> None:
 
 class SolveStrategyBase(ABC):
     """Base class for solve strategies: ``execute()`` drives the loop, ``_step()`` the physics."""
+
+    # One-based number of the step that ends on the end time (``_fixed_step_limit``), set by
+    # ``execute``. Class-level so strategies built without __init__ have it.
+    _landing_step: int | None = None
+
+    # The ``tifem.parallel.runtime.ParallelRun`` of a decomposed run, set by the manager.
+    parallel_run: Any = None
+
+    #: True once a restart has passed every check and has steps to take. Until then nothing that
+    #: an earlier run left in the output directory is touched; ``on_resume`` is called then.
+    resumed: bool = False
+    on_resume: Callable[[], None] | None = None
 
     def __init__(self, config: SimConfig, components: Any) -> None:
         self._config = config
@@ -549,8 +800,14 @@ class SolveStrategyBase(ABC):
         self._cutback_successes: int = 0
         self._cutback_snapshot: _StateSnapshot | None = None
         self._cut_landing: tuple[float, float, float] | None = None
+        # Set by a step that reached a stop criterion of its own (path following); the run
+        # loop ends before the next step.
+        self._stop_requested: bool = False
+        #: Steps that the run kept although their solve did not converge.
+        self.unconverged_steps: list[int] = []
 
-        self._checkpoint_mgr: CheckpointManager | None = None
+        # On ranks a ``tifem.parallel.checkpoint.RankCheckpoints`` (``attach_run``).
+        self._checkpoint_mgr: Any = None
         self._checkpoint_fields: Any = None
         restart_cfg = getattr(config, "restart", None)
         if restart_cfg is not None and (
@@ -566,6 +823,7 @@ class SolveStrategyBase(ABC):
             )
             layout = None
             extra_fields = {}
+            state_guard = None
             if isinstance(fields, FieldSet):
                 layout = CheckpointLayout.from_components(config, components)
                 self._checkpoint_fields = fields
@@ -581,6 +839,23 @@ class SolveStrategyBase(ABC):
                 )
                 if callable(history_fields):
                     extra_fields.update(history_fields())
+                # A Law card writes and reads checkpoints only with the configuration's rows.
+                state_guard = getattr(
+                    getattr(mechanical, "integrator", None), "checkpoint_rows_problem", None
+                )
+                # State an operator keeps outside its integrators' registry (the composite-boxel
+                # interface state).
+                operator_fields = getattr(mechanical, "checkpoint_state_fields", None)
+                if callable(operator_fields):
+                    extra_fields.update(operator_fields())
+                cohesive = self._cohesive_element()
+                if cohesive is not None:
+                    # Committed interface history (a seeded pre-crack included). The trial
+                    # buffers are not saved; _checkpoint_load rebuilds them.
+                    extra_fields["cohesive_max_delta"] = cohesive.max_delta
+                    extra_fields["cohesive_damage"] = cohesive.damage
+                    extra_fields["cohesive_opening_n"] = cohesive.opening_n
+                    extra_fields["cohesive_opening_s"] = cohesive.opening_s
                 if any(
                     card.yield_scatter_std > 0 or card.yield_scatter_halfwidth > 0
                     for card in config.materials
@@ -595,6 +870,7 @@ class SolveStrategyBase(ABC):
                 field_names=field_names,
                 layout=layout,
                 extra_fields=extra_fields,
+                state_guard=state_guard if callable(state_guard) else None,
             )
 
     @property
@@ -670,8 +946,16 @@ class SolveStrategyBase(ABC):
     # ------------------------------------------------------------------
 
     def _supports_cutback(self) -> bool:
-        """Whether this strategy reports Newton failures (``StepResult.solver_failed``) that a
+        """Whether this strategy reports failed trials (``StepResult.solver_failed``) that a
         smaller step can cure; the implicit strategies override it."""
+        return False
+
+    def _uncut_step_keeps_dt(self) -> bool:
+        """Whether a step taken in one piece uses the nominal dt itself.
+
+        The remainder ``(t + dt) - t``, which the cut-back loop takes otherwise, differs from dt
+        by the rounding of the clock.
+        """
         return False
 
     def _cutback_config(self) -> Any:
@@ -687,23 +971,10 @@ class SolveStrategyBase(ABC):
     def _cutback_state_names(self) -> list[str]:
         """Fields restored on a rollback: every old-state pair (live and archive) plus
         ``_CUTBACK_LIVE_STATE_FIELDS``."""
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
-        from tifem.Sim_managers.config.predicates import (
-            has_finite_strain_plasticity,
-            has_plasticity,
-            pf_drive_field_names,
-            uses_rate_form_eigenstrain_rotation,
-        )
+        from tifem.Sim_managers.allocation.field_registry import config_old_state_pairs
 
-        config = self._config
         names: list[str] = list(_CUTBACK_LIVE_STATE_FIELDS)
-        for current, old in get_old_state_pairs(
-            config.physics,
-            has_plasticity=has_plasticity(config),
-            has_finite_strain_plasticity=has_finite_strain_plasticity(config),
-            pf_drive_fields=pf_drive_field_names(config),
-            eigenstrain_rotation=uses_rate_form_eigenstrain_rotation(config),
-        ):
+        for current, old in config_old_state_pairs(self._config):
             names.extend((current, old))
         return list(dict.fromkeys(names))
 
@@ -728,6 +999,16 @@ class SolveStrategyBase(ABC):
         if landing is not None and landing[0] == self._time and landing[1] == self._dt:
             return landing[2]
         return self._time + self._dt
+
+    def _nominal_step_end(self, t_start: float, dt: float) -> float:
+        """End time of the nominal step that starts at ``t_start`` with step ``dt``: the end time
+        of the run for the last step of a fixed-step run (``_fixed_step_limit``). A step taken
+        after that one keeps its full ``dt``; ending it on the end time too would give it none."""
+        if self._landing_step is not None and self._step_count >= self._landing_step:
+            total = float(self._config.solver.time.total)
+            if total > t_start:
+                return total
+        return t_start + dt
 
     def _mechanical_trial_flags(self) -> tuple:
         if not self._supports_cutback():
@@ -766,11 +1047,18 @@ class SolveStrategyBase(ABC):
             if name == "return_map_failure":
                 report = operator.local_failure_report()
                 return "the local return map failed" + (f" ({report})" if report else "")
+            if name == "user_law_failure":
+                return operator.integrator.law_failure_report()
             if name == "kinematic_failure":
                 return "the stateless total-Lagrangian trial had invalid kinematics or nonfinite response"
             if name.startswith("material_failure_id_"):
                 owner = name.removeprefix("material_failure_id_")
                 return f"the return map failed for material ID {owner}"
+            if name.startswith("composite_local_failure_"):
+                report = getattr(operator, "composite_failure_report", None)
+                text = report(name) if callable(report) else None
+                if text:
+                    return text
             if name.startswith("composite_local_failure_region_"):
                 region = name.removeprefix("composite_local_failure_region_")
                 return (
@@ -783,6 +1071,25 @@ class SolveStrategyBase(ABC):
         """Return the type-local field owners of a mixed simulation."""
         blocks = getattr(self._get_sim(), "element_blocks", None)
         return blocks if isinstance(blocks, Mapping) else {}
+
+    def _keeps_step(self, *, solver_failed: bool, converged: bool) -> bool:
+        """Whether this step's state is archived (committed as the next step's baseline).
+
+        Every implicit route archives through this one test, so archiving and the owner of
+        the step (the cut-back loop or ``_run_material_trial``) cannot disagree:
+
+        * a failed solve (``solver_failed``) is never archived: the cut-back loop rolls it
+          back, and with cut-back off the run stops at it (``_stop_on_failed_step``);
+        * with cut-back off, ``_run_material_trial`` restores the entry state of an
+          unconverged step of a mixed-element simulation, so that step is not archived;
+        * every other step is archived, unconverged ones included (an exhausted stagger that
+          its policy keeps, a 'stagnated' Newton solve): the run advances time from it.
+
+        see lesson L20261129-865q
+        """
+        if solver_failed:
+            return False
+        return not (self._cutback_config() is None and self._element_blocks() and not converged)
 
     def _element_state_fields(self) -> dict[str, Any]:
         """Collect the registered GP state from each bulk element type."""
@@ -801,6 +1108,12 @@ class SolveStrategyBase(ABC):
         """
         names = [*self._cutback_state_names(), "Force"]
         extras = self._cutback_trial_state_fields()
+        # A Law card's point stress, strain and trial state, which its evaluations overwrite.
+        operators = getattr(self._components, "fe_operators", None)
+        operator = operators.get("mechanical") if isinstance(operators, Mapping) else None
+        live = getattr(getattr(operator, "integrator", None), "law_live_fields", None)
+        if callable(live):
+            extras.update((f"mechanical.law.{name}", field) for name, field in live().items())
         for index, updater in enumerate(getattr(self._components, "time_bcs", ())):
             values = getattr(updater, "_vals_field", None)
             if values is not None:
@@ -822,6 +1135,19 @@ class SolveStrategyBase(ABC):
                 names = self._cutback_state_names()
                 extras = self._cutback_trial_state_fields()
             extras.update(element_state)
+            cohesive = self._cohesive_element()
+            if cohesive is not None:
+                # Committed and trial interface history. Without the trial pair a rolled-back
+                # step would leave its rejected opening staged, and the next promotion of
+                # the staged trial (commit_history without arguments) would accept it.
+                extras["cohesive_max_delta"] = cohesive.max_delta
+                extras["cohesive_damage"] = cohesive.damage
+                extras["cohesive_max_delta_new"] = cohesive.max_delta_new
+                extras["cohesive_damage_new"] = cohesive.damage_new
+                extras["cohesive_opening_n"] = cohesive.opening_n
+                extras["cohesive_opening_s"] = cohesive.opening_s
+                extras["cohesive_opening_n_new"] = cohesive.opening_n_new
+                extras["cohesive_opening_s_new"] = cohesive.opening_s_new
             releasing = self._releasing_bc_updaters()
             masks = list({id(u.constraint.mask): u.constraint.mask for u in releasing}.values())
             for index, mask in enumerate(masks):
@@ -876,6 +1202,9 @@ class SolveStrategyBase(ABC):
                 )
             if mixed and not result.converged:
                 snapshot.restore()
+            elif getattr(self, "_converged_steps_only", False) and not result.converged:
+                # A Law card's unsuccessful step leaves no rejected iterate in the live fields.
+                snapshot.restore()
             return result
         except InvalidResidual as error:
             # The description reads the failure counters, which the restore resets.
@@ -922,14 +1251,39 @@ class SolveStrategyBase(ABC):
         )
 
     def _advance(self) -> StepResult:
-        """One nominal step: ``_step()``, or the cut-back loop when the policy is active."""
-        cfg = self._cutback_config()
-        if cfg is None:
+        """One nominal step: ``_step()``, or the cut-back loop when the policy is active.
+
+        A step that ends on the nominal grid time instead of the rounded ``time + dt`` takes its
+        own length as ``dt``, unless the two agree up to rounding; ``dt`` is the nominal one
+        again afterwards.
+        """
+        dt_nominal = float(self._dt)
+        end = self._nominal_step_end(self._time, dt_nominal)
+        landed = end != self._time + dt_nominal
+        carried_dt = None
+        if landed:
+            length = end - self._time
+            if abs(length - dt_nominal) > _CUTBACK_LANDING_RTOL * dt_nominal:
+                self._dt = length
+                carried_dt = self._cutback_dt
+            self._cut_landing = (self._time, self._dt, end)
+        try:
+            cfg = self._cutback_config()
+            if cfg is not None:
+                result = self._step_with_cutback(cfg)
+                if self._cutback_dt is None:
+                    # Uncut against its own short length only: a run continued from here
+                    # still starts from the cut dt.
+                    self._cutback_dt = carried_dt
+                return result
             result = self._run_material_trial(self._step, step=True)
             if self._supports_cutback() and result.solver_failed:
                 self._stop_on_failed_step(result)
             return result
-        return self._step_with_cutback(cfg)
+        finally:
+            if landed:
+                self._cut_landing = None
+                self._dt = dt_nominal
 
     def _stop_on_failed_step(self, result: StepResult) -> None:
         """Stop the run at a failed solve that no cut-back retries.
@@ -947,8 +1301,9 @@ class SolveStrategyBase(ABC):
             cause = mechanical_failure_text(result)
         if metadata.get("phase_field_failure"):
             cause += f"; phase field: {metadata['phase_field_failure']}"
+        # The number of the other step messages: a quasi-static StepResult counts one further.
         raise RuntimeError(
-            f"Implicit step failed at step {result.step} (t={result.time:.6g}, "
+            f"Implicit step failed at step {max(self._step_count, 1)} (t={result.time:.6g}, "
             f"dt={result.dt:.6g}): {cause}. The step is not committed and the run stops "
             "(solver.time.cutback.enabled: false). Set solver.time.cutback.enabled: true to "
             "retry a failed step with a smaller dt."
@@ -957,11 +1312,12 @@ class SolveStrategyBase(ABC):
     def _step_with_cutback(self, cfg: Any) -> StepResult:
         """Advance from ``time`` to ``time + dt`` (the nominal step), cutting dt on failure.
 
-        A step whose Newton solve fails (``solver_failed``) is rolled back to the last accepted
+        A rejected step (``solver_failed``) is rolled back to the last accepted
         state (``_StateSnapshot`` of ``_cutback_state_names``) and retried with
         ``dt * cfg.factor``; after ``cfg.grow_after`` accepted steps the dt grows by
         ``cfg.growth`` up to the nominal dt, also across nominal steps. The last sub-step ends
-        on the nominal end time exactly. A failure at a dt that would need more than
+        on the nominal end time exactly; when it fails and is the carried dt up to the rounding
+        of the clock, the carried dt is cut. A failure at a dt that would need more than
         ``cfg.max_cuts`` cuts below the nominal dt (or a dt below ``cfg.dt_min``) raises
         ``CutbackBudgetExhausted`` with the state at the last accepted step.
         """
@@ -973,7 +1329,7 @@ class SolveStrategyBase(ABC):
 
         t_start = self._time
         dt_nominal = float(self._dt)
-        t_end = t_start + dt_nominal
+        t_end = self._nominal_step_end(t_start, dt_nominal)
         dt_floor = dt_nominal * cfg.factor**cfg.max_cuts * (1.0 - 1.0e-12)
         if cfg.dt_min is not None:
             dt_floor = max(dt_floor, float(cfg.dt_min) * (1.0 - 1.0e-12))
@@ -983,12 +1339,25 @@ class SolveStrategyBase(ABC):
         substeps = 0
         cuts = 0
         iterations = 0
+        kept_unconverged = 0
         result: StepResult | None = None
         try:
             while True:
                 remaining = t_end - self._time
                 landing = remaining <= h * (1.0 + _CUTBACK_LANDING_RTOL)
                 h_try = remaining if landing else h
+                if landing and self._time == t_start and self._uncut_step_keeps_dt():
+                    h_try = dt_nominal
+                if not landing and self._time + h_try <= self._time:
+                    # Accepting it would make no progress and regrow h without end.
+                    raise CutbackBudgetExhausted(
+                        f"Step {self._step_count}: the cut dt = {h_try:.6e} s does not advance "
+                        f"t = {self._time:.17g} s in floating point (t + dt == t), so the "
+                        "cut-back stops instead of accepting a step with no progress "
+                        f"(solver.time.cutback: factor={cfg.factor}, max_cuts={cfg.max_cuts}, "
+                        f"dt_min={cfg.dt_min}). Set dt_min or fewer max_cuts. The state is the "
+                        "last accepted step's."
+                    )
                 self._dt = h_try
                 self._cut_landing = (self._time, h_try, t_end) if landing else None
                 try:
@@ -1019,9 +1388,13 @@ class SolveStrategyBase(ABC):
 
                 if result.solver_failed:
                     snapshot.restore()
-                    h_new = h_try * cfg.factor
+                    # The last sub-step takes the remainder, which holds the rounding of the clock.
+                    # Where that is the whole difference, the carried dt is the one to cut: a
+                    # rounded one would shift the grid of all later sub-steps and leave slivers.
+                    rounding = _clock_rounding(t_start, t_end, substeps + cuts)
+                    h_new = (h if abs(h_try - h) <= rounding else h_try) * cfg.factor
                     phase_failure = result.metadata.get("phase_field_failure")
-                    if h_new < dt_floor:
+                    if h_new + rounding < dt_floor:
                         failed_group = result.metadata.get("failed_material_group")
                         failure = (
                             phase_failure or mechanical_failure_text(result)
@@ -1057,6 +1430,7 @@ class SolveStrategyBase(ABC):
                     continue
 
                 substeps += 1
+                kept_unconverged += not result.converged
                 self._time = t_end if landing else result.time
                 self._cutback_successes += 1
                 if h < dt_nominal and self._cutback_successes >= cfg.grow_after:
@@ -1071,7 +1445,12 @@ class SolveStrategyBase(ABC):
 
         self._cutback_dt = None if h >= dt_nominal else h
         metadata = dict(result.metadata)
-        metadata["cutback"] = {"substeps": substeps, "cuts": cuts, "next_dt": h}
+        metadata["cutback"] = {
+            "substeps": substeps,
+            "cuts": cuts,
+            "next_dt": h,
+            "unconverged_substeps": kept_unconverged,
+        }
         if cuts or substeps > 1:
             logger.info(
                 "Step %d reached t=%.6e s in %d sub-steps after %d cut(s); next dt=%.6e s",
@@ -1085,7 +1464,7 @@ class SolveStrategyBase(ABC):
             step=result.step,
             time=t_end,
             dt=dt_nominal,
-            converged=result.converged,
+            converged=kept_unconverged == 0,  # a sub-step may be kept without convergence
             iterations=iterations,
             residual_norm=result.residual_norm,
             metadata=metadata,
@@ -1097,6 +1476,38 @@ class SolveStrategyBase(ABC):
             log = getattr(owner, "__dict__", {}).get("_inner_cap_log")
             if log is not None:
                 log.report_total(aborted=aborted)
+
+    def _report_gtn_searches(self, *, completed: bool) -> None:
+        """Log how many local GTN returns of the run Newton did not solve, if any.
+
+        A completed run on several ranks sums over them (collective); every element is on one rank.
+        A run that stops may have left its peers, so each rank counts its own elements then.
+        """
+        owner = getattr(self, "_mech_op", None) or getattr(self, "_mech_sub", None)
+        operator = getattr(owner, "_operator", owner)
+        counts = [
+            type(part.integrator).return_search_counts(part.integrator)
+            for part in getattr(operator, "group_operators", (operator,))
+            if hasattr(type(getattr(part, "integrator", None)), "return_search_counts")
+        ]
+        if not counts:
+            return
+        searched, jumped = (sum(column) for column in zip(*counts, strict=True))
+        where = ""
+        if self._on_ranks():
+            if completed:
+                searched, jumped = map(round, self.parallel_run.sum(searched, jumped))
+            else:
+                where = " in the elements of this rank"
+        if searched:
+            logger.info(
+                "GTN: a search found the state of %d local return(s)%s that Newton does not solve, "
+                "%d of them behind a drop of the matrix strength that a growing load cannot follow "
+                "(counted over all points, iterates and step attempts)",
+                searched,
+                where,
+                jumped,
+            )
 
     @abstractmethod
     def _step(self) -> StepResult:
@@ -1142,7 +1553,11 @@ class SolveStrategyBase(ABC):
             return None
         if not (hasattr(sim, "position") and hasattr(sim, "ICON")):
             return None
-        return _DumpMeshView(sim=sim, mesh=mesh)
+        # A Law card's state variables have a value per integration point.
+        integrator = getattr(getattr(self, "_mech_op", None), "integrator", None)
+        state_names = getattr(integrator, "state_output_names", None)
+        point_fields = frozenset(state_names()) if callable(state_names) else frozenset()
+        return _DumpMeshView(sim=sim, mesh=mesh, point_fields=point_fields)
 
     def finalize(self) -> None:
         """Hook run after the loop; no-op by default."""
@@ -1158,6 +1573,12 @@ class SolveStrategyBase(ABC):
                 return getattr(ops["mechanical"], "sim", None)
         return None
 
+    def _cohesive_element(self) -> Any:
+        """Return the cohesive interface element the mechanical operator uses, or ``None``."""
+        from tifem.fe_operators.adapters import _resolve_cohesive_element
+
+        return _resolve_cohesive_element(self._get_sim())
+
     def _checkpoint_controls(self) -> dict[str, int | float | None]:
         controls = {}
         if self._cutback_config() is not None:
@@ -1167,14 +1588,42 @@ class SolveStrategyBase(ABC):
             controls["_dt_base"] = self._dt_base
         return controls
 
+    def _checkpoint_arrays(self) -> dict[str, np.ndarray]:
+        """Arrays beside the state fields that a restart needs, by their checkpoint names."""
+        return {}
+
+    def _restore_checkpoint_arrays(self, arrays: dict[str, np.ndarray]) -> None:
+        """Take back what ``_checkpoint_arrays`` gave to the checkpoint."""
+        return None
+
+    def attach_run(self, run: Any) -> None:
+        """Make this the strategy of one rank of the decomposed run ``run``."""
+        self.parallel_run = run
+        for name in run.files_beside_output:
+            self._output_mgr.keep_on_reuse(self._output_mgr.directory / name)
+        if self._checkpoint_mgr is not None:
+            from tifem.parallel.checkpoint import RankCheckpoints
+
+            self._checkpoint_mgr = RankCheckpoints(self._checkpoint_mgr, run)
+
     def _checkpoint_save(self, step: int) -> None:
         """Write a checkpoint if the manager is active and due."""
         if self._checkpoint_mgr is None or not self._checkpoint_mgr.should_save(step):
             return
+        self._check_steps()
         owner = self._checkpoint_fields if self._checkpoint_fields is not None else self._get_sim()
         if owner is not None:
+            writer = self.__dict__.get("_roller_writer")
+            if writer is not None:
+                # A restart from this checkpoint does not write the rows up to it again.
+                writer.commit()
             self._checkpoint_mgr.save(
-                owner, step=step, time=self._time, dt=self._dt, controls=self._checkpoint_controls()
+                owner,
+                step=step,
+                time=self._time,
+                dt=self._dt,
+                controls=self._checkpoint_controls(),
+                arrays=self._checkpoint_arrays(),
             )
 
     def _checkpoint_load(self) -> tuple[int, float, float] | None:
@@ -1189,6 +1638,19 @@ class SolveStrategyBase(ABC):
         )
         for name, value in self._checkpoint_mgr.restored_controls.items():
             setattr(self, name, value)
+        self._restore_checkpoint_arrays(self._checkpoint_mgr.restored_arrays)
+        cohesive = self._cohesive_element()
+        if cohesive is not None:
+            # The checkpoint restored the committed interface history only.
+            cohesive.sync_trial_history()
+        # Likewise a Law card's committed values: its trial values and diagnostics follow them.
+        operators = getattr(self._components, "fe_operators", None)
+        mechanical = operators.get("mechanical") if isinstance(operators, Mapping) else None
+        sync_law = getattr(
+            getattr(mechanical, "integrator", None), "sync_trial_from_committed", None
+        )
+        if callable(sync_law):
+            sync_law()
         return result
 
     @staticmethod
@@ -1204,31 +1666,110 @@ class SolveStrategyBase(ABC):
             return Path(text) if text != "" else None
         return None
 
-    def _configure_step_diagnostics(self) -> None:
-        """Open the per-step diagnostics CSV, if configured, for the whole run.
+    @property
+    def restart_requested(self) -> bool:
+        """Whether the configuration restarts this run from a checkpoint."""
+        manager = self.__dict__.get("_checkpoint_mgr")
+        return manager is not None and manager.restart_requested
 
-        See lesson L031.
+    def _start_solver_iteration_csv(self) -> None:
+        """Begin ``debug.solver_iteration_csv`` with its header, if configured.
+
+        A strategy calls this in ``initialize``. A restart does nothing there: until its
+        checkpoint is accepted the file is the earlier run's (``_begin_resumed_files``).
         """
-        self._step_diag_path = None
-        self._step_diag_handle = None
-        self._step_diag_writer = None
+        if not self.restart_requested:
+            self._write_solver_iteration_header()
 
+    def _write_solver_iteration_header(self) -> None:
+        path = self.__dict__.get("_solver_diag_path")
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            csv.DictWriter(handle, fieldnames=list(self._solver_diag_fieldnames)).writeheader()
+
+    def _step_diagnostics_path(self) -> Path | None:
+        """The configured per-step diagnostics CSV, or ``None``."""
         csv_path = getattr(getattr(self._config, "debug", None), "step_diagnostics_csv", None)
         sim = self._get_sim()
         debug_ns = getattr(sim, "debug", None) if sim is not None else None
         if debug_ns is not None:
             csv_path = getattr(debug_ns, "step_diagnostics_csv", csv_path)
+        return self._coerce_csv_path(csv_path)
 
-        self._step_diag_path = self._coerce_csv_path(csv_path)
-        if self._step_diag_path is None:
+    def _begin_new_files(self) -> None:
+        """Set earlier checkpoints aside and open the files of a run that starts anew."""
+        if self._checkpoint_mgr is not None:
+            self._checkpoint_mgr.set_aside_later(None)
+        paths = [
+            self.__dict__.get("_solver_diag_path"),
+            self._step_diagnostics_path(),
+            self._roller_history_path,
+        ]
+        restart = getattr(self._config, "restart", None)
+        if restart is not None:
+            paths.append(restart.checkpoint_directory)
+        for path in paths:
+            if path is not None:
+                self._output_mgr.keep_on_reuse(path)
+        self._configure_step_diagnostics()
+        self._open_roller_history()
+
+    def _begin_resumed_files(self, step: int) -> None:
+        """Take over the files of the earlier run; ``step`` is the first step of this one.
+
+        The output directory and the CSV files are checked first. Until all have passed, nothing
+        there is changed, renamed or replaced.
+        """
+        iterations = self.__dict__.get("_solver_diag_path")
+        diagnostics = self._step_diagnostics_path()
+        rollers = self._roller_contact()
+        files = []
+        if iterations is not None:
+            # ``step`` is also the one-based number of the checkpoint's step.
+            files.append((iterations, self._solver_diag_fieldnames, "step", step))
+        if diagnostics is not None:
+            files.append((diagnostics, self._step_diag_fieldnames, "time", self._time))
+        if rollers is not None:
+            from tifem.Sim_managers.strategies._roller_history import roller_history_fields
+
+            fields = roller_history_fields(rollers, self._roller_history_extra_fields())
+            files.append((self._roller_history_path, fields, "time", self._time))
+        with kept_csv_rows(files) as kept:
+            self._output_mgr.resume(step, self._get_mesh())
+            if self.parallel_run is not None:
+                self.parallel_run.check_resumed_output()
+                # What one rank refuses stops all of them before any has changed a file.
+                self.parallel_run.status.check()
+            self.resumed = True
+            if self._checkpoint_mgr is not None:
+                self._checkpoint_mgr.set_aside_later(step - 1)
+            if self.on_resume is not None:
+                self.on_resume()
+        if iterations not in kept:
+            self._write_solver_iteration_header()
+        self._configure_step_diagnostics(append=diagnostics in kept)
+        self._open_roller_history(append=self._roller_history_path in kept)
+
+    def _configure_step_diagnostics(self, append: bool = False) -> None:
+        """Open the per-step diagnostics CSV, if configured, for the whole run.
+
+        See lesson L031.
+        """
+        self._step_diag_handle = None
+        self._step_diag_writer = None
+        self._step_diag_path = path = self._step_diagnostics_path()
+        if path is None:
             return
 
-        self._step_diag_path.parent.mkdir(parents=True, exist_ok=True)
-        self._step_diag_handle = self._step_diag_path.open("w", newline="", encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._step_diag_handle = path.open("a" if append else "w", newline="", encoding="utf-8")
         self._step_diag_writer = csv.DictWriter(
             self._step_diag_handle, fieldnames=list(self._step_diag_fieldnames)
         )
-        self._step_diag_writer.writeheader()
+        if not append:
+            self._step_diag_writer.writeheader()
         self._step_diag_handle.flush()
 
     def _close_step_diagnostics(self) -> None:
@@ -1245,6 +1786,114 @@ class SolveStrategyBase(ABC):
                 handle.close()
             except Exception:  # pragma: no cover
                 pass
+
+    def _roller_contact(self) -> Any:
+        """The ``RollerContact`` of the run's external loads, or ``None``."""
+        from tifem.Sim_managers.strategies._path_following import find_rollers
+
+        rollers = find_rollers(getattr(self._components, "bc_context", None))
+        if rollers is None:
+            operators = getattr(self._components, "fe_operators", None)
+            if isinstance(operators, Mapping):
+                rollers = find_rollers(getattr(operators.get("mechanical"), "bc_context", None))
+        return rollers
+
+    @property
+    def _roller_history_path(self) -> Path:
+        return self._output_mgr.directory / "roller_history.csv"
+
+    def _open_roller_history(self, append: bool = False) -> None:
+        """Open ``roller_history.csv`` in the output directory when the run has rollers."""
+        self._roller_writer = None
+        rollers = self._roller_contact()
+        if rollers is None:
+            return
+        from tifem.Sim_managers.strategies._roller_history import RollerHistoryWriter
+
+        self._roller_writer = RollerHistoryWriter(
+            self._roller_history_path,
+            rollers,
+            append=append,
+            extra_fields=self._roller_history_extra_fields(),
+        )
+
+    def _roller_history_extra_fields(self) -> tuple[str, ...]:
+        """Columns a strategy adds after the roller columns (none here)."""
+        return ()
+
+    def _roller_history_row(self, result: StepResult) -> dict[str, Any]:
+        """Roller history data of an accepted step: ``lam``, ``snapshot``, ``turning`` and
+        ``previous_is_limit_point``. Time stepping reads the rollers now; path following
+        overrides this with the state read when the step was committed."""
+        return {
+            "lam": None,
+            "snapshot": self._roller_writer.snapshot(),
+            "turning": None,
+            "previous_is_limit_point": False,
+        }
+
+    def _roller_history_every(self) -> int:
+        """Accepted steps between two roller history rows: every step here; explicit runs
+        override this with ``contact.history_every``."""
+        return 1
+
+    def _write_roller_history(self, step: int, result: StepResult, *, first: bool = False) -> None:
+        """Hand the accepted step to the roller history (no-op without rollers).
+
+        With a cadence above one only the ``first`` step and multiples of the cadence are
+        read; a skipped step is remembered so that ``_finish_roller_history`` can write the
+        last step of the run.
+        """
+        writer = self.__dict__.get("_roller_writer")
+        if writer is None:
+            return
+        every = self._roller_history_every()
+        if every > 1 and not first and step % every != 0:
+            self._roller_unwritten = (step, result)
+            return
+        self._roller_unwritten = None
+        row = self._roller_history_row(result)
+        if row["snapshot"] is None:
+            return
+        if row["previous_is_limit_point"]:
+            writer.mark_limit_point()
+        writer.write(
+            step=step,
+            time=float(result.time),
+            lam=row["lam"],
+            snapshot=row["snapshot"],
+            turning=row["turning"],
+            extra=row.get("extra"),
+        )
+
+    def _finish_roller_history(self) -> None:
+        """Write the last accepted step of a run if the cadence skipped it.
+
+        The fields must still hold that step: nothing has been assembled since.
+        """
+        pending = self.__dict__.get("_roller_unwritten")
+        if pending is not None:
+            step, result = pending
+            self._write_roller_history(step, result, first=True)
+
+    def _close_roller_history(self) -> Exception | None:
+        """Write the held row and close ``roller_history.csv`` if open.
+
+        Never raises: an error is logged and returned, so that the run loop can finish the
+        rest of its cleanup and raise it only when the run itself succeeded (it must not
+        mask the run's own exception).
+        """
+        writer = self.__dict__.get("_roller_writer")
+        self._roller_writer = None
+        self._roller_unwritten = None
+        if writer is None:
+            return None
+        try:
+            writer.close()
+        except Exception as exc:
+            logger.exception("closing roller_history.csv failed")
+            return exc
+        return None
 
     @staticmethod
     def _nan_min_max(values: np.ndarray) -> tuple[float, float]:
@@ -1385,54 +2034,138 @@ class SolveStrategyBase(ABC):
         time_cfg = self._config.solver.time
         if time_cfg.n_steps is not None:
             return time_cfg.n_steps
-        if isinstance(time_cfg.dt, (int, float)):
-            return max(1, int(time_cfg.total / time_cfg.dt))
-        return None
+        return self._fixed_step_limit()
+
+    def _takes_fixed_steps(self) -> bool:
+        """Whether every step takes the strategy's nominal ``dt`` and the run ends at the end
+        time; a route that sizes its own steps or has another budget overrides this."""
+        return True
+
+    def _fixed_step_limit(self, resumed_at: int | None = None) -> int | None:
+        """Number of the step that ends on the end time in a run of fixed steps, else ``None``
+        (``n_steps`` set, or not ``_takes_fixed_steps``).
+
+        ``resumed_at`` is the index of the first step after a restart. A checkpoint on this run's
+        own grid (``_on_step_grid``) keeps the count of the uninterrupted run. From any other the
+        steps left are counted from the restored time with this run's dt and end on the end time,
+        also with ``n_steps``.
+        """
+        time_cfg = self._config.solver.time
+        if not self._takes_fixed_steps():
+            return None
+        total = float(time_cfg.total)
+        if resumed_at is not None and not self._on_step_grid(resumed_at):
+            # The restored time is a sum of rounded steps: up to one ulp of error for each.
+            drift = resumed_at * math.ulp(total)
+            return resumed_at + fixed_step_count(total - self._time, float(self._dt), drift=drift)
+        if time_cfg.n_steps is not None:
+            return None
+        # ``auto`` is ``total / 100`` here, and ``_dt`` is 0 until ``initialize`` sets it.
+        auto_dt = self._dt or total / 100
+        dt = time_cfg.dt if isinstance(time_cfg.dt, (int, float)) else auto_dt
+        return max(1, fixed_step_count(total, float(dt)))
+
+    def _on_step_grid(self, steps: int) -> bool:
+        """Whether the current time is, to the bit, the one this run reaches after ``steps`` steps
+        of its nominal dt from 0. The run loop sums the time in the same way, and a checkpoint
+        stores it exactly."""
+        t, dt = 0.0, float(self._dt)
+        for _ in range(steps):
+            t += dt
+        return t == self._time
+
+    def _run_ends(self, step: int, n_steps: int | None, total_time: float) -> bool:
+        """Whether the run takes no step ``step``: a stop was requested, the step budget is
+        used up, or, without a budget, the end time is reached."""
+        if self.__dict__.get("_stop_requested", False):
+            return True
+        if n_steps is not None:
+            return step >= n_steps
+        return self._time >= total_time
 
     def _advance_execution_step(self, step: int) -> StepResult:
-        """Set the one-based step number used during the advance."""
+        """Advance the step of index ``step``; its one-based number is ``step_count`` during the
+        advance and the ``step`` of the result."""
         self._step_count = step + 1
-        return self._advance()
+        result = self._advance()
+        # Some routes number a step from the count before it, as a direct ``_step`` needs.
+        result.step = self._step_count
+        return result
 
-    def _restore_accepted_step_count(self, checkpoint_step: int) -> None:
-        self._step_count = checkpoint_step
+    def _finish_execution_step(self) -> None:
+        """Finish any shared step controls after local diagnostics and output."""
+        return None
+
+    def _check_steps(self) -> None:
+        """Raise for a failure of an earlier step that was not read yet.
+
+        Called before the state is written (output, element dump, checkpoint).
+        """
+        return None
+
+    def _on_ranks(self) -> bool:
+        """Whether the run spans several ranks."""
+        return self.parallel_run is not None and self.parallel_run.ctx.size > 1
+
+    def _solving(self) -> Any:
+        """The context of a solve whose reductions and exchanges the ranks make together."""
+        return self.parallel_run.solving() if self._on_ranks() else nullcontext()
+
+    def run_counters(self) -> dict[str, Any]:
+        """Run-level counts of experimental step controls, recorded in ``run_metadata.json``."""
+        return {}
 
     def execute(self) -> None:
         """Run the simulation: initialize, optional restart, step loop, output, checkpoints."""
         self.initialize()
-        checkpoint = self._checkpoint_mgr
-        defer_diagnostics = checkpoint is not None and checkpoint.grouped_erosion_restart_requested
-        if not defer_diagnostics:
-            self._configure_step_diagnostics()
 
-        total_time = self._config.solver.time.total
+        time_cfg = self._config.solver.time
+        total_time = time_cfg.total
         n_steps = self._run_step_limit()
+        # Not taken from ``n_steps``: a caller may replace that budget with a smaller one, and
+        # a run cut short does not end on the end time.
+        self._landing_step = self._fixed_step_limit()
         step = 0
         ckpt = self._checkpoint_load()
         if ckpt is not None:
             ckpt_step, ckpt_time, ckpt_dt = ckpt
             step = ckpt_step + 1
             self._time = ckpt_time
-            self._dt = ckpt_dt
-            self._restore_accepted_step_count(ckpt_step)
+            self._step_count = step
+            if not self._takes_fixed_steps():
+                self._dt = ckpt_dt
+            elif not math.isclose(self._dt, ckpt_dt, rel_tol=_STEP_COUNT_RTOL):
+                logger.warning(
+                    "solver.time (total, dt, n_steps) gives dt=%.6e, the run that wrote the "
+                    "checkpoint had dt=%.6e; the steps left are taken with the new dt",
+                    self._dt,
+                    ckpt_dt,
+                )
+            self._output_mgr.resume_after(ckpt_time)
+            self._landing_step = self._fixed_step_limit(resumed_at=step)
+            if self._landing_step is not None:
+                n_steps = self._landing_step
             logger.info(
                 "Resuming from checkpoint: step=%d, time=%.6e, dt=%.6e",
                 ckpt_step,
                 ckpt_time,
-                ckpt_dt,
+                self._dt,
             )
 
-        if defer_diagnostics:
-            self._configure_step_diagnostics()
         wall_start = _wall_clock()
         progress_at = (wall_start, step)  # (wall, first step not yet in a progress line)
         first_step = step
         completed = False
         try:
+            if ckpt is None:
+                self._begin_new_files()
+            elif not self._run_ends(step, n_steps, total_time):
+                self._begin_resumed_files(step)
+            if self.parallel_run is not None:
+                # A file that one rank could not open, before the exchanges of the first step.
+                self.parallel_run.status.check()
             while True:
-                if n_steps is not None and step >= n_steps:
-                    break
-                if n_steps is None and self._time >= total_time:
+                if self._run_ends(step, n_steps, total_time):
                     break
 
                 result = self._advance_execution_step(step)
@@ -1447,6 +2180,7 @@ class SolveStrategyBase(ABC):
                 # residual_norm == 0.0 means static equilibrium (no work), which
                 # strict ``< atol`` Newton checks would otherwise report as failure.
                 if not result.converged and result.residual_norm != 0.0:
+                    self.unconverged_steps.append(int(step))
                     logger.warning(
                         "Step %d did not converge (residual=%.6e, iterations=%d)",
                         step,
@@ -1454,7 +2188,18 @@ class SolveStrategyBase(ABC):
                         result.iterations,
                     )
 
-                should_write_output = self._output_mgr.should_write(step, self._time)
+                self._write_roller_history(step, result, first=step == first_step)
+                # The last accepted step is always written, whatever the output schedule.
+                last_step = self._run_ends(step + 1, n_steps, total_time)
+                if last_step:
+                    # Before its checkpoint: a restart from there writes no row.
+                    self._finish_roller_history()
+                should_write_output = self._output_mgr.should_write(step, self._time) or last_step
+                if should_write_output:
+                    self._check_steps()
+                if should_write_output and (run := self.parallel_run) is not None:
+                    # All ranks must accept the numerical state before a shard publishes it.
+                    run.status.check()
                 self._record_step_diagnostics(
                     step=step,
                     result=result,
@@ -1470,11 +2215,13 @@ class SolveStrategyBase(ABC):
                         output_fields,
                         mesh=self._get_mesh(),
                         dt=result.dt,
+                        force=last_step,
                     )
 
                 # Element dump at the listed steps only; collection recomputes the
                 # tangent so the dump reflects the converged state.
                 if self._element_dump_mgr is not None and self._element_dump_mgr.should_write(step):
+                    self._check_steps()
                     dump_fields = self._collect_element_dump_fields()
                     self._element_dump_mgr.write_step(
                         step,
@@ -1483,10 +2230,13 @@ class SolveStrategyBase(ABC):
                         dt=result.dt,
                     )
 
+                # Before the checkpoint: ranks agree here on the step and on what sizes the next.
+                self._finish_execution_step()
                 self._checkpoint_save(step)
 
                 step += 1
 
+            self._finish_roller_history()
             self.finalize()
             logger.info(
                 "Simulation complete: %d steps, final time=%.6e",
@@ -1496,8 +2246,25 @@ class SolveStrategyBase(ABC):
             completed = True
         finally:
             self._report_inner_solve_caps(aborted=not completed)
+            self._report_gtn_searches(completed=completed)
+            roller_error = self._close_roller_history()
             self._close_step_diagnostics()
-            self._output_mgr.close()
+            output_error = self._close_output()
             if self._element_dump_mgr is not None:
                 # close() warns about configured steps that never fired.
                 self._element_dump_mgr.close()
+            for close_error in (output_error, roller_error):
+                if close_error is not None and completed:
+                    raise close_error
+
+    def _close_output(self) -> Exception | None:
+        """Close the output writer, which raises a failed write that no step has raised yet.
+
+        Never raises, as ``_close_roller_history``: the error is logged and returned.
+        """
+        try:
+            self._output_mgr.close()
+        except Exception as exc:
+            logger.exception("closing the output failed")
+            return exc
+        return None

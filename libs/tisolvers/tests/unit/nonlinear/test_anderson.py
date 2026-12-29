@@ -1874,7 +1874,7 @@ def test_device_counts_nonfinite_entries(dtype):
     values = [np.nan, np.inf, -np.inf, 0.0, np.finfo(_np_dtype(dtype)).max]
     mixer = _mixer([len(values)], dtype)
     count = ti.field(ti.i32, shape=())
-    mixer._count_nonfinite(_field(values, dtype), count)
+    mixer._count_nonfinite(_field(values, dtype), count, 0)
     assert count[None] == 3
 
 
@@ -1925,3 +1925,22 @@ def test_safeguarded_small_solve_backend_selection(monkeypatch):
     assert backend("auto", 2) == "host"
     with pytest.raises(ValueError, match="requires NW Engine"):
         backend("device", 2)
+
+
+@pytest.mark.parametrize("default_fp", [ti.f32, ti.f64], ids=["default-f32", "default-f64"])
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_the_channel_weight_of_f64_fields_is_not_rounded(taichi_suite_init, dtype, default_fp):
+    """Each residual has one entry 1 of three, so its energy is the weight 1/3 itself. Only f32
+    fields under an f32 default take the weight in f32."""
+    taichi_suite_init(default_fp=default_fp)
+    _require_device_small_solvers()
+    depth = 1
+    mixer = _mixer((3,), dtype=dtype, depth=depth, small_solve_backend="device")
+    zero = _field(np.zeros(3), dtype)
+    for entry in range(depth + 1):
+        mixer.observe([zero], [_field(np.eye(3)[entry], dtype)])
+    mixer.propose_unbounded()
+    narrow = dtype == default_fp == ti.f32
+    weight = float(np.float32(1.0 / 3.0)) if narrow else 1.0 / 3.0
+    energies = mixer._pack.to_numpy()[depth**2 + depth :][: depth + 1]
+    assert energies.tolist() == [weight] * (depth + 1)

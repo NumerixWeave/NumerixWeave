@@ -28,7 +28,11 @@ DIMS = (4, 2, 2)
 @pytest.fixture(params=[ti.f64, ti.f32], ids=["f64", "f32"])
 def dtype(request):
     gc.collect()
-    ti.init(arch=ti.cpu, default_fp=request.param, **_TI_CACHE)
+    ti.init(
+        arch=ti.cuda if os.environ.get("TI_BACKEND") == "cuda" else ti.cpu,
+        default_fp=request.param,
+        **_TI_CACHE,
+    )
     yield request.param
     gc.collect()
     ti.reset()
@@ -126,16 +130,31 @@ def test_native_path_fails_and_falls_back_on_the_same_blocks(dtype):
     assert nat.fallback_voxels == ref.fallback_voxels == 5
 
 
-def test_default_path_is_the_reference(dtype):
-    """With no override the qualified set is empty, so the reference is compiled."""
-    arch = _nw_engine.current_arch_name()
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+def test_default_selection_per_arch(dtype, monkeypatch, arch):
+    """On an engine that provides the Cholesky pair the default is native in f32 and f64 on
+    x64, arm64 and CUDA and the reference elsewhere; the reference override and upstream
+    Taichi always give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(_nw_engine, "engine", lambda: _AnyEngine())
     previous = _nw_engine.set_path_override(None)
     try:
-        for operation in _OPERATIONS:
-            selected = _nw_engine.select_path(
-                operation, projected_block_diagonal.QUALIFIED, dtype=str(dtype), arch=arch
-            )
-            assert selected == _nw_engine.REFERENCE
+        native = arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert projected_block_diagonal.selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert projected_block_diagonal.selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert projected_block_diagonal.selected_path(dtype) == _nw_engine.REFERENCE
+    finally:
+        _nw_engine.set_path_override(previous)
+
+
+def test_reference_override_compiles_the_reference(dtype):
+    """Under the reference override a compiled kernel takes the reference."""
+    previous = _nw_engine.set_path_override(_nw_engine.REFERENCE)
+    try:
 
         def reference_selected():
             return projected_block_diagonal.selected_path(dtype) == _nw_engine.REFERENCE
@@ -147,3 +166,12 @@ def test_default_path_is_the_reference(dtype):
         assert probe() == 1
     finally:
         _nw_engine.set_path_override(previous)
+
+
+class _AnyEngine:
+    """An engine that claims every operation at a recent capabilities version."""
+
+    CAPABILITIES_VERSION = 20
+
+    def supports(self, operation, **query):
+        return True

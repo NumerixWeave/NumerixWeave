@@ -27,6 +27,7 @@ from nw_capabilities.contracts import (
     WidgetRef,
     condition_pointers,
     escape_token,
+    parent_pointer,
     parse_pointer,
     resolve_pointer,
 )
@@ -38,6 +39,7 @@ from nw_capabilities.experimental import (
 )
 
 from .documents import APP_ID, schema_bundle
+from .guided_setup import QUESTIONS, QUESTIONS_PAGE_ID, QUESTIONS_UNMATCHED
 
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
 _ARRAY_SEGMENT = re.compile(r"^(?P<name>[^\[\]]+)(?:\[(?P<index>\d*)\])?$")
@@ -308,15 +310,30 @@ def _field_exposure(metadata: Mapping[str, Any], fallback: ExposureLevel) -> Exp
     return min(choices, key=_EXPOSURE_RANK.__getitem__)
 
 
-def _label(pointer: str) -> str:
+def _schema_title(pointer: str, schema: Mapping[str, Any]) -> str:
+    """The name of the field at ``pointer``, or nothing when its possible sections disagree."""
+    parent, token = parent_pointer(pointer)
+    titles = {
+        node["properties"][token].get("title", "")
+        for node in schema_nodes_at_pointer(schema, parent)
+        if token in node.get("properties", {})
+    }
+    return titles.pop() if len(titles) == 1 else ""
+
+
+def _label(pointer: str, schema: Mapping[str, Any]) -> str:
     token = parse_pointer(pointer)[-1]
     overrides = {
         "boundary_conditions": "Boundary conditions",
-        "PF_model": "Phase-field material model",
+        "PF_model": "Phase-field fracture",
         "GTN": "GTN material model",
         "EOS": "Equation of state",
     }
-    return overrides.get(token, token.replace("_", " ").strip().title())
+    return (
+        overrides.get(token)
+        or _schema_title(pointer, schema)
+        or token.replace("_", " ").strip().title()
+    )
 
 
 def _widget(name: str, **extras: Any) -> WidgetRef:
@@ -335,7 +352,7 @@ _MATERIAL_FEATURE_FIELDS: tuple[str, ...] = (
     "Elastic",
     "Plastic",
     "HyperElastic",
-    "Thermal",
+    "Heat conduction",
     "PF_model",
     "GTN",
     "EOS",
@@ -378,7 +395,14 @@ _PAGE_FIELDS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "/mesh/cohesive_block",
             "/mesh/cohesive_quadrature",
             "/mesh/cohesive_tangent",
+            "/mesh/cohesive_tangent_variant",
         ),
+    ),
+    (
+        "tifem-materials",
+        "Materials",
+        "Edit the complete material list and its optional model blocks.",
+        ("/materials",),
     ),
     (
         "tifem-physics",
@@ -391,12 +415,6 @@ _PAGE_FIELDS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "/physics/damage",
             "/physics/coupling_mode",
         ),
-    ),
-    (
-        "tifem-materials",
-        "Materials",
-        "Edit the complete material list and its optional model blocks.",
-        ("/materials",),
     ),
     (
         "tifem-regions-bcs",
@@ -473,7 +491,7 @@ def _authoring_field(
     pointer: str,
     metadata: Mapping[str, Mapping[str, Any]],
     *,
-    label: str | None = None,
+    label: str,
     description: str = "",
     widget: WidgetRef | None = None,
     catalog_id: str = "",
@@ -487,7 +505,7 @@ def _authoring_field(
     )
     return AuthoringField(
         pointer=pointer,
-        label=label or _label(pointer),
+        label=label,
         description=description,
         exposure=_field_exposure(details, fallback),
         widget=widget,
@@ -503,7 +521,7 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
             _authoring_field(
                 "/name", {}, label="Simulation name", exposure_fallback=ExposureLevel.ESSENTIAL
             ),
-            _authoring_field("/version", {}, label="Schema version"),
+            _authoring_field("/version", {}, label="Case format version"),
         )
     if page_id == "tifem-mesh":
         return (
@@ -539,12 +557,12 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
                 {},
                 label="Element type",
             ),
-            _authoring_field("/mesh/dim", {}, label="Dimension"),
-            _authoring_field("/mesh/scale_factor", {}, label="Scale factor"),
+            _authoring_field("/mesh/dim", {}, label="Spatial dimension"),
+            _authoring_field("/mesh/scale_factor", {}, label="Coordinate scale factor"),
             _authoring_field(
                 "/mesh/integration",
                 {},
-                label="Integration",
+                label="Element integration",
                 widget=_widget("field-group"),
                 exposure_fallback=ExposureLevel.ADVANCED,
             ),
@@ -557,19 +575,25 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
             _authoring_field(
                 "/mesh/cohesive_block",
                 {},
-                label="Cohesive block",
+                label="Cohesive element block",
                 exposure_fallback=ExposureLevel.ADVANCED,
             ),
             _authoring_field(
                 "/mesh/cohesive_quadrature",
                 {},
-                label="Cohesive quadrature",
+                label="Cohesive integration rule",
                 exposure_fallback=ExposureLevel.ADVANCED,
             ),
             _authoring_field(
                 "/mesh/cohesive_tangent",
                 {},
-                label="Cohesive tangent",
+                label="Cohesive tangent storage",
+                exposure_fallback=ExposureLevel.ADVANCED,
+            ),
+            _authoring_field(
+                "/mesh/cohesive_tangent_variant",
+                {},
+                label="Cohesive tangent symmetry",
                 exposure_fallback=ExposureLevel.ADVANCED,
             ),
         )
@@ -584,7 +608,7 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
             _authoring_field(
                 "/physics/thermal",
                 {},
-                label="Thermal",
+                label="Heat conduction",
                 widget=_widget("field-group"),
             ),
             _authoring_field(
@@ -596,7 +620,7 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
             _authoring_field(
                 "/physics/coupling_mode",
                 {},
-                label="Coupling mode",
+                label="Coupling of the physics",
             ),
         )
     if page_id == "tifem-materials":
@@ -674,7 +698,7 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
             _authoring_field(
                 "/boundary_conditions/dirichlet/0/region",
                 {},
-                label="Dirichlet node set",
+                label="Node set",
                 description="Resource-reference control bound to the mesh node-set catalog.",
                 widget=_widget(
                     "resource-reference",
@@ -696,25 +720,25 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
             _authoring_field(
                 "/solver/mechanical",
                 {},
-                label="Mechanical solve",
+                label="Mechanical solver",
                 widget=_widget("field-group"),
             ),
             _authoring_field(
                 "/solver/damage",
                 {},
-                label="Damage solve",
+                label="Damage solver",
                 widget=_widget("field-group"),
             ),
             _authoring_field(
                 "/solver/thermal",
                 {},
-                label="Thermal solve",
+                label="Thermal solver",
                 widget=_widget("field-group"),
             ),
             _authoring_field(
                 "/solver/newmark",
                 {},
-                label="Newmark controls",
+                label="Newmark parameters",
                 widget=_widget("field-group", collapsed=True),
                 exposure_fallback=ExposureLevel.ADVANCED,
             ),
@@ -729,7 +753,7 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
         _authoring_field(
             "/output",
             {},
-            label="Run",
+            label="Prepare and run",
             description="Starts and cancels through the process-wide run controller.",
             widget=_widget(
                 "run-panel",
@@ -742,7 +766,7 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
         _authoring_field(
             "/optimization",
             {},
-            label="Optimization",
+            label="Precision and device",
             widget=_widget("field-group", collapsed=True),
             exposure_fallback=ExposureLevel.ADVANCED,
         ),
@@ -763,6 +787,45 @@ def _page_widget_fields(page_id: str) -> tuple[AuthoringField, ...]:
     )
 
 
+# The fields of the solver page are shown by the part of the calculation they control, because
+# several solvers share names such as "Preconditioner".
+_SOLVER_BLOCKS: tuple[tuple[str, str], ...] = (
+    ("time", "Time"),
+    ("mechanical", "Mechanics"),
+    ("damage", "Damage"),
+    ("thermal", "Heat"),
+    ("newmark", "Implicit dynamics"),
+)
+
+
+def _page_blocks(
+    page_id: str, title: str, fields: tuple[AuthoringField, ...]
+) -> tuple[AuthoringBlock, ...]:
+    """The fields of a page in one block, or on the solver page one block for each solver."""
+    completion = _completion_for(page_id)
+    if page_id != "tifem-solver":
+        return (
+            AuthoringBlock(
+                id=f"{page_id}-fields", title=title, fields=fields, completion=completion
+            ),
+        )
+    names = {name for name, _ in _SOLVER_BLOCKS}
+    groups: dict[str, list[AuthoringField]] = {name: [] for name in names | {"other"}}
+    for field in fields:
+        section = parse_pointer(field.pointer)[1]
+        groups[section if section in names else "other"].append(field)
+    return tuple(
+        AuthoringBlock(
+            id=f"{page_id}-{name}",
+            title=block_title,
+            fields=tuple(groups[name]),
+            completion=completion if name == "time" else (),
+        )
+        for name, block_title in (*_SOLVER_BLOCKS, ("other", "Other solver settings"))
+        if groups[name]
+    )
+
+
 def _guided_pages(cards: Sequence[Any], schema: Mapping[str, Any]) -> tuple[AuthoringPage, ...]:
     metadata = _legacy_field_metadata(cards, schema)
     dynamic_by_page: dict[str, list[str]] = {page[0]: [] for page in _PAGE_FIELDS}
@@ -777,7 +840,7 @@ def _guided_pages(cards: Sequence[Any], schema: Mapping[str, Any]) -> tuple[Auth
         for pointer in (*base_pointers, *sorted(dynamic_by_page[page_id])):
             if pointer in bound_pointers:
                 continue
-            extras.append(_authoring_field(pointer, metadata))
+            extras.append(_authoring_field(pointer, metadata, label=_label(pointer, schema)))
             bound_pointers.add(pointer)
         fields = tuple(
             _authoring_field(
@@ -808,21 +871,16 @@ def _guided_pages(cards: Sequence[Any], schema: Mapping[str, Any]) -> tuple[Auth
                 id=page_id,
                 title=title,
                 description=description,
-                blocks=(
-                    AuthoringBlock(
-                        id=f"{page_id}-fields",
-                        title=title,
-                        fields=fields,
-                        completion=_completion_for(page_id),
-                    ),
-                ),
+                blocks=_page_blocks(page_id, title, fields),
                 actions=actions,
+                questions=QUESTIONS if page_id == QUESTIONS_PAGE_ID else (),
+                questions_unmatched=QUESTIONS_UNMATCHED if page_id == QUESTIONS_PAGE_ID else "",
             )
         )
     return tuple(pages)
 
 
-def _expert_view() -> AuthoringView:
+def _expert_view(schema: Mapping[str, Any]) -> AuthoringView:
     pointers = (
         "/name",
         "/version",
@@ -853,7 +911,7 @@ def _expert_view() -> AuthoringView:
                         fields=tuple(
                             AuthoringField(
                                 pointer=pointer,
-                                label=_label(pointer),
+                                label=_label(pointer, schema),
                                 exposure=ExposureLevel.EXPERT,
                             )
                             for pointer in pointers
@@ -924,7 +982,7 @@ def build_authoring_profile(*, cards: Sequence[Any] | None = None) -> AuthoringP
                 ),
                 bundle.root,
             ),
-            _expert_view(),
+            _expert_view(bundle.root),
         ),
     )
     invalid = validate_profile_schema_pointers(profile, bundle.root)

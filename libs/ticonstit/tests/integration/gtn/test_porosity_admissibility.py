@@ -73,19 +73,23 @@ def gtn_maps():
     return {"Implicit": _runner("Implicit"), "Rate_Tangent": _runner("Rate_Tangent")}
 
 
-def test_implicit_tension_inadmissible_root_is_rejected_and_substepped(gtn_maps):
-    """Tension at p/q ~ 2.5: the one-shot root had f = -5.5e-4 and dEp < 0; it is rejected."""
+@pytest.mark.parametrize("axial", [5.0e-3, 1.0e-2, 2.0e-2, 4.0e-2])
+def test_implicit_tension_accepts_only_the_admissible_root(gtn_maps, axial):
+    """Tension at p/q ~ 2.5, where Newton can fall on a mirror root with f < 0 and dEp < 0.
+
+    A step taken whole is on the admissible root or reported; the sub-steps reach that root.
+    """
     f0 = 1.0e-4
-    one, sub = gtn_maps["Implicit"](1.0e-2, f0)
+    one, sub = gtn_maps["Implicit"](axial, f0)
 
-    assert one["converged"] == 0, one
     assert 0.0 <= one["f"] <= _GTN["ff"], one
-
-    assert sub["converged"] == 1 and sub["n_used"] > 1, sub
-    # Tension grows the void: dEp > 0, f > f0, and the matrix strain only increases.
-    assert sub["dEp"] > 0.0 and sub["dEq"] > 0.0, sub
-    assert f0 < sub["f"] < _GTN["ff"], sub
-    assert sub["peeq"] > 0.0, sub
+    assert sub["converged"] == 1, sub
+    assert sub["n_used"] == 1 or one["converged"] == 0, (one, sub)
+    for state in (one, sub) if one["converged"] == 1 else (sub,):
+        # Tension grows the void: dEp > 0, f > f0, and the matrix strain only increases.
+        assert state["dEp"] > 0.0 and state["dEq"] > 0.0, state
+        assert f0 < state["f"] < _GTN["ff"], state
+        assert state["peeq"] > 0.0, state
 
 
 def test_implicit_compression_compacts_to_non_negative_porosity(gtn_maps):
@@ -93,11 +97,11 @@ def test_implicit_compression_compacts_to_non_negative_porosity(gtn_maps):
     f0 = 2.0e-2
     one, sub = gtn_maps["Implicit"](-5.0e-2, f0)
 
-    assert one["converged"] == 0, one
     assert sub["converged"] == 1, sub
-    assert 0.0 <= sub["f"] < f0, sub
-    assert sub["dEp"] < 0.0 and sub["dEq"] > 0.0, sub
-    assert sub["peeq"] > 0.0, sub
+    for state in (one, sub) if one["converged"] == 1 else (sub,):
+        assert 0.0 <= state["f"] < f0, state
+        assert state["dEp"] < 0.0 and state["dEq"] > 0.0, state
+        assert state["peeq"] > 0.0, state
 
 
 def test_rate_tangent_compression_overshoot_is_rejected_and_substepped(gtn_maps):

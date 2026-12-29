@@ -33,9 +33,9 @@ makes the heating, and so the thermal stress, large.
 - A restart from a mid-run checkpoint restores ``El_Temp0`` and ``EigTemp0`` and continues to
   the uninterrupted result.
 
-Quasi-static runs with the thermal PDE on use the thermo-mechanical stagger, which has no
-cut-back (``StaggeredMultiPhysicsStrategy._supports_cutback``); the quasi-static cut-back
-exercised here is the mechanics-only strategy that the adiabatic drive runs on.
+Quasi-static runs with the thermal PDE on use the thermo-mechanical stagger, whose cut-back is
+tested in ``integration/manager/test_step_cutback_rollback.py``; the quasi-static cut-back
+exercised here is that of the mechanics-only strategy that the adiabatic drive runs on.
 """
 
 from __future__ import annotations

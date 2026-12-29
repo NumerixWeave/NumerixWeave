@@ -17,6 +17,9 @@ import nw_capabilities.contracts as contracts
 # RootModel has no named fields, so ``extra`` is meaningless for it.
 _EXTRA_EXEMPT = (RootModel,)
 
+# A request, not data that is passed on: an option the service does not know must be refused.
+_REFUSES_UNKNOWN_FIELDS = (contracts.RunOptions,)
+
 
 def _public_models() -> list[type[BaseModel]]:
     return [
@@ -52,6 +55,9 @@ def test_every_contract_model_tolerates_unknown_minor_fields() -> None:
     """D-014: a newer producer's compatible-minor field must survive, not crash."""
     for model in _public_models():
         if issubclass(model, _EXTRA_EXEMPT):
+            continue
+        if model in _REFUSES_UNKNOWN_FIELDS:
+            assert model.model_config.get("extra") == "forbid", model.__name__
             continue
         assert model.model_config.get("extra") == "allow", model.__name__
 

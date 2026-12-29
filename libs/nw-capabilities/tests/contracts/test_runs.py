@@ -121,6 +121,9 @@ def test_limits_are_positive_when_present() -> None:
     assert ResourceLimits().wall_time_seconds is None
     with pytest.raises(ValidationError):
         ResourceLimits(wall_time_seconds=0)
+    assert ResourceLimits().terminate_grace_seconds is None
+    with pytest.raises(ValidationError):
+        ResourceLimits(terminate_grace_seconds=0)
 
 
 def test_progress_is_a_fraction_and_a_position() -> None:

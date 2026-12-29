@@ -7,7 +7,10 @@ first, with ``antitrapping_current`` frozen at its macro-step value. ``n_sub = c
 every sub-step at or below the explicit diffusion limit. A sub-cycle that leaves an
 inadmissible state (``nonfinite_state_fields``: inf/NaN, or c outside [0, 1]) or, opt-in, an
 unconverged partition is rolled back to the step-start ``c`` / ``c_i`` and retried with
-``cut_factor`` times more sub-steps up to ``max_substeps``, then raises.
+``cut_factor`` times more sub-steps up to ``max_substeps``, then raises. The first sub-step reads
+``D_alpha phi_alpha`` of the phase before its simplex projection and the later ones that of the
+projected phase, so a retry also needs the first one back. It is recomputed on demand
+(``restore_coefficient``) rather than kept: a step that does not retry pays nothing for it.
 
 Why this is not ``ticonstit.bricks.substepping.apply_substepped``: that ladder is a per-point
 ``@ti.func`` (one Gauss point, one thread; a J2-shaped ``step_fn``). A field sub-step needs a
@@ -15,14 +18,34 @@ kernel boundary between sub-steps because every cell's stencil reads its neighbo
 previous sub-step, so the ladder lives on the host and launches whole-field kernels. The
 pattern (equal sub-increments with ``dt`` split, restart from the pre-step snapshot, bounded
 growth of the count, loud failure on exhaustion) is the same; see lesson L017 for the split.
-No ``from __future__ import annotations``: the copy kernel takes ``ti.template()``.
+The snapshots and roll-backs are whole-field copies through ``tisolvers.utils.native_field``.
+
+On an x-slab ``compute_c`` reads ghost planes of three fields, and a sub-step runs in this order:
+
+1. ``repartition`` rewrites ``D_phi_i`` and ``c_i`` on the owned planes (not before the first
+   sub-step of a step);
+2. the stage refreshes the ghost planes of those two fields. Refreshing before the
+   re-partition would hand the neighbour the coefficients of the previous sub-step;
+3. ``compute_c`` reads them, then the boundary writeback.
+
+The first sub-step of a step needs no refresh of the stage: the strategy completed the
+exchanges its step plan declares, with the pre-advance values. The first sub-step of a retry does,
+because the abandoned attempt overwrote both fields and the roll-back restores owned planes. The antitrapping current is frozen, so its
+one exchange per step is the strategy's. Whether an attempt is accepted is decided on counts
+summed over the ranks, so every rank accepts, retries or raises together.
 """
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import taichi as ti
+
+from tisolvers.utils import native_field
+
+#: The fields ``repartition`` rewrites and ``compute_c`` reads at a neighbour.
+_REWRITTEN_FIELDS = ("D_phi_i", "c_i")
 
 # Same ceiling as the ticonstit ladder: ``n_sub *= cut_factor`` cannot overflow an i32.
 _MAX_SUBSTEPS_CAP = 1 << 20
@@ -67,8 +90,19 @@ class SubcycleResult:
     n_sub: int
     retries: int
     dt: float
-    #: Partition-Newton calls that ended unconverged during the accepted sub-cycle.
+    #: Partition-Newton calls that ended unconverged during the accepted sub-cycle, on every
+    #: rank together.
     partition_nonconverged: int = 0
+
+
+class WholeGrid:
+    """The rank operations of a stage on one whole grid: nothing to exchange or to sum."""
+
+    def refresh(self, name: str) -> None:
+        """No ghost planes."""
+
+    def sum_over_ranks(self, values: tuple[float, ...]) -> tuple[float, ...]:
+        return values
 
 
 @ti.data_oriented
@@ -81,9 +115,25 @@ class SubcycledConcentrationStage:
     every sub-step so Dirichlet ``c`` slabs are current before the next stencil read; with
     ``n_sub == 1`` the stage runs exactly ``compute_c``, ``ti.sync``, ``final_writeback``, so a
     step at or below ``dt_c`` is bitwise the un-sub-cycled one.
+
+    ``ops`` supplies ``refresh(name)``, which makes the ghost planes of a model field current,
+    and ``sum_over_ranks(values)``; an x-slab run passes its
+    :class:`~tipf.parallel.implicit.SlabImplicitOps`. ``dt`` and ``dt_c`` must be the same on
+    every rank, since the sub-step count follows from them. The default is a whole grid.
+
+    ``restore_coefficient()`` puts ``D_phi_i`` back on the owned cells as the first sub-step of
+    the step read it, before a retry. A model with a ``D_phi_i`` field needs it.
     """
 
-    def __init__(self, model: Any, policy: SubcyclePolicy, *, boundary_plan: Any | None = None):
+    def __init__(
+        self,
+        model: Any,
+        policy: SubcyclePolicy,
+        *,
+        boundary_plan: Any | None = None,
+        ops: Any | None = None,
+        restore_coefficient: Callable[[], None] | None = None,
+    ):
         for name in (
             "dt",
             "dt_c",
@@ -97,9 +147,16 @@ class SubcycledConcentrationStage:
                 raise TypeError(
                     f"SubcycledConcentrationStage needs model.{name}; {type(model).__name__} has none."
                 )
+        if restore_coefficient is None and hasattr(model, "D_phi_i"):
+            raise TypeError(
+                "SubcycledConcentrationStage needs restore_coefficient for a model with D_phi_i: "
+                "a retry would start from the diffusion coefficients of the rejected attempt."
+            )
+        self._restore_coefficient = restore_coefficient
         self._model = model
         self.policy = policy
         self._boundary_plan = boundary_plan
+        self._ops = ops if ops is not None else WholeGrid()
         c, c_i = model.c, model.c_i
         dims = tuple(int(d) for d in c.shape)
         self._c_old = ti.Vector.field(int(getattr(c, "n", 1)), c.dtype, shape=dims)
@@ -121,17 +178,21 @@ class SubcycledConcentrationStage:
         prefix = "tipf.integrators.subcycle.SubcycledConcentrationStage"
         return {f"{prefix}._c_old": self._c_old, f"{prefix}._c_i_old": self._c_i_old}
 
+    def snapshot_fields(self) -> dict[str, ti.Field]:
+        """The roll-back snapshots by short name, for the allocation records."""
+        return {"c_old": self._c_old, "c_i_old": self._c_i_old}
+
     def __call__(self) -> None:
         model = self._model
         dt = float(model.dt[None])
         n_sub = self.planned_substeps(dt)
         if n_sub == 1:
-            self._one_substep(first=True)
+            self._one_substep(first=True, refresh=False)
             self.last = SubcycleResult(n_sub=1, retries=0, dt=dt)
             return
 
-        self._copy(self._c_old, model.c)
-        self._copy(self._c_i_old, model.c_i)
+        native_field.copy(self._c_old, model.c)
+        native_field.copy(self._c_i_old, model.c_i)
         retries = 0
         try:
             while True:
@@ -140,13 +201,18 @@ class SubcycledConcentrationStage:
                 nonconverged_at_entry = self._nonconverged_count()
                 model.dt[None] = dt / n_sub
                 for q in range(n_sub):
-                    self._one_substep(first=(q == 0))
-                nonconverged = self._nonconverged_count() - nonconverged_at_entry
-                if self._clean(nonconverged):
+                    self._one_substep(first=(q == 0), refresh=(q > 0 or retries > 0))
+                # The counter is int32 and may wrap; the difference modulo 2**32 is exact.
+                local = (self._nonconverged_count() - nonconverged_at_entry) % 2**32
+                inadmissible, total = self._ops.sum_over_ranks(
+                    (float(bool(model.nonfinite_state_fields())), float(local))
+                )
+                nonconverged = int(total)
+                if self._clean(inadmissible > 0.0, nonconverged):
                     break
                 # Roll back and refine; the growth test cannot overflow (ticonstit ladder rule).
-                self._copy(model.c, self._c_old)
-                self._copy(model.c_i, self._c_i_old)
+                native_field.copy(model.c, self._c_old)
+                native_field.copy(model.c_i, self._c_i_old)
                 cf, ms = self.policy.cut_factor, self.policy.max_substeps
                 if n_sub > ms // cf:
                     raise RuntimeError(
@@ -156,6 +222,8 @@ class SubcycledConcentrationStage:
                         f"max_substeps={ms}). INV-IMP-4: no hand-rolled fallback; reduce dt or "
                         "raise solver.implicit.subcycle.max_substeps."
                     )
+                if self._restore_coefficient is not None:
+                    self._restore_coefficient()
                 n_sub *= cf
                 retries += 1
         finally:
@@ -164,10 +232,14 @@ class SubcycledConcentrationStage:
             n_sub=n_sub, retries=retries, dt=dt, partition_nonconverged=nonconverged
         )
 
-    def _one_substep(self, *, first: bool) -> None:
+    def _one_substep(self, *, first: bool, refresh: bool) -> None:
         model = self._model
         if not first:
             model.repartition()
+        if refresh:
+            # After the re-partition, see the module docstring.
+            for name in _REWRITTEN_FIELDS:
+                self._ops.refresh(name)
         model.compute_c()
         ti.sync()
         if self._boundary_plan is not None:
@@ -177,15 +249,10 @@ class SubcycledConcentrationStage:
         counter = getattr(self._model, "partition_nonconverged_count", None)
         return int(counter()) if counter is not None else 0
 
-    def _clean(self, nonconverged: int) -> bool:
-        if self._model.nonfinite_state_fields():
+    def _clean(self, inadmissible: bool, nonconverged: int) -> bool:
+        if inadmissible:
             return False
         return nonconverged == 0 or not self.policy.retry_on_partition_nonconvergence
 
-    @ti.kernel
-    def _copy(self, dst: ti.template(), src: ti.template()):
-        for I in ti.grouped(src):
-            dst[I] = src[I]
 
-
-__all__ = ["SubcyclePolicy", "SubcycleResult", "SubcycledConcentrationStage"]
+__all__ = ["SubcyclePolicy", "SubcycleResult", "SubcycledConcentrationStage", "WholeGrid"]

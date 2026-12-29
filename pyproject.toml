@@ -5,7 +5,7 @@ description = "NumerixWeave — monorepo for Taichi-based computational mechanic
 requires-python = ">=3.12, <3.13"
 dependencies = [
     # NW_Engine wheels exist only for CPython 3.12 on these three platforms.
-    "nw-engine==0.1.0 ; (sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'linux' and platform_machine == 'aarch64')",
+    "nw-engine>=0.2,<0.3 ; (sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'linux' and platform_machine == 'aarch64')",
 ]
 
 # --------------------------------------------------------------------------- #
@@ -27,14 +27,14 @@ members = [
     "apps/tifft",
     "apps/tipf",
 ]
-# `numerixweave-engine` requires `nw-engine`, which no index serves yet, so it cannot be
-# part of the workspace lock. It is built on its own:
+# `numerixweave-engine` has no code, only requirements on released packages, and is not part
+# of the workspace lock; the root installs `nw-engine` from PyPI itself. It is built on its own:
 # `uv build bundles/numerixweave-engine --no-sources`.
 exclude = ["bundles/numerixweave-engine"]
 
 # Intra-workspace dependencies resolve to the local copy during development.
 # These sources never reach wheel metadata: a built wheel carries only the
-# member's own PEP 508 requirement (`nw-ticonstit>=0.18.0,<0.19`), resolved
+# member's own PEP 508 requirement (`nw-ticonstit>=0.20.0,<0.21`), resolved
 # from PyPI. The bound policy is in MONOREPO_LAYOUT.md section 8.
 [tool.uv.sources]
 # Keys are distribution names: `nw-` + the import name (`nw-tifem` installs
@@ -211,6 +211,7 @@ python_files = "test_*.py"
 python_functions = "test_*"
 markers = [
     "bit_identity: compare floating-point results exactly under strict Taichi math",
+    "no_cfg_optimization: compile without Taichi's control-flow pass (large kernels, small runs)",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "unit: unit-level test (single function/kernel)",
     "integration: integration test (multiple components)",

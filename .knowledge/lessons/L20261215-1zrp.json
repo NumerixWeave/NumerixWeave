@@ -1,0 +1,33 @@
+{
+  "id": "L20261215-1zrp",
+  "date_found": "2026-12-14",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-15",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Cohesive",
+    "file": "libs/ticonstit/src/ticonstit/Cohesive.py",
+    "symbol": "CohesiveLaw.update",
+    "line_hint": "the scaled mixity B, the opening history (delta_max_in / delta_max_out), the damage floor and the tangent branches; committed by tifem CohesiveInterface._force_pass1 / _promote_history"
+  },
+  "found_by": {
+    "type": "verification run and review",
+    "trigger": "A mode-I DCB verification case (Spark arm64 CPU, f64, K 1e14 Pa/m, 400 increments) stopped at increment 242 with about 1030 of 1280 cohesive points at zero normal opening; a review of the first fix found the round-off mixity and the fixed-history tangent."
+  },
+  "symptom": "Cohesive points that had never reached onset carried damage (0.508 for sigma_s/K_s = 2 sigma_n/K_n) as soon as they opened in mode I, and Newton failed with most of the interface on the secant branch. After the first fix, a damaged mode-II point in contact unloaded through 1e-18 m of slip still went to d = 1, and below a history the Newton tangent was the diagonal secant although damage varied with the mixity (dTn/dds -1.58e11 Pa/m by central differences, 0 returned).",
+  "root_cause": "CohesiveLaw.update floored the scalar opening history by the onset opening delta_m0(B) of the current mixity and returned the floored value as the history, which the element committed; read at another mixity it was past onset. The mixity B = ds^2/(dm2 + 1e-30) carried an absolute guard, so at openings near 1e-15 m and below it drifted toward mode I and read a mode-II history against mode-I openings. The tangent differentiated B with dm2^2 + 1e-30, which removed most of the mixity coupling at nanometre openings, and returned the secant whenever the front was not advancing, although at a fixed history d still depends on B through delta_m0(B) and delta_mf(B).",
+  "fix": "The committed history is delta_n0 times the largest delta_m/delta_m0(B) reached, read as that ratio times delta_m0(B); the onset floor is local. Damage is max(d_law, damage_in) and keeps damage_in at exactly zero opening. B and delta_m are formed from components scaled by the larger one, and the tangent differentiates that expression. Below the history, where d_law exceeds damage_in by more than the round-off of the stored history, the tangent chains dd/dB through r delta_m0(B), delta_m0(B) and delta_mf(B); the secant stays where damage_in holds d. CohesiveLaw refuses non-positive strengths, toughnesses and stiffnesses and 2 G_c K <= sigma^2 in either pure mode.",
+  "prevention": "A floor or clamp used to evaluate a law must not be written back into its irreversible state; a mixity-dependent threshold needs a mixity-normalised history, a monotone damage variable and a mixity that is scale-free (no absolute epsilon in a ratio of squares). Check a tangent by central differences at fixed history on both sides of every max/floor, not only on the advancing front. Regression tests: libs/ticonstit/tests/unit/cohesive/test_cohesive_history_mixity.py (61 cases: sub-onset mixity paths, monotone damage, zero and round-off openings, fixed-history and one-sided tangents, nanometre onset, f32 history round trip, parameter checks).",
+  "references": {
+    "commit": "213ba8dcd",
+    "issue": "1418",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261215-k9pb"
+  ],
+  "notes": "Supersedes L20261215-k9pb (first fix, commit 643453653), which described the history and damage floor but not the round-off mixity, the fixed-history tangent or the parameter checks. tifem symmetrizes the local tangent (CohesiveInterface.py Calc_Element_Stiffness_Cohesive and _weighted_point_tangent), so in mixed mode the element tangent stays an approximation. The Duvaut-Lions branch (eta_visc > 0) weights the target by eta/(eta + dt) instead of dt/(eta + dt) and its tangent mixes in the undamaged stiffness; the quasi-static operator passes dt = 0, which makes it inert there. That is a separate defect."
+}

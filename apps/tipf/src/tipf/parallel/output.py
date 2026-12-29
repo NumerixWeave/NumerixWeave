@@ -35,7 +35,10 @@ removes the manifests of an earlier run in the same directory first, then the fi
 published, any leftover temporaries, any serial-format handoff archive and the ``shards``
 directory. A crash at any point therefore leaves either a published manifest whose files
 are all complete, or no manifest for the interrupted write, and the next run starts from a
-clean directory.
+clean directory. A run restarted from a checkpoint calls :meth:`SlabShardWriter.resume`
+instead, which keeps the dumps of the steps before the checkpoint and their manifest entries.
+:meth:`SlabShardWriter.plan_resume` finds them first, before the run loads its state, and
+refuses the dumps of another run.
 
 Shards (``.npz``, uncompressed members, ZIP64):
 
@@ -54,7 +57,8 @@ compatibility export (:mod:`tipf.parallel.export`) does exactly that, streaming.
 Manifests (JSON, ``format_version`` :data:`MANIFEST_VERSION`):
 
 - ``shards_manifest.json`` (``format: tipf.x_slab.fields``): ``status`` (``running`` until
-  the run finalizes its output, then ``complete``), the layout (decomposition, axis, ranks,
+  the run finalizes its output, then ``complete``), ``identity`` (the configuration digests of
+  :func:`tipf.Sim_managers.restart.config_identity`), the layout (decomposition, axis, ranks,
   global shape, owned ranges), the VTI geometry (``origin``, ``spacing``, ``dims``: 3-tuples,
   ``nz = 1`` in 2-D), ``output_format``, ``fields`` (dtype and component shape of each
   dumped field) and ``steps``: per committed dump its ``step``, ``time``, ``epoch``, the
@@ -96,7 +100,7 @@ import math
 import shutil
 import socket
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -136,7 +140,7 @@ from tipf.Sim_managers.handoff import (
     SCHEMA_VERSION,
     phase_labels,
 )
-from tipf.Sim_managers.output_manager import TipfOutputManager
+from tipf.Sim_managers.output_manager import TipfOutputManager, check_continues
 
 _INT32_MAX = 2**31 - 1
 
@@ -253,9 +257,14 @@ class SlabOutputContext:
             raise
         return result
 
-    def prepare(self) -> None:
-        """Create the directories and clear what an earlier run left there (collective)."""
-        self.collective(self._recover, root_only=True)
+    def prepare(self, *, keep: frozenset[str] = frozenset(), drop: Iterable[str] = ()) -> None:
+        """Create the directories and clear what an earlier run left there (collective).
+
+        ``keep`` names the files, relative to the run directory, that the dump manifest in
+        place still lists (a restarted run); that manifest then stays. ``drop`` names files
+        an earlier version of it listed.
+        """
+        self.collective(lambda: self._recover(keep, drop), root_only=True)
         self.prepared = True
 
     def ensure_prepared(self) -> None:
@@ -263,12 +272,12 @@ class SlabOutputContext:
         if not self.prepared:
             self.prepare()
 
-    def _recover(self) -> None:
+    def _recover(self, keep: frozenset[str], drop: Iterable[str]) -> None:
         directory = self.directory
         directory.mkdir(parents=True, exist_ok=True)
-        published: list[str] = []
+        published = [name for name in drop if name not in keep]
         # The manifests go first, so no published manifest outlives the files it names.
-        for name in (SHARD_MANIFEST, HANDOFF_MANIFEST):
+        for name in (HANDOFF_MANIFEST,) if keep else (SHARD_MANIFEST, HANDOFF_MANIFEST):
             path = directory / name
             if not path.exists():
                 continue
@@ -289,9 +298,13 @@ class SlabOutputContext:
         # earlier run's. Readers open them by name, so none may outlive this run's start.
         for name in (LABEL_FILENAME, CONTINUOUS_FILENAME):
             (directory / name).unlink(missing_ok=True)
-        if self.shard_dir.exists():
+        if keep and self.shard_dir.exists():
+            for path in self.shard_dir.iterdir():
+                if f"{SHARD_DIR}/{path.name}" not in keep:
+                    path.unlink()
+        elif self.shard_dir.exists():
             shutil.rmtree(self.shard_dir)
-        self.shard_dir.mkdir()
+        self.shard_dir.mkdir(exist_ok=True)
 
     def staging_records(self) -> list[dict[str, Any]]:
         """The largest staging buffer allocated per purpose so far."""
@@ -326,6 +339,7 @@ class SlabShardWriter:
         fields: list[str],
         schedule: TipfOutputManager,
         file_format: Literal["npz", "vti"],
+        identity: dict[str, str] | None = None,
     ) -> None:
         if file_format not in ("npz", "vti"):
             raise ValueError(f"unsupported x_slab output format {file_format!r}.")
@@ -334,8 +348,12 @@ class SlabShardWriter:
         self.fields = list(fields)
         self.schedule = schedule
         self.format = file_format
+        #: The run's configuration digests, recorded in the manifest; ``None`` when not given.
+        self.identity = identity
         self._field_meta: dict[str, dict[str, Any]] = {}
         self._steps: list[dict[str, Any]] = []
+        #: The manifest a restarted run found in the directory.
+        self._earlier: dict[str, Any] = {}
         #: Model whose global diagnostics every dump records; ``None`` records none.
         self.diagnostics_model: Any = None
         #: Per dump: ``step``, ``time``, ``epoch``, ``inventory``, ``energy``, ``simplex_error``.
@@ -361,6 +379,72 @@ class SlabShardWriter:
     @property
     def pvd_name(self) -> str:
         return f"{self.sim_name}.pvd"
+
+    def prepare(self) -> None:
+        """Clear the run directory for a new run (:meth:`SlabOutputContext.prepare`)."""
+        self.output.prepare()
+
+    def plan_resume(self, completed: int, *, fields: dict[str, Any]) -> None:
+        """Find the dumps of the first ``completed`` steps (collective); no file changes.
+
+        Without a manifest in the directory there are none.
+
+        Raises:
+            ValueError: (every rank) the dumps there are of another run, or have another
+                layout, format or fields.
+        """
+        arrays = {name: _array_meta(value, self.grid) for name, value in fields.items()}
+        found = self.output.collective(lambda: self._earlier_dumps(arrays), root_only=True)
+        self._earlier = self.output.context.transport.allgather_object(found)[0] or {}
+        self._steps = [s for s in self._earlier.get("steps", ()) if s["epoch"] <= completed]
+
+    def resume(self) -> None:
+        """Continue the dumps :meth:`plan_resume` found (collective); used by a restarted run
+        instead of :meth:`prepare`.
+
+        The manifest of the earlier run is cut to those steps and published before the files
+        of the later ones are deleted.
+        """
+        steps, previous = self._steps, self._earlier
+        if not steps:
+            self.output.prepare()
+            return
+        self._field_meta = previous["fields"]
+        self.diagnostics_log = [
+            {**{key: s[key] for key in ("step", "time", "epoch")}, **s["diagnostics"]}
+            for s in steps
+            if "diagnostics" in s
+        ]
+
+        def publish() -> None:
+            if self.format == "vti":
+                self._write_series()
+            self._write_manifest("running")
+
+        self.output.collective(publish, root_only=True)
+        keep = {name for s in steps for name in s["files"]}
+        if self.format == "vti":
+            keep |= {s["index"] for s in steps} | {self.pvd_name}
+        self.output.prepare(keep=frozenset(keep), drop=previous["published"])
+
+    def _earlier_dumps(self, arrays: dict[str, Any]) -> dict[str, Any] | None:
+        """The dump manifest in the run directory (rank 0), ``None`` without one."""
+        path = self.directory / SHARD_MANIFEST
+        if not path.exists():
+            return None
+        found = json.loads(path.read_text())
+        expected = {
+            "format_version": MANIFEST_VERSION,
+            "sim_name": self.sim_name,
+            **_layout(self.grid),
+            **self.output.geometry(),
+            "output_format": self.format,
+            "identity": self.identity,
+        }
+        if found.get("steps"):
+            expected["fields"] = arrays
+        check_continues(self.directory, found, expected)
+        return found
 
     def dump(self, step: int, t: float, fields: dict[str, Any]) -> Path:
         """Write this rank's owned planes of the configured subset of ``fields`` (collective)."""
@@ -516,11 +600,11 @@ class SlabShardWriter:
                 arrays=arrays,
                 pieces=pieces,
             )
-            write_pvd(
-                self.directory / self.pvd_name,
-                [(s["time"], s["index"]) for s in self._steps],
-            )
+            self._write_series()
         self._write_manifest("running")
+
+    def _write_series(self) -> None:
+        write_pvd(self.directory / self.pvd_name, [(s["time"], s["index"]) for s in self._steps])
 
     def _write_manifest(self, status: str) -> Path:
         published: list[str] = []
@@ -531,6 +615,7 @@ class SlabShardWriter:
             "format_version": MANIFEST_VERSION,
             "status": status,
             "sim_name": self.sim_name,
+            "identity": self.identity,
             **_layout(self.grid),
             **self.output.geometry(),
             "output_format": self.format,
@@ -546,7 +631,13 @@ class SlabShardWriter:
         return path
 
 
-def build_shard_writer(cfg: Any, sim_name: str, output: SlabOutputContext) -> SlabShardWriter:
+def build_shard_writer(
+    cfg: Any,
+    sim_name: str,
+    output: SlabOutputContext,
+    *,
+    identity: dict[str, str] | None = None,
+) -> SlabShardWriter:
     """The shard writer for ``output`` with ``cfg``'s schedule, fields and format."""
     schedule = TipfOutputManager(
         directory=output.directory,
@@ -563,6 +654,7 @@ def build_shard_writer(cfg: Any, sim_name: str, output: SlabOutputContext) -> Sl
         fields=list(cfg.fields),
         schedule=schedule,
         file_format=cfg.format,
+        identity=identity,
     )
 
 
@@ -828,6 +920,8 @@ def write_rank_record(
 ) -> Path:
     """Write ``parallel_rank<r:04d>.json`` with this rank's run facts.
 
+    ``reductions`` says where the sums of the solvers ran: ``device`` or ``host``.
+
     ``staging_allocated`` lists the largest output staging buffer actually allocated per
     purpose; the run rewrites the record with it once its output is complete. ``device`` is
     the rank's device record (``None`` is written as ``null``); ``timings`` is added only
@@ -841,6 +935,7 @@ def write_rank_record(
         "local_rank": context.local_rank,
         "hostname": socket.gethostname(),
         "transport": context.transport_name,
+        "reductions": getattr(context, "reduction_route", "host"),
         "owned_range": [grid.owned_start, grid.owned_stop],
         "storage_shape": list(grid.d_size),
         "check_halos": bool(check_halos),
@@ -877,6 +972,7 @@ def write_run_record(
         "halo": grid.halo,
         "storage_shape": list(grid.d_size),
         "transport": context.transport_name,
+        "reductions": getattr(context, "reduction_route", "host"),
         "check_halos": bool(check_halos),
     }
     if diagnostics is not None:

@@ -26,6 +26,8 @@ from nw_capabilities.contracts import (
     RecoveryHint,
     RenderProfile,
     RenderResult,
+    RunOptions,
+    RunOptionsDescriptor,
     RunSpec,
     SchemaBundle,
     SchemaRef,
@@ -55,15 +57,17 @@ from .operations import (
     operation_schema_bundles,
     operation_specs,
 )
-from .runs import prepare_tifft_run
+from .runs import prepare_tifft_run, tifft_run_options
 
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
+# Minor version 1 added run options.
+_V1_1 = SemanticVersion(major=1, minor=1, patch=0)
 
 
 def _versions() -> DomainVersions:
     return DomainVersions(
         protocol=_V1,
-        provider=_V1,
+        provider=_V1_1,
         document_schema=DOCUMENT_VERSION,
         authoring_profile=_V1,
         run_event=_V1,
@@ -164,6 +168,11 @@ class TifftCapabilityProvider:
                 _capability(
                     "mechanics.anderson_fixed_point",
                     "Anderson-accelerated reference-medium fixed point for the mechanical solve",
+                    maturity=SupportMaturity.EXPERIMENTAL,
+                ),
+                _capability(
+                    "parallel.x_slab",
+                    "Elastic, plastic, finite-strain and fracture runs on a grid cut along x, one slab per rank",
                     maturity=SupportMaturity.EXPERIMENTAL,
                 ),
                 _capability(
@@ -300,8 +309,11 @@ class TifftCapabilityProvider:
             repository_root=self._repository_root,
         )
 
-    def prepare_run(self, document: DocumentEnvelope) -> RunSpec:
-        return prepare_tifft_run(document, repository_root=self._repository_root)
+    def run_options(self) -> RunOptionsDescriptor:
+        return tifft_run_options()
+
+    def prepare_run(self, document: DocumentEnvelope, options: RunOptions | None = None) -> RunSpec:
+        return prepare_tifft_run(document, repository_root=self._repository_root, options=options)
 
 
 __all__ = ["TifftCapabilityProvider"]

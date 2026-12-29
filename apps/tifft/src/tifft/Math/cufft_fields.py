@@ -9,6 +9,8 @@ import warnings
 
 import taichi as ti
 
+from tifft.Operators.Frequencies import standard_gradient_wave
+
 _logger = logging.getLogger(__name__)
 _logged_fences = set()
 _log_lock = threading.Lock()
@@ -53,6 +55,18 @@ def check_cufft_libraries():
     _open_cufft()
 
 
+def _engine_device_buffer():
+    nw = getattr(ti, "nw", None)
+    entry = getattr(nw, "device_buffer", None)
+    if (
+        entry is not None
+        and getattr(nw, "supports", None)
+        and nw.supports("runtime.device_buffer", arch=ti.cuda)
+    ):
+        return entry
+    return None
+
+
 def _engine_stream():
     override = os.environ.get("NW_TIFFT_CUFFT_FENCE")
     if override not in (None, "0", "1"):
@@ -86,11 +100,121 @@ def _log_fence(mode, reason):
     _logger.info("cuFFT fields fence_mode=%s fence_reason=%s", mode, reason)
 
 
+class CudaFieldPlans:
+    """The CUDA context, engine stream, cuFFT plans and Taichi field trees of one workspace.
+
+    A subclass appends its plans to ``handles`` and its field trees to ``trees`` as soon as they
+    exist, so that :meth:`close` also cleans up after a failed construction. ``dtype`` and
+    ``real_width`` belong to the subclass, and so does ``_device_buffer``, the engine's address
+    query. A subclass that sets it to ``None`` provides ``_sampled_pointer``.
+    """
+
+    def _open_libraries(self):
+        self.thread = threading.get_ident()
+        self.program = ti.lang.impl.get_runtime().prog
+        self.handles = []
+        self.trees = []
+        self.ctx = _P()
+        self.device = _I()
+        self.retained = False
+        self.stream = _LEGACY_STREAM
+        self.fenced = True
+        self.waits = 0
+        self.calls = 0
+        self.ready = False
+        self.driver = c.CDLL("libcuda.so.1")
+        self.fft = _open_cufft()
+        self.current = _bind(self.driver, "cuCtxGetCurrent", c.POINTER(_P))
+        self.wait = _bind(self.driver, "cuStreamSynchronize", _P)
+        self.destroy = _bind(self.fft, "cufftDestroy", _I)
+        self.release = _bind(self.driver, "cuDevicePrimaryCtxRelease_v2", _I)
+
+    def _retain_context(self):
+        """Hold Taichi's primary CUDA context and choose the fence mode."""
+        active = _P()
+        self.current(c.byref(active))
+        if not active.value:
+            raise RuntimeError("Taichi's CUDA context is not current")
+        _bind(self.driver, "cuCtxGetDevice", _IP)(c.byref(self.device))
+        _bind(self.driver, "cuDevicePrimaryCtxRetain", c.POINTER(_P), _I)(
+            c.byref(self.ctx), self.device
+        )
+        self.retained = True
+        self._check_context()
+        self.fence_mode, self.fence_reason = _engine_stream()
+        self.fenced = self.fence_mode == "fenced"
+
+    def _check_context(self):
+        if threading.get_ident() != self.thread or ti.lang.impl.get_runtime().prog != self.program:
+            raise RuntimeError(
+                "cuFFT projector must be used on its owning thread before ti.reset()"
+            )
+        active = _P()
+        self.current(c.byref(active))
+        if not active.value or active.value != self.ctx.value:
+            raise RuntimeError("The owning Taichi CUDA primary context is not current")
+
+    def _pointer(self, field, count):
+        if self._device_buffer is not None:
+            try:
+                buf = self._device_buffer(field)
+            except TypeError as exc:
+                raise RuntimeError(f"Taichi FFT buffer is not contiguous: {exc}") from exc
+            if not buf.contiguous:
+                raise RuntimeError(
+                    f"Taichi FFT buffer is not contiguous: byte strides {buf.strides}"
+                )
+            if buf.nbytes != count * self.real_width:
+                raise RuntimeError(
+                    f"Taichi FFT buffer is not contiguous: expected {count * self.real_width} bytes, got {buf.nbytes}"
+                )
+            if buf.context != self.ctx.value:
+                raise RuntimeError("Taichi FFT buffer belongs to a different CUDA context")
+            return self._aligned_pointer(buf.ptr)
+        return self._sampled_pointer(field, count)
+
+    @staticmethod
+    def _aligned_pointer(ptr):
+        if not ptr or ptr % 16:
+            raise RuntimeError("cuFFT requires a non-null aligned Taichi allocation")
+        return ptr
+
+    def _transform(self, call, plan, source, target, *direction):
+        if self.fenced:
+            ti.sync()
+            self.waits += 1
+        call(plan, source, target, *direction)
+        if self.fenced:
+            self.wait(self.stream)
+            self.waits += 1
+
+    def close(self):
+        if not self.retained and not self.trees:
+            return
+        self.ready = False
+        if self.handles or self.trees:
+            self._check_context()
+            ti.sync()
+            self.wait(self.stream)
+            while self.handles:
+                self.destroy(self.handles[-1])
+                self.handles.pop()
+            while self.trees:
+                self.trees[-1].destroy()
+                self.trees.pop()
+        if self.retained:
+            self.release(self.device)
+            self.retained = False
+
+
 @ti.data_oriented
-class MechanicalFieldProjector:
+class MechanicalFieldProjector(CudaFieldPlans):
     """Persistent real/packed complex arrays and plans for the strain projection."""
 
     def __init__(self, sd, *, scalar_phase=False, phase_flux=False, vector_green=False, dtype=None):
+        if getattr(sd, "slab", None) is not None:
+            # sd.dims is the slab, and transforming it alone would give wrong numbers, not an error.
+            raise NotImplementedError("the serial cuFFT projection is not available on x slabs")
         self.dtype = getattr(sd, "default_fp", ti.f64) if dtype is None else dtype
         if self.dtype not in (ti.f32, ti.f64):
             raise ValueError("cuFFT field projection requires f32 or f64")
@@ -112,24 +236,7 @@ class MechanicalFieldProjector:
         self.n_spec = self.nx * self.ny * self.nh
         if not 0 < max(self.channels * self.n_real, 2 * self.channels * self.n_spec) < (1 << 31):
             raise ValueError("cuFFT field projection requires packed buffer indices within int32")
-        self.thread = threading.get_ident()
-        self.program = ti.lang.impl.get_runtime().prog
-        self.handles = []
-        self.trees = []
-        self.ctx = _P()
-        self.device = _I()
-        self.retained = False
-        self.stream = _LEGACY_STREAM
-        self.fenced = True
-        self.waits = 0
-        self.calls = 0
-        self.ready = False
-        self.driver = c.CDLL("libcuda.so.1")
-        self.fft = _open_cufft()
-        self.current = _bind(self.driver, "cuCtxGetCurrent", c.POINTER(_P))
-        self.wait = _bind(self.driver, "cuStreamSynchronize", _P)
-        self.destroy = _bind(self.fft, "cufftDestroy", _I)
-        self.release = _bind(self.driver, "cuDevicePrimaryCtxRelease_v2", _I)
+        self._open_libraries()
         self.forward = _bind(
             self.fft, "cufftExecD2Z" if self.dtype == ti.f64 else "cufftExecR2C", _I, _P, _P
         )
@@ -137,26 +244,19 @@ class MechanicalFieldProjector:
             self.fft, "cufftExecZ2D" if self.dtype == ti.f64 else "cufftExecC2R", _I, _P, _P
         )
         try:
-            active = _P()
-            self.current(c.byref(active))
-            if not active.value:
-                raise RuntimeError("Taichi's CUDA context is not current")
-            _bind(self.driver, "cuCtxGetDevice", _IP)(c.byref(self.device))
-            _bind(self.driver, "cuDevicePrimaryCtxRetain", c.POINTER(_P), _I)(
-                c.byref(self.ctx), self.device
+            self._retain_context()
+            self._device_buffer = _engine_device_buffer()
+            builder = (
+                ti.FieldsBuilder() if not vector_green or self._device_buffer is None else None
             )
-            self.retained = True
-            self._check_context()
-            self.fence_mode, self.fence_reason = _engine_stream()
-            self.fenced = self.fence_mode == "fenced"
-            self.addresses = ti.field(ti.u64)
-            builder = ti.FieldsBuilder()
             if not vector_green:
                 self.stress = (
                     ti.field(self.dtype) if scalar_phase else ti.Matrix.field(3, 3, self.dtype)
                 )
                 builder.dense(ti.ijk, sd.dims).place(self.stress)
-            builder.dense(ti.ij, (2, 128)).place(self.addresses)
+            if self._device_buffer is None:
+                self.addresses = ti.field(ti.u64)
+                builder.dense(ti.ij, (2, 128)).place(self.addresses)
             if phase_flux:
                 self._phase_gradient_vector = ti.Vector.field(3, self.dtype)
                 builder.dense(ti.ijk, sd.dims).place(self._phase_gradient_vector)
@@ -164,7 +264,8 @@ class MechanicalFieldProjector:
                 self._phase_corr_spectrum = ti.Vector.field(2, self.dtype)
                 builder.dense(ti.ijk, sd.dims).place(self._phase_grad_square)
                 builder.dense(ti.ijk, (self.nx, self.ny, self.nh)).place(self._phase_corr_spectrum)
-            self.trees.append(builder.finalize())
+            if builder is not None:
+                self.trees.append(builder.finalize())
             self.real = ti.field(self.dtype)
             self.spec = ti.field(self.dtype)
             for shape, field in (
@@ -175,7 +276,8 @@ class MechanicalFieldProjector:
                 builder = ti.FieldsBuilder()
                 builder.dense(ti.axes(*range(len(shape))), shape).place(field)
                 self.trees.append(builder.finalize())
-            self._sample_addresses()
+            if self._device_buffer is None:
+                self._sample_addresses()
             self.real_ptr = self._pointer(self.real, self.channels * self.n_real)
             self.spec_ptr = self._pointer(self.spec, 2 * self.channels * self.n_spec)
             if (
@@ -193,16 +295,6 @@ class MechanicalFieldProjector:
         except BaseException:
             self.close()
             raise
-
-    def _check_context(self):
-        if threading.get_ident() != self.thread or ti.lang.impl.get_runtime().prog != self.program:
-            raise RuntimeError(
-                "cuFFT projector must be used on its owning thread before ti.reset()"
-            )
-        active = _P()
-        self.current(c.byref(active))
-        if not active.value or active.value != self.ctx.value:
-            raise RuntimeError("The owning Taichi CUDA primary context is not current")
 
     @ti.kernel
     def _sample_addresses(self):
@@ -230,11 +322,9 @@ class MechanicalFieldProjector:
                 ),
             )
 
-    def _pointer(self, field, count):
+    def _sampled_pointer(self, field, count):
         addresses = self.addresses.to_numpy()[int(field is self.spec)]
-        ptr = int(addresses[0])
-        if not ptr or ptr % 16:
-            raise RuntimeError("cuFFT requires a non-null aligned Taichi allocation")
+        ptr = self._aligned_pointer(int(addresses[0]))
         if any(
             int(addr) != ptr + self.real_width * (i * (count - 1) // 127)
             for i, addr in enumerate(addresses)
@@ -290,15 +380,6 @@ class MechanicalFieldProjector:
             )
         self.handles.append(handle)
         _bind(self.fft, "cufftSetStream", _I, _P)(handle, self.stream)
-
-    def _transform(self, call, plan, source, target):
-        if self.fenced:
-            ti.sync()
-            self.waits += 1
-        call(plan, source, target)
-        if self.fenced:
-            self.wait(self.stream)
-            self.waits += 1
 
     @ti.kernel
     def _pack(self, vector: ti.template()):
@@ -465,33 +546,10 @@ class MechanicalFieldProjector:
                 self.spec[a, x, y, z, 0] = r * q_re[a] - i * q_im[a]
                 self.spec[a, x, y, z, 1] = r * q_im[a] + i * q_re[a]
 
-    @ti.func
-    def _physical_axis_mode(self, k, n: ti.template()):
-        mode = ti.cast(k, ti.f64)
-        if k > n // 2:
-            mode = ti.cast(k - n, ti.f64)
-        if ti.static(n % 2 == 0):
-            if k == n // 2:
-                mode = 0.0
-        return mode
-
     @ti.kernel
     def _standard_gradient_spectrum(self, sx: ti.f64, sy: ti.f64, sz: ti.f64, plane: ti.template()):
         for x, y, z in ti.ndrange(self.nx, self.ny, self.nh):
-            q = ti.Vector(
-                [
-                    self._physical_axis_mode(x, self.nx) * sx,
-                    self._physical_axis_mode(y, self.ny) * sy,
-                    self._physical_axis_mode(z, self.nz) * sz,
-                ]
-            )
-            if ti.static(plane):
-                if (
-                    (self.nx % 2 == 0 and x == self.nx // 2)
-                    or (self.ny % 2 == 0 and y == self.ny // 2)
-                    or (self.nz % 2 == 0 and z == self.nz // 2)
-                ):
-                    q = ti.Vector.zero(ti.f64, 3)
+            q = standard_gradient_wave(x, y, z, self.nx, self.ny, self.nz, sx, sy, sz, plane)
             r, i = self.spec[0, x, y, z, 0], self.spec[0, x, y, z, 1]
             for a in ti.static(range(3)):
                 self.spec[a, x, y, z, 0] = -i * q[a]
@@ -679,21 +737,3 @@ class MechanicalFieldProjector:
         self._transform(self.inverse, self.handles[1], self.spec_ptr, self.real_ptr)
         self._unpack_vector(out, 1.0 / self.n_real)
         self.calls += 1
-
-    def close(self):
-        if not self.retained and not self.trees:
-            return
-        self.ready = False
-        if self.handles or self.trees:
-            self._check_context()
-            ti.sync()
-            self.wait(self.stream)
-            while self.handles:
-                self.destroy(self.handles[-1])
-                self.handles.pop()
-            while self.trees:
-                self.trees[-1].destroy()
-                self.trees.pop()
-        if self.retained:
-            self.release(self.device)
-            self.retained = False

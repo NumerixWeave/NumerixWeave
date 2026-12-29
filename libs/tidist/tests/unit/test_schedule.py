@@ -274,7 +274,7 @@ def test_factory_numbers_schedules_in_program_order():
 
 def test_factory_reports_a_planning_error_as_a_schedule_error():
     factory = ScheduleFactory(SerialTransport())
-    with pytest.raises(ScheduleError, match="planning failed on 1 rank"):
+    with pytest.raises(ScheduleError, match="could not be built on 1 rank"):
         factory.rows(3, {}, {}, dtype=np.int8)
 
 

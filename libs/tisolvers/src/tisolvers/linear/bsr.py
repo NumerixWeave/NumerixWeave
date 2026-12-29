@@ -146,6 +146,72 @@ class BSR3Operator:
         if self.n_blocknnz > 0:
             self._upload_block_data(block_data)
 
+    @property
+    def block_storage(self):
+        """The ``ti.Matrix.field(B, B)`` of block values, one cell per stored block.
+
+        A writer may fill it in place in this operator's block pattern. An empty operator
+        keeps one placeholder cell, which is not a block: write nothing then.
+        """
+        return self._block_data
+
+    def same_block_pattern(self, block_indptr, block_indices) -> bool:
+        """True iff the given host block pattern equals this operator's."""
+        return np.array_equal(block_indptr, self._ref_block_indptr) and np.array_equal(
+            block_indices, self._ref_block_indices
+        )
+
+    @ti.kernel
+    def _copy_block_data(self, dst: ti.template(), src: ti.types.ndarray(ndim=3), n: ti.i32):
+        for k in range(n):
+            for a, b in ti.static(ti.ndrange(self.block_size, self.block_size)):
+                dst[k][a, b] = src[k, a, b]
+
+    def adopt_block_data(self, block_data) -> None:
+        """Copy block values from a device ndarray ``(n_blocknnz, B, B)`` (no host round trip).
+
+        The caller guarantees the values follow this operator's block pattern
+        (:meth:`same_block_pattern`); only the shape is checked here.
+        """
+        want = (self.n_blocknnz, self.block_size, self.block_size)
+        if tuple(block_data.shape) != want:
+            raise ValueError(
+                f"BSR3Operator.adopt_block_data needs shape {want}; got {tuple(block_data.shape)}."
+            )
+        if self.n_blocknnz > 0:
+            self._copy_block_data(self._block_data, block_data, self.n_blocknnz)
+
+    @ti.kernel
+    def _extract_scalar_diag(
+        self,
+        out: ti.template(),
+        block_indptr: ti.template(),
+        block_indices: ti.template(),
+        block_data: ti.template(),
+        n_blockrows: ti.i32,
+    ):
+        for I in range(n_blockrows):
+            for a in ti.static(range(self.block_size)):
+                out[I * self.block_size + a] = ti.cast(ti.f64(0.0), self.dtype)
+            for k in range(block_indptr[I], block_indptr[I + 1]):
+                if block_indices[k] == I:
+                    for a in ti.static(range(self.block_size)):
+                        out[I * self.block_size + a] = block_data[k][a, a]
+
+    def extract_scalar_diagonal(self, out) -> None:
+        """Write the scalar diagonal (length ``ndof``) into the scalar field ``out``.
+
+        Equals ``A_csr.diagonal()`` of the operator this view holds: a diagonal entry is
+        stored once, so no sum is involved.
+        """
+        self._extract_scalar_diag(
+            out,
+            self._block_indptr,
+            self._block_indices,
+            self._block_data,
+            self.n_blockrows,
+        )
+
     def release(self) -> None:
         """Destroy this operator's fields and every block diagonal it allocated (idempotent)."""
         for owned in (self._owned, *self._extra_owned):

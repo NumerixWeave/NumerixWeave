@@ -7,7 +7,8 @@ per-element field crosses to the host during a step with output off; the device 
 difference, BC rates and state swap reproduce the numpy fallback bit for bit; the route
 allocates none of the fields it never reads; its in-place archives (``Velocity0``,
 ``Stress_eff0``, ``Phi0(_shear)`` aliasing their current fields) and the dropped ``dPhi(_shear)``
-reproduce the separately archived route bit for bit.
+reproduce the separately archived route bit for bit; a NaN in a damage drive or in the internal
+force stops the step instead of passing as "no damage growth".
 """
 
 from __future__ import annotations
@@ -153,8 +154,19 @@ def _raw(tmp_path, *, moving_fixed_face: bool = False) -> dict[str, Any]:
     }
 
 
-def _manager(tmp_path, *, separate_archives: bool = False, moving_fixed_face: bool = False) -> Any:
-    """The route's manager; ``separate_archives`` allocates its step archives and ``dPhi``."""
+def _manager(
+    tmp_path,
+    *,
+    separate_archives: bool = False,
+    moving_fixed_face: bool = False,
+    spall_only: bool = False,
+    subcycling: bool = False,
+) -> Any:
+    """The route's manager.
+
+    ``separate_archives`` allocates its step archives and ``dPhi``; ``spall_only`` drops the
+    shear damage; ``subcycling`` advances the damage in sub-sweeps.
+    """
     import dataclasses
 
     import taichi as ti
@@ -179,6 +191,14 @@ def _manager(tmp_path, *, separate_archives: bool = False, moving_fixed_face: bo
                 lambda c: dataclasses.replace(route_of(c), step_archive=True, pf_increment=True),
             )
         raw = _raw(tmp_path, moving_fixed_face=moving_fixed_face)
+        if spall_only:
+            damage = raw["physics"]["damage"]
+            damage["pf_type"] = "spall"
+            del damage["pf_coupling"], damage["pf_viscosity_asb"]
+            params = raw["materials"][0]["PF_model"]["params"]["spall"]
+            raw["materials"][0]["PF_model"] = {"pf_type": "spall", "params": params}
+        if subcycling:
+            raw["solver"]["time"]["damage_subcycling"] = {"enabled": True}
         manager = UnifiedSimManager(config=SimConfig(**raw))
     return manager
 
@@ -351,3 +371,56 @@ def test_in_place_archives_match_separate_archives_bitwise(bit_identity_env, tmp
 def _fixed_dofs(manager) -> np.ndarray:
     constraints = manager.strategy._get_constraints("displacement")
     return constraints.mask.to_numpy() != 0
+
+
+@pytest.mark.parametrize(
+    ("route", "poisoned", "named"),
+    [
+        ({}, ("psi_vol_eos_full", "W_p_dev"), ("Phi (Force_phi)", "Phi_shear (Force_phi_shear)")),
+        (
+            {"subcycling": True},
+            ("psi_vol_eos_full", "W_p_dev"),
+            ("Phi (Force_phi)", "Phi_shear (Force_phi_shear)"),
+        ),
+        ({"spall_only": True}, ("psi_vol_eos_full",), ("Phi (Force_phi)",)),
+        # The spall drive does not read the stress, so its residual stays finite.
+        ({"spall_only": True}, ("Force",), ("internal force (Force)",)),
+    ],
+    ids=["coupled", "coupled_subcycled", "spall", "spall_force"],
+)
+def test_a_nan_stops_the_step(tmp_path, route, poisoned, named):
+    """A NaN in one Gauss-point drive per damage field, or in one nodal force, ends the run.
+
+    The sweep takes ``max(phi - dt R / m, phi)`` and ``max`` returns its finite operand, so
+    without the check the damage keeps its old value and the run goes on.
+    """
+    manager = _manager(tmp_path, **route)
+    strategy = manager.strategy
+    strategy.initialize()
+    _run(manager, 1)
+
+    if poisoned == ("Force",):
+        assemble = strategy._assemble_internal_forces
+        points = manager.position.to_numpy()
+        inner = int(np.argmin(np.linalg.norm(points - points.mean(axis=0), axis=1)))
+
+        def poison():
+            assemble()
+            manager.Force[inner] = [np.nan, 0.0, 0.0]
+
+        strategy._assemble_internal_forces = poison
+    else:
+        for name in poisoned:
+            getattr(manager, name)[0, 0] = np.nan
+    before = manager.Phi.to_numpy()
+    try:
+        _run(manager, 1)
+    except RuntimeError as error:
+        message = str(error)
+    else:
+        grown = int(np.count_nonzero(manager.Phi.to_numpy() != before))
+        lost = int(np.count_nonzero(~np.isfinite(manager.Phi.to_numpy())))
+        pytest.fail(f"the step was accepted: {grown} Phi values changed, {lost} are nonfinite")
+    assert "explicit step 2 (t = " in message and "nonfinite" in message
+    for text in named:
+        assert text in message

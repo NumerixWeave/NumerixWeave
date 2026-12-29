@@ -70,6 +70,18 @@ Collectives
     result is identical (bitwise, for arrays) on every rank, which is what makes a rank-order
     fold of it identical everywhere.
 
+Lane allreduce
+    :meth:`BaseTransport.allreduce_device` reduces the first ``lanes`` entries (at most 128)
+    of a one-dimensional buffer from :meth:`BaseTransport.allocate_buffer` over the ranks,
+    in place, with ``sum``, ``min``, ``max`` or ``or``. It is a collective like the gathers.
+    A device transport runs it on the device group without a host copy where it can
+    (:meth:`BaseTransport.allreduce_route` says where); every other transport gathers the
+    lanes on the host and folds them in rank order. On a device transport the allreduce is
+    not independent of point-to-point traffic: it shares the exchanges' device group, so
+    every rank must issue exchanges and allreduces in the same program order. The argument
+    rules, the agreement, the order with exchanges and the promise about bits are in
+    :mod:`tidist.transport.allreduce`.
+
 Errors
     Every blocking call has a timeout: the ``timeout`` argument in seconds, or the
     transport's :meth:`Transport.default_timeout` (600 s unless the transport was built with
@@ -127,6 +139,7 @@ __all__ = [
     "TransportTimeout",
     "TransportUnavailable",
     "default_timeout",
+    "segment_messages",
 ]
 
 
@@ -153,6 +166,42 @@ class Message:
     peer: int
     tag: int
     buffer: Any
+
+
+def segment_messages(
+    buffer: Any,
+    segments: Sequence[tuple[int, int, int]],
+    *,
+    tag: int,
+    itemsize: int,
+    max_message_bytes: int,
+) -> list[Message]:
+    """The messages of a buffer that holds one contiguous segment per peer.
+
+    A segment ``(peer, offset, count)``, in elements, becomes one or more messages of at most
+    ``max_message_bytes``, in ascending offset and all with the same tag. The peer cuts its
+    matching segment the same way, and messages with one ``(peer, tag)`` match in posted order,
+    so the pieces land where they belong. An empty segment gives no message.
+
+    Raises:
+        ValueError: ``max_message_bytes`` cannot hold one element, or a segment leaves the
+            buffer.
+    """
+    step = max_message_bytes // itemsize
+    if step < 1:
+        raise ValueError(f"max_message_bytes {max_message_bytes} cannot hold {itemsize} bytes")
+    length = int(buffer.size) if isinstance(buffer, np.ndarray) else int(buffer.numel())
+    messages = []
+    for peer, offset, count in segments:
+        if offset < 0 or count < 0 or offset + count > length:
+            raise ValueError(
+                f"segment [{offset}, {offset + count}) of peer {peer} leaves the buffer of "
+                f"{length} elements"
+            )
+        for begin in range(offset, offset + count, step):
+            end = min(begin + step, offset + count)
+            messages.append(Message(peer, tag, buffer[begin:end]))
+    return messages
 
 
 class PendingExchange:
@@ -318,6 +367,7 @@ class BaseTransport(ABC):
         self._size = size
         self._timeout = default_timeout() if timeout is None else _check_timeout(timeout)
         self._closed = False
+        self._outstanding = 0  # posted exchanges not yet waited; compared by allreduce_device
 
     # -- identity -----------------------------------------------------------------------------
 
@@ -353,6 +403,7 @@ class BaseTransport(ABC):
         fence = self._fence_before_post()
         backend = self._post_remote(remote_sends, remote_recvs)
         pending = PendingExchange(self, backend, local, len(sends), len(recvs))
+        self._outstanding += 1
         pending.fence_seconds = fence
         return pending
 
@@ -363,6 +414,7 @@ class BaseTransport(ABC):
         if pending._waited:
             raise TransportError("this exchange has already been waited")
         pending._waited = True
+        self._outstanding -= 1
         seconds = self._timeout if timeout is None else _check_timeout(timeout)
         self._wait_remote(pending._backend, seconds)
         for src, dst in pending._local:
@@ -411,6 +463,148 @@ class BaseTransport(ABC):
         :data:`SUPPORTED_DTYPES`.
         """
         return np.zeros(int(count), dtype=np.dtype(dtype))
+
+    def accepts_buffer(self, buffer: Any) -> bool:
+        """Whether ``buffer`` is a writeable message buffer of the kind this transport takes."""
+        try:
+            self._check_buffer(buffer, writeable=True, what="buffer")
+        except (TypeError, TransportError):
+            return False
+        return True
+
+    # -- lane allreduce -----------------------------------------------------------------------
+
+    def allreduce_route(self, op: str, order: str = "rank") -> str:
+        """Where :meth:`allreduce_device` runs ``op`` with ``order``: ``device`` or ``host``.
+
+        ``device``: on the buffer's device through the transport's device group, without a
+        host copy or a host synchronisation (``fence="stream"``). ``host``: the lanes are
+        read to the host, gathered and folded in rank order, and written back. The answer is
+        the same on every rank of a transport.
+        """
+        return "host"
+
+    def allreduce_device(
+        self,
+        buffer: Any,
+        op: str,
+        *,
+        lanes: int | None = None,
+        order: str = "rank",
+        check: bool = True,
+        timeout: float | None = None,
+    ) -> None:
+        """Reduce ``buffer[:lanes]`` over the ranks, in place (collective).
+
+        Args:
+            buffer: a one-dimensional buffer from :meth:`allocate_buffer`, of dtype float32,
+                float64, int32 or int64. Entries from ``lanes`` on are not touched.
+            op: ``sum``, ``min``, ``max``, or ``or`` (integer buffers).
+            lanes: lanes to reduce, ``0 <= lanes <= min(len(buffer), 128)``; ``None`` for
+                the whole buffer.
+            order: ``rank`` (fold in rank order: bitwise identical on every rank and equal
+                to the host fold) or ``any`` (the library's order; see
+                :mod:`tidist.transport.allreduce` for what it promises).
+            check: gather one fixed record per rank first (local refusal, op, dtype,
+                lanes, order, route, pending exchanges), so that a refusal on any rank or a
+                mismatch raises the same :class:`TransportError` on every rank before
+                anything is sent. A device route pays one host gather, waited on the host
+                even under ``fence="stream"``; the host route sends the record in its own
+                gather and always checks. ``check=False`` on a device route gives all of
+                this up (see :mod:`tidist.transport.allreduce`). ``check`` must be the same
+                on every rank.
+            timeout: seconds for the blocking parts; ``None`` for the default.
+
+        With one rank nothing is communicated and the buffer is left as it is.
+
+        Raises:
+            TypeError: not a buffer of this transport, a dtype outside the table, ``or`` on
+                floats, or a non-integer ``lanes`` (with one rank, or alone with
+                ``check=False`` on a device route).
+            ValueError: a buffer that is not 1-D, an unknown ``op`` or ``order``, or
+                ``lanes`` out of range (likewise).
+            TransportError: on every rank, when any rank refused (the cause of the refusing
+                rank's error is the local exception) or the ranks disagree; or the transfer
+                failed, the lanes are then undefined and the device route is closed for good
+                (see the transport's recovery notes).
+            TransportTimeout: a blocking part did not complete in time.
+        """
+        from .allreduce import agree, check_allreduce, fold_payloads, make_record
+
+        self._check_open()
+        try:
+            route = self.allreduce_route(op, order)
+        except TypeError:  # an unhashable op; refused below
+            route = "host"
+        error: BaseException | None = None
+        dtype: Any = None
+        count: Any = lanes
+        payload: bytes | None = None
+        seconds: float | None = None  # stays the default if the given timeout is invalid
+        try:
+            if timeout is not None:
+                seconds = _check_timeout(timeout)
+            self._check_buffer(buffer, writeable=True, what="allreduce_device")
+            shape, dtype = self._buffer_shape(buffer)
+            if len(shape) != 1:
+                raise ValueError(f"allreduce_device needs a 1-D buffer, got shape {shape}")
+            count = check_allreduce(op, dtype, lanes, shape[0], order)
+            if route == "device" and self._size > 1:
+                problem = self._device_problem()
+                if problem:
+                    raise TransportError(problem)
+            if route == "host" and self._size > 1:
+                payload = np.ascontiguousarray(self._read_lanes(buffer, count)).tobytes()
+        except Exception as exc:
+            # Anything that fails while this rank prepares its record (bad arguments, an
+            # engine stream query, a device-to-host read) becomes its refusal, so the peers
+            # waiting in the agreement raise the same error instead of hanging.
+            if self._size == 1 or (not check and route == "device"):
+                raise
+            error = exc
+            payload = None
+        if self._size == 1:
+            return
+        if route == "device" and not check:
+            self._allreduce(buffer, dtype, count, op, order, seconds)
+            return
+        # One gather of fixed records: every rank, whatever it found locally, takes part, so
+        # a refusal or a disagreement raises the same error everywhere and nothing is sent.
+        pending = self._outstanding if route == "device" else 0
+        message = "" if error is None else f"{type(error).__name__}: {error}"
+        record = make_record(message, op, dtype, count, order, route, pending)
+        try:
+            payloads = agree(self, record, payload, seconds)
+        except TransportError as exc:
+            if error is not None and exc.__cause__ is None:
+                raise exc from error
+            raise
+        if route == "host":
+            self._write_lanes(buffer, fold_payloads(payloads, dtype, op))
+            return
+        self._allreduce(buffer, dtype, count, op, order, seconds)
+
+    def _device_problem(self) -> str:
+        """Why this rank cannot run its device route now; empty when it can."""
+        return ""
+
+    def _allreduce(
+        self, buffer: Any, dtype: np.dtype, lanes: int, op: str, order: str, timeout: float | None
+    ) -> None:
+        """Run one agreed allreduce on the device route (transports that have one)."""
+        raise NotImplementedError(f"{type(self).__name__} has no device route")
+
+    def _buffer_shape(self, buffer: Any) -> tuple[tuple[int, ...], np.dtype]:
+        """``(shape, numpy dtype)`` of a validated buffer."""
+        return tuple(buffer.shape), np.dtype(buffer.dtype)
+
+    def _read_lanes(self, buffer: Any, lanes: int) -> np.ndarray:
+        """A host copy of ``buffer[:lanes]``."""
+        return np.array(buffer[:lanes])
+
+    def _write_lanes(self, buffer: Any, values: np.ndarray) -> None:
+        """Write host ``values`` into ``buffer[:len(values)]``."""
+        buffer[: values.size] = values
 
     # -- lifetime -----------------------------------------------------------------------------
 

@@ -1,0 +1,54 @@
+# =============================================================================
+# Demo 29 — the three arc-length controls
+# =============================================================================
+# run.py --control NAME replaces solver.arc_length.control, dlam0 and
+# ds_max_factor of the config with one block below; every other key stays.
+# Without --control the config runs as written, which is interface_mean.
+#
+# The nose travels 1 mm at lambda = 1 and the interface starts to damage near
+# lambda = 0.2. Each block keeps the load steps before damage the same: a first
+# step of dlambda = 0.0025 (2.5 um of nose travel, about 1 % of the onset
+# load) and at most 8 times that.
+# =============================================================================
+
+# Nose displacement control: dlambda = ds, the arc length is the load
+# increment. What a test machine's crosshead does. lambda only grows, so the
+# run stops at the peak load: the step after it fails (ds_below_min).
+roller_travel:
+  dlam0: 0.0025
+  ds_max_factor: 8.0
+  control:
+    type: load_factor
+
+# Mean slip of the two halves at the beam ends (end_slip_plus minus
+# end_slip_minus along x), plus a lambda term. The end slip stays near zero
+# until a delamination reaches a beam end, so up to then the lambda term leads
+# and the run behaves like roller_travel; it can follow the drop only once a
+# delamination has run out. lambda_weight = 2.0e-4 m is of the order of the
+# mode-II failure slip (2 G_IIc / sigma_s = 27 um) over lambda at the onset:
+# the lambda term is about 40 um there, the size of the end slip once a
+# delamination has run out. First arc length 5.0e-7 m, at most
+# 4.0e-6 m (about 7 steps over the failure slip). Not run to the end.
+point:
+  dlam0: 0.0025
+  ds_max_factor: 8.0
+  control:
+    type: indirect
+    plus: end_slip_plus
+    minus: end_slip_minus
+    direction: [1.0, 0.0, 0.0]
+    lambda_weight: 2.0e-4
+
+# Mean slip of the two halves over the whole midplane (slip_plus minus
+# slip_minus along x), plus a lambda term: the control of config.yaml. The
+# slip grows wherever the interface softens, so the measure leads as soon as
+# damage starts; see config.yaml for the scale of lambda_weight.
+interface_mean:
+  dlam0: 0.0025
+  ds_max_factor: 8.0
+  control:
+    type: indirect
+    plus: slip_plus
+    minus: slip_minus
+    direction: [1.0, 0.0, 0.0]
+    lambda_weight: 1.0e-5

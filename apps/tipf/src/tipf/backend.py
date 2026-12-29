@@ -37,19 +37,24 @@ def working_precision(backend: str, requested: str = "f64") -> str:
 
 
 def init_taichi_from_env(
-    *, requested: str = "f64", default_backend: str = "cpu"
+    *, requested: str = "f64", default_backend: str = "cpu", enable_fallback: bool = True
 ) -> tuple[Any, str]:
     """``ti.init`` on the ``TI_BACKEND`` arch with the backend's working precision.
 
     Returns ``(ti, ti_type)`` where ``ti_type`` is the ``"f32"``/``"f64"`` literal the
-    run must use for ``optimization.ti_type``.
+    run must use for ``optimization.ti_type``. Without ``enable_fallback`` a backend that
+    Taichi cannot start raises ``RuntimeError`` instead of running on the CPU.
     """
     import taichi as ti
 
     backend = backend_from_env(default_backend)
     ti_type = working_precision(backend, requested)
     arch = {"cpu": ti.cpu, "cuda": ti.cuda, "metal": ti.metal, "vulkan": ti.vulkan}[backend]
-    ti.init(arch=arch, default_fp=ti.f32 if ti_type == "f32" else ti.f64)
+    ti.init(
+        arch=arch,
+        default_fp=ti.f32 if ti_type == "f32" else ti.f64,
+        enable_fallback=enable_fallback,
+    )
     ti.set_logging_level("critical")
     return ti, ti_type
 

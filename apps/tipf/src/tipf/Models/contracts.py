@@ -26,7 +26,9 @@ class ExplicitFDStepPlan:
 
     - ``pre_advance_halos`` / ``post_advance_halos`` name, per stage, the fields that stage
       reads at a neighbouring cell. Their ghost planes are current when the stage starts:
-      the strategy completes an exchange started earlier, or runs one now.
+      the strategy completes an exchange started earlier, or runs one now. Every name costs
+      one exchange, and a field stays current until a stage writes it, so a later stage that
+      reads the same unchanged field does not name it again.
     - ``pre_advance_sends`` / ``post_advance_sends`` name, per stage, fields the stage
       produces that a later stage of the same step reads at a neighbour. The strategy posts
       their exchange right after the stage, so it can overlap the stages in between; every
@@ -34,8 +36,18 @@ class ExplicitFDStepPlan:
     - ``halo_fields`` maps every exchanged name to ``(field, topology)``: the field, and the
       boundary field (a ``boundary_state_fields`` key) whose face policy its ghost planes
       follow. Empty means the exchanged names are boundary fields under their own topology.
+    - ``halo_depths`` maps every exchanged name to the number of ghost planes its readers
+      need, the footprint it is bound with as a :mod:`tidist` distributed field. Empty means
+      the plan declares no footprints.
 
     Empty halos mean the model declares nothing, which a distributed run refuses.
+
+    ``residual_stages`` is empty or has one stage per ``pre_advance`` stage, which an implicit
+    strategy runs in its place inside a residual evaluation. Together they write the same
+    ``phis_rates`` as the ``pre_advance`` stages and only what a later residual stage reads, so
+    outputs such as the energy density keep their old values. A residual stage reads at a
+    neighbour every field its ``pre_advance_halos`` entry names and no other. The accepted
+    state always runs the ``pre_advance`` stages. Empty means the residual runs those too.
     """
 
     pre_advance: tuple[Callable[[], None], ...]
@@ -46,6 +58,8 @@ class ExplicitFDStepPlan:
     pre_advance_sends: tuple[tuple[str, ...], ...] = ()
     post_advance_sends: tuple[tuple[str, ...], ...] = ()
     halo_fields: Mapping[str, tuple[Any, str]] = field(default_factory=dict)
+    halo_depths: Mapping[str, int] = field(default_factory=dict)
+    residual_stages: tuple[Callable[[], None], ...] = ()
 
     def __post_init__(self) -> None:
         for stages, entries, name in (
@@ -53,6 +67,7 @@ class ExplicitFDStepPlan:
             (self.post_advance, self.post_advance_halos, "post_advance_halos"),
             (self.pre_advance, self.pre_advance_sends, "pre_advance_sends"),
             (self.post_advance, self.post_advance_sends, "post_advance_sends"),
+            (self.pre_advance, self.residual_stages, "residual_stages"),
         ):
             if entries and len(entries) != len(stages):
                 raise ValueError(f"{name} has {len(entries)} entries for {len(stages)} stages.")
@@ -77,6 +92,22 @@ class ExplicitFDStepPlan:
             missing = sorted(declared - set(self.halo_fields))
             if missing:
                 raise ValueError(f"halo_fields does not describe the exchanged fields {missing}.")
+        if self.halo_depths:
+            declared = {n for entry in (*halos, *sends) for n in entry}
+            missing = sorted(declared - set(self.halo_depths))
+            extra = sorted(set(self.halo_depths) - declared)
+            if missing or extra:
+                raise ValueError(
+                    f"halo_depths must name exactly the exchanged fields: missing {missing}, "
+                    f"not exchanged {extra}."
+                )
+            bad = {
+                n: d
+                for n, d in self.halo_depths.items()
+                if isinstance(d, bool) or not isinstance(d, int) or d < 1
+            }
+            if bad:
+                raise ValueError(f"halo_depths must be positive ints; got {bad}.")
 
     @property
     def declares_halos(self) -> bool:
@@ -131,9 +162,12 @@ class ExplicitConcentrationModel(Protocol):
 class ImplicitPhiRateModel(Protocol):
     """Models whose phi-rate stage can be evaluated with a frozen activity gate and a lagged prefactor.
 
-    ``ImplicitFDStrategy`` calls ``freeze_phi_gate()`` at step start (on ``phi^n``) and swaps
+    ``ImplicitFDStrategy`` calls ``freeze_phi_gate()`` at step start (on ``phi^n``), after it
+    made the ghost planes of ``phis`` current: the gate reads ``phis`` at neighbours. It swaps
     ``compute_phi_rate`` in the step plan for ``phi_rate_stage(...)``; both flags off must
-    reproduce ``compute_phi_rate`` exactly. See issue #977 item 6.
+    reproduce ``compute_phi_rate`` exactly. For a plan with ``residual_stages`` it also calls
+    ``phi_rate_stage(..., rates_only=True)`` and swaps the entry at the same position there; a
+    model without them need not take the keyword. See issue #977 item 6.
     """
 
     def freeze_phi_gate(self) -> None: ...

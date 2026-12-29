@@ -4,6 +4,11 @@ Entry point: ``FiberModalChannel``; dofs follow ``build_compact_fd_neumann`` (so
 ``R_F = S_F - 2(1-kappa)(1-phi) H + K_F phi`` with ``S_F = G_F/(c_alpha ell_F)``,
 ``q_F = 2 G_F ell_F/c_alpha``, ``c_alpha = 8/3``; frozen ``A = diag(2(1-kappa)H) + K_F``.
 Assembly only (INV-IMP-4): FISTA and the Chebyshev inverse come from ``tisolvers``.
+
+On x slabs (``slab``) a rank holds the dofs of its own planes, possibly none; ``active``, ``dims``,
+``dof_to_flat`` and every compact array are those of the rank. The residual, the operators, the
+natural map and :meth:`FiberModalChannel.solve_frozen` are collectives with the same record on every
+rank. The Chebyshev inverse estimates its spectrum over one process, so it is refused there.
 """
 
 # No ``from __future__ import annotations``: Taichi resolves annotations at runtime.
@@ -19,13 +24,14 @@ from tifft.Operators.compact_fd_neumann import build_compact_fd_neumann
 from tisolvers.damage.fista import FISTASolver
 from tisolvers.linear.masked_chebyshev import MaskedScalarChebyshevInverse
 from tisolvers.utils.layout import Layout
+from tisolvers.utils.reductions import finite_as, isnan_as
 from tisolvers.utils.snode_trees import finalize_tree
 
 __all__ = ["C_ALPHA_AT1", "FiberModalChannel"]
 
 #: Quadratic AT1 normalisation, ``c_alpha = 4 int_0^1 sqrt(alpha) = 8/3``.
 C_ALPHA_AT1 = 8.0 / 3.0
-#: ``|n| < BIG`` is the finite test in the reductions (NaN fails every compare).
+#: Start value of the minimum and maximum reductions.
 _FINITE_BIG = 1.0e300
 _MIN_ELL_OVER_H = 2.0
 
@@ -72,8 +78,79 @@ class FiberModalChannel:
         estimate_method: str | None = None,
         estimate_steps: int | None = None,
         dtype=ti.f64,
+        slab: Any = None,
     ) -> None:
+        self.slab = slab
         self.name = str(name)
+        parameters = {
+            "mat_id": mat_id,
+            "runtime_phase_id": runtime_phase_id,
+            "axis": axis,
+            "spacing": spacing,
+            "G_F": G_F,
+            "ell_F": ell_F,
+            "kappa": kappa,
+            "upper_cap": upper_cap,
+            "isolated_voxels": isolated_voxels,
+            "precond_degree": precond_degree,
+            "precond_relative_floor": precond_relative_floor,
+            "estimate_method": estimate_method,
+            "estimate_steps": estimate_steps,
+            "dtype": dtype,
+        }
+        act = self._agreed(
+            "the parameters",
+            lambda: self._set_parameters(active, **parameters),
+            same=repr({**parameters, "dtype": str(dtype)}),
+        )
+        try:
+            self.operator = build_compact_fd_neumann(
+                act,
+                spacing=self.spacing,
+                periodic=(True, True, True),
+                q=self.q_F,
+                isolated_voxels=self.isolated_voxels,
+                dtype=dtype,
+                slab=slab,
+            )
+        except ValueError as exc:
+            raise ValueError(f"fiber channel {self.name!r}: {exc}") from exc
+        self.coverage = self.operator.coverage
+        self.ndof = int(self.operator.ndof)
+        self.dof_to_flat = np.flatnonzero(act.reshape(-1)).astype(np.int64)
+        self.voxel_to_dof = self.operator.voxel_to_dof
+        self._dof_to_flat_dev = self.operator.dof_to_flat
+        self._work = {
+            "residual_evaluations": 0,
+            "natural_map_evaluations": 0,
+            "fista_solves": 0,
+            "fista_iterations": 0,
+            "operator_applications": 0,
+            "precond_refreshes": 0,
+            "D_applications": 0,
+        }
+        self._agreed("the state", self._place_fields)
+
+    def _set_parameters(
+        self,
+        active: np.ndarray,
+        *,
+        mat_id: int,
+        runtime_phase_id: int,
+        axis,
+        spacing,
+        G_F: float,
+        ell_F: float,
+        kappa: float,
+        upper_cap: float,
+        isolated_voxels: str,
+        precond_degree: int,
+        precond_relative_floor: float,
+        estimate_method: str | None,
+        estimate_steps: int | None,
+        dtype,
+    ) -> np.ndarray:
+        """Validate and store the arguments; returns the active mask of this process."""
         self.mat_id = int(mat_id)
         self.runtime_phase_id = int(runtime_phase_id)
         if isinstance(axis, str):
@@ -94,7 +171,7 @@ class FiberModalChannel:
             )
         if not all(math.isfinite(h) and h > 0.0 for h in sp):
             raise ValueError(f"fiber channel {self.name!r}: spacing must be finite > 0; got {sp}")
-        if not bool(act.any()):
+        if self.slab is None and not bool(act.any()):
             raise ValueError(f"fiber channel {self.name!r}: the active set is empty")
         G_F = float(G_F)
         ell_F = float(ell_F)
@@ -139,25 +216,22 @@ class FiberModalChannel:
         self.estimate_method = None if estimate_method is None else str(estimate_method)
         self.estimate_steps = None if estimate_steps is None else int(estimate_steps)
         self._np_dtype = np.float32 if dtype == ti.f32 else np.float64
+        return act
 
-        try:
-            self.operator = build_compact_fd_neumann(
-                act,
-                spacing=sp,
-                periodic=(True, True, True),
-                q=self.q_F,
-                isolated_voxels=self.isolated_voxels,
-                dtype=dtype,
-            )
-        except ValueError as exc:
-            raise ValueError(f"fiber channel {self.name!r}: {exc}") from exc
-        self.coverage = self.operator.coverage
-        self.ndof = int(self.operator.ndof)
-        self.dof_to_flat = np.flatnonzero(act.reshape(-1)).astype(np.int64)
-        self.voxel_to_dof = self.operator.voxel_to_dof
-        self._dof_to_flat_dev = self.operator.dof_to_flat
+    def _agreed(self, what: str, factory: Any, *, same: Any = None) -> Any:
+        """``factory()``; on x slabs a failure on one rank raises on every rank."""
+        if self.slab is None:
+            return factory()
+        return self.slab.build(f"fiber channel {self.name!r}: {what}", factory, same=same)
 
-        n = self.ndof
+    def _over_ranks(self, op: str, *values: float) -> tuple[float, ...]:
+        """``values`` reduced over the slabs with ``sum`` or ``max``; unchanged in a serial run."""
+        return values if self.slab is None else getattr(self.slab, op)(*values)
+
+    def _place_fields(self) -> None:
+        """Allocate and seed the fields and the solvers of this process."""
+        dtype, ndof = self.dtype, self.ndof
+        n = max(ndof, 1)
         self.phi = ti.field(dtype, name=f"{self.name}_phi")
         self.H = ti.field(dtype, name=f"{self.name}_H")
         self.R = ti.field(dtype, name=f"{self.name}_R")
@@ -195,12 +269,34 @@ class FiberModalChannel:
         builder.dense(ti.i, 4).place(self._red)
         builder.dense(ti.ijk, self.dims).place(self.phi_full, self.mask_full)
         self._snode = finalize_tree(builder)
+        layout = Layout(ndim=1, dims=(n,), kind="scalar")
+        space = (
+            None
+            if self.slab is None
+            else self.slab.space(layout, dtype, f"{self.name}_space", owned=ndof)
+        )
         self._fista = FISTASolver(
-            Layout(ndim=1, dims=(n,), kind="scalar"), dtype=dtype, name=f"{self.name}_fista"
+            layout,
+            dtype=dtype,
+            name=f"{self.name}_fista",
+            space=space,
+            global_index=None if self.slab is None else self.operator.first_dof,
         )
         self._fista.finalize()
         self._fista.set_rhs(self._b)
         self._fista.set_operator(self._apply_frozen_A)
+        self._inverse = self._precond = self.window = None
+        if self.slab is None:
+            self._build_inverse(n, dtype)
+
+        zeros = np.zeros(ndof, dtype=self._np_dtype)
+        self.ub.from_numpy(np.full(n, self.upper_cap, dtype=self._np_dtype))
+        self.mass_tilde.from_numpy(np.ones(n, dtype=self._np_dtype))
+        self.load_free_mask(zeros)
+        self.install(zeros)
+
+    def _build_inverse(self, n: int, dtype: Any) -> None:
+        """``P_F^-1`` on the compact dofs, and its lattice view."""
         est = {}
         if self.estimate_method is not None:
             est["estimate_method"] = self.estimate_method
@@ -218,28 +314,9 @@ class FiberModalChannel:
             **est,
         )
         self._precond = _FullLatticePreconditioner(self)
-        self.window = None
-
         ijk = np.stack(np.unravel_index(self.dof_to_flat, self.dims), axis=0)
         corner = 1.0 - 2.0 * (ijk.sum(axis=0) % 2)
         self.corner.from_numpy(corner.astype(self._np_dtype))
-        zeros = np.zeros(n, dtype=self._np_dtype)
-        self.H.from_numpy(zeros)
-        self.lb.from_numpy(zeros)
-        self.ub.from_numpy(np.full(n, upper_cap, dtype=self._np_dtype))
-        self.mass_tilde.from_numpy(np.ones(n, dtype=self._np_dtype))
-        self.load_free_mask(zeros)
-        self.install(zeros)
-
-        self._work = {
-            "residual_evaluations": 0,
-            "natural_map_evaluations": 0,
-            "fista_solves": 0,
-            "fista_iterations": 0,
-            "operator_applications": 0,
-            "precond_refreshes": 0,
-            "D_applications": 0,
-        }
 
     @ti.kernel
     def _gather_k(self, out: ti.template(), full: ti.template()):
@@ -275,20 +352,28 @@ class FiberModalChannel:
             )
         return a
 
+    def _upload(self, field: Any, values: np.ndarray) -> None:
+        """Compact host values into ``field``; a rank without a dof keeps its unused zero."""
+        if self.ndof:
+            field.from_numpy(values.astype(self._np_dtype, copy=False))
+
+    def _download(self, field: Any) -> np.ndarray:
+        return np.asarray(field.to_numpy(), dtype=np.float64)[: self.ndof]
+
     def install(self, phi_np) -> None:
         """Upload the compact state into ``phi`` and scatter it into ``phi_full``."""
-        self.phi.from_numpy(self._host(phi_np, "phi").astype(self._np_dtype, copy=False))
+        self._upload(self.phi, self._host(phi_np, "phi"))
         self.scatter(self.phi_full, self.phi)
 
     def phi_numpy(self) -> np.ndarray:
-        return np.asarray(self.phi.to_numpy(), dtype=np.float64)
+        return self._download(self.phi)
 
     def load_free_mask(self, mask_np) -> None:
         """Compact 0/1 free mask -> ``mask`` and ``mask_full`` (0 outside the union)."""
         m = self._host(mask_np, "free mask")
         if not np.all((m == 0.0) | (m == 1.0)):
             raise ValueError(f"fiber channel {self.name!r}: the free mask must be 0/1")
-        self.mask.from_numpy(m.astype(self._np_dtype, copy=False))
+        self._upload(self.mask, m)
         self.scatter(self.mask_full, self.mask)
 
     def _apply_K_add(self, y, x) -> None:
@@ -313,7 +398,7 @@ class FiberModalChannel:
         return out
 
     def residual_numpy(self) -> np.ndarray:
-        return np.asarray(self.R.to_numpy(), dtype=np.float64)
+        return self._download(self.R)
 
     @ti.kernel
     def _natural_map_k(
@@ -324,6 +409,10 @@ class FiberModalChannel:
         upper: ti.template(),
         inv_scale: ti.f64,
     ):
+        """``_red = (max |N|, sum N^2, dofs with a non-finite input)``.
+
+        The inputs are tested, not ``N``: the clip returns the bound for a NaN or infinite trial.
+        """
         self._red[0] = 0.0
         self._red[1] = 0.0
         self._red[2] = 0.0
@@ -332,27 +421,47 @@ class FiberModalChannel:
             nm = phi[d] - ti.min(ti.max(trial, lower[d]), upper[d])
             ti.atomic_max(self._red[0], ti.abs(nm))
             ti.atomic_add(self._red[1], nm * nm)
-            if not (ti.abs(nm) < _FINITE_BIG):
+            usable = (
+                finite_as(phi[d], phi.dtype)
+                and finite_as(R[d], R.dtype)
+                and finite_as(lower[d], lower.dtype)
+                and finite_as(upper[d], upper.dtype)
+                and not isnan_as(trial, phi.dtype)
+            )
+            if not usable:
                 ti.atomic_add(self._red[2], 1.0)
 
     def natural_map(self, phi_field=None, R_field=None, lower_np=None, upper_np=None) -> dict:
-        """Max/rms of ``N = phi - clip(phi - R/S_F, lb, ub)``; ``R_field`` is read as given."""
+        """Max/rms of ``N = phi - clip(phi - R/S_F, lb, ub)``; ``R_field`` is read as given.
+
+        The norms are NaN when ``finite`` is False, so a gate that reads only them fails.
+        """
         phi_field = self.phi if phi_field is None else phi_field
         R_field = self.R if R_field is None else R_field
-        if lower_np is not None:
-            self.lb.from_numpy(self._host(lower_np, "lower").astype(self._np_dtype, copy=False))
-        if upper_np is not None:
-            self.ub.from_numpy(self._host(upper_np, "upper").astype(self._np_dtype, copy=False))
+
+        def bounds() -> None:
+            if lower_np is not None:
+                self._upload(self.lb, self._host(lower_np, "lower"))
+            if upper_np is not None:
+                self._upload(self.ub, self._host(upper_np, "upper"))
+
+        self._agreed("the bounds", bounds)
         self._natural_map_k(phi_field, R_field, self.lb, self.ub, 1.0 / self.S_F)
         self._work["natural_map_evaluations"] += 1
-        sq = float(self._red[1])
+        peak, sq, n_bad = (float(self._red[i]) for i in range(3))
+        (peak,) = self._over_ranks("max", peak)
+        sq, n_bad = self._over_ranks("sum", sq, n_bad)
+        n_dofs = self.coverage.n_active
+        finite = n_bad == 0.0
+        if not finite:
+            peak = sq = float("nan")
         return {
-            "max": float(self._red[0]),
-            "rms": float(math.sqrt(sq / self.ndof)),
+            "max": peak,
+            "rms": float(math.sqrt(sq / n_dofs)),
             "l2": float(math.sqrt(sq)),
             "scale_S_F": self.S_F,
-            "finite": float(self._red[2]) == 0.0,
-            "n_dofs": self.ndof,
+            "finite": finite,
+            "n_dofs": n_dofs,
         }
 
     @ti.kernel
@@ -368,7 +477,7 @@ class FiberModalChannel:
             self._b[d] = m - s_f
             ti.atomic_max(self._red[0], m)
             ti.atomic_min(self._red[1], h)
-            if not (ti.abs(h) < _FINITE_BIG):
+            if not finite_as(h, H.dtype):
                 ti.atomic_add(self._red[2], 1.0)
 
     @ti.kernel
@@ -386,7 +495,10 @@ class FiberModalChannel:
         self._assemble_frozen(self.H, self.S_F, 2.0 * self.one_minus_kappa)
         mass_max = float(self._red[0])
         h_min = float(self._red[1])
-        nonfinite = int(float(self._red[2]))
+        nonfinite = float(self._red[2])
+        mass_max, below = self._over_ranks("max", mass_max, -h_min)
+        h_min = -below
+        nonfinite = int(self._over_ranks("sum", nonfinite)[0])
         k_bound = float(self.operator.row_sum_bound())
         return {
             "kind": "L_safe = max(2(1-kappa)H) + row_sum_bound(K_F) (Gershgorin bound of "
@@ -416,9 +528,14 @@ class FiberModalChannel:
         not touched -- the caller installs the returned ``phi_next``.
         """
         apps0 = int(self._work["operator_applications"])
-        lower = self._host(lower, "lower")
-        upper = self._host(upper, "upper")
-        anchor = self._host(anchor, "anchor")
+        lower, upper, anchor = self._agreed(
+            "the bounds and tolerances",
+            lambda: tuple(
+                self._host(values, what)
+                for values, what in ((lower, "lower"), (upper, "upper"), (anchor, "anchor"))
+            ),
+            same=(max_iterations, certificate_tol, tol_max, tol_rms, check_interval),
+        )
         phi0 = np.clip(anchor, lower, upper)
         rec: dict[str, Any] = {
             "solver": "tisolvers.damage.FISTASolver (adaptive gradient restart, fresh momentum)",
@@ -430,11 +547,11 @@ class FiberModalChannel:
                 "fista_inf_certificate_tol": float(certificate_tol),
                 "scale_S_F": self.S_F,
             },
-            "n_dofs": self.ndof,
+            "n_dofs": self.coverage.n_active,
         }
-        self.lb.from_numpy(lower.astype(self._np_dtype, copy=False))
-        self.ub.from_numpy(upper.astype(self._np_dtype, copy=False))
-        self._x.from_numpy(phi0.astype(self._np_dtype, copy=False))
+        self._upload(self.lb, lower)
+        self._upload(self.ub, upper)
+        self._upload(self._x, phi0)
         maj = self.frozen_system()
         rec["majorizer"] = maj
 
@@ -475,13 +592,13 @@ class FiberModalChannel:
             status = "converged" if fista.get("converged") else "fista_not_certified"
         self.residual(self._x, self.H, self.R)
         nm = self.natural_map(self._x, self.R)
-        phi_next = np.asarray(self._x.to_numpy(), dtype=np.float64)
+        phi_next = self._download(self._x)
         passed = bool(
             nm["finite"]
             and nm["max"] <= tol_max
             and nm["rms"] <= tol_rms
             and (fista is None or bool(fista.get("converged")))
-            and np.all(np.isfinite(phi_next))
+            and np.all(np.isfinite(phi_next))  # the same on every rank: ``finite`` covers phi
         )
         if status == "converged" and not passed:
             status = "certificate_remeasure_failed"
@@ -501,11 +618,15 @@ class FiberModalChannel:
                     "n_upper_active",
                 )
             }
-        rec["bound_activity"] = {
-            "at_lower": int(np.count_nonzero(phi_next <= lower)),
-            "at_upper": int(np.count_nonzero(phi_next >= upper)),
-            "released_from_anchor": int(np.count_nonzero(phi_next > anchor)),
-        }
+        counts = self._over_ranks(
+            "sum",
+            *(
+                np.count_nonzero(v)
+                for v in (phi_next <= lower, phi_next >= upper, phi_next > anchor)
+            ),
+        )
+        names = ("at_lower", "at_upper", "released_from_anchor")
+        rec["bound_activity"] = {name: int(c) for name, c in zip(names, counts, strict=True)}
         return _finish(status, passed, phi_next if passed else None)
 
     @ti.kernel
@@ -543,6 +664,8 @@ class FiberModalChannel:
 
     def refresh_precond(self) -> dict:
         """Rebuild ``m~ = max(|2(1-kappa)H|, floor)`` and ``P_F^-1``; the scaled lower edge is 1."""
+        if self.slab is not None:
+            raise NotImplementedError("the Chebyshev inverse is not available on x slabs")
         c = 2.0 * self.one_minus_kappa
         self._mass_peak(self.H, c)
         peak = float(self._red[3])
@@ -573,6 +696,8 @@ class FiberModalChannel:
     @property
     def precond(self) -> _FullLatticePreconditioner:
         """``P_F^-1`` on the FULL lattice (``.apply(z_full, r_full)``, ``.applications``)."""
+        if self._precond is None:
+            raise NotImplementedError("the Chebyshev inverse is not available on x slabs")
         return self._precond
 
     def dof_map_sha256(self) -> str:
@@ -594,13 +719,14 @@ class FiberModalChannel:
             "kappa": self.kappa,
             "upper_cap": self.upper_cap,
             "coverage": self.coverage.as_dict(),
-            "n_dofs": self.ndof,
-            "dof_map_sha256": self.dof_map_sha256(),
+            "n_dofs": self.coverage.n_active,
+            # The hash covers the map of the whole grid, which no rank holds on x slabs.
+            "dof_map_sha256": None if self.slab is not None else self.dof_map_sha256(),
             "operator": "compact_fd_neumann (arithmetic support mean, active-only periodic wraps)",
             "mu_F": 0.0,
         }
 
     def work(self) -> dict:
         out = dict(self._work)
-        out["precond_applications"] = int(self._precond.applications)
+        out["precond_applications"] = 0 if self._precond is None else self._precond.applications
         return out

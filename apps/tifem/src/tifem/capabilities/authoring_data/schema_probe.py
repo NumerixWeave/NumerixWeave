@@ -174,7 +174,7 @@ def probe_schema() -> SchemaProbe:
             "physics.coupling_mode",
             _literal_values(PhysicsConfig.model_fields["coupling_mode"].annotation),
             GROUP_DISPATCH,
-            label="monolithic rejected",
+            label="monolithic experimental: quasi-static displacement with phase-field damage",
         ),
     )
 
@@ -282,6 +282,7 @@ def probe_schema() -> SchemaProbe:
         ("thermal_block", "Thermal", "required for thermal / adiabatic JC"),
         ("cohesive_block", "Cohesive", "standalone traction-separation material"),
         ("orientation_block", "orientation", "workflow-backed by demos 22/23"),
+        ("law_block", "Law", "experimental; type: Law, excludes the other constitutive blocks"),
     )
     missing_blocks = [
         field for _, field, _ in _block_axes_spec if field not in MaterialConfig.model_fields
@@ -334,7 +335,7 @@ def probe_schema() -> SchemaProbe:
         "_validate_anisotropic_elastic_requires_total_lagrangian",
         ("total_lagrangian", "anisotropic"),
     )
-    # Monolithic coupling: unconditionally unimplemented, a truly global block.
+    # The per-physics ``coupling: monolithic`` values: a truly global block.
     _reflect_validator_source(
         SimConfig,
         "_validate_no_monolithic_coupling",
@@ -383,12 +384,13 @@ def probe_schema() -> SchemaProbe:
             "rejected on small_strain / updated_lagrangian (Voigt-convention mismatch).",
         ),
         ScopedConstraint(
-            field_path="physics.coupling_mode / thermal.coupling / damage.coupling == 'monolithic'",
+            field_path="physics.thermal.coupling / physics.damage.coupling == 'monolithic'",
             kind="rejected",
-            applies_when="always (monolithic coupling not implemented)",
+            applies_when="always (not implemented)",
             is_global=True,
             validator="_validate_no_monolithic_coupling",
-            detail="monolithic coupling is globally unimplemented; use staggered / sequential.",
+            detail="use staggered / sequential; displacement and phase-field damage are solved "
+            "together by physics.coupling_mode 'monolithic' (experimental).",
         ),
     )
 

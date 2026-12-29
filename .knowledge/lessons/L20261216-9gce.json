@@ -1,0 +1,33 @@
+{
+  "id": "L20261216-9gce",
+  "date_found": "2026-12-15",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-16",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.Cohesive",
+    "file": "libs/ticonstit/src/ticonstit/Cohesive.py",
+    "symbol": "CohesiveLaw.update (viscous branch), CohesiveLaw._check_params; tifem MechanicalOperatorPartial.set_time_increment, strategies.base.time_increment, SimConfig._validate_cohesive_viscosity_route",
+    "line_hint": "ti.static(self._eta_visc_host > 0.0): w from eta/dt or dt/eta (at most 1), d_v = damage_in + w (d - damage_in), tangent w * D_ri + (1 - w) * secant(damage_in); tifem QuasiStaticStrategy._step wraps each attempt in time_increment(op, t - time); assemble_residual / update_operator / commit_step pass self._time_increment"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Review of the cohesive damage-history fix read the viscous branch, which that fix had left alone, and measured it with the law: from d_n = 0 toward a target of 0.5 it returned 0.4545 at dt = 0.1 eta, and its tangent at dt = eta, d_n = 0.5, unloading, was 0.75 K_n against 0.50 K_n by central differences. An external review of the first fix found that dt had been wired into routes without tests, a weight that overflows in f32, and an increment left set between steps."
+  },
+  "symptom": "With eta_visc > 0 the cohesive law relaxed more for shorter steps (the opposite of a viscosity) and returned a tangent that did not match its tractions off the loading branch. In tifem nothing showed: the quasi-static operator passed dt = 0 to force, tangent and history commit (and so did the other routes), which made the branch return the rate-independent damage, so a deck that set eta_visc got no regularization, silently.",
+  "root_cause": "The backward-Euler weights were swapped: tau = eta / dt gave (dt d_n + eta d_target) / (dt + eta) instead of (eta d_n + dt d_target) / (eta + dt). The tangent was patched as a blend of the rate-independent tangent and the undamaged stiffness K instead of being derived; the old-state term is the secant at the committed damage, (1 - d_n) K. The viscous branch had no test, and the only caller passed a constant dt = 0 that hid both defects, since dt was a reserved argument nobody owned.",
+  "fix": "d = d_n + w (d_ri - d_n) with w = dt / (eta + dt), formed from eta/dt or dt/eta (whichever is at most 1) so it cannot overflow: exactly d_n at dt = 0, the rate-independent law as dt / eta grows. An f32 law refuses a positive eta_visc that is not a positive finite f32. The tangent is the derivative at fixed d_n and dt on the smooth branches, w D_ri + (1 - w) S(d_n), with S the secant at the committed damage and K_n in contact. The stored viscous damage stays the irreversibility threshold (unloading example: target 0.8 at dt = eta stores 0.4; unloading to 0.3 holds 0.4). tifem's MechanicalOperatorPartial carries one time increment to force, tangent and commit; the quasi-static strategy sets it for each step attempt (shorter on a cut-back retry) and back to 0 when the attempt ends. A positive eta_visc is refused at validation on explicit dynamics (also with phase field or GTN), implicit dynamics and the thermo-mechanical stagger, which keep 0. eta_visc = 0 compiles the branch away and stays bit for bit (law grid in f32 and f64 and a manager run compared with the previous commit). eta_visc is marked experimental in tifem's schema.",
+  "prevention": "Derive a regularized update and its tangent from the time-discrete equation and test them against independent oracles (closed form, analytic multi-step recurrence, central differences on and off the loading branch, both limits, both dtypes and the ends of their range) before wiring them. Admit a rate-dependent option only on the routes whose force, tangent and commit receive the step's increment and are tested over accepted and failed attempts; refuse it elsewhere at validation. A constant placeholder argument (dt = 0) must not be able to hide a branch, so a reachable option needs a config-to-manager test that shows it changes the result. Regression tests: libs/ticonstit/tests/unit/cohesive/test_cohesive_viscous.py (40 of its first 44 cases fail on the old branch), apps/tifem/tests/integration/cohesive/test_cohesive_viscosity_manager.py (route refusals, cut-back recurrence with both tangent forms), apps/tifem/tests/integration/cohesive/test_cohesive_dcb_viscosity.py.",
+  "references": {
+    "commit": "ae1e03279, a7107c135, 55ba001f7, 37f7bec6c, c2b8e885f, 78728ef5d",
+    "issue": "1422",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L20261215-vq38"
+  ],
+  "notes": "Supersedes nothing; L20261215-vq38 recorded the swapped weights and the inert dt as a separate defect. Cohesive defects outside this fix, independent of viscosity: the thermo-mechanical stagger (quasi-static and implicit-dynamic mechanics) and ExplicitDynamicPFFStrategy._swap_state never call commit_step, so cohesive history is not committed there; the small-strain implicit-dynamic sub-solver treats an elastic-bulk tangent as constant and does not refresh the cohesive tangent; the ungrouped explicit GTN force path (integrator Force_update) omits the cohesive traction while commit_step still runs. CohesiveChen2021 refuses any interface viscosity and is not affected."
+}

@@ -1,0 +1,57 @@
+{
+  "target": "numerixweave-target/1",
+  "revision": 1,
+  "generator": {"name": "hand-written", "version": "1"},
+  "items": [
+    {
+      "kind": "local_residual/1",
+      "name": "ChabocheResidual",
+      "version": "1",
+      "licence": "MIT",
+      "device": "chaboche.py:ChabocheResidual",
+      "parameters": [
+        {
+          "name": "sigma0",
+          "units": "Pa",
+          "min": 0.0,
+          "min_open": true,
+          "doc": "initial yield radius; also the residual scale"
+        },
+        {"name": "Q", "units": "Pa", "min": 0.0, "doc": "saturation of the Voce radius"},
+        {"name": "b", "units": "1", "min": 0.0, "doc": "rate of the Voce radius"},
+        {"name": "C1", "units": "Pa", "min": 0.0, "doc": "modulus of backstress 1"},
+        {"name": "gamma1", "units": "1", "min": 0.0, "doc": "recall of backstress 1"},
+        {"name": "C2", "units": "Pa", "min": 0.0, "doc": "modulus of backstress 2"},
+        {"name": "gamma2", "units": "1", "min": 0.0, "doc": "recall of backstress 2"}
+      ],
+      "less_than": [],
+      "guards": [],
+      "spec": "spec/chaboche.yaml",
+      "reference": "reference/chaboche.json",
+      "sha256": {
+        "chaboche.py": "95adf12027f8fdb51ffd92995c23253128a889c1c00037b16edf0794bf6bff0b",
+        "reference/chaboche.json": "a81565f357d9116bb505d49fb134ad982578378744852cf252057cbc1e79f04a",
+        "spec/chaboche.yaml": "22f6db6aba4aa8e081623d4f2f7755a5399d7010398f54f6f2c3fd4b2a4b41a6"
+      },
+      "n_unknowns": 1,
+      "state": [
+        {"name": "p", "kind": "scalar", "initial": 0.0, "units": "1"},
+        {
+          "name": "X1",
+          "kind": "sym_tensor",
+          "initial": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          "units": "Pa"
+        },
+        {
+          "name": "X2",
+          "kind": "sym_tensor",
+          "initial": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          "units": "Pa"
+        }
+      ],
+      "rate_dependent": false,
+      "tangent_symmetry": "general",
+      "stiffer_than_elastic": false
+    }
+  ]
+}

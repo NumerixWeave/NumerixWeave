@@ -383,3 +383,46 @@ def test_the_memory_query_reads_the_current_context_only():
     assert cuda_memory_info(library=_FakeDriver()) == (3 * GIB, 8 * GIB)
     assert cuda_memory_info(library=_FakeDriver(context=False)) is None
     assert cuda_memory_info(library=_FakeDriver(status=2)) is None
+
+
+class _FakeIntegratedDriver(_FakeDriver):
+    """A driver whose device shares the system memory (or not: ``integrated=0``)."""
+
+    def __init__(self, *, integrated=1, attribute_status=0, **kwargs):
+        super().__init__(**kwargs)
+        self.integrated, self.attribute_status = integrated, attribute_status
+
+    def cuCtxGetDevice(self, device):
+        device._obj.value = 0
+        return 0
+
+    def cuDeviceGetAttribute(self, value, attribute, device):
+        assert attribute == 18  # CU_DEVICE_ATTRIBUTE_INTEGRATED
+        value._obj.value = self.integrated
+        return self.attribute_status
+
+
+@pytest.mark.parametrize(
+    ("driver", "available", "free"),
+    [
+        (_FakeIntegratedDriver(), 7 * GIB, 7 * GIB),  # the file cache counts as free
+        (_FakeIntegratedDriver(), 9 * GIB, 8 * GIB),  # never more than the device has
+        (_FakeIntegratedDriver(), 0, 3 * GIB),  # /proc/meminfo unreadable
+        (_FakeIntegratedDriver(integrated=0), 7 * GIB, 3 * GIB),
+        (_FakeIntegratedDriver(attribute_status=1), 7 * GIB, 3 * GIB),
+    ],
+)
+def test_an_integrated_gpu_counts_reclaimable_system_memory(monkeypatch, driver, available, free):
+    from tifem.utils import _cuda_memory
+
+    monkeypatch.setattr(_cuda_memory, "_available_system_bytes", lambda: available)
+    assert _cuda_memory.cuda_memory_info(library=driver) == (free, 8 * GIB)
+
+
+def test_available_system_bytes(tmp_path):
+    from tifem.utils._cuda_memory import _available_system_bytes
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemFree:  5 kB\nMemAvailable:   12 kB\n", encoding="ascii")
+    assert _available_system_bytes(str(meminfo)) == 12 * 1024
+    assert _available_system_bytes(str(tmp_path / "missing")) == 0

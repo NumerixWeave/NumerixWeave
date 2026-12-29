@@ -23,7 +23,7 @@ def test_tipf_distribution_registers_import_light_descriptor() -> None:
     }
     # The distribution is `nw-` + the import name; the import stays `tipf`.
     assert project["project"]["name"] == "nw-tipf"
-    assert "nw-capabilities>=0.2.0,<0.3" in project["project"]["dependencies"]
+    assert "nw-capabilities>=0.3.0,<0.4" in project["project"]["dependencies"]
     assert project["tool"]["uv"]["build-backend"]["module-name"] == [
         "tipf",
         "tipf_capability_descriptor",
@@ -42,7 +42,7 @@ def test_tipf_descriptor_discovery_imports_no_app_or_heavy_module() -> None:
             name = "tipf"
             group = "numerixweave.capability_providers"
             value = "tipf_capability_descriptor:registration"
-            dist = SimpleNamespace(name="nw-tipf", version="0.1.3")
+            dist = SimpleNamespace(name="nw-tipf", version="0.2.0")
 
         app = ProviderRegistry(entry_points=lambda: (EntryPoint(),)).inventory().apps[0]
         assert app.state is ProviderState.AVAILABLE, app

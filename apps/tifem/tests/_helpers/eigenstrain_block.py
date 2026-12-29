@@ -28,21 +28,29 @@ def bar_nodes(nx: int) -> np.ndarray:
     return np.array([(i, j, k) for i in range(nx + 1) for j in range(2) for k in range(2)], float)
 
 
-def write_bar(path: Path, owners: tuple[int, ...], *, node_sets: bool = False) -> Path:
+def write_bar(
+    path: Path,
+    owners: tuple[int, ...],
+    *,
+    node_sets: bool = False,
+    planes: np.ndarray | None = None,
+) -> Path:
     """``len(owners)`` unit HEX8 along x; element ``e`` belongs to ELSET ``owners[e]``.
 
     ``node_sets`` adds one NSET ``n{n}`` per node (0-based, ``bar_nodes`` order), for
-    prescribing a motion node by node.
+    prescribing a motion node by node. ``planes`` gives the ``len(owners) + 1`` x coordinates
+    of the node planes instead of 0, 1, 2, ...
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     nx = len(owners)
+    planes = [float(p) for p in (range(nx + 1) if planes is None else planes)]
     idx = {}
     nodes = []
     for i in range(nx + 1):
         for j in range(2):
             for k in range(2):
                 idx[(i, j, k)] = len(nodes) + 1
-                nodes.append((float(i), float(j), float(k)))
+                nodes.append((planes[i], float(j), float(k)))
     lines = ["*HEADING", "eigenstrain bar", "*NODE"]
     lines += [f"{n}, {x!r}, {y!r}, {z!r}" for n, (x, y, z) in enumerate(nodes, 1)]
     lines.append("*ELEMENT, TYPE=C3D8")
@@ -64,8 +72,8 @@ def write_bar(path: Path, owners: tuple[int, ...], *, node_sets: bool = False) -
     xyz = np.array(nodes)
     sets = {
         "all": np.arange(len(nodes)),
-        "x0": np.flatnonzero(xyz[:, 0] == 0.0),
-        "x1": np.flatnonzero(xyz[:, 0] == float(nx)),
+        "x0": np.flatnonzero(xyz[:, 0] == planes[0]),
+        "x1": np.flatnonzero(xyz[:, 0] == planes[-1]),
         "y0": np.flatnonzero(xyz[:, 1] == 0.0),
         "z0": np.flatnonzero(xyz[:, 2] == 0.0),
     }
@@ -248,8 +256,8 @@ def bar_config(
     }
 
 
-def build(raw: dict):
-    """Build the manager on a fresh f64 CPU runtime (not run)."""
+def build(raw: dict, *, arch=None):
+    """Build the manager on a fresh f64 runtime (not run); ``arch`` defaults to the CPU."""
     import gc
 
     import taichi as ti
@@ -259,7 +267,9 @@ def build(raw: dict):
 
     gc.collect()
     ti.reset()
-    ti.init(arch=ti.cpu, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN)
+    ti.init(
+        arch=ti.cpu if arch is None else arch, default_fp=ti.f64, **_TI_CACHE, log_level=ti.WARN
+    )
     return UnifiedSimManager(config=SimConfig(**raw))
 
 

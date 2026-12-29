@@ -33,13 +33,17 @@ class Output:
         self.initialize()
 
     def initialize(self):
-        """Zero the homogenized histories and prepare an empty output folder."""
+        """Zero the homogenized histories and prepare an empty output folder.
+
+        ``delete_files``: ``True`` empties the folder, ``False`` refuses one with files, and
+        ``None`` leaves the files, for a run that continues them.
+        """
         self.stress_out.fill(0.0)
         self.D_out.fill(0.0)
         self.strain_out.fill(0.0)
         # exist_ok, not exists-then-create: concurrent lanes sharing one folder race (TOCTOU).
         os.makedirs(self.output_folder, exist_ok=True)
-        if len(os.listdir(self.output_folder)) > 0:
+        if self.delete_files is not None and len(os.listdir(self.output_folder)) > 0:
             if self.delete_files:
                 for f in os.listdir(self.output_folder):
                     full_path = os.path.join(self.output_folder, f)

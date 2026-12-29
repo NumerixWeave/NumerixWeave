@@ -104,3 +104,101 @@ def test_seeded_material_scatter_survives_card_reorder():
         values.append(sim.yield_scale_by_elem.to_numpy())
     np.testing.assert_array_equal(*values)
     assert not np.array_equal(values[0][::2], values[0][1::2])
+
+
+def test_each_card_draws_its_own_stream_in_element_order():
+    """Interleaved cards: the k-th element of a card takes draw k of that card's stream, and a
+    card without scatter keeps the factor 1."""
+    material = np.array([2, 0, 1, 0, 2, 2, 1, 0, 1, 2, 0], dtype=np.int32)
+    cards = [
+        _scatter_card(yield_scatter_halfwidth=0.2, yield_scatter_seed=71),
+        _scatter_card(),
+        _scatter_card(yield_scatter_halfwidth=0.1, yield_scatter_seed=103),
+    ]
+    expected = np.ones(len(material))
+    for index, width, seed in ((0, 0.2, 71), (2, 0.1, 103)):
+        draws = np.random.default_rng(seed).random(int((material == index).sum()))
+        for draw, element in zip(draws, np.flatnonzero(material == index), strict=True):
+            expected[element] = 1.0 + width * (2.0 * draw - 1.0)
+    sim = SimpleNamespace()
+    cf._populate_yield_scale_field(
+        sim=sim,
+        config=SimpleNamespace(materials=cards),
+        ti_type=ti.f64,
+        mat_id_src=material,
+        nelm=len(material),
+    )
+    np.testing.assert_array_equal(sim.yield_scale_by_elem.to_numpy(), expected)
+
+
+def _scatter_card(**scatter) -> SimpleNamespace:
+    card = {
+        "yield_scatter_std": 0.0,
+        "yield_scatter_halfwidth": 0.0,
+        "yield_scatter_seed": 20230105,
+    }
+    return SimpleNamespace(**{**card, **scatter})
+
+
+def _scale(card, nelm: int, element_ids=None, count=None) -> np.ndarray:
+    sim = SimpleNamespace()
+    cf._populate_yield_scale_field(
+        sim=sim,
+        config=SimpleNamespace(materials=[card]),
+        ti_type=ti.f64,
+        mat_id_src=np.zeros(nelm, dtype=np.int32),
+        nelm=nelm,
+        global_element_ids=element_ids,
+        global_elements=count,
+    )
+    return sim.yield_scale_by_elem.to_numpy().reshape(-1)
+
+
+SCATTERS = pytest.mark.parametrize(
+    "scatter", [{"yield_scatter_halfwidth": 0.2}, {"yield_scatter_std": 0.4}]
+)
+
+
+@SCATTERS
+@pytest.mark.parametrize("chunk", [1, 7, 64, 1000])
+def test_the_chunked_stream_is_the_one_shot_stream(monkeypatch, scatter, chunk):
+    """The factors are those of one draw of the whole mesh, whatever the chunk length."""
+    monkeypatch.setattr(cf, "_YIELD_DRAW_CHUNK", chunk)
+    count = 257
+    rng = np.random.default_rng(20230105)
+    if "yield_scatter_halfwidth" in scatter:
+        expected = 1.0 + 0.2 * (2.0 * rng.random(count) - 1.0)
+    else:
+        expected = np.clip(
+            1.0 + 0.4 * rng.standard_normal(count), cf._YIELD_SCALE_LO, cf._YIELD_SCALE_HI
+        )
+    np.testing.assert_array_equal(_scale(_scatter_card(**scatter), count), expected)
+
+
+@SCATTERS
+def test_pieces_of_a_mesh_hold_the_serial_field(monkeypatch, scatter):
+    """Interleaved pieces, one of them empty over whole chunks, take the serial bits."""
+    monkeypatch.setattr(cf, "_YIELD_DRAW_CHUNK", 16)
+    count = 101
+    card = _scatter_card(**scatter)
+    serial = _scale(card, count)
+    ids = np.arange(count)
+    tail = ids >= 70
+    pieces = (ids[~tail & (ids % 3 != 0)], ids[~tail & (ids % 3 == 0)], ids[tail])
+    np.testing.assert_array_equal(np.sort(np.concatenate(pieces)), ids)
+    for piece in pieces:
+        np.testing.assert_array_equal(_scale(card, len(piece), piece, count), serial[piece])
+
+
+def test_scatter_on_a_piece_refuses_several_cards():
+    cards = [_scatter_card(yield_scatter_std=0.1), _scatter_card(yield_scatter_std=0.1)]
+    with pytest.raises(ValueError, match="exactly one material card"):
+        cf._populate_yield_scale_field(
+            sim=SimpleNamespace(),
+            config=SimpleNamespace(materials=cards),
+            ti_type=ti.f64,
+            mat_id_src=np.zeros(2, dtype=np.int32),
+            nelm=2,
+            global_element_ids=np.array([0, 2]),
+            global_elements=4,
+        )

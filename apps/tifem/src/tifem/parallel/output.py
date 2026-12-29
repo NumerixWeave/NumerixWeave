@@ -1,4 +1,4 @@
-"""Sharded output of a centroid-slab run: per-rank directories, partition shards, run records.
+"""Sharded output of a decomposed run: per-rank directories, partition shards, run records.
 
 Every rank writes its field output with the usual output manager into its own directory,
 ``output.directory / rank<k:04d>`` (:func:`tifem.parallel.local_mesh.local_config` points the
@@ -29,10 +29,10 @@ rank and placing them at their global IDs rebuilds a global nodal field; element
 placed by ``global_element_ids`` alone, since each element is on one rank.
 
 Shard index (JSON, ``format`` :data:`INDEX_FORMAT`, ``format_version`` :data:`FORMAT_VERSION`):
-``decomposition``, ``axis``, ``size``, ``global_nodes`` (nodes touched by an element),
-``global_elements``, ``output_format``, and ``ranks``: per rank in rank order its
-``directory``, ``partition`` file (relative to ``output.directory``), ``nodes``,
-``owned_nodes`` and ``elements``.
+``decomposition``, ``axis`` (null for ``recursive_bisection``), ``size``, ``global_nodes``
+(nodes touched by an element), ``global_elements``, ``output_format``, and ``ranks``: per rank
+in rank order its ``directory``, ``partition`` file (relative to ``output.directory``),
+``nodes``, ``owned_nodes`` and ``elements``. The format is the same for every decomposition.
 
 Run records (JSON): ``parallel.json`` (decomposition, axis, rank count, global counts, the
 element and owned-node count of every rank, transport, debug settings) and
@@ -110,9 +110,10 @@ def write_shard_index(
     directory: Path | str,
     entries: Sequence[Mapping[str, Any]],
     *,
-    axis: int,
+    axis: int | None,
     global_elements: int,
     output_format: str,
+    decomposition: str = "centroid_slab",
 ) -> Path:
     """Write ``shards_index.json`` from every rank's shard entry, in rank order (rank 0).
 
@@ -129,8 +130,8 @@ def write_shard_index(
     index = {
         "format": INDEX_FORMAT,
         "format_version": FORMAT_VERSION,
-        "decomposition": "centroid_slab",
-        "axis": AXIS_NAMES[int(axis)],
+        "decomposition": decomposition,
+        "axis": None if axis is None else AXIS_NAMES[int(axis)],
         "size": len(entries),
         "global_nodes": sum(int(entry["owned_nodes"]) for entry in entries),
         "global_elements": int(global_elements),
@@ -154,9 +155,10 @@ def publish_partition_output(
     directory: Path | str,
     local: LocalMesh,
     *,
-    axis: int,
+    axis: int | None,
     global_elements: int,
     output_format: str,
+    decomposition: str = "centroid_slab",
 ) -> list[dict[str, Any]]:
     """Collectively write every rank's partition shard, then the index on rank 0.
 
@@ -184,6 +186,7 @@ def publish_partition_output(
                 axis=axis,
                 global_elements=global_elements,
                 output_format=output_format,
+                decomposition=decomposition,
             )
         except Exception as exc:  # reported to every rank by _agree
             outcome = (f"{type(exc).__name__}: {exc}", None)
@@ -212,6 +215,7 @@ def write_rank_record(
         "local_rank": int(getattr(ctx, "local_rank", 0)),
         "hostname": socket.gethostname(),
         "transport": ctx.transport_name,
+        "reductions": getattr(ctx, "reduction_route", "host"),
         "nodes": len(local.node_ids),
         "owned_nodes": int(np.count_nonzero(owned)),
         "ghost_nodes": int(np.count_nonzero(~owned)),
@@ -230,10 +234,11 @@ def write_run_record(
     ctx: Any,
     entries: Sequence[Mapping[str, Any]],
     *,
-    axis: int,
+    axis: int | None,
     global_elements: int,
     check_ghosts: int,
     debug: bool,
+    decomposition: str = "centroid_slab",
     extra: Mapping[str, Any] | None = None,
 ) -> Path:
     """Write ``parallel.json`` with the run-level facts (rank 0).
@@ -241,14 +246,15 @@ def write_run_record(
     ``entries`` are the shard entries :func:`publish_partition_output` returns.
     """
     record: dict[str, Any] = {
-        "decomposition": "centroid_slab",
-        "axis": AXIS_NAMES[int(axis)],
+        "decomposition": decomposition,
+        "axis": None if axis is None else AXIS_NAMES[int(axis)],
         "size": int(ctx.size),
         "global_nodes": sum(int(entry["owned_nodes"]) for entry in entries),
         "global_elements": int(global_elements),
         "elements_per_rank": [int(entry["elements"]) for entry in entries],
         "owned_nodes_per_rank": [int(entry["owned_nodes"]) for entry in entries],
         "transport": ctx.transport_name,
+        "reductions": getattr(ctx, "reduction_route", "host"),
         "check_ghosts": int(check_ghosts),
         "debug": bool(debug),
     }
@@ -267,6 +273,19 @@ def manager_writes_run_metadata(config: Any) -> bool:
     return getattr(parallel, "decomposition", "none") == "none"
 
 
+def _law_records(config: Any) -> list[dict[str, Any]]:
+    from tifem.Sim_managers.config.predicates import is_user_law_card
+
+    cards = [card for card in getattr(config, "materials", None) or () if is_user_law_card(card)]
+    if not cards:
+        return []
+    from tifem.Sim_managers.config.schema import _resolve_user_law
+    from tifem.Sim_managers.factories.material_factory import user_law_record
+
+    resolved = [(card.id, _resolve_user_law(card)) for card in cards]
+    return [user_law_record(id_, law) for id_, law in resolved if law is not None]
+
+
 def write_run_metadata(directory: Path | str, ctx: Any, config: Any) -> Path | None:
     """Write ``run_metadata.json`` under the run's top output directory (rank 0); else ``None``.
 
@@ -274,6 +293,7 @@ def write_run_metadata(directory: Path | str, ctx: Any, config: Any) -> Path | N
     :func:`tifem.parallel.local_mesh.local_config`, so the list does not depend on which
     conditions a piece dropped. The keys are those of a serial run (``app``, ``config_name``,
     ``experimental_options``); a decomposed config always lists ``parallel.decomposition``.
+    ``laws`` lists the law of each Law card, resolved from the card, as the manager does.
     The caller warns about the options once, as the manager does; this only writes.
     """
     if not is_root(ctx):
@@ -285,6 +305,11 @@ def write_run_metadata(directory: Path | str, ctx: Any, config: Any) -> Path | N
         "config_name": config.name,
         "experimental_options": list(experimental_options_in_use(config)),
     }
+    if getattr(config, "allow_pfczm_nonconvex_onset", False):
+        metadata["allow_pfczm_nonconvex_onset"] = True
+    laws = _law_records(config)
+    if laws:
+        metadata["laws"] = laws
     return _write_json(Path(directory) / RUN_METADATA_FILE, metadata)
 
 

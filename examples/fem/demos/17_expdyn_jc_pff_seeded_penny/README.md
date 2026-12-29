@@ -6,7 +6,7 @@ The **true Total-Lagrangian** counterpart of demo 14. Same `impact_bar`
 geometry, Johnson-Cook material, seeded penny crack, and explicit
 central-difference loop — the only physics change is `formulation:
 total_lagrangian`, so the explicit internal force is assembled on the
-reference configuration (corotational PK2, §A5 explicit note). Demo 14 ran
+reference configuration (corotational PK2). Demo 14 ran
 small-strain.
 
 * **Mesh.** Same `impact_bar` (5 × 5 × 50 mm) as demos 12/14. The `meshes/`

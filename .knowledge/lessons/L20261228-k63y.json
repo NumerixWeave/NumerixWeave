@@ -1,0 +1,31 @@
+{
+  "id": "L20261228-k63y",
+  "date_found": "2026-12-25",
+  "date_fixed": "2026-12-25",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.linear.fgmres",
+    "file": "libs/tisolvers/src/tisolvers/linear/fgmres.py",
+    "symbol": "FGMRESSolver",
+    "line_hint": "state[6] = 2: the basis is frozen when the estimated residual meets the tolerance"
+  },
+  "found_by": {
+    "type": "development",
+    "trigger": "tifft plasticity runs with linear_solver: fgmres and Newton steps; the default cg is not affected."
+  },
+  "symptom": "tifft with fgmres and Newton steps gave strain fields that were not compatible and a wrong plastic strain: 0.0098 to 0.0117 instead of 0.0090 at the peak of a small two-phase cell. Every linear solve reported convergence with a small true residual.",
+  "root_cause": "The projected operator of the periodic problem is singular but consistent. FGMRES ran each restart block to its end, also after the solution was found. The further basis vectors were rounding errors scaled to unit length; on a singular system they lie in the null space, so the solution received an arbitrary part there. The residual cannot show it, because the operator maps that part to zero. The next nonlinear step uses the strain itself, so the part changes the result.",
+  "fix": "FGMRES ends its basis when the estimated residual meets the tolerance, as GMRES does. The true residual still decides convergence.",
+  "prevention": "For a singular consistent operator a small residual does not prove the solution. Test the part of the solution in the null space, or the distance from the least-norm solution, for every Krylov solver that may serve a periodic or projected operator: libs/tisolvers/tests/regression/linear/test_fgmres_null_space.py. In an FFT solver also check that the strain is compatible. A fixed-length Krylov block must stop adding vectors once the estimate meets the tolerance.",
+  "references": {
+    "commit": "50df603e6",
+    "issue": "",
+    "pr": "1494",
+    "plan": ""
+  },
+  "related": [],
+  "notes": ""
+}

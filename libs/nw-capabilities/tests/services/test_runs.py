@@ -8,7 +8,12 @@ from typing import Any
 
 import pytest
 
-from nw_capabilities.contracts import DocumentEnvelope, SemanticVersion
+from nw_capabilities.contracts import (
+    DocumentEnvelope,
+    DocumentSource,
+    SemanticVersion,
+    SourceFormat,
+)
 from nw_capabilities.services import ServiceBoundaryError, ServicePolicy
 from nw_capabilities.services.runs import RunPreparationService
 
@@ -123,8 +128,72 @@ def test_prepare_run_crash_uses_the_stable_provider_envelope(registry_for: Any) 
     assert raised.value.error.details["exception_type"] == "ValueError"
 
 
+def test_a_refused_document_answers_422_and_leaves_the_app_available(registry_for: Any) -> None:
+    service = _service(
+        registry_for,
+        "refusing-prepare-run",
+        "refusing_prepare_run_registration",
+    )
+    before = service.registry.inventory()
+
+    with pytest.raises(ServiceBoundaryError) as raised:
+        service.prepare_run("refusing-prepare-run", _document("refusing-prepare-run"))
+
+    error = raised.value.error
+    assert raised.value.status_code == 422
+    assert error.code == "run_refused"
+    assert error.pointer == ""
+    assert error.details["reason"] == "the mesh file is missing"
+    assert error.details["request_pointer"] == "/document/authored/mesh/file"
+    (finding,) = error.details["diagnostics"]
+    assert finding["code"] == "mock.run.input_missing"
+    assert finding["pointer"] == "/mesh/file"
+    assert finding["scope"] == "document"
+    assert service.registry.inventory() == before
+
+
+def test_run_preparation_has_a_time_limit_of_its_own(registry_for: Any, start_worker: Any) -> None:
+    service = _service(
+        registry_for,
+        "slow-prepare-run",
+        "slow_prepare_run_registration",
+        provider_timeout_seconds=0.02,
+    )
+    start_worker(service.registry, "slow-prepare-run")
+
+    assert service.prepare_run("slow-prepare-run", _document("slow-prepare-run")).argv
+    default = ServicePolicy()
+    assert default.run_preparation_timeout_seconds > default.provider_timeout_seconds
+
+
+def test_a_path_with_dots_is_judged_by_where_it_leads(registry_for: Any, tmp_path: Path) -> None:
+    (tmp_path / "cases/meshes").mkdir(parents=True)
+    (tmp_path / "cases/study").mkdir()
+    service = _service(
+        registry_for,
+        "mockapp",
+        "mock_registration",
+        allowed_roots=(tmp_path / "cases",),
+        provider_directory=tmp_path / "cases",
+    )
+
+    def prepare(resource: str) -> Any:
+        document = _document(authored={"mode": "demo", "resource_path": resource})
+        source = DocumentSource(
+            format=SourceFormat.JSON, path=str(tmp_path / "cases/study/case.json")
+        )
+        return service.prepare_run("mockapp", document.model_copy(update={"source": source}))
+
+    assert prepare("../meshes/part.inp").argv
+    for outside in ("../../part.inp", "../../cases-of-others/part.inp"):
+        with pytest.raises(ServiceBoundaryError) as raised:
+            prepare(outside)
+        assert raised.value.error.code == "path_outside_allowed_root", outside
+
+
 def test_timed_out_prepare_run_cannot_complete_a_delayed_side_effect(
     registry_for: Any,
+    start_worker: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -134,9 +203,9 @@ def test_timed_out_prepare_run_cannot_complete_a_delayed_side_effect(
         registry_for,
         "delayed-prepare-run-side-effect",
         "delayed_prepare_run_side_effect_registration",
-        provider_timeout_seconds=0.02,
+        run_preparation_timeout_seconds=0.02,
     )
-    service.registry.inventory()
+    start_worker(service.registry, "delayed-prepare-run-side-effect")
 
     started = time.monotonic()
     with pytest.raises(ServiceBoundaryError) as raised:

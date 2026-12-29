@@ -71,10 +71,13 @@ Tet4, Tet10**.
 
 !!! warning "Known gaps (stated up front)"
     - **GTN porous damage** is shipped (integrator
-      `FE_integrator_Disp_GTN.py`, demos 04 / 04b, regression tests). The one
-      remaining caveat: the implicit Aravas consistent-tangent path stalls at
-      void nucleation, so the robust route is the rate-tangent corrector
-      (`update_flag: rate_tangent`, `corrector: newton_sbar`).
+      `FE_integrator_Disp_GTN.py`, demos 04 / 04b, regression tests). The
+      Peirce–Needleman rate tangent (`update_flag: rate_tangent`) is admitted
+      with `analysis_type: explicit_dynamic` only; quasi-static and
+      implicit-dynamic runs are refused with it and use the implicit Aravas
+      return map (`update_flag: implicit`). Under a Newton solve the rate
+      tangent's plastic strain and void fraction do not converge with the load
+      step. Demo 04b's recorded results predate this and must be regenerated.
     - **Updated-Lagrangian** is a placeholder; the shipped finite-strain path
       is total-Lagrangian.
     - **Contact is a frictionless rigid wall only.** A velocity Dirichlet BC
@@ -84,7 +87,8 @@ Tet4, Tet10**.
     - The **MCV hyperbolic heat equation** ships as the experimental
       `solver.thermal.type: implicit_mcv`; every thermal material needs
       `Thermal.tau_relaxation`, and all active domains must share one value
-      (#1000). The default conduction model is Fourier (parabolic).
+      (#1000). It runs thermal-only or with dynamics and is refused with
+      quasi-static mechanics. The default conduction model is Fourier (parabolic).
 
 ## The demo matrix
 
@@ -392,16 +396,19 @@ The implicit classical GTN route (`damage.model: gtn`, implicit return map) uses
 with the Jacobians of the porous return. The return solves
 $R_1=\Delta E_p\,\partial_q\Phi-\Delta E_q\,\partial_p\Phi=0$, $R_2=\Phi=0$ for the volumetric
 and deviatoric plastic increments, with $p=p_{tr}-K\Delta E_p$, $q=q_{tr}-3\mu\Delta E_q$, the
-matrix hardening lagged at the start-of-step matrix strain, and the porosity
+matrix flow stress at the matrix strain and rate of the end of the step, and the porosity
 $f=f_n+(1-f_n)\Delta E_p+A\,\Delta\varepsilon_M+B(u)\max(u-\chi,0)$ (growth, strain nucleation,
 stress nucleation). The stress $\boldsymbol\sigma=(q/q_{tr})\,\mathbf{S}_{tr}+p\,\mathbf{I}$
 is differentiated by the implicit-function theorem on the converged system, at fixed
-start-of-step porosity, matrix strain, temperature and nucleation maximum; with a
-rate-dependent matrix the fixed point of the matrix strain rate is part of that system. The
+start-of-step porosity, matrix strain, temperature and nucleation maximum; the equation that
+fixes the matrix strain increment, and with it the flow stress, is part of that system. The
 carried stress acts through the trial stress and, with stress nucleation, through its mean in
 the nucleation threshold, so the law returns both Jacobians itself
-(`GTN_Uni.constitutive_model.implicit_update_jacobians`). Elastic and coalesced points return the
-trial stress and are differentiated as such. The derivative is exact up to the residual the
+(`GTN_Uni.constitutive_model.implicit_update_jacobians`). Elastic points return the
+trial stress and are differentiated as such. A coalesced point flows on the surface of its limit
+porosity at the strength it has at the start of the step (`GTN.coalescence_drop_strain`) and is
+differentiated on that surface; the assembled tangent adds $10^{-6}$ of the elastic stiffness
+there. The derivative is exact up to the residual the
 local return stops at: with the default local tolerance ($10^{-6}$ on the yield function) the
 assembled tangent matches central differences to about $5\cdot10^{-7}$, with the return
 converged to round-off to $6\cdot10^{-10}$. The tolerance is set per material by
@@ -710,7 +717,9 @@ heat *input* $-q_{rad}A$ in the residual convention $R=KT-Q-f_{ext}$; its face a
     `solver.thermal.type: implicit_mcv` (Newmark in time, `mcv_beta` /
     `mcv_gamma`, with $2\beta\ge\gamma\ge1/2$ enforced). Every active thermal
     material needs `Thermal.tau_relaxation`, and all active domains must share
-    one value: unequal relaxation times are refused (#1000). No demo here uses
+    one value: unequal relaxation times are refused (#1000). Quasi-static
+    mechanics refuses it, because that stagger steps the temperature by backward
+    Euler; use it thermal-only or with dynamics. No demo here uses
     it; the demos run the Fourier model above, its $\tau_q\to0$ limit.
 
     $$
@@ -735,6 +744,8 @@ whole capability set, not only the deck.
 | GTN porous-plasticity round bar (explicit + quasi-static) | `examples/fem/demos/04_gtn_round_bar` · `examples/fem/demos/04b_gtn_round_bar_quasistatic` · `ticonstit` GTN | shipped |
 | quench block (transient thermo-mechanics) | `examples/fem/demos/05_*` | shipped (Fourier) |
 | cohesive-interface (traction–separation) | `examples/fem/demos/24_cohesive_interface` · `ticonstit` CohesiveLaw | shipped |
+| rigid rollers, arc-length path following, pre-cracked cohesive interfaces (laminate delamination tests) | `examples/fem/demos/29_ilss_short_beam` · `examples/fem/demos/30_curved_beam_four_point` | experimental (`allow_experimental: true`) |
+| a law with its own state (`type: Law`, Chaboche kinematic hardening), cyclic, checked against the material-point driver | `examples/fem/demos/31_chaboche_cyclic_cube` · `ticonstit.user_law` | experimental (`allow_experimental: true`) |
 | Neo-Hookean hyperelasticity | `ticonstit` elasticity | shipped |
 | implicit-dynamic Newmark integration | `tifem` strategies | shipped (demo 11 here) |
 | MINRES / BiCGSTAB / GMRES, PDAS+CG damage | `tisolvers` | shipped |
@@ -771,9 +782,12 @@ traces (static graph + runtime construction/initialize overlay).
 | 22 | `examples/fem/demos/22_layered_ply_orientation` | `config.yaml` | hybrid (regenerating) |
 | 23 | `examples/fem/demos/23_oriented_fibre_hgo` | `config.yaml` | hybrid (regenerating) |
 | 25 | `examples/fem/demos/25_zhang2023_plate_impact_spall` | `config.yaml`, `config_ss304l.yaml` | — (not generated yet) |
-| 26 | `examples/fem/demos/26_zhang2023_expanding_shell` | `config.yaml` (quick), `config_2d.yaml`, `config_3d.yaml` | — (not generated yet) |
+| 26 | `examples/fem/demos/26_zhang2023_expanding_shell` | `config.yaml` (quick), `config_2d.yaml`, `config_3d.yaml`, `config_3d_ranks.yaml` (several GPUs, experimental) | — (not generated yet) |
 | 27 | `examples/fem/demos/27_composite_boxel_perfect_bond` | `config.yaml` | — (not generated yet) |
 | 28 | `examples/fem/demos/28_composite_boxel_chen_interface` (experimental, see [composite boxels](composite-boxel-interface.md)) | `config.yaml` | — (not generated yet) |
+| 29 | `examples/fem/demos/29_ilss_short_beam` (experimental) | `config.yaml`, `config_indirect.yaml`, `config_precrack.yaml` | — (not generated yet) |
+| 30 | `examples/fem/demos/30_curved_beam_four_point` (experimental) | `config.yaml`, `config_indirect.yaml`, `config_precrack.yaml` | — (not generated yet) |
+| 31 | `examples/fem/demos/31_chaboche_cyclic_cube` (experimental) | `config.yaml`, `config_quasi_static.yaml` | — (not generated yet) |
 
 The per-demo chapters below follow the guide's pairing order so the
 small-strain / total-Lagrangian companions sit together.
@@ -878,9 +892,10 @@ TI_BACKEND=cuda uv run python examples/fem/demos/12_expdyn_tl_jc_coupled_pff/run
 ```
 
 The shipped config couples this with element erosion (`mode: delete`) and an
-`after_ramp: contact` rigid wall; ASB `Gc = 1.6e4` J/m^2 starts the band at 6.55-7.45 us
-(`eps_p` 0.27-0.29 in the impact layer). Its energy ledger closes to round-off once the wall's
-impact loss `E_wall` (8.1 J of the 196 J impact) is booked; numbers in the demo README.
+`after_ramp: contact` rigid wall; with ASB `Gc = 1.1e4` J/m^2 the band forms at 5.55 us
+(`eps_p` 0.29-0.31 in the impact layer; damage starts at 3.50 us, measured 2026-12-25). Its
+energy ledger closes to round-off once the wall's impact loss `E_wall` (13.9 J of the 196 J
+impact) is booked; numbers and the choice of `Gc` are in the demo README.
 
 Validation: `apps/tifem/tests/regression/test_demo12_coupled.py`.
 
@@ -1154,6 +1169,72 @@ TI_BACKEND=cuda uv run python examples/fem/demos/26_zhang2023_expanding_shell/ru
 
 Validation: `apps/tifem/tests/regression/test_demo26_zhang2023_expanding_shell.py`.
 
+## Demo 29 — Short-Beam Interlaminar Shear, Rigid Rollers and Arc Length
+
+**Kinematics**: total-Lagrangian · pairs with **demo 30**.
+**Source**: `examples/fem/demos/29_ilss_short_beam/config.yaml`.
+
+A unidirectional laminate in ASTM D2344 proportions (thickness 4 mm, span 16 mm,
+768 HEX8) in 3-point bending: one orthotropic elastic card, a cohesive `bk`
+interface at the midplane (`mesh.cohesive_block`), a loading nose and two
+supports as rigid frictionless rollers (`contact.rollers`), and arc-length path
+following (`solver.path: arc_length`) with dissipation control
+(`control.type: dissipation`: a start control until the interface dissipates,
+then the dissipated energy) and the sparse direct solve, to trace the
+snap-back after the peak down to 80 % of the peak load. The start control as
+written is the mean slip of the two halves over the midplane; `run.py --control`
+replaces it by roller displacement control (`load_factor`) or by the slip at
+the beam ends (see the demo README). `config_indirect.yaml` keeps the slip
+control alone; it stalls at the peak. `config_precrack.yaml` starts with part
+of the midplane delaminated (`mesh.precrack_block`). All configs set
+`allow_experimental: true`. `gen_mesh.py` builds the split mesh with
+`tiprpo.pre.mesh`; `--interfaces all` puts a cohesive interface between every
+pair of plies. `postprocess.py` compares the initial stiffness with a
+Timoshenko beam (laminate shear modulus), checks the onset of interface damage
+against the interface law, reports the short-beam strength
+0.75 P_max/(b h) beside the interface shear strength, and checks that the
+load drop was traced.
+
+```bash
+uv run python examples/fem/demos/29_ilss_short_beam/run.py
+uv run python examples/fem/demos/29_ilss_short_beam/run.py \
+  examples/fem/demos/29_ilss_short_beam/config_precrack.yaml
+uv run python examples/fem/demos/29_ilss_short_beam/run.py --control roller_travel
+uv run python examples/fem/demos/29_ilss_short_beam/postprocess.py
+```
+
+## Demo 30 — Curved Laminate in 4-Point Bending, Delamination in the Bend
+
+**Kinematics**: total-Lagrangian · pairs with **demo 29**.
+**Source**: `examples/fem/demos/30_curved_beam_four_point/config.yaml`.
+
+A 90° curved unidirectional laminate with two straight legs (inner radius
+6.4 mm, thickness 4 mm, 1664 HEX8) opened by four rigid rollers in the style of
+ASTM D6415. The material frame of the single orthotropic card follows the bend
+through `orientation.palette` (one rotation per mesh region), all seven ply
+interfaces carry cohesive elements, and the path follows dissipation control
+(a start control until the interfaces dissipate, then the dissipated energy)
+with the sparse direct solve; GMRES with the diagonal preconditioner does not
+get past zero load on this specimen (README, Cost). The start control as
+written is the mean opening of the interfaces over the bend; `run.py --control`
+replaces it by roller displacement control or by the thickness change at the
+apex. `config_indirect.yaml` keeps the opening control alone.
+`config_precrack.yaml` starts with one interface delaminated around the apex.
+All configs set `allow_experimental: true`.
+`postprocess.py` forms the moment per unit width from the roller forces,
+compares the radial stress through the thickness at the apex with Lekhnitskii's
+closed form for a cylindrically orthotropic curved beam (peak and its radius),
+checks the moment at the first interface damage against the interface normal
+strength, reports the peak load, and checks that the load drop was traced.
+
+```bash
+uv run python examples/fem/demos/30_curved_beam_four_point/run.py
+uv run python examples/fem/demos/30_curved_beam_four_point/run.py \
+  examples/fem/demos/30_curved_beam_four_point/config_precrack.yaml
+uv run python examples/fem/demos/30_curved_beam_four_point/run.py --control roller_travel
+uv run python examples/fem/demos/30_curved_beam_four_point/postprocess.py
+```
+
 ## Demo 22 — Layered-Ply Orthotropic Elastic, Per-Ply Orientation
 
 **Kinematics**: total-Lagrangian · pairs with **demo 23** (HGO fibre variant).
@@ -1185,7 +1266,7 @@ $$
 
 Under uniaxial X-stretch all fibres lie in the X–Y plane, so each ply's fibre
 angle is visible: the 0° ply (fibre ‖ X) is stiffest, the 90° ply (fibre ‖ Y)
-softest, and the σ_xx ratio between them is ≈ 15:1. Configured path: TL
+softest, and the σ_xx ratio between them is ≈ 16:1. Configured path: TL
 quasi-static, 5 Newton–Krylov steps (CG + diagonal), left face clamped in X.
 
 ```bash

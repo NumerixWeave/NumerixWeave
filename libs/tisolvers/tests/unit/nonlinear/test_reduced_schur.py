@@ -1244,6 +1244,19 @@ def test_the_load_solve_has_its_own_cap_reported():
     assert default.krylov_maxiter_load == default.krylov_maxiter
 
 
+def test_step_norm_keeps_a_nan():
+    """The step is refused on ``isfinite(norm)``, so a NaN entry must reach the norm."""
+    import tisolvers.nonlinear.reduced_schur as rs
+
+    x = ti.field(ti.f64, shape=4)
+    x.from_numpy(np.array([0.5, -1.7e308, 1.7e308, 0.0]))
+    assert rs._norm_inf(x) == 1.7e308
+    x[1] = np.nan
+    assert np.isnan(rs._norm_inf(x))
+    x[1] = -np.inf
+    assert not np.isfinite(rs._norm_inf(x))
+
+
 def test_reduction_scratch_is_rebuilt_after_taichi_reset(taichi_suite_init):
     """``ti.reset()`` + ``ti.init()`` never hands a reduction a field of the old program.
 

@@ -75,6 +75,11 @@ use. The gmsh meshes need gmsh, which the workspace `dev` group installs
 Tests that need a gmsh mesh skip without gmsh, or fail with `NW_REQUIRE_GMSH=1`
 (see `docs/testing_strategy.md`).
 
+The meshes of demos 02 and 04 (also read by 04b) depend on the processor
+(`"processor_dependent": true` in the manifest). The results in the READMEs come from the
+mesh built on arm64; on another processor the tool prints a note, and small differences
+are expected.
+
 Rebuild a canonical geometry at another element size:
 
 ```bash
@@ -116,7 +121,7 @@ uv run python tools/check_dependency_graph.py --json
 
 The checker evaluates core and optional dependencies for every library,
 application, and bundle. It also requires bounded requirements between members
-(`nw-ticonstit>=0.18.0,<0.19`, `INV-DG-4`), code-free bundles (`INV-DG-5`) and
+(`nw-ticonstit>=0.20.0,<0.21`, `INV-DG-4`), code-free bundles (`INV-DG-5`) and
 nw-engine in the base dependencies of the sole bundle. It checks the bundle by directory
 even though it is outside the development workspace (`INV-DG-6`).
 

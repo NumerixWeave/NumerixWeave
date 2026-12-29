@@ -18,53 +18,24 @@
 #   post-scale displacement in meters, NOT millimetres.
 #
 # ---------------------------------------------------------------------------
-# CALIBRATION CASCADE OUTCOME (Task P4-3, G3): cascade STEP 3 succeeded.
+# GTN STRESS UPDATE: the implicit (Aravas) return map.
+#   Quasi-static and implicit-dynamic runs refuse GTN.update_flag: rate_tangent.
+#   The Peirce-Needleman rate tangent is an explicit-dynamic update; under a
+#   quasi-static Newton solve of a notched bar it gave equivalent plastic
+#   strains far above the implicit result (above 1 at hundreds of Gauss points,
+#   against 0.027) and a void fraction that did not converge as the load step
+#   was refined.
 #
-#   Steps 1 & 2 (GTN.update_flag: implicit, Aravas consistent tangent) FAILED
-#   the "Newton converges for the run's steps" requirement: the implicit Aravas
-#   consistent tangent + Armijo line search stalls the moment void growth
-#   engages — at NUCLEATION ONSET, not near the fc=0.15 coalescence threshold
-#   (Risk R2 materialised earlier than expected). A dry-run sweep on a hermetic
-#   throat reproducer (1×1×4 HEX8 column == the quarter-symmetry bar reduced to
-#   an axially pulled column) found:
-#     Step 1 (implicit, 3–10% strain, 20 steps): only 2–6 / 20 steps converge;
-#            porosity bounces erratically once growth begins.
-#     Step 2 (implicit, smaller increments, 60–100 steps): still only 8–11 of
-#            60–100 steps converge — smaller increments DELAY but do not prevent
-#            the stall. Both Steps 1 & 2 are insufficient (documented per R2).
-#   Step 3 (GTN.update_flag: rate_tangent + corrector: newton_sbar) CONVERGED
-#            ALL 20 steps at ~5% nominal strain with MONOTONIC porosity growth
-#            from the 1e-4 seed to ~7.4e-3 (peak f << the 0.10 sub-coalescence
-#            cap, << fc=0.15). This is the explicit Peirce–Needleman rate tangent
-#            with the PHICHK σ̄-Newton drift corrector (issue #531); its inner
-#            σ̄-Newton iteration cap is 30 (GTN_Uni.py max_iter=30 default).
-#   => the demo therefore uses cascade Step 3 (rate_tangent + newton_sbar).
+# ---------------------------------------------------------------------------
+# PRESCRIBED LOAD (capped): loaded_end z-displacement = 6.0e-5 m
+#   => ~0.3% nominal axial strain on the ~0.020 m bar, applied over n_steps=30
+#      => 2.0e-6 m per step. The notched throat concentrates strain far above the
+#   nominal value: it becomes fully plastic, and the void fraction there grows
+#   from 1.0e-4 to about 1.5e-4 (README.md, "Expected results").
 #
-#   REAL-MESH throat cliff (why `end` is small here, not 5% nominal):
-#     The 04b mesh is a SHARP notched bar — the throat concentrates strain far
-#     above the nominal value, so the real-mesh convergent window is much
-#     narrower than the uniform reproducer column. Real-mesh dry runs found:
-#       per-step <= 3.0e-6 m  -> converges (near-elastic at the throat)
-#       per-step >= 5.0e-6 m  -> the throat blows straight to ff=0.25 / NaN
-#                                (no gradual growth — a hard cliff; Risk R2 on the
-#                                real geometry, echoing prior probe #26107).
-#     So the prescribed load keeps the per-step increment at 2.0e-6 m (the
-#     cleanly-convergent value); porosity GROWTH above the seed under the GTN
-#     path is exercised by the deterministic throat-reproducer regression
-#     (test_P4-3_demo.py), not the sharp real throat.
-#
-#   PRESCRIBED LOAD (capped): loaded_end z-displacement = 6.0e-5 m
-#     => ~0.3% nominal axial strain on the ~0.020 m bar, applied over n_steps=30
-#        => 2.0e-6 m per step (inside the real-mesh convergent envelope above).
-#   PEAK VolFrc held < the 0.10 sub-coalescence cap (~2/3 of ff=0.25), below the
-#   fc=0.15 coalescence onset, leaving margin before the non-convex GTN softening
-#   regime. See README "Load calibration" for the recorded peak f.
-#
-#   R2 (documented, not chased): do NOT raise the prescribed displacement or the
-#   per-step increment to chase larger porosity — on the sharp real throat that
-#   drives the throat straight to ff/NaN (no convergent growth window), and on
-#   the implicit path it stalls in the non-convex softening regime. Reduce the
-#   load instead; demonstrate growth on the reproducer (the test), not the throat.
+#   Do NOT raise the prescribed displacement or the per-step increment to chase
+#   larger porosity: past the fc=0.15 coalescence onset the GTN softening is
+#   non-convex and the Newton solve may stall. Reduce the load instead.
 # ============================================================================
 
 name: gtn_round_bar_quasistatic
@@ -112,14 +83,11 @@ materials:
       f_N: 0.04                   # Nucleation volume fraction
       nucleation_strain: 0.3      # Mean nucleation strain
       gaussian_width: 0.1         # Nucleation strain std dev
-      initial_void_fraction: 1.0e-4  # MUST be > 0: seeds VolFrc0 (P3-5 init seam);
+      initial_void_fraction: 1.0e-4  # MUST be > 0: seeds VolFrc0;
                                      # f_0=0 => no growth. Low seed (1e-4) so growth
                                      # above it proves the GTN void path is engaged.
-      update_flag: rate_tangent   # Cascade STEP 3: Peirce–Needleman rate tangent
-                                  # (implicit Aravas stalled at nucleation, Steps
-                                  # 1 & 2 — see header). Selects QuasiStaticGTNStrategy.
-      corrector: newton_sbar      # PHICHK σ̄-Newton drift corrector (issue #531);
-                                  # inner σ̄-Newton cap = 30 (GTN_Uni.py max_iter=30).
+      update_flag: implicit       # Aravas return map: the only GTN update a
+                                  # quasi-static run admits (see header).
 
 boundary_conditions:
   dirichlet:
@@ -141,19 +109,17 @@ boundary_conditions:
       value:
         type: ramp
         start: 0.0
-        end: 6.0e-5               # CALIBRATED axial displacement [METERS, post-scale]
+        end: 6.0e-5               # axial displacement [METERS, post-scale]
                                   # ~0.3% nominal strain on the ~0.020 m bar (capped load);
-                                  # over n_steps=30 => 2.0e-6 m/step (real-mesh convergent)
+                                  # over n_steps=30 => 2.0e-6 m/step
         t_start: 0.0
         t_end: 30.0               # over the n_steps pseudo-time horizon
 
 solver:
   time:
     total: 30                     # pseudo-time horizon (fixed pseudo-time dt)
-    n_steps: 30                   # load steps => 2.0e-6 m/step. The sharp notched
-                                  # throat needs per-step <= 3.0e-6 m to converge
-                                  # (>= 5.0e-6 m drives the throat to ff/NaN — a hard
-                                  # cliff; see the header "REAL-MESH throat cliff")
+    n_steps: 30                   # load steps => 2.0e-6 m/step (see the header
+                                  # "PRESCRIBED LOAD")
     dt: 1.0                       # fixed pseudo-time increment (NOT adaptive/CFL)
   mechanical:
     type: newton_krylov           # implicit (was explicit_central_diff)

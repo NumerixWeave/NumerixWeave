@@ -9,9 +9,9 @@ selects ``equilibrium.method: implicit`` and inject it into
 ``SeederFactory.create(config, solver=...)`` — the library itself never sees
 ``tisolvers``.
 
-The bridge mirrors ``libs/tiprpo/tests/plan_tests/test_P3-4.py``'s
-``_TisolversFistaBridge`` (the proven Task P3-4 cross-package reference
-wiring), trimmed to what a demo needs: no diagnostic "probe" fields, since
+The bridge mirrors ``_TisolversFistaBridge`` in
+``tests/cross_package/test_tiprpo_tisolvers_seeding.py`` (the tested
+cross-package wiring), trimmed to what a demo needs: no diagnostic "probe" fields, since
 the demos report ``RelaxationResult`` diagnostics rather than running an
 external KKT check.
 

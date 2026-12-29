@@ -34,7 +34,7 @@ for _src in (
 
 from tidist.reductions import CommReductions
 from tidist.transport.serial import SerialTransport
-from tisolvers.utils.collective import SERIAL_REDUCTIONS, ReductionProvider
+from tisolvers.utils.collective import SERIAL_REDUCTIONS, ReductionProvider, provider_rank
 
 PROTOCOL_METHODS = (
     "world_size",
@@ -112,6 +112,7 @@ def rank_reductions(ctx) -> dict:
         "or": red.or_bits(1 << (3 * r)),
         "lanes": host[:2].tobytes(),
         "untouched": float(host[2]),
+        "rank": provider_rank(red),
     }
 
 
@@ -163,6 +164,7 @@ def test_two_rank_results_are_identical_on_every_rank():
     first, second = run_ranks(2, rank_reductions)
     # Entries beyond the reduced lanes keep each rank's own value.
     assert (first.pop("untouched"), second.pop("untouched")) == (100.0, 101.0)
+    assert (first.pop("rank"), second.pop("rank")) == (0, 1)
     assert first == second
     assert first["world"] == 2
     expected_sum = tuple(a + b for a, b in zip(*SUM_ROWS, strict=True))

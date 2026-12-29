@@ -218,6 +218,30 @@ def test_route_strategy_and_mechanics_fields(decayed_bar):
     assert r["has_displacement"] is (r["route"] != "thermal_only")
 
 
+@pytest.mark.parametrize(
+    ("route", "thermal_type"),
+    [
+        ("implicit_dynamic", "implicit"),
+        ("quasi_static", "implicit"),
+        ("thermal_only", "implicit"),
+        ("thermal_only", "explicit"),
+    ],
+)
+def test_a_shorter_last_step_decays_by_its_own_length(tmp_path, route, thermal_type):
+    """Two and a half steps: two factors of dt and one of dt / 2, each exact for the scheme."""
+    dt = DT if thermal_type == "implicit" else DT_EXPLICIT
+    r = _run_bar(tmp_path, route, thermal_type, dt, 2.5)
+    assert r["steps"] == 3 and r["converged"] == [True] * 3
+    z = ALPHA * _lam_h() * dt
+    if thermal_type == "implicit":
+        factor, full_last = 1.0 / ((1.0 + z) ** 2 * (1.0 + z / 2)), (1.0 + z) ** -3
+    else:
+        factor, full_last = (1.0 - z) ** 2 * (1.0 - z / 2), (1.0 - z) ** 3
+    amp = _amplitude(r["t_end"], r["mode"])
+    assert amp == pytest.approx(AMP * factor, rel=1e-6)
+    assert amp != pytest.approx(AMP * full_last, rel=1e-3)
+
+
 def test_explicit_thermal_only_follows_the_forward_euler_factor(explicit_thermal_only_bar):
     r = explicit_thermal_only_bar
     assert r["steps"] == NSTEPS_EXPLICIT

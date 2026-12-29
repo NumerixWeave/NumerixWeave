@@ -11,8 +11,6 @@ from tifem.Sim_managers.config.schema import (
     DamageConfig,
     DirichletBC,
     ElasticParams,
-    GTNGroupParams,
-    GTNParamPaletteConfig,
     GTNParams,
     GTNStressNucleationConfig,
     JohnsonCookParams,
@@ -444,18 +442,13 @@ class TestCouplingMode:
         )
         assert pc.coupling_mode == "monolithic"
 
+    def test_monolithic_needs_mechanics_and_damage(self):
+        with pytest.raises(ValidationError, match=r"enable physics\.mechanics and physics\.damage"):
+            PhysicsConfig(mechanics=MechanicsConfig(enabled=True), coupling_mode="monolithic")
+
     @pytest.mark.parametrize(
         "physics, solver, match",
         [
-            pytest.param(
-                {
-                    "damage": {"enabled": True, "model": "phase_field", "coupling": "staggered"},
-                    "coupling_mode": "monolithic",
-                },
-                {},
-                r"[Mm]onolithic.*not.*implemented",
-                id="coupling_mode",
-            ),
             pytest.param(
                 {"thermal": {"enabled": True, "coupling": "monolithic"}},
                 {"thermal": {"type": "implicit"}},
@@ -533,32 +526,49 @@ class TestGTNDamageModel:
         assert config.physics.damage.model == "gtn"
         assert config.physics.mechanics.analysis_type == analysis_type
 
-    def test_rate_tangent_with_implicit_solver_warns(self, minimal_config_dict):
-        minimal_config_dict["physics"]["mechanics"]["analysis_type"] = "explicit_dynamic"
+    @pytest.mark.parametrize(
+        "analysis_type, mechanical",
+        [
+            ("quasi_static", None),
+            ("quasi_static", {"type": "newton_raphson"}),
+            ("implicit_dynamic", None),
+        ],
+    )
+    def test_rate_tangent_is_refused_on_implicit_routes(
+        self, minimal_config_dict, analysis_type, mechanical
+    ):
+        minimal_config_dict["physics"]["mechanics"]["analysis_type"] = analysis_type
         minimal_config_dict["physics"]["damage"] = {"enabled": True, "model": "gtn"}
         minimal_config_dict["materials"] = [_gtn_material(update_flag="rate_tangent")]
-        minimal_config_dict["solver"]["mechanical"] = {"type": "newton_krylov"}
-        with pytest.warns(UserWarning, match="rate_tangent.*implicit"):
+        if mechanical is not None:
+            minimal_config_dict["solver"]["mechanical"] = mechanical
+        with pytest.raises(
+            ValidationError,
+            match=rf"update_flag='rate_tangent' requires.*analysis_type='{analysis_type}'",
+        ):
             SimConfig(**minimal_config_dict)
 
     @pytest.mark.parametrize(
         "update_flag, mech_type",
-        [("rate_tangent", "explicit_central_diff"), ("implicit", "newton_krylov")],
+        [
+            ("rate_tangent", "explicit_central_diff"),
+            ("rate_tangent", "newton_krylov"),
+            ("implicit", "newton_krylov"),
+        ],
     )
-    def test_matched_update_flag_and_solver_do_not_warn(
+    def test_explicit_dynamics_admits_both_update_flags_without_warning(
         self, minimal_config_dict, update_flag, mech_type
     ):
+        """Explicit dynamics steps by central difference whatever the mechanical solver type."""
         minimal_config_dict["physics"]["mechanics"]["analysis_type"] = "explicit_dynamic"
         minimal_config_dict["physics"]["damage"] = {"enabled": True, "model": "gtn"}
         minimal_config_dict["materials"] = [_gtn_material(update_flag=update_flag)]
         minimal_config_dict["solver"]["mechanical"] = {"type": mech_type}
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            SimConfig(**minimal_config_dict)
+            config = SimConfig(**minimal_config_dict)
+        assert config.materials[0].GTN.update_flag == update_flag
         assert not [w for w in caught if "rate_tangent" in str(w.message)]
-
-
-_GROUP = {"q1": 1.5, "q2": 1.0, "fc": 0.1, "ff": 0.3}
 
 
 class TestGTNParams:
@@ -615,57 +625,6 @@ class TestGTNParams:
     def test_stress_nucleation_rejects(self, kwargs):
         with pytest.raises(ValidationError):
             GTNStressNucleationConfig(**kwargs)
-
-    def test_palette_single_group_validates(self):
-        g = GTNParams(fc=0.1, ff=0.3, palette={"groups": [_GROUP]})
-        assert isinstance(g.palette, GTNParamPaletteConfig)
-        assert len(g.palette.groups) == 1
-
-    def test_palette_group_fc_lt_ff_enforced(self):
-        with pytest.raises(ValidationError, match="fc must be less than ff"):
-            GTNGroupParams(q1=1.5, q2=1.0, fc=0.3, ff=0.2)
-
-    def test_palette_active_ids_are_group_zero_plus_assigned(self):
-        pal = GTNParamPaletteConfig(
-            groups=[_GROUP, _GROUP, _GROUP],
-            assignments=[{"group_id": 2, "regions": [5, 6]}],
-        )
-        assert pal.active_group_ids() == {0, 2}
-
-    def test_palette_assignment_out_of_range_rejected(self):
-        with pytest.raises(ValidationError, match="out of"):
-            GTNParamPaletteConfig(groups=[_GROUP], assignments=[{"group_id": 3, "regions": [1]}])
-
-    def test_palette_empty_groups_rejected(self):
-        with pytest.raises(ValidationError):
-            GTNParamPaletteConfig(groups=[])
-
-    @pytest.mark.parametrize(
-        "groups",
-        [
-            pytest.param(None, id="no-palette"),
-            pytest.param([_GROUP], id="palette-without-f_N"),
-            pytest.param([_GROUP, {**_GROUP, "f_N": 0.05}], id="f_N-only-in-inactive-group"),
-            pytest.param([{**_GROUP, "f_N_stress": 0.05}], id="only-stress-f_N-active"),
-        ],
-    )
-    def test_per_gp_strain_opt_in_allowed(self, groups):
-        palette = None if groups is None else {"groups": groups}
-        g = GTNParams(fc=0.1, ff=0.3, per_gp_f_N_strain=True, palette=palette)
-        assert g.per_gp_f_N_strain is True
-
-    @pytest.mark.parametrize(
-        "opt_in, group_key",
-        [("per_gp_f_N_strain", "f_N"), ("per_gp_f_N_stress", "f_N_stress")],
-    )
-    def test_per_gp_opt_in_rejected_when_active_palette_sets_it(self, opt_in, group_key):
-        with pytest.raises(ValidationError, match=opt_in):
-            GTNParams(
-                fc=0.1,
-                ff=0.3,
-                **{opt_in: True},
-                palette={"groups": [{**_GROUP, group_key: 0.05}]},
-            )
 
     def test_reserved_seams_accept_dicts(self):
         g = GTNParams(
@@ -744,6 +703,23 @@ class TestMCVThermal:
         assert config.materials[0].Thermal.tau_relaxation == 1.0e-9
         assert config.solver.thermal.mcv_beta == 0.25
         assert config.solver.thermal.mcv_gamma == 0.5
+
+    def test_refused_with_quasi_static_mechanics_only(self):
+        """That stagger steps backward Euler and never reads the relaxation time."""
+        cfg = _aniso_elastic_config("small_strain")
+        cfg["materials"][0]["Elastic"] = {"E": 1.0e5, "nu": 0.3, "rho": 1.0}
+        cfg["materials"][0]["Thermal"] = {"specific_heat": 1.0, "conductivity": 1.0}
+        cfg["physics"]["thermal"] = {"enabled": True}
+        cfg = self._as_mcv(cfg)
+        with pytest.raises(ValidationError, match=r"solver\.thermal\.type='implicit_mcv'") as exc:
+            SimConfig.model_validate(cfg)
+        assert "physics.mechanics.analysis_type='quasi_static'" in str(exc.value)
+
+        cfg["physics"]["mechanics"]["analysis_type"] = "implicit_dynamic"
+        SimConfig.model_validate(cfg)
+        cfg["physics"]["mechanics"] = {"enabled": False}
+        cfg["boundary_conditions"] = {"dirichlet": []}
+        assert SimConfig.model_validate(cfg).physics.mechanics.analysis_type == "quasi_static"
 
     def test_missing_tau_rejected_naming_the_material(self, full_config_dict):
         with pytest.raises(ValidationError, match="tau_relaxation") as exc:
@@ -841,6 +817,26 @@ class TestAnisotropicElasticFormulationGuard:
         config = SimConfig.model_validate(_aniso_elastic_config("total_lagrangian"))
         assert config.materials[0].Elastic.model == "anisotropic"
         assert config.physics.mechanics.formulation == "total_lagrangian"
+
+    @pytest.mark.parametrize("linear_solver", ["cg", "direct"])
+    def test_rejected_with_phase_field_damage(self, linear_solver):
+        """The drive would read zero moduli and the stress an unrotated stiffness."""
+        cfg = _aniso_elastic_config("total_lagrangian")
+        card = cfg["materials"][0]
+        card["PF_model"] = {
+            "pf_type": "spall",
+            "params": {"model": "at2_miehe", "Gc": 1.0, "ell": 0.5},
+        }
+        cfg["physics"]["damage"] = {"enabled": True, "model": "phase_field", "pf_type": "spall"}
+        cfg["allow_experimental"] = True
+        cfg["solver"]["mechanical"] = {"linear_solver": linear_solver, "preconditioner": "none"}
+        with pytest.raises(ValidationError) as exc:
+            SimConfig.model_validate(cfg)
+        assert "materials[0].Elastic.model='anisotropic'" in str(exc.value)
+        assert "phase-field damage" in str(exc.value)
+
+        card["Elastic"] = {"E": 1.0e5, "nu": 0.3, "rho": 1.0}
+        assert SimConfig.model_validate(cfg).materials[0].PF_model.pf_type == "spall"
 
     def test_isotropic_elastic_accepted_under_small_strain(self, minimal_config_dict):
         minimal_config_dict["physics"] = {

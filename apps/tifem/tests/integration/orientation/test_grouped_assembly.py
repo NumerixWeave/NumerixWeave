@@ -656,6 +656,10 @@ def two_hex_sim_explicit(tmp_path):
     from tifem.Sim_managers.unified_manager import UnifiedSimManager
 
     mesh_path = _write_two_hex_mesh(tmp_path / "two_hex.inp")
+    # Region 1 has no elements: the manager only allocates the fields, on its route with one law.
+    # The tests give each element its own law.
+    with mesh_path.open("a") as file:
+        file.write("*ELSET, ELSET=1\n")
 
     def _build(materials: list[dict[str, Any]]):
         results = tmp_path / "results"

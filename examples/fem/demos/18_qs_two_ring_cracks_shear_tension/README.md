@@ -13,7 +13,7 @@ the true-TL demo set.
 
 - 3D implicit quasi-static analysis
 - **True Total-Lagrangian kinematics**: power-law J2 plasticity through the
-  Hughes-Winget corotational rate update (A2/A5); internal force assembled as
+  Hughes-Winget corotational rate update; internal force assembled as
   `(B + B_NL)ᵀ S` from PK2 stress.
 - **`geometric_stiffness: true`** — the assembled consistent tangent is the
   full `K_mat + K_geo`. The combined shear+tension loading drives the largest

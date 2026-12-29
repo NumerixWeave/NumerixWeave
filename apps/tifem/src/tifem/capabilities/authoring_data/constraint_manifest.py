@@ -303,8 +303,9 @@ class ConstraintManifest:
         """Evaluate ``config`` against the error rules, mirroring ``SimConfig`` on the GUI-option surface.
 
         Pass the defaulted config (``SimConfig(...).model_dump()``) so schema defaults
-        are visible. Not reproduced here: monolithic coupling (surfaced as disabled
-        options), the MCV ``tau_relaxation``-required branch, the density/cp completeness
+        are visible. Not reproduced here: monolithic coupling (``thermal.coupling`` and
+        ``damage.coupling`` are disabled options, the limits of ``physics.coupling_mode`` are
+        checked by ``SimConfig`` only), the MCV ``tau_relaxation``-required branch, the density/cp completeness
         checks, and ``severity="info"`` rules. Material-scope rules run before config
         rules, matching pydantic's validation order.
         """

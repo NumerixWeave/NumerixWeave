@@ -398,7 +398,8 @@ def test_mixed_load_identity_guards_restart(tmp_path):
     moved = _write_case(moved_path, "linear", owners, _LOADS, steps=2, node_sets=sets)
     moved_restart = _restart_data({**moved, "restart": data["restart"]}, tmp_path, "moved")
     sim = _manager(moved_path, moved_restart)
-    with pytest.raises(ValueError, match="layout mismatch for mixed_nodal_loads"):
+    named = r"the nodes of boundary_conditions\.loads\[0\] \(traction, region 'hex8_right'\) differ"
+    with pytest.raises(ValueError, match=named):
         sim.run()
 
 

@@ -1,8 +1,8 @@
-"""Demo 04b quasi-static GTN round bar (rate_tangent + newton_sbar).
+"""Demo 04b quasi-static GTN round bar (implicit Aravas return map).
 
 The shipped config runs on a 1x1x4 HEX8 throat column: every Newton step
 converges and porosity grows monotonically above the seed while staying under
-the 0.10 sub-coalescence cap.
+the 0.10 sub-coalescence cap. At 5 % strain it reaches about 2.8e-4.
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ def demo04b_run() -> dict[str, Any]:
 
 class TestDemo04bQuasiStaticGTN:
     @pytest.mark.unit
-    def test_demo04b_config_selects_rate_tangent_gtn_with_metre_load(self) -> None:
+    def test_demo04b_config_selects_implicit_gtn_with_metre_load(self) -> None:
         from tifem.Sim_managers.config.schema import SimConfig
 
         raw = _load_demo04b_raw()
@@ -129,8 +129,9 @@ class TestDemo04bQuasiStaticGTN:
         gtn = config.materials[0].GTN
         assert gtn is not None
         assert gtn.initial_void_fraction > 0.0  # a zero seed never engages the void path
-        assert gtn.update_flag == "rate_tangent"
-        assert gtn.corrector == "newton_sbar"
+        # Quasi-static runs refuse the rate tangent; the corrector key belongs to it only.
+        assert gtn.update_flag == "implicit"
+        assert "corrector" not in raw["materials"][0]["GTN"]
 
         # The loaded_end ramp is in post-scale metres, inside the real-mesh
         # convergent envelope (<= 3e-6 m per step).

@@ -33,6 +33,7 @@ def main() -> int:
     parser.add_argument("--pid-file", type=Path)
     parser.add_argument("--child-pid-file", type=Path)
     parser.add_argument("--outside", type=Path)
+    parser.add_argument("--marker", type=Path)
     args = parser.parse_args()
 
     if args.pid_file is not None:
@@ -127,6 +128,44 @@ def main() -> int:
         _ignore_termination()
         print("ignore-tree-started", flush=True)
         _forever()
+
+    if args.mode == "slow-stop":
+        # Works on after SIGTERM without holding the run's output any more.
+        assert args.marker is not None
+        stopping: list[int] = []
+        signal.signal(signal.SIGTERM, lambda signum, _frame: stopping.append(signum))
+        null_fd = os.open(os.devnull, os.O_RDWR)
+        os.dup2(null_fd, 1)
+        os.dup2(null_fd, 2)
+        args.marker.with_suffix(".ready").write_text("ready", encoding="utf-8")
+        while not stopping:
+            time.sleep(0.01)
+        time.sleep(0.4)
+        args.marker.write_text("stopped", encoding="utf-8")
+        return 0
+
+    if args.mode in {"crash-with-child", "escaped-child"}:
+        # The child holds the run's output; when escaped, it has left the run group.
+        assert args.child_pid_file is not None
+        subprocess.Popen(
+            [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "child",
+                "--pid-file",
+                str(args.child_pid_file),
+            ],
+            start_new_session=args.mode == "escaped-child",
+        )
+        while not args.child_pid_file.exists() or not args.child_pid_file.read_text():
+            time.sleep(0.01)
+        if args.mode == "crash-with-child":
+            os.kill(os.getpid(), signal.SIGKILL)
+        _forever()
+
+    if args.mode == "endless-output":
+        while True:
+            print("x" * 200, flush=True)
 
     if args.mode == "large-output":
         print("x" * 100_000, flush=True)

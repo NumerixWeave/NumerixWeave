@@ -4,6 +4,7 @@ tisolvers classes; ``TestNewtonInnerSolver`` builds real ones on the session Tai
 
 from __future__ import annotations
 
+import math
 import warnings
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -396,3 +397,230 @@ class TestNewtonInnerSolver:
         mech = _mech().model_copy(update={"linear_solver": "qmr"})
         with pytest.raises(ValueError, match="linear_solver='qmr' cannot be a Newton inner"):
             _create_nonlinear_solver(mech, layout_nonlin=None)
+
+
+class TestPathSolverGuards:
+    """``solver.arc_length`` acceptance guards reach ``ArcLengthSolver``; null disables one."""
+
+    @staticmethod
+    def _build(**arc):
+        import taichi as ti
+
+        from tifem.Sim_managers.config.schema import ArcLengthConfig
+        from tifem.Sim_managers.factories.solver_factory import _create_path_solver
+
+        solver = SolverConfig(
+            time=TimeConfig(total=1.0, dt=0.1),
+            mechanical=_mech(linear_solver="gmres"),
+            path="arc_length",
+            arc_length=ArcLengthConfig(dlam0=0.1, control={"type": "spherical"}, **arc),
+        )
+        return _create_path_solver(SimpleNamespace(solver=solver), _make_nonlin_layout(8), ti.f64)
+
+    def test_defaults(self):
+        arc = self._build()
+        assert (arc.max_step_growth, arc.max_measure_reversal, arc.max_residual_growth) == (
+            1.0e2,
+            math.inf,  # measure reversal is off by default
+            1.0e3,
+        )
+
+    def test_values_and_null_pass_through(self):
+        arc = self._build(max_step_growth=5.0, max_measure_reversal=None, max_residual_growth=7.0)
+        assert arc.max_step_growth == 5.0
+        assert arc.max_measure_reversal == math.inf
+        assert arc.max_residual_growth == 7.0
+
+    @pytest.mark.parametrize(
+        ("value", "engage"), [("off", None), ("armijo", "always"), ("armijo_on_cycle", "on_cycle")]
+    )
+    def test_line_search_selector(self, value, engage):
+        from tisolvers.nonlinear import CorrectorLineSearch
+
+        arc = self._build(line_search=value)
+        if engage is None:
+            assert arc.line_search is None
+        else:
+            assert arc.line_search == CorrectorLineSearch(engage=engage)
+
+
+class TestPathSolverRestart:
+    """``solver.arc_length.krylov_restart`` / ``krylov_restart_max`` reach ``ArcLengthSolver``
+    (real tisolvers objects); without them the cycle is the clamped ``nk_krylov_restart``."""
+
+    @staticmethod
+    def _build(mech=None, **arc):
+        import taichi as ti
+
+        from tifem.Sim_managers.config.schema import ArcLengthConfig
+        from tifem.Sim_managers.factories.solver_factory import _create_path_solver
+
+        solver = SolverConfig(
+            time=TimeConfig(total=1.0, dt=0.1),
+            mechanical=mech or _mech(linear_solver="gmres"),
+            path="arc_length",
+            arc_length=ArcLengthConfig(dlam0=0.1, control={"type": "spherical"}, **arc),
+        )
+        return _create_path_solver(SimpleNamespace(solver=solver), _make_nonlin_layout(8), ti.f64)
+
+    def test_default_is_the_newton_cycle_without_escalation(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            arc = self._build()
+        assert arc.krylov_restart == arc.krylov_restart_max == 30
+        assert arc.linear_solver.restart == arc.linear_solver._max_restart == 30
+
+    @pytest.mark.parametrize("linear_solver", ["gmres", "fgmres"])
+    @pytest.mark.filterwarnings("ignore:.*restart=.*:UserWarning")
+    def test_restart_and_capacity_pass_through_above_100(self, linear_solver):
+        arc = self._build(
+            _mech(linear_solver=linear_solver), krylov_restart=150, krylov_restart_max=300
+        )
+        assert type(arc.linear_solver).__name__ == f"{linear_solver.upper()}Solver"
+        assert arc.linear_solver.restart == 150
+        assert arc.linear_solver._max_restart == 300
+        assert arc.linear_solver.can_escalate_restart()
+
+    def test_capacity_alone_widens_the_newton_cycle(self):
+        arc = self._build(_mech(linear_solver="gmres", nk_krylov_restart=25), krylov_restart_max=50)
+        assert arc.linear_solver.restart == 25
+        assert arc.linear_solver._max_restart == 50
+
+    @pytest.mark.parametrize(("nk", "clamped"), [(1, 2), (200, 100)])
+    def test_out_of_range_newton_cycle_warns_on_the_path_route(self, nk, clamped):
+        with pytest.warns(RuntimeWarning, match=rf"nk_krylov_restart={nk} clamped to {clamped}"):
+            arc = self._build(_mech(linear_solver="gmres", nk_krylov_restart=nk))
+        assert arc.linear_solver.restart == clamped
+
+    @pytest.mark.filterwarnings("ignore:.*restart=.*:UserWarning")
+    def test_explicit_cycle_silences_the_clamp(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            arc = self._build(
+                _mech(linear_solver="gmres", nk_krylov_restart=200), krylov_restart=200
+            )
+        assert arc.linear_solver.restart == 200
+
+    def test_bicgstab_takes_no_restart(self):
+        arc = self._build(_mech(linear_solver="bicgstab"))
+        assert type(arc.linear_solver).__name__ == "BiCGSTABSolver"
+        assert not arc._can_escalate_restart()
+
+
+# Real solvers never bound to a run leave their field builder unfinalized, and the program then
+# refuses every later kernel launch: these tests get a program of their own.
+@pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
+class TestDirectInnerSolver:
+    """``linear_solver: direct`` gives Newton and the path solver a SparseDirectSolver each
+    (real tisolvers objects; the CSR provider is set later by ComponentFactory)."""
+
+    @staticmethod
+    def _mech(**kwargs):
+        kwargs.setdefault("preconditioner", "none")
+        return _mech(linear_solver="direct", **kwargs)
+
+    def test_newton_gets_a_direct_inner_solver(self):
+        import taichi as ti
+
+        from tisolvers.linear import SparseDirectSolver
+
+        mech = self._mech(nk_krylov_restart=50, nk_krylov_maxiter=40)
+        nk = _create_nonlinear_solver(mech, _make_nonlin_layout(8), ti.f64, preconditioner=None)
+        assert isinstance(nk.linear_solver, SparseDirectSolver)
+        assert nk.method == "direct" and nk._direct
+        assert nk.linear_solver.residual_check == "operator"
+        assert nk.linear_solver.ndof == 24
+        assert _nk_inner_method(mech) == "direct"
+
+    def test_path_solver_gets_its_own_direct_inner_solver(self):
+        import taichi as ti
+
+        from tifem.Sim_managers.config.schema import ArcLengthConfig
+        from tifem.Sim_managers.factories.solver_factory import _create_path_solver
+        from tisolvers.linear import SparseDirectSolver
+
+        solver = SolverConfig(
+            time=TimeConfig(total=1.0, dt=0.1),
+            mechanical=self._mech(nk_krylov_restart=200),
+            path="arc_length",
+            arc_length=ArcLengthConfig(dlam0=0.1, control={"type": "spherical"}),
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)  # no restart clamp warning
+            arc = _create_path_solver(
+                SimpleNamespace(solver=solver), _make_nonlin_layout(8), ti.f64
+            )
+        assert isinstance(arc.linear_solver, SparseDirectSolver)
+        assert arc.method == "direct" and arc._direct and arc.reject_inner_failures
+
+    def test_solver_set_has_no_krylov_linear_solver(self):
+        cfg = _sim(self._mech(), allow_experimental=True)
+        solvers = SolverFactory.create(cfg, nnodes=8)
+        assert solvers.direct and solvers.linear is None and solvers.preconditioner is None
+        assert solvers.nonlinear.method == "direct"
+
+    def test_the_thermal_stagger_shares_the_direct_solver_of_newton(self):
+        cfg = _sim(self._mech(), allow_experimental=True)
+        cfg.physics.thermal = SimpleNamespace(enabled=True)
+        solvers = SolverFactory.create(cfg, nnodes=8)
+        assert solvers.direct and solvers.linear is solvers.nonlinear.linear_solver
+
+    def test_krylov_solver_sets_are_not_direct(self):
+        solvers = SolverFactory.create(_sim(_mech(linear_solver="gmres")), nnodes=8)
+        assert not solvers.direct and solvers.linear is not None
+
+    @staticmethod
+    def _fake_engine_gate(monkeypatch, provides: bool):
+        """Arch CUDA, and an engine that does or does not provide sparse.direct_solver."""
+        import taichi as ti
+
+        import tisolvers.linear.sparse_direct as sd
+        from tisolvers import _nw_engine
+
+        monkeypatch.setattr(sd, "_current_arch", lambda: ti.cuda)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: object())
+        monkeypatch.setattr(
+            _nw_engine,
+            "supports",
+            lambda op, dtype=None, arch=None, **q: (
+                provides and op == "sparse.direct_solver" and dtype == "f64"
+            ),
+        )
+        monkeypatch.setattr(_nw_engine, "_override", None)
+
+    def test_non_cpu_arch_without_the_engine_capability_is_refused(self, monkeypatch):
+        from tifem.Sim_managers.factories.solver_factory import refuse_direct_off_cpu
+
+        refuse_direct_off_cpu()  # the test runtime is a CPU
+        self._fake_engine_gate(monkeypatch, provides=False)
+        with pytest.raises(NotImplementedError, match=r"sparse\.direct_solver") as err:
+            refuse_direct_off_cpu()
+        assert "capability version 32" in str(err.value)
+        with pytest.raises(NotImplementedError, match="linear_solver 'direct'"):
+            SolverFactory.create(_sim(self._mech(), allow_experimental=True), nnodes=8)
+
+    def test_cuda_with_the_engine_capability_builds_the_engine_backend(self, monkeypatch):
+        import taichi as ti
+
+        from tifem.Sim_managers.factories.solver_factory import refuse_direct_off_cpu
+        from tisolvers.linear import EngineDirectBackend
+
+        self._fake_engine_gate(monkeypatch, provides=True)
+        refuse_direct_off_cpu()
+        with pytest.raises(NotImplementedError, match="f32"):
+            refuse_direct_off_cpu(ti.f32)  # the engine solve is f64 only
+        from tifem.Sim_managers.config.schema import ArcLengthConfig
+        from tifem.Sim_managers.factories.solver_factory import _create_path_solver
+
+        solvers = SolverFactory.create(_sim(self._mech(), allow_experimental=True), nnodes=8)
+        solver = SolverConfig(
+            time=TimeConfig(total=1.0, dt=0.1),
+            mechanical=self._mech(),
+            path="arc_length",
+            arc_length=ArcLengthConfig(dlam0=0.1, control={"type": "spherical"}),
+        )
+        arc = _create_path_solver(SimpleNamespace(solver=solver), _make_nonlin_layout(8), ti.f64)
+        for owner in (solvers.nonlinear, arc):
+            backend = owner.linear_solver.backend
+            assert isinstance(backend, EngineDirectBackend)
+            assert backend.matrix_type == "general"

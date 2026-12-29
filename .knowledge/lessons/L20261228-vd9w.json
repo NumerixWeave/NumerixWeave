@@ -1,0 +1,31 @@
+{
+  "id": "L20261228-vd9w",
+  "date_found": "2026-12-25",
+  "date_fixed": "2026-12-26",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.quasi_static_monolithic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/quasi_static_monolithic.py",
+    "symbol": "coupled against staggered solve of displacement and damage",
+    "line_hint": "benchmark of the notched plate; acceptance by the residual alone"
+  },
+  "found_by": {
+    "type": "review",
+    "trigger": "Repeating the benchmark of the coupled displacement-damage solve with one acceptance test for both routes."
+  },
+  "symptom": "The first benchmark showed the coupled solve 7.4 times faster than staggered passes in shear (11.5 s against 85.6 s, 4,900 elements). At equal accuracy with the fallback on it was 2.4 times faster (38.9 s against 93.4 s), and slower in tension (30.8 s against 22.4 s).",
+  "root_cause": "The two routes stopped by different tests, and equal numbers in the input did not mean equal accuracy. In the first comparison the staggered runs missed the common tolerance by up to 23 times, because their damage solver stopped at an absolute floor. In the second the coupled solve used a looser convergence test, and one case ran without the fallback that the others needed.",
+  "fix": "One residual measure, computed from the saved states and independent of either solver, judges both routes. The slower route runs at its loosest setting that still meets the tolerance. The published times were replaced.",
+  "prevention": "Before quoting a speed-up, measure the error or residual of both results with one function outside the solvers and state it next to the times. Tune each route to just meet the common tolerance, compare loads and fields too, use the same options in all cases, and leave out compilation. A change of the acceptance test voids earlier times.",
+  "references": {
+    "commit": "59f3a6839",
+    "issue": "",
+    "pr": "1511",
+    "plan": ""
+  },
+  "related": [],
+  "notes": "The first comparison was made in plan commit ee59e92c7, the one at equal accuracy in 85d776d80. A later change of the fallback made the coupled solve faster (shear 3.6 times, tension 1.7 times)."
+}

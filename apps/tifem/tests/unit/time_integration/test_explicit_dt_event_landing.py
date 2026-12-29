@@ -45,6 +45,7 @@ def _strategy(
     strategy._step_count = 0
     strategy._dt = 0.0
     strategy._sim = None
+    strategy._mech_op = None
     return strategy
 
 
@@ -154,6 +155,7 @@ def _gtn_strategy(dt_cfl: float, total: float, ramps=()):
     calls: list[str] = []
     for name in (
         "_update_bcs",
+        "_apply_predictor_velocity_bcs",
         "_update_displacement",
         "_apply_displacement_bcs",
         "_check_element_failure",

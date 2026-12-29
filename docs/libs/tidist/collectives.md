@@ -1,7 +1,7 @@
 # Reductions and step status
 
 Two services on every `DistributedContext` keep the ranks of a run in agreement:
-`ctx.reductions` reduces host scalars so that every rank gets the same bits, and
+`ctx.reductions` reduces numbers and field entries so that every rank gets the same bits, and
 `ctx.status` turns a failure on one rank into the same exception on every rank. Both are
 collectives: every rank calls them, in the same program order.
 
@@ -17,22 +17,43 @@ provider protocol that tisolvers defines, so the application can pass it to a so
 | Method | Result |
 |---|---|
 | `world_size()` | the rank count R (not a collective) |
+| `rank()` | the number of this rank, from 0 (not a collective) |
 | `sum_floats(values)` | element-wise sum over the ranks, as a tuple of floats |
 | `max_floats(values)`, `min_floats(values)` | element-wise maximum, minimum |
 | `or_bits(value)` | bitwise OR of a non-negative integer below `2**63` |
 | `reduce_lanes(field, lanes, op)` | reduces the first `lanes` entries of a 1-D Taichi field in place; `op` is `sum`, `min`, `max` or `or` (`or` for integer fields) |
+| `reduce_scalars(fields, op)` | reduces up to 128 0-D Taichi fields of one dtype in place, in one collective |
+| `reduces_on_device()` | whether `reduce_lanes` and `reduce_scalars` keep the values on the device (not a collective) |
 
 ```python
 local = (float(r_dot_r), float(p_dot_q))
 global_r, global_p = ctx.reductions.sum_floats(local)
+
+ctx.reductions.reduce_scalars((r_dot_r_field, p_dot_q_field), "sum")   # no host read on nccl
 ```
 
-**How the bits agree.** Each rank contributes its values to one `allgather_array`, which
-returns the R rows in rank order, bitwise identical on every rank. Every rank then folds the
-rows with `tidist.reductions.fold_rank_order`, the same code in the same order, in float64.
+**Device values stay on the device.** On a transport between GPUs, use `reduce_lanes` and
+`reduce_scalars` for what a kernel wrote in a field: a kernel copies the values to a buffer of the
+transport, the [lane allreduce](allreduce.md) sums them there, and a kernel writes the result back.
+`sum_floats`, `max_floats`, `min_floats` and `or_bits` take numbers that are on the host already and
+always go over the host, like the status check. Use them for set-up, output and decisions once per
+step, not for data in the iterations of a solver.
+
+`ctx.reduction_route` is `device` or `host`. It is `device` on `nccl`, on its CPU stand-in, and on
+`nccl_native` when the engine can fold in rank order; on the other transports, and on one rank, it is
+`host`. Where a GPU transport cannot keep the sums on the device, `init` logs one warning on the
+logger `tidist` (rank 0). tifft, tipf and tifem write the route in the records of a run as
+`reductions`. `ctx.reductions.collectives` counts the calls that communicated, as
+`{"host": n, "device": m}`.
+
+**How the bits agree.** On the host route each rank contributes its values to one
+`allgather_array`, which returns the R rows in rank order, bitwise identical on every rank.
+Every rank then folds the rows with `tidist.reductions.fold_rank_order`, the same code in the
+same order, in float64.
 The result is reproducible for a fixed R and partition, and differs from a one-rank run only
 in the last bits of a sum. An Allreduce is not used: it does not promise the same bits on
-every rank.
+every rank. The device route gathers the rows on the device and folds them there in the same order,
+with the same bits (subnormals apart, see [Lane allreduce](allreduce.md#what-the-bits-promise)).
 
 **Fold rules.**
 
@@ -48,9 +69,12 @@ every rank.
 - Ranks passing tuples of different lengths raise `TransportError` on every rank.
 - With one rank nothing is communicated: each method returns its input (as floats, or the
   integer), and `reduce_lanes` leaves the field as it is.
-- `reduce_lanes` goes through the host: one copy of the field to a host array, one gather,
-  one copy back. Float fields are folded in float64 and rounded once to the field's dtype;
-  integer fields in int64. Entries from `lanes` on are not touched.
+- `reduce_lanes` on the host route makes one copy of the field to a host array, one gather and
+  one copy back. On the device route it makes one allreduce per 128 lanes. On both, float
+  fields are folded in float64 and rounded once to the field's dtype, integer fields in int64,
+  and entries from `lanes` on are not touched.
+- The device route does not check that the ranks agree on the lanes, the operation and the
+  fields: a mismatch may hang until the transport timeout. The host route reports it.
 
 ## Step status: `ctx.status`
 

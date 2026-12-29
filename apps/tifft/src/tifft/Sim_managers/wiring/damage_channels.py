@@ -7,6 +7,10 @@ Neumann gradient and a ``PFFSubSolver`` with channel 0's config, solving
 ``k0 = gc_scale 2 G_Ic,F ell_F / c_alpha``. With viscosity the proximal term
 ``mu (d - d_n)`` is added and the mass floor applies after ``mu``; the bridge supplies
 ``mu = tau a0 dt_ref / dt`` via :meth:`FiberDamageChannel.set_viscous_dt`.
+
+On x slabs a fiber channel exists on every rank, also on one without a voxel of the yarn, and its
+solves are collectives: the operator fetches the neighbours' unknowns, and every maximum and sum
+that a decision or a diagnostic rests on is reduced over the ranks.
 """
 
 # No ``from __future__ import annotations``: Taichi kernels below.
@@ -89,6 +93,7 @@ class FiberDamageChannel:
             raise RuntimeError(
                 f"fiber channel {self.name}: the plane record has no gradient operator"
             )
+        self.slab = state.slab
         self._subsolver: Any = None
         self._damage_cfg: Any = None
         # ``viscosity_enabled`` is baked into kernels via ``ti.static`` at first launch.
@@ -109,6 +114,7 @@ class FiberDamageChannel:
         # ``_kmass``: tangent mass frozen at the last coefficient build; evaluating it at the live
         # FISTA iterate would make the operator drift and break the fixed-quadratic Lipschitz bound.
         self._kmass = ti.field(state.damage.dtype)
+        # Its first entry is ``max K_mass``, the second the row bound of the gradient operator.
         self._mass_max = ti.field(state.damage.dtype)
         self._before = ti.field(state.damage.dtype)
         self._metrics = ti.field(state.damage.dtype)
@@ -116,8 +122,8 @@ class FiberDamageChannel:
         self._visc = ti.field(state.damage.dtype)
         self._relax = ti.field(state.damage.dtype)
         builder = ti.FieldsBuilder()
-        builder.dense(ti.i, self.ndof).place(self._rhs, self._before, self._kmass)
-        builder.dense(ti.i, 1).place(self._mass_max)
+        builder.dense(ti.i, max(self.ndof, 1)).place(self._rhs, self._before, self._kmass)
+        builder.dense(ti.i, 2).place(self._mass_max)
         builder.dense(ti.i, 5).place(self._metrics)
         builder.dense(ti.i, 4).place(self._visc)
         builder.dense(ti.i, 3).place(self._relax)
@@ -135,6 +141,10 @@ class FiberDamageChannel:
     def transaction_fields(self) -> tuple[tuple[str, Any], ...]:
         return self.record.transaction_fields
 
+    def _over_ranks(self, op: str, *values: float) -> tuple[float, ...]:
+        """``values`` reduced over the slabs with ``sum`` or ``max``; unchanged in a serial run."""
+        return values if self.slab is None else getattr(self.slab, op)(*values)
+
     @property
     def subsolver(self) -> Any:
         return self._subsolver
@@ -143,13 +153,15 @@ class FiberDamageChannel:
         """Build the bounded solver over the compact 1-D layout with channel 0's config.
 
         Must run before any kernel launch of this channel: ``viscosity_enabled`` is read through
-        ``ti.static`` at first compilation.
+        ``ti.static`` at first compilation. Allocates; no collective.
         """
         from tifft.Sim_managers.factories.solver_factory import SolverFactory
         from tifft.Sim_managers.strategies.sub_solvers import PFFSubSolver
         from tisolvers.utils.layout import Layout
 
         visc_cfg = getattr(damage_cfg, "viscosity", None)
+        if self.slab is not None and visc_cfg is not None:
+            raise NotImplementedError("the damage viscosity is not available on x slabs")
         self.viscosity_enabled = visc_cfg is not None
         if visc_cfg is not None:
             tau = visc_cfg.tau
@@ -169,10 +181,23 @@ class FiberDamageChannel:
         self._visc_host_stale = False
         if visc_cfg is not None:
             self._visc[3] = float(self._tau)
-        layout = Layout(ndim=1, dims=(self.ndof,), kind="scalar")
-        bundle = SolverFactory.build_damage(damage_cfg.phi_solver, layout, dtype=dtype)
+        layout = Layout(ndim=1, dims=(max(self.ndof, 1),), kind="scalar")
+        space = (
+            None
+            if self.slab is None
+            else self.slab.space(layout, dtype, f"{self.name}_space", owned=self.ndof)
+        )
+        bundle = SolverFactory.build_damage(
+            damage_cfg.phi_solver,
+            layout,
+            dtype=dtype,
+            space=space,
+            first_index=self.grad.first_dof,
+        )
         solver_obj = bundle.solver if hasattr(bundle, "solver") else bundle
-        sub = PFFSubSolver(bundle, damage_cfg)
+        sub = PFFSubSolver(
+            bundle, damage_cfg, slab=self.slab, n_dof=int(self.record.coverage["n_active"])
+        )
         if damage_cfg.phi_solver.type == "lbfgs_b":
             # lbfgs_b: true-energy closures on the adapter's builder (placed before finalize);
             # no frozen mass, no floor.
@@ -351,6 +376,7 @@ class FiberDamageChannel:
         """Once per frozen subproblem: ``k0`` into the gradient operator (frozen for the solve)."""
         self.record.refresh_ell_ratio()
         self._refresh_k0()
+        self.grad.refresh_coefficient()
 
     def _minimiser_energy(self) -> None:
         """``loss[None] += E_c(rec.damage)``. see lesson L255 (work
@@ -427,8 +453,8 @@ class FiberDamageChannel:
         test.
         """
         self._reduce_relaxation()
-        r = self._relax.to_numpy()
-        return float(r[0]), float(r[1]), float(r[2])
+        r = [float(v) for v in self._relax.to_numpy()]
+        return (*self._over_ranks("max", r[0]), *self._over_ranks("sum", *r[1:]))
 
     @ti.kernel
     def _refresh_coefficients(
@@ -575,7 +601,10 @@ class FiberDamageChannel:
 
     @ti.kernel
     def _apply_A_fused(self, y: ti.template(), x: ti.template()):
-        """One-launch, bit-identical twin of :meth:`apply_A` for the FISTA hot loop."""
+        """One-launch, bit-identical twin of :meth:`apply_A` for the FISTA hot loop.
+
+        The caller refreshes ``x`` on the gradient operator first.
+        """
         for k in range(self.ndof):
             y[k] = self._kmass[k] * x[k]
         ny = ti.static(self.grad._ny)
@@ -590,8 +619,9 @@ class FiberDamageChannel:
                 for step in ti.static((-1, 1)):
                     dj = self.grad._neighbor_dof(i, j, kk, a, step)
                     if dj >= 0:
-                        w = 0.5 * (self.grad.q[dd] + self.grad.q[dj])
-                        acc += w * (x[dd] - x[dj]) * ti.static(self.grad._inv_h2[a])
+                        w = 0.5 * (self.grad.q[dd] + self.grad._coefficient_at(dj))
+                        difference = x[dd] - self.grad._unknown_at(x, dj)
+                        acc += w * difference * ti.static(self.grad._inv_h2[a])
             y[dd] += acc
 
     def _operator_builder(self, stress, strain, phi):
@@ -611,11 +641,15 @@ class FiberDamageChannel:
             self._visc_host_stale = True
         else:
             self._refresh_coefficients(0.0, 1.0, 1.0, 0.0, 0.0, 0)
+        self.grad.refresh_coefficient()
         apply = self._apply_A_fused
 
         def counted(y, x):
             self._phase_op_count += 1
+            self.grad.refresh(x)
             apply(y, x)
+            if self.ndof == 0:
+                y.fill(0.0)  # the unused entry has to stay out of every norm
 
         return counted
 
@@ -625,7 +659,9 @@ class FiberDamageChannel:
     def _residual_scale_uncached(self) -> float:
         params = self.record.pf.Params
         base = float(params.Gc) / (float(params.c_alpha) * float(params.ell))
-        return base * float(np.max(self.record.gc_scale.to_numpy()))
+        own = self.record.gc_scale.to_numpy()[: self.ndof]
+        (largest,) = self._over_ranks("max", float(np.max(own)) if own.size else 0.0)
+        return base * largest
 
     def _residual_scale_provider(self, stress, strain, phi) -> float:
         """``max_k gc_scale[k] G_Ic / (c_alpha ell_F)``: the family's ``a0``, cached after the first
@@ -635,10 +671,20 @@ class FiberDamageChannel:
             self._a0_cache = self._residual_scale_uncached()
         return self._a0_cache
 
+    @ti.kernel
+    def _reduce_row_sums(self):
+        self._mass_max[1] = 0.0
+        for k in range(self.ndof):
+            ti.atomic_max(self._mass_max[1], self.grad.row_sum(k))
+
     def _lipschitz_provider(self, stress, strain, phi) -> float:
         """``safety * (max K_mass + ||K_grad||)`` with a Gershgorin bound on ``K_grad``."""
         safety = float(getattr(self._damage_cfg.phi_solver, "lipschitz_safety", 1.0) or 1.0)
-        base = float(self._mass_max[0]) + float(self.grad.row_sum_bound())
+        self._reduce_row_sums()
+        if self.slab is not None:
+            self.slab.reduce_lanes(self._mass_max, 2, "max")
+        mass, row_sum = self._mass_max.to_numpy()
+        base = float(mass) + float(row_sum)
         return max(safety, 1.0) * base
 
     @ti.kernel
@@ -787,8 +833,10 @@ class FiberDamageChannel:
             stress=None, strain=None, phi=rec.damage, phi_prev=rec.damage_prev
         )
         self._reduce_metrics()
-        m = self._metrics.to_numpy()
-        max_abs = float(m[0])
+        m = [float(v) for v in self._metrics.to_numpy()]
+        m[0], m[4] = self._over_ranks("max", m[0], m[4])
+        m[1:4] = self._over_ranks("sum", *m[1:4])
+        max_abs = m[0]
         norm_delta = float(np.sqrt(m[1]))
         # Relative to the larger state: 0 for a channel staying at 0, 1 when nucleating from 0.
         denom = max(float(np.sqrt(m[2])), float(np.sqrt(m[3])))
@@ -800,10 +848,11 @@ class FiberDamageChannel:
             "stop_reason": diag.get("stop_reason"),
             "max_abs": max_abs,
             "relative_l2": rel,
-            "phi_max": float(m[4]),
-            "n_active": self.ndof,
+            "phi_max": m[4],
+            "n_active": self.record.coverage["n_active"],
         }
-        if not math.isfinite(max_abs):
+        # The device maximum drops a NaN entry; the sum keeps it.
+        if not math.isfinite(max_abs) or math.isnan(norm_delta):
             raise RuntimeError(f"fiber channel {self.name}: non-finite damage after the solve")
         if diag.get("phase_solve_failure") is not None:
             # Present only for a failed solve; the strategy applies on_stagger_failure to it.
@@ -837,7 +886,7 @@ class FiberDamageChannel:
             "stop_reason": "evaluate_kkt",
             "max_abs": 0.0,
             "relative_l2": 0.0,
-            "n_active": self.ndof,
+            "n_active": self.record.coverage["n_active"],
             "kkt_start_over_a0": diag.get("kkt_over_a0"),
             "kkt_over_a0": diag.get("kkt_over_a0"),
             "kkt_l2_over_a0": diag.get("kkt_l2_over_a0"),

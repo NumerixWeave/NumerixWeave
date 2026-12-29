@@ -21,6 +21,7 @@ from ticonstit.PFF.SEdecomposition import StrainEnergyDecomposition
 from ticonstit.PFF.UniPF_Frac import K_MASS_FLOOR, UniPF_Frac
 from ticonstit.utils.elastic_tensor import ModalAmorBasis, modal_amor_basis_from_c4
 from ticonstit.utils.math_utils import mult_voigt, to_voigt
+from tisolvers.utils.reductions import finite_as, isnan_as
 from tisolvers.utils.snode_trees import finalize_tree
 
 __all__ = [
@@ -223,7 +224,7 @@ class DriveSlot:
     def _count_nonfinite(self):
         self._red[1] = 0.0
         for I in ti.grouped(self.field):
-            if not (ti.abs(self.field[I]) < _FINITE_BIG):
+            if not finite_as(self.field[I], self.field.dtype):
                 ti.atomic_add(self._red[1], 1.0)
 
     def copy_from(self, other: "DriveSlot") -> "DriveSlot":
@@ -503,7 +504,7 @@ class FiberModalDrive:
         self._red[1] = 0.0
         for d in range(self.ndof):
             ti.atomic_max(self._red[0], self.s[d])
-            if not (ti.abs(self.s[d]) < _FINITE_BIG):
+            if not finite_as(self.s[d], self.s.dtype):
                 ti.atomic_add(self._red[1], 1.0)
 
     def recover(self, H) -> None:
@@ -558,6 +559,10 @@ class DeviceBulkResidual:
     def _natural_map(
         self, d: ti.template(), lower: ti.template(), upper: ti.template(), inv_scale: ti.f64
     ):
+        """``_red = (max |N|, sum N^2, entries with a non-finite input)``.
+
+        The inputs are tested, not ``N``: the clip returns the bound for a NaN or infinite trial.
+        """
         self._red[0] = 0.0
         self._red[1] = 0.0
         self._red[2] = 0.0
@@ -566,23 +571,36 @@ class DeviceBulkResidual:
             n = d[I] - ti.min(ti.max(trial, lower[I]), upper[I])
             ti.atomic_max(self._red[0], ti.abs(n))
             ti.atomic_add(self._red[1], n * n)
-            if not (ti.abs(n) < _FINITE_BIG):
+            usable = (
+                finite_as(d[I], d.dtype)
+                and finite_as(self.field[I], self.field.dtype)
+                and finite_as(lower[I], lower.dtype)
+                and finite_as(upper[I], upper.dtype)
+                and not isnan_as(trial, d.dtype)
+            )
+            if not usable:
                 ti.atomic_add(self._red[2], 1.0)
 
     def natural_map(self, d_field, lower_field, upper_field, residual_scale: float) -> dict:
-        """Max / rms / l2 of the natural map ``N_b = d - Pi_[l,u](d - R_b / S_b)``."""
+        """Max / rms / l2 of the natural map ``N_b = d - Pi_[l,u](d - R_b / S_b)``.
+
+        All three are NaN when ``finite`` is False, so a gate that reads only them fails.
+        """
         s_b = float(residual_scale)
         if not (s_b > 0.0):
             raise ValueError(f"the bulk residual scale must be positive; got {s_b!r}")
         self._natural_map(d_field, lower_field, upper_field, 1.0 / s_b)
         n_vox = float(np.prod(self.dims))
-        sq = float(self._red[1])
+        peak, sq, n_bad = (float(self._red[i]) for i in range(3))
+        finite = n_bad == 0.0
+        if not finite:
+            peak = sq = float("nan")
         return {
-            "max": float(self._red[0]),
+            "max": peak,
             "rms": float(np.sqrt(sq / n_vox)) if n_vox else 0.0,
             "l2": float(np.sqrt(sq)),
             "scale_S_b": s_b,
-            "finite": float(self._red[2]) == 0.0,
+            "finite": finite,
         }
 
     def to_numpy(self) -> np.ndarray:

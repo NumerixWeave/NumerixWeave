@@ -26,6 +26,8 @@ from nw_capabilities.contracts import (
     RecoveryHint,
     RenderProfile,
     RenderResult,
+    RunOptions,
+    RunOptionsDescriptor,
     RunSpec,
     SchemaBundle,
     SchemaRef,
@@ -56,16 +58,18 @@ from .operations import (
     operation_schema_bundles,
     operation_specs,
 )
-from .runs import prepare_tifem_run
+from .runs import prepare_tifem_run, tifem_run_options
 from .workflows import build_workflows
 
 _V1 = SemanticVersion(major=1, minor=0, patch=0)
+# Minor version 1 added run options.
+_V1_1 = SemanticVersion(major=1, minor=1, patch=0)
 
 
 def _versions() -> DomainVersions:
     return DomainVersions(
         protocol=_V1,
-        provider=_V1,
+        provider=_V1_1,
         document_schema=DOCUMENT_VERSION,
         authoring_profile=_V1,
         run_event=_V1,
@@ -238,8 +242,11 @@ class TifemCapabilityProvider:
             repository_root=self._repository_root,
         )
 
-    def prepare_run(self, document: DocumentEnvelope) -> RunSpec:
-        return prepare_tifem_run(document, repository_root=self._repository_root)
+    def run_options(self) -> RunOptionsDescriptor:
+        return tifem_run_options()
+
+    def prepare_run(self, document: DocumentEnvelope, options: RunOptions | None = None) -> RunSpec:
+        return prepare_tifem_run(document, repository_root=self._repository_root, options=options)
 
 
 __all__ = ["TifemCapabilityProvider"]

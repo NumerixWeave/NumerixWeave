@@ -46,8 +46,8 @@ def main(config_path: Path | None = None) -> Path:
     grid_size, spacing, centre = grid_geometry(run_cfg, pattern_cfg)
 
     solver = build_solver(seeding_cfg, run_cfg, grid_size, name="demo03_implicit_bridge")
-    # SeederFactory.create is the single config-driven construction path
-    # (Task P3-2): explicit_fft owns ExplicitSpectralRelaxation; implicit
+    # SeederFactory.create is the single config-driven construction path:
+    # explicit_fft owns ExplicitSpectralRelaxation; implicit
     # requires the injected `solver` above.
     pat = SeederFactory.create(seeding_cfg, solver=solver)
 

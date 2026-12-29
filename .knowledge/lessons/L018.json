@@ -24,7 +24,7 @@
     "commit": "aca0a3e7",
     "issue": "",
     "pr": "#489",
-    "plan": "apps/tifft/dev/demos_inv/tifft06.md"
+    "plan": "diagnosis of the finite-strain tifft demo"
   },
   "related": [
     "L012"

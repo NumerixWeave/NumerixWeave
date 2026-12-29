@@ -339,3 +339,96 @@ def test_bulk_degradation_gathers_by_each_pair_records_phase_ids(monkeypatch):
     assert installed[1][0] is pair12
     np.testing.assert_array_equal(installed[1][1], [0.21])
     np.testing.assert_array_equal(installed[1][2], [0.31])
+
+
+def _attach_two_pairs(monkeypatch, interface):
+    """Attach two pair domains, (0, 2) and (1, 2), recording each record's Chen parameters."""
+    manager = SimpleNamespace(
+        _shape=(1, 1, 2),
+        domains=[
+            _Domain(10, "composite_pair", _Indices([0])),
+            _Domain(11, "composite_pair", _Indices([1])),
+        ],
+    )
+    bundle = SimpleNamespace(
+        c_plus=np.array([[[0.25, 0.40]]], dtype=np.float64),
+        normal_xyz=np.broadcast_to(np.array([0.0, 1.0, 0.0]), (1, 1, 2, 3)).copy(),
+    )
+    descriptors = {
+        10: SimpleNamespace(phase_plus_id=2, phase_minus_id=0),
+        11: SimpleNamespace(phase_plus_id=1, phase_minus_id=2),
+    }
+    built = []
+
+    def _record(normals, area, f_y, f_m, sheets, c_y, c_m, params, **kwargs):
+        built.append(params)
+        return SimpleNamespace(params=params)
+
+    monkeypatch.setattr(local_fields, "build_local_czm_record", _record)
+    monkeypatch.setattr(local_fields, "raise_if_local_czm_failed", lambda *_: None)
+    local_fields.attach_local_czm_fields(
+        manager,
+        bundle,
+        {phase: np.full((3, 3, 3, 3), phase + 1.0) for phase in range(3)},
+        descriptors,
+        interface,
+        (0.025, 0.025, 0.025),
+        object(),
+        geometry={
+            "area": np.ones((1, 1, 2), dtype=np.float64),
+            "sheet_id": np.zeros((1, 1, 2), dtype=np.int32),
+        },
+    )
+    return built
+
+
+_CARD = {"t0n": 53.0, "t0t": 105.0, "GIc": 0.5, "GIIc": 0.9, "eta_shape": 0.99}
+
+
+def test_each_pair_record_gets_its_own_card(monkeypatch):
+    built = _attach_two_pairs(
+        monkeypatch,
+        [dict(_CARD, pair=[0, 2]), dict(_CARD, t0n=70.0, GIc=0.8, pair=[2, 1])],
+    )
+    assert [(p.t0n, p.GIc) for p in built] == [(53.0, 0.5), (70.0, 0.8)]
+
+
+def test_the_default_card_covers_unlisted_pairs(monkeypatch):
+    built = _attach_two_pairs(
+        monkeypatch, [dict(_CARD, t0n=70.0, pair="default"), dict(_CARD, pair=[2, 0])]
+    )
+    assert [p.t0n for p in built] == [53.0, 70.0]
+
+
+def test_a_single_card_governs_every_pair(monkeypatch):
+    built = _attach_two_pairs(monkeypatch, dict(_CARD))
+    assert built[0] == built[1] == local_fields.resolve_interface_law(dict(_CARD))
+
+
+def test_a_present_pair_without_card_is_named(monkeypatch):
+    with pytest.raises(ValueError, match=r"no card for phase pair \[1, 2\] and no 'default'"):
+        _attach_two_pairs(monkeypatch, [dict(_CARD, pair=[0, 2])])
+
+
+def test_a_listed_pair_no_boxel_joins_is_named(monkeypatch):
+    cards = [dict(_CARD, pair=[0, 2]), dict(_CARD, pair=[1, 2]), dict(_CARD, pair=[0, 3])]
+    with pytest.raises(ValueError, match=r"lists phase pair\(s\) \[\[0, 3\]\] that no pair"):
+        _attach_two_pairs(monkeypatch, cards)
+
+
+def test_a_body_card_is_refused_until_the_bundle_has_body_labels(monkeypatch):
+    cards = [dict(_CARD, bodies=[3, 2]), dict(_CARD, pair="default")]
+    with pytest.raises(ValueError, match=r"lists body pair\(s\) \[\[2, 3\]\], but tifft's"):
+        _attach_two_pairs(monkeypatch, cards)
+
+
+@pytest.mark.parametrize("pair", [[2, 2], [1, 5]])
+def test_pairs_the_bundle_cannot_hold_are_named(monkeypatch, pair):
+    cards = [dict(_CARD, pair=pair), dict(_CARD, pair="default")]
+    with pytest.raises(ValueError, match=r"cannot occur in tifft yet: the pairwise bundle"):
+        _attach_two_pairs(monkeypatch, cards)
+
+
+def test_a_list_has_no_single_law():
+    with pytest.raises(ValueError, match="one law per phase pair"):
+        local_fields.resolve_interface_law([dict(_CARD, pair="default")])

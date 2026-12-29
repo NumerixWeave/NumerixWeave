@@ -95,11 +95,12 @@
         }
       },
       "sha256": "662ee936aaa4b4e012e7b67cb93b2ee4b6d68056196b0d579577ae1ccfdb748c",
+      "processor_dependent": true,
       "used_by": [
         "fem/02 config.yaml",
         "tifem test_demo02_plate_hole_newton"
       ],
-      "description": "Quarter plate 50 x 100 x 2.5 mm with an R = 10 mm hole, uniform 0.2 mm, 123,186 HEX8 in one layer."
+      "description": "Quarter plate 50 x 100 x 2.5 mm with an R = 10 mm hole, uniform 0.2 mm, 123,186 HEX8 in one layer (reference mesh)."
     },
     {
       "name": "fem03_notched_bar",
@@ -156,7 +157,7 @@
         "geometry": "round_bar_quarter",
         "element_size_mm": 0.34,
         "counts": {
-          "n_layers": 60
+          "n_layers": 64
         },
         "gmsh_options": {
           "Mesh.MeshSizeMax": 0.2,
@@ -164,13 +165,14 @@
           "Mesh.RecombineOptimizeTopology": 0
         }
       },
-      "sha256": "7d9fff123b82e846ceb5da6788172d835d0528a3ae274a03f93a3de3aef7ec9b",
+      "sha256": "04242febcce9ee5ff1f965137640dc50b2cb7a2e445a478d51d4cf64a906cb20",
+      "processor_dependent": true,
       "used_by": [
         "fem/04 config.yaml",
         "fem/04b config.yaml (meshes symlink)",
         "tifem GTN demo tests"
       ],
-      "description": "Quarter notched round bar R = 5 mm, L = 20 mm, notch root r = 2.5 mm at z = 10 mm, 41,700 HEX8 in 60 layers."
+      "description": "Quarter round bar R = 5 mm, L = 20 mm with a semicircular groove of radius 2.5 mm centred at z = 10 mm (root radius 2.5 mm, shoulders at z = 7.5 and 12.5 mm), 44,480 HEX8 in 64 layers."
     },
     {
       "name": "fem05_block_eighth",
@@ -669,6 +671,76 @@
         "tifem regression test_demo28_composite_boxel_chen"
       ],
       "description": "8 x 2 x 2 mm two-phase voxel HEX8 bar cut by an oblique plane, with its composite-boxel geometry.npz (tiprpo, needs torch)."
+    },
+    {
+      "name": "fem29_short_beam_intact",
+      "path": "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_intact.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/29_ilss_short_beam/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/29_ilss_short_beam/config.yaml"
+      },
+      "used_by": [
+        "fem/29 config.yaml",
+        "fem/29 config_indirect.yaml"
+      ],
+      "description": "24 x 8 x 4 mm short-beam laminate, 768 HEX8 (0.5 mm), cohesive faces on the midplane, with its .meta.npz (tiprpo)."
+    },
+    {
+      "name": "fem29_short_beam_precrack",
+      "path": "examples/fem/demos/29_ilss_short_beam/meshes/short_beam_precrack.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/29_ilss_short_beam/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/29_ilss_short_beam/config_precrack.yaml"
+      },
+      "used_by": [
+        "fem/29 config_precrack.yaml"
+      ],
+      "description": "The fem/29 short beam with the midplane pre-cracked from the left end to x = -4 mm, with its .meta.npz (tiprpo)."
+    },
+    {
+      "name": "fem30_elbow_intact",
+      "path": "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_intact.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/30_curved_beam_four_point/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/30_curved_beam_four_point/config.yaml"
+      },
+      "used_by": [
+        "fem/30 config.yaml",
+        "fem/30 config_indirect.yaml"
+      ],
+      "description": "90 degree curved laminate with two 44 mm legs, 1664 HEX8, cohesive faces on all seven ply interfaces, with its .meta.npz (tiprpo)."
+    },
+    {
+      "name": "fem30_elbow_precrack_s4",
+      "path": "examples/fem/demos/30_curved_beam_four_point/meshes/elbow_precrack_s4.inp",
+      "generate": true,
+      "size_class": "small",
+      "needs_gmsh": false,
+      "generator": {
+        "kind": "run_py",
+        "module": "examples/fem/demos/30_curved_beam_four_point/run.py",
+        "function": "ensure_mesh",
+        "config": "examples/fem/demos/30_curved_beam_four_point/config_precrack.yaml"
+      },
+      "used_by": [
+        "fem/30 config_precrack.yaml"
+      ],
+      "description": "The fem/30 curved laminate with the third ply interface pre-cracked over 16.875 degrees either side of the apex and the support tracks (36-39 mm, from the config's roller centres and stroke) refined 4x to 0.25 mm: 1952 HEX8, 5904 nodes, 1696 intact and 12 pre-cracked cohesive faces, MESH_VERSION 3, with its .meta.npz (tiprpo). run.py builds it with DEFAULT_MESHES['elbow_precrack_s4.inp']; the same file as gen_mesh.py --precrack 16.875 --support-subdivisions 4 --config config_precrack.yaml --out meshes/elbow_precrack_s4.inp."
     }
   ]
 }

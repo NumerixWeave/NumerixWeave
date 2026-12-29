@@ -3,11 +3,20 @@
 :class:`VTUAssembler` combines :class:`QuadratureTable`, :class:`MeshTopology`,
 :class:`SPRRecovery` and :class:`VTUWriter`. Voigt-6 fields are tensorial
 ``[xx, yy, zz, xy, xz, yz]`` and are written as row-major 3x3 (9 components).
+
+A dump whose manifest carries ``quadrature`` (an element with its own point rule) is read
+with that rule: its points, weights and shape functions, in the order of the dumped
+per-point fields, and the cell average of a point field is its volume average (weight times
+``|det J|`` on the undeformed mesh). Other dumps use the built-in rule of
+:class:`QuadratureTable`, and the cell average is the plain mean of the points. A field whose
+record gives its ``location`` (node, element or point) is placed by it, others by length.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
+import warnings
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -32,7 +41,7 @@ class VTUAssembler:
         self,
         dump_dir: str | Path,
         out_dir: str | Path | None = None,
-        SPR_order: str = "Quadratic",
+        SPR_order: str = "Linear",
         Patch_Size: int = 1,
         SPR_Method: str | SPRMethod = "ne",
         K_R: float = 3.5,
@@ -45,6 +54,9 @@ class VTUAssembler:
 
         with open(self.dump / "manifest.json") as f:
             self.m = json.load(f)
+        if self.m.get("nverts") is None:
+            # no element is assumed: the cells are read by this count
+            raise ValueError(f"{self.dump / 'manifest.json'} does not give nverts")
 
         self.X0 = self._load_bin(self.dump / "X0.bin", dtype=np.float32).reshape(-1, 3)
         self.conn = self._load_bin(self.dump / "conn.bin", dtype=np.int32).reshape(
@@ -53,15 +65,23 @@ class VTUAssembler:
         self.types = self._load_bin(self.dump / "types.bin", dtype=np.uint8).reshape(-1)
         self.Np = int(self.m["Np"])
         self.Ne = int(self.m["Ne"])
-        self.nv = int(self.m.get("nverts", 20))
-        self.nGP = int(self.m.get("nGP", 8))
+        self.nv = int(self.m["nverts"])
+        self.nGP = self._point_count()
         self.SPR_order = SPR_order
         self.Patch_Size = int(Patch_Size)
 
-        self._quad = QuadratureTable(nv=self.nv, nGP=self.nGP)
-        self.Ng = self._quad.Ng
-        self.dNg = self._quad.dNg
-        self.GPs = self._quad.GPs
+        quadrature = self.m.get("quadrature")
+        # Shares of each point in its element's volume, ``[e][q]``; None for the built-in
+        # elements, whose cell averages are plain means of their points.
+        self._point_shares: np.ndarray | None = None
+        if quadrature is None:
+            self._quad = QuadratureTable(nv=self.nv, nGP=self.nGP)
+            self.Ng = self._quad.Ng
+            self.dNg = self._quad.dNg
+            self.GPs = self._quad.GPs
+        else:
+            self.Ng, self.dNg, self.GPs = self._recorded_quadrature(quadrature)
+            self._point_shares = self._volume_shares(quadrature)
         if self.Ng is None or self.dNg is None or self.GPs is None:
             raise RuntimeError(
                 "QuadratureTable did not populate Ng/dNg/GPs; cannot initialize VTUAssembler"
@@ -115,6 +135,64 @@ class VTUAssembler:
         self._node2ele_1ring: list[np.ndarray] | None = None
         self._node2ele_halo: dict[int, list[np.ndarray]] = {}
 
+    def _point_count(self) -> int:
+        """``nGP`` of the manifest. A dump written before the manifest gave it holds 8-node
+        hexahedra with 8 points each, and is read so, with a warning; any other dump without
+        it is refused, since its per-point fields cannot be read without the count."""
+        n_gp = self.m.get("nGP")
+        if n_gp is not None:
+            return int(n_gp)
+        if self.nv == 8 and set(np.unique(self.types).tolist()) <= {12}:
+            warnings.warn(
+                f"{self.dump / 'manifest.json'} does not give nGP; its 8-node hexahedra are "
+                "read with 8 integration points each, as dumps without the count always were",
+                UserWarning,
+                stacklevel=3,
+            )
+            return 8
+        raise ValueError(
+            f"{self.dump / 'manifest.json'} does not give nGP, the number of integration "
+            f"points of its {self.nv}-node cells; only a dump of 8-node hexahedra is read "
+            "without it"
+        )
+
+    def _recorded_quadrature(self, quadrature) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``Ng``, ``dNg`` and ``GPs`` from the rule recorded in the manifest, as float32 like
+        the built-in tables; ``ValueError`` when its sizes differ from the manifest's."""
+        try:
+            points, weights, N, dN = (
+                np.asarray(quadrature[key], dtype=np.float64)
+                for key in ("points", "weights", "N", "dN")
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"unreadable quadrature in {self.dump / 'manifest.json'}") from exc
+        expected = {"points": (self.nGP, 3), "weights": (self.nGP,), "N": (self.nGP, self.nv),
+                    "dN": (self.nGP, self.nv, 3)}  # fmt: skip
+        for key, array in zip(expected, (points, weights, N, dN), strict=True):
+            if array.shape != expected[key]:
+                raise ValueError(
+                    f"quadrature {key} in {self.dump / 'manifest.json'} has shape "
+                    f"{array.shape}, expected {expected[key]} for nGP={self.nGP}, "
+                    f"nverts={self.nv}"
+                )
+        GPs = np.column_stack([points, weights]).astype(np.float32)
+        return N.astype(np.float32), dN.astype(np.float32), GPs
+
+    def _volume_shares(self, quadrature) -> np.ndarray:
+        """``w_q |det J_eq| / sum_q w_q |det J_eq|`` of every element and point of the recorded
+        rule, in the undeformed configuration: the weights that make a cell average of point
+        values a volume average. ``|det J|`` does not depend on which way round the cells'
+        nodes are numbered."""
+        weights = np.asarray(quadrature["weights"], dtype=np.float64)
+        dN = np.asarray(quadrature["dN"], dtype=np.float64)
+        corners = np.asarray(self.X0, dtype=np.float64)[self.conn]
+        jacobians = np.einsum("eai,qak->eqik", corners, dN)
+        volumes = weights * np.abs(np.linalg.det(jacobians))
+        totals = volumes.sum(axis=1, keepdims=True)
+        if not np.all(totals > 0.0):
+            raise ValueError(f"an element of {self.dump} has no volume")
+        return volumes / totals
+
     def assemble(
         self,
         deformed: bool = True,
@@ -128,6 +206,8 @@ class VTUAssembler:
         """Write the ``.vtu``/``.pvd`` series and return the output directory.
 
         ``von_mises`` and ``green_lagrange`` are derived only when named in ``include_fields``.
+        With ``deformed`` the points move by the step's nodal field ``U`` where there is one;
+        a field named otherwise (tifem's ``displacement``) never moves them.
         """
         include = set(include_fields) if include_fields else None
         exclude = set(exclude_fields) if exclude_fields else set()
@@ -184,17 +264,9 @@ class VTUAssembler:
             if do_SPR and GP:
                 self._spr.prep_reference_geometry(self.X0)
                 self._spr.patch_stats()
-                patch_stats = self.cell_out.to_numpy()
-                if patch_stats.size >= 3:
-                    print(
-                        "patch rows (max/min/avg):",
-                        float(patch_stats[0]),
-                        float(patch_stats[1]),
-                        float(patch_stats[2]),
-                    )
-                else:
-                    print("patch rows:", *(float(x) for x in patch_stats))
+                print("patch rows (max/min/avg):", *self._spr.patch_row_stats())
                 gp_list = self._select_spr_fields(GP.keys(), spr_fields)
+                spr_names = self._spr_names(GP.keys(), reserved=(*PD, *CD))
                 if len(gp_list):
                     for name in gp_list:
                         GPshape = GP[name].shape
@@ -211,7 +283,7 @@ class VTUAssembler:
                                     f"count={self.bad_count[None]}, first index={self.first_bad[None]}"
                                 )
                             self._spr.average_nodal_to_cell()
-                            CD[name.replace("_gp", "_cell_spr")] = self.cell_out.to_numpy()
+                            CD[spr_names[name]] = self.cell_out.to_numpy()
                         elif len(GPshape) == 3 and GPshape[2] == 6:
                             for comp in range(6):
                                 gp_comp = GP[name][:, :, comp].reshape(self.Ne, self.nGP)
@@ -231,9 +303,7 @@ class VTUAssembler:
                                     spr_comp_array = np.hstack(
                                         (spr_comp_array, self.cell_out.to_numpy()[:, None])
                                     )
-                            CD[name.replace("_gp", "_cell_spr")] = self._expand_voigt6_to_9(
-                                spr_comp_array
-                            )
+                            CD[spr_names[name]] = self._expand_voigt6_to_9(spr_comp_array)
 
             vtu_name = self._make_vtu_filename(step_meta=step_meta, step=step)
             self._writer.write_vtu(self.out / vtu_name, pts, self.conn, self.types, PD, CD)
@@ -388,7 +458,10 @@ class VTUAssembler:
             shp = tuple(spec["shape"])
             dt = np.dtype(spec["dtype"])
             arr = self._load_bin(step_dir / f"{name}.bin", dtype=dt).reshape(shp)
-            if shp[0] == self.Np:
+            location = spec.get("location")
+            if location is not None:
+                self._place_field(name, arr, location, PD, CD, GP)
+            elif shp[0] == self.Np:
                 norm = self._normalize_point_or_cell(arr)
                 if norm is not None:
                     PD[name] = norm
@@ -436,6 +509,25 @@ class VTUAssembler:
                     assert values is not None
                     GP["green_lagrange"] = values
         return PD, CD, GP
+
+    def _place_field(self, name, arr, location, PD, CD, GP) -> None:
+        """Put a field into the point (``PD``), cell (``CD``) or integration point (``GP``) data
+        by the ``location`` its record gives; a field whose values have no VTK form is left
+        out, as without the record. ``ValueError`` for a location the shape does not fit."""
+        rows = self.Np if location == "node" else self.Ne
+        if location not in ("node", "element", "point") or arr.shape[:1] != (rows,):
+            raise ValueError(
+                f"field {name!r} of shape {arr.shape} cannot have location {location!r} "
+                f"(Np={self.Np}, Ne={self.Ne}, nGP={self.nGP})"
+            )
+        if location == "point":
+            if arr.ndim < 2 or arr.shape[1] != self.nGP:
+                raise ValueError(f"point field {name!r} of shape {arr.shape} has no nGP column")
+            GP[name] = arr
+            return
+        norm = self._normalize_point_or_cell(arr)
+        if norm is not None:
+            (PD if location == "node" else CD)[name] = norm
 
     @staticmethod
     def _should_derive_von_mises(include: set[str] | None, exclude: set[str]) -> bool:
@@ -535,18 +627,50 @@ class VTUAssembler:
         dev = stress - mean[..., None, None] * np.eye(3, dtype=stress.dtype)
         return np.sqrt(1.5 * np.sum(dev * dev, axis=(-2, -1)))
 
+    @staticmethod
+    def _spr_names(names: Iterable[str], reserved: Iterable[str] = ()) -> dict[str, str]:
+        """Cell array of the recovered nodal values of each point field of ``names``.
+
+        ``<base>_cell_spr`` for ``<base>_gp``, else ``<name>_cell_spr``. A name already used by
+        a field, by a cell average (:meth:`_gp_to_cell_avg`), by ``reserved`` or by another
+        recovered field is not taken: the field's whole name is tried next (``p_gp_cell_spr``
+        beside ``p``), then a number is added.
+        """
+        names = list(names)
+        taken = {*names, *(f"{n.removesuffix('_gp')}_cell" for n in names), *reserved}
+        chosen = {}
+        for name in sorted(names, key=lambda n: n.endswith("_gp")):
+            candidates = itertools.chain(
+                (f"{name.removesuffix('_gp')}_cell_spr", f"{name}_cell_spr"),
+                (f"{name}_cell_spr_{k}" for k in itertools.count(2)),
+            )
+            chosen[name] = next(c for c in candidates if c not in taken)
+            taken.add(chosen[name])
+        return {name: chosen[name] for name in names}
+
     def _gp_to_cell_avg(self, name: str, A: np.ndarray) -> dict[str, np.ndarray]:
-        base = name.replace("_gp", "_cell")
+        """The cell average of the point field ``name``: a volume average (weights times
+        ``|det J|``) when the dump records the element's rule, else the plain mean of the
+        points."""
+        base = f"{name.removesuffix('_gp')}_cell" if name.endswith("_gp") else name
         if A.ndim == 2 and A.shape[1] == self.nGP:
-            return {base: A.mean(axis=1).astype(np.float32)[:, None]}
+            return {base: self._point_mean(A).astype(np.float32)[:, None]}
         if A.ndim == 3 and A.shape[1:] == (self.nGP, 3):
-            return {base: A.mean(axis=1).astype(np.float32)}
+            return {base: self._point_mean(A).astype(np.float32)}
         if A.ndim == 3 and A.shape[1:] == (self.nGP, 6):
-            Vavg6 = A.reshape(self.Ne, self.nGP, 6).mean(axis=1).astype(np.float32)
+            Vavg6 = self._point_mean(A.reshape(self.Ne, self.nGP, 6)).astype(np.float32)
             return {base: self._expand_voigt6_to_9(Vavg6)}
         if A.ndim == 4 and A.shape[1:] == (self.nGP, 3, 3):
-            return {base: A.reshape(self.Ne, self.nGP, 9).mean(axis=1).astype(np.float32)}
+            return {base: self._point_mean(A.reshape(self.Ne, self.nGP, 9)).astype(np.float32)}
         return {}
+
+    def _point_mean(self, A: np.ndarray) -> np.ndarray:
+        """Mean over axis 1 (the points) of ``A [e][q]...``, by volume shares when known."""
+        shares = getattr(self, "_point_shares", None)
+        if shares is None:
+            return A.mean(axis=1)
+        values = np.asarray(A, dtype=np.float64)
+        return np.einsum("eq,eq...->e...", shares, values)
 
     @staticmethod
     def _expand_voigt6_to_9(A: np.ndarray) -> np.ndarray:
@@ -581,8 +705,11 @@ class VTUAssembler:
         return None
 
     def _make_gp_cloud(self, pts: np.ndarray, GP: dict[str, np.ndarray]):
-        centers = pts[self.conn[:, : min(8, self.nv)]].mean(axis=1)
-        gp_pts = np.repeat(centers, self.nGP, axis=0).astype(np.float32)
+        """One VTK vertex per integration point, at its place ``sum_a N_a(xi_q) x_a`` in the
+        configuration ``pts``, with the point values; points in the order of the dump."""
+        shape = np.asarray(self.Ng, dtype=np.float64)
+        places = np.einsum("qa,eai->eqi", shape, np.asarray(pts, dtype=np.float64)[self.conn])
+        gp_pts = places.reshape(-1, 3).astype(np.float32)
         n = gp_pts.shape[0]
         gp_conn = np.arange(n, dtype=np.int32).reshape(-1, 1)
         gp_types = np.full(n, 1, np.uint8)

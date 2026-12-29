@@ -17,6 +17,10 @@ annihilates constants (``G 1 = 0``). So:
 Every quantity comes from the same kernels the operator uses, so the diagonal follows any change
 to them. ``prepare(apply_A)`` must run after each operator build (the coefficients change with
 the linearization); the preconditioner itself is tisolvers' ``DiagonalPreconditioner``.
+
+On x slabs ``prepare`` is a collective. ``e_0`` is one at the voxel ``(0, 0, 0)`` of the whole grid,
+which rank 0 holds, the Fourier mode has the length and the index of the whole grid, and the two
+values read at the origin are those of rank 0 on every rank.
 """
 
 # No ``from __future__ import annotations``: Taichi reads kernel annotations as live objects.
@@ -32,6 +36,8 @@ from tisolvers.linear.base import DiagonalPreconditioner
 class PhaseFieldJacobi(DiagonalPreconditioner):
     """Jacobi preconditioner ``M = diag(A)`` for the unconstrained ``cg`` phase-field solve."""
 
+    POINTWISE_APPLY = True
+
     def __init__(self, sim_data, prototype, assembly: str, layout):
         if assembly not in ("hom", "het"):
             raise ValueError(f"unknown phase-field assembly {assembly!r}; expected 'hom' or 'het'")
@@ -39,6 +45,12 @@ class PhaseFieldJacobi(DiagonalPreconditioner):
         self.assembly = assembly
         shape = tuple(int(n) for n in prototype.shape)
         self._shape = shape
+        self._slab = getattr(sim_data, "slab", None)
+        # The extents and the first x plane of this process in the whole grid.
+        grid, x_begin = shape, 0
+        if self._slab is not None:
+            grid, x_begin = self._slab.dims, self._slab.geometry.x_range[0]
+        self._holds_origin = x_begin == 0
         dtype = prototype.dtype
         self.diag_field = ti.field(dtype)
         self.ones = ti.field(dtype)
@@ -57,19 +69,20 @@ class PhaseFieldJacobi(DiagonalPreconditioner):
         builder.finalize()
         self.ones.fill(1.0)
         self.delta.fill(0.0)
-        self.delta[(0,) * len(shape)] = 1.0
+        if self._holds_origin:
+            self.delta[(0,) * len(shape)] = 1.0
         if assembly == "hom":
-            axis = next((a for a, n in enumerate(shape) if n >= 2), None)
+            axis = next((a for a, n in enumerate(grid) if n >= 2), None)
             if axis is None:
                 raise ValueError("PhaseFieldJacobi needs at least one grid axis with 2+ voxels")
-            self._fill_mode(axis, float(shape[axis]))
+            self._fill_mode(axis, float(grid[axis]), x_begin if axis == 0 else 0)
         super().__init__(layout, self.diag_field)
         self.builds = 0
 
     @ti.kernel
-    def _fill_mode(self, axis: ti.i32, n: ti.f64):
+    def _fill_mode(self, axis: ti.i32, n: ti.f64, begin: ti.i32):
         for I in ti.grouped(self.mode_u):
-            phase = 2.0 * math.pi * ti.cast(I[axis], ti.f64) / n
+            phase = 2.0 * math.pi * ti.cast(begin + I[axis], ti.f64) / n
             self.mode_u[I] = ti.cos(phase)
             self.mode_v[I] = ti.sin(phase)
 
@@ -145,9 +158,14 @@ class PhaseFieldJacobi(DiagonalPreconditioner):
         ti.sync()
         return out
 
+    def _at_origin(self, field) -> float:
+        """The value of ``field`` at the origin of the whole grid, on every rank."""
+        value = float(field[(0,) * len(self._shape)]) if self._holds_origin else 0.0
+        return value if self._slab is None else self._slab.sum(value)[0]
+
     def _prepare_hom_diagonal(self, apply_A):
-        l00 = float(self.sd.phase_laplacian_field(self.delta)[(0,) * len(self._shape)])
-        lam = float(self.sd.phase_laplacian_field(self.mode_u)[(0,) * len(self._shape)])
+        l00 = self._at_origin(self.sd.phase_laplacian_field(self.delta))
+        lam = self._at_origin(self.sd.phase_laplacian_field(self.mode_u))
         if not (math.isfinite(lam) and lam > 0.0):
             raise ValueError(f"phase-field Laplacian symbol must be positive; got {lam!r}")
         apply_A(self.out_u, self.mode_u)

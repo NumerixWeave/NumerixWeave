@@ -198,6 +198,25 @@ def test_matrix_free_matches_assembled_with_committed_damage(face_kind, rule, pr
         _assert_close(candidate, reference, rtol)
 
 
+@pytest.mark.parametrize("precision", sorted(PRECISIONS))
+@pytest.mark.parametrize(("face_kind", "rule"), FACES)
+def test_element_matrices_of_the_point_moduli_match_the_dense_tangent(face_kind, rule, precision):
+    _init(precision)
+    dtype, np_type, rtol = PRECISIONS[precision]
+    X_np, U_np, conn = _patches(face_kind)
+    tangents = {}
+    for tangent in ("assembled", "matrix_free"):
+        elem = _element(face_kind, rule, dtype, conn, tangent=tangent)
+        op, sim = _operator(elem, X_np, U_np, dtype, np_type)
+        op.update_operator(state=sim)
+        tangents[tangent], connectivity = op.cohesive_element_tangents()
+        np.testing.assert_array_equal(connectivity, conn)
+    assert tangents["matrix_free"].shape == tangents["assembled"].shape
+    mf = tangents["matrix_free"]
+    np.testing.assert_array_equal(mf, mf.transpose(0, 2, 1))
+    _assert_close(tangents["matrix_free"], tangents["assembled"], rtol)
+
+
 @pytest.mark.parametrize("face_kind", ["quad4", "quad8"])
 def test_matrix_free_tangent_is_refreshed_by_each_operator_update(face_kind):
     """The stored moduli change only at ``update_operator``, as the dense matrix does."""

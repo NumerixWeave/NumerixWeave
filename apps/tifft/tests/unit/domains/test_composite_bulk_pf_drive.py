@@ -129,6 +129,19 @@ def test_natural_map_reductions_match_the_host():
         res.natural_map(d_field, lo, up, 0.0)
 
 
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf], ids=["nan", "inf", "-inf"])
+def test_natural_map_of_a_nonfinite_residual_at_the_lower_bound_is_not_a_number(value):
+    """Every reader that compares only ``max`` and ``rms`` with a tolerance then fails."""
+    d, lo, up = (ti.field(ti.f64, shape=DIMS) for _ in range(3))
+    up.fill(1.0)
+    res = DeviceBulkResidual(DIMS, name="nonfinite")
+    assert res.natural_map(d, lo, up, 1.0)["max"] == 0.0
+    res.field[1, 2, 3] = value
+    got = res.natural_map(d, lo, up, 1.0)
+    assert got["finite"] is False
+    assert all(np.isnan(got[key]) for key in ("max", "rms", "l2"))
+
+
 def test_slots_copy_diff_and_finiteness_on_device():
     rng = np.random.default_rng(20260964)
     a = DriveSlot(DIMS, 3, name="a")
@@ -143,9 +156,10 @@ def test_slots_copy_diff_and_finiteness_on_device():
     b.copy_from(a)
     assert a.max_abs_diff(b) == 0.0
     np.testing.assert_array_equal(b.to_numpy(), ha)
-    hb[0, 0, 0, 2] = np.inf
-    b.field.from_numpy(hb)
-    assert not b.all_finite()
+    for value, finite in ((np.inf, False), (np.nan, False), (1.7e308, True)):
+        hb[0, 0, 0, 2] = value
+        b.field.from_numpy(hb)
+        assert b.all_finite() is finite
     with pytest.raises(ValueError, match="share one lattice"):
         a.copy_from(DriveSlot((2, 2, 2), 3, name="c"))
 

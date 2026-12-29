@@ -149,13 +149,18 @@ def bulk_natural_map(d, residual, residual_scale, lower, upper) -> dict:
     s_b = float(residual_scale)
     if not (s_b > 0.0):
         raise ValueError(f"the bulk residual scale must be positive; got {s_b!r}")
-    n = d - np.clip(d - r / s_b, np.asarray(lower, np.float64), np.asarray(upper, np.float64))
+    lower, upper = np.asarray(lower, np.float64), np.asarray(upper, np.float64)
+    n = d - np.clip(d - r / s_b, lower, upper)
+    # The inputs, not n: an infinite residual is clipped to the bound.
+    finite = all(bool(np.all(np.isfinite(a))) for a in (d, r, lower, upper))
+    if not finite:
+        n = np.full_like(n, np.nan)
     return {
         "max": float(np.max(np.abs(n))) if n.size else 0.0,
         "rms": float(np.sqrt(np.mean(n * n))) if n.size else 0.0,
         "l2": float(np.linalg.norm(n)),
         "scale_S_b": s_b,
-        "finite": bool(np.all(np.isfinite(n))),
+        "finite": finite and bool(np.all(np.isfinite(n))),
     }
 
 

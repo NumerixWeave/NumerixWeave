@@ -1,9 +1,9 @@
 """Material-point cross-validation of the generalized GTN return against `GTN_Uni`.
 
-The unchanged `GTN_Uni` implicit model and the independent oracle are the
-references. Exact equality holds on the J2 closed-form subset; elsewhere
-(lagged hardening, old-porosity closure) both converge under time refinement, and
-NH shear and strength-differential witnesses show those terms are active.
+The `GTN_Uni` implicit model and the independent oracle are the references. Both returns
+take the hardening at the end of the step. Exact equality holds on the J2 closed-form
+subset; elsewhere (`GTN_Uni` takes the porosity of the matrix work and of the void growth
+at the start of the step) both converge under time refinement, and NH shear and strength-differential witnesses show those terms are active.
 """
 
 import gc

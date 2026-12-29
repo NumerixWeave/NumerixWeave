@@ -31,7 +31,7 @@ id_style = "dated"
 # location.file must be a path and the public registry may not name private
 # paths. Such a path never resolves and is reported as missing.
 allowed_roots = ["apps", "libs", "bundles", "examples", "docs", "gui", "tools", "tests", ".github", "private"]
-root_files = ["AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "INVARIANTS.md", "MONOREPO_LAYOUT.md", "mkdocs.yml", "pyproject.toml", "uv.lock"]
+root_files = ["CHANGELOG.md", "INVARIANTS.md", "MONOREPO_LAYOUT.md", "mkdocs.yml", "pyproject.toml", "uv.lock"]
 location_file_separator = " and "
 
 [taxonomy]

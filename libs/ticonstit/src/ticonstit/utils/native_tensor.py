@@ -14,7 +14,9 @@ symmetrisation, determinant factor or Voigt scaling is applied: a pull-back with
 Both are ``ti.func`` and choose their path when the kernel is compiled
 (``_nw_engine.select_path``): the native NW_Engine operation for a qualified
 representation, dtype and backend, or for any backend the engine supports when the
-caller passes a user opt-in (``opt_in``), else the reference below. Differentiated
+caller passes a user opt-in (``opt_in``), else the reference below. On NW_Engine both
+representations are native by default in f32 and f64 on x64, arm64 and CUDA
+(``QUALIFIED`` for Mandel, ``FULL_QUALIFIED`` for the full form). Differentiated
 kernels always use the reference, which Taichi's autodiff can differentiate. The
 reference computes in the operands' dtype; it sums in a different order than the native
 body, so the two agree to rounding, not bitwise.
@@ -29,9 +31,16 @@ from .. import _nw_engine
 
 OPERATION = "tensors.tensor4_transform"
 
-# On CUDA f64, the native Mandel transform compiles GTN, Plastic and PF_Plastic
-# TL tangent stores 10–14× faster. They run as fast or faster and agree to round-off.
-QUALIFIED = frozenset({(OPERATION, "f64", "cuda")})
+# (operation, dtype, backend) triples that take the native path by default, per
+# representation: f32 and f64 on x64, arm64 and CUDA for both, the pairs
+# ``tests/unit/utils/test_native_tensor_adapter.py`` compares with the reference. On CUDA
+# f64 the native Mandel transform compiled the GTN, Plastic and PF_Plastic TL tangent
+# stores 10–14× faster, ran as fast or faster and agreed to round-off (one GB10); the other
+# pairs have parity evidence only, and their timings are compared separately.
+QUALIFIED = frozenset(
+    (OPERATION, dtype, arch) for dtype in ("f32", "f64") for arch in ("x64", "arm64", "cuda")
+)
+FULL_QUALIFIED = QUALIFIED
 
 _forced = ContextVar("forced_tensor_triples", default=frozenset())
 
@@ -68,7 +77,7 @@ def selected_path(dtype, representation: str, opt_in: bool = False) -> str:
     differentiated kernels still take the reference.
     """
     arch = _nw_engine.current_arch_name()
-    qualified = QUALIFIED if representation == "mandel" else frozenset()
+    qualified = QUALIFIED if representation == "mandel" else FULL_QUALIFIED
     if opt_in:
         qualified = qualified | {(OPERATION, str(dtype), arch)}
     return _nw_engine.select_path(
@@ -170,6 +179,7 @@ def tensor4_transform_mandel(C6, A, opt_in: ti.template() = False):
 
 
 __all__ = [
+    "FULL_QUALIFIED",
     "OPERATION",
     "QUALIFIED",
     "forced_native",

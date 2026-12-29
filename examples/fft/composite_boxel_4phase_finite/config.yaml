@@ -1,7 +1,7 @@
 version: "1.0"
 name: composite_boxel_4phase_finite
 
-# Four-phase FINITE-STRAIN composite-boxel deck (Plan-2 F7.5). The finite
+# Four-phase FINITE-STRAIN composite-boxel deck. The finite
 # twin of examples/fft/composite_boxel_4phase: same microstructure, same
 # committed ComBoNormal pair HDF5s, four log-J Neo-Hookean constituents
 # instead of four linear-elastic ones.
@@ -25,12 +25,12 @@ physics:
   mechanics:
     enabled: true
     # finite_strain selects the full 3x3 deformation-gradient DOF, the
-    # non-symmetric finite-strain Green operator, and the F5 composite
+    # non-symmetric finite-strain Green operator, and the composite
     # pair residual/tangent dispatch.
     formulation: finite_strain
     analysis_type: quasi_static
 
-# Four DISTINCT log-J Neo-Hookean phases (plan section 9). Engineering
+# Four DISTINCT log-J Neo-Hookean phases. Engineering
 # (E, nu) parameterization; the schema accepts (lam, mu) instead but
 # never a mixture of the two. Contrast is 4x (phase 1 vs phase 2) —
 # enough to make the composite boxels do real work, moderate enough that
@@ -80,9 +80,9 @@ microstructure:
     invalid_pair_policy: error
     multiphase_policy: voigt
 
-# The plan section 13.2 local-solver block. Only legal on a
+# The local-solver block. Only legal on a
 # composite_boxel_bundle deck under formulation: finite_strain, and only
-# with ti_type: f64. These ARE the frozen F0 defaults, written out so the
+# with ti_type: f64. These ARE the defaults, written out so the
 # deck documents the surface rather than hiding it; omitting the block
 # entirely gives exactly the same solver.
 composite_boxel:
@@ -91,7 +91,7 @@ composite_boxel:
     abs_tol: 0.0
     max_iter: 20
     warm_start: true
-    # Production finite-strain ComBo requires the section 8 projection.
+    # Production finite-strain ComBo requires the back-projection.
     # false is a diagnostic setting and warns.
     selective_backprojection: true
 
@@ -127,8 +127,7 @@ solver:
     mechanical_scheme: standard
     phase_field_scheme: standard
   mechanical:
-    # newton_krylov + gmres is the F5.4 selection. The finite composite
-    # gate REJECTS cg/minres pending an operator measurement, so this is
+    # The finite composite gate REJECTS cg/minres with newton_krylov, so gmres is
     # not a preference — a different linear_solver fails validation.
     type: newton_krylov
     linear_solver: gmres
@@ -142,7 +141,7 @@ output:
   frequency: 1
   format: npz
   # P / F are the finite-strain fields; the seven combo_* names are the
-  # frozen section 14.5 scattered diagnostics. Non-pair voxels carry the
+  # scattered diagnostics. Non-pair voxels carry the
   # documented sentinels (-1 for the four int views, 0.0 for J+/J-).
   fields:
     - P
@@ -156,9 +155,8 @@ output:
     - combo_J_minus
 
 optimization:
-  # f64 only for the first finite-strain composite release (plan section
-  # 1, 18). f32 is rejected at deck validation, at factory construction
-  # and at cache allocation.
+  # Finite-strain composite boxels run in f64 only. f32 is rejected at deck
+  # validation, at factory construction and at cache allocation.
   ti_type: f64
 
 debug:

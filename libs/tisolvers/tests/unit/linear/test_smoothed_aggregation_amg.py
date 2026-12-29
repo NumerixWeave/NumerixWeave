@@ -985,11 +985,13 @@ def test_same_pattern_refresh_reuses_device_storage_and_memory_stays_flat():
 
     prec.assemble()
     apply(prec)
-    # Warm-up. The uniform first tangent has exact-zero coarse entries that the scaled ones
-    # fill in, so refresh 1 rebuilds the cycle once (its tree destroys clear the compiled
-    # kernels, recompiled during refresh 2); from then on the pattern is fixed.
+    built_cycle = prec._vcycle
+    # The uniform first tangent has exact-zero coarse entries that the scaled ones fill
+    # in. The Galerkin products keep those zeros stored, so the coarse patterns are
+    # fixed from the build on and no refresh rebuilds the cycle.
     refresh(1)
     refresh(2)
+    assert prec._vcycle is built_cycle and prec.n_vcycle_builds == 1
     cycle, bsr, n_cycles = prec._vcycle, prec._bsr_fine, prec.n_vcycle_builds
     fields = (
         cycle._x[0],

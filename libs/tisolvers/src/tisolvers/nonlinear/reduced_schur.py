@@ -22,6 +22,9 @@ from tisolvers.linear.base import LinearSolverBase
 from tisolvers.linear.gmres import GMRESSolver
 from tisolvers.utils.layout import Layout
 
+from ..utils.backend import coefficient_kernel
+from ..utils.reductions import isnan_as
+
 __all__ = [
     "ReducedSchurNewton",
     "ReducedSchurOperator",
@@ -213,6 +216,10 @@ class ReducedSchurNewton:
     trust radius, recover ``dx``, certify against the full block linearization,
     then backtrack on ``beta`` until the caller's gate decreases. A small linear
     residual never means physical convergence.
+
+    Runs on one rank only: the inner Krylov solver is built without a reduction
+    provider, so on fields split between ranks its dot products, the step cap and
+    the residual norms are rank-local and the result is wrong.
     """
 
     def __init__(
@@ -421,6 +428,9 @@ class BorderedReducedSchurNewton(ReducedSchurNewton):
     bordering on the same GMRES: ``S y = rhs``, ``S z = s_lam``,
     ``dlam = (g + c.y) / (c.z)``, ``dd = y - dlam z``. A vanishing pivot ``c.z``
     returns ``bordering_singular``. ``evaluate_trial`` gets ``dlam`` as a fourth argument.
+
+    Runs on one rank only, like :class:`ReducedSchurNewton`: the Krylov solves and
+    the bordering dot products ``c.y`` and ``c.z`` are rank-local on split fields.
     """
 
     def __init__(
@@ -640,13 +650,13 @@ def _copy(dst: ti.template(), src: ti.template()):
         dst[I] = src[I]
 
 
-@ti.kernel
+@coefficient_kernel
 def _scale(dst: ti.template(), a: float):
     for I in ti.grouped(dst):
         dst[I] = a * dst[I]
 
 
-@ti.kernel
+@coefficient_kernel
 def _axpy(dst: ti.template(), a: float, x: ti.template()):
     for I in ti.grouped(dst):
         dst[I] = dst[I] + a * x[I]
@@ -660,9 +670,15 @@ def _mask_in_place(dst: ti.template(), mask: ti.template()):
 
 @ti.kernel
 def _norm_inf_kernel(x: ti.template(), out: ti.template()):
+    """``max |x|``, NaN when an entry is NaN (``atomic_max`` alone would drop it)."""
     out[None] = 0.0
+    n_nan = 0
     for I in ti.grouped(x):
         ti.atomic_max(out[None], ti.abs(x[I]))
+        if isnan_as(x[I], x.dtype):
+            n_nan += 1
+    if n_nan > 0:
+        out[None] = ti.math.nan
 
 
 _NORM_SCRATCH: dict[str, Any] = {}

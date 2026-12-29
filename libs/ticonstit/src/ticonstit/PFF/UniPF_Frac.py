@@ -144,7 +144,7 @@ def ddomega_host(d, m, a1, a2, a3):
 
     num = np.power(omd, m)
     nump = -m * num / omd
-    numpp = m * (m - 1.0) * num / (omd * omd)
+    numpp = m * (m - 1.0) * np.power(omd, m - 2.0)
 
     P = 1.0 + a2 * d + a3 * d * d
     Pp = a2 + 2.0 * a3 * d
@@ -363,7 +363,8 @@ class UniPF_Frac:
 
         num = tm.pow(omd, m)
         nump = -m * num / omd
-        numpp = m * (m - 1.0) * num / (omd * omd)
+        # Not num / omd^2: omd^2 is 0 in f32 at d = 1, which gives 0 / 0.
+        numpp = m * (m - 1.0) * tm.pow(omd, m - 2.0)
 
         P = 1.0 + a2 * d + a3 * d * d
         Pp = a2 + 2.0 * a3 * d
@@ -549,6 +550,18 @@ class UniPF_Frac:
             d, a1 / ti.select(self.Params.xi == 2.0, ell_ratio, 1.0)
         )
 
+    @ti.func
+    def degradation_curvature(self, d, ell_ratio=1.0):
+        """Second derivative of :meth:`degradation`: ``(1-kappa) omega''(d; a1)``.
+
+        Times a drive ``H`` it is the part of ``phase_tangent_coeffs_raw`` that depends on ``H``.
+        """
+        one = ti.cast(ti.f64(1.0), self.float_ti)
+        ratio = ti.select(
+            self.Params.xi == ti.f64(2.0), ti.cast(ti.f64(ell_ratio), self.float_ti), one
+        )
+        return (one - self.Params.kappa) * self.ddomega_a1(d, self.Params.a1 / ratio)
+
     # Second degradation for the traceless modes from the same phi: ``omega_dev = omega^beta``
     # (beta rescales the whole shape, not ``m``); beta > 1 degrades faster, endpoints kept.
     @ti.func
@@ -592,7 +605,7 @@ class UniPF_Frac:
             self.alpha(d) / self.Params.ell + self.Params.ell * tm.dot(grad_d, grad_d)
         )
 
-    # Weak form: int [a0 dd + k0 grad d . grad dd] = int s0 dd.
+    # Weak form: int [(a0 + s0) dd + k0 grad d . grad dd] = 0.
     @ti.func
     def phase_coeffs(self, d, H):
         # Bulk specialization of phase_coeffs_local.

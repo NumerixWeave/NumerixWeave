@@ -8,8 +8,6 @@ This module provides a modern, composable FE operator interface:
 - **base.py** - Abstract FE operator base class
 - **bc.py** - Boundary condition operator with constraint handling
 - **adapters.py** - Adapters for different solver interfaces
-- **block.py** - Block operators for multi-field problems
-- **couplings.py** - Coupling operators for multi-physics
 - **layouts.py** - Field layout definitions
 - **switchable.py** - Operators that can switch formulations
 
@@ -26,15 +24,9 @@ class FEOperatorBase:
         """Matrix-free tangent application K(u) @ v"""
 ```
 
-### Operator Composition
-Operators can be composed for complex problems:
-```python
-# Block operator for displacement + phase-field
-block_op = BlockOperator([
-    [K_uu, K_ud],
-    [K_du, K_dd]
-])
-```
+### Systems of several fields
+Displacement and damage solved together (`physics.coupling_mode: monolithic`) use
+`tisolvers.nonlinear.BlockOperator`; `Sim_managers/factories/monolithic_factory.py` builds it.
 
 ## Usage
 
@@ -43,7 +35,6 @@ from tifem.fe_operators import (
     FEOperatorBase,
     BCHandler,
     SwitchableFEOperator,
-    BlockOperator,
 )
 
 # Create switchable FE operator (can toggle partial-assembly/matrix-free modes)
@@ -64,8 +55,6 @@ delta_u = solver.solve(fe_op.matvec, -residual)
 |----------|---------|
 | `FEOperatorBase` | Abstract base class for FE operators |
 | `BCHandler` | Manages BC constraint handling |
-| `BlockOperator` | Multi-field block systems |
-| `CouplingOperatorBase` | Base for multi-physics coupling terms |
 | `SwitchableFEOperator` | Runtime partial-assembly / matrix-free mode switching |
 
 ## Adapters

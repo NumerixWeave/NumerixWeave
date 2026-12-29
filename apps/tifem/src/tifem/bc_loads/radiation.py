@@ -115,7 +115,15 @@ class RadiationBC(ExternalLoadBase):
 
         Raises:
             KeyError: the surface does not exist.
+            ValueError: the surface holds faces of more than one type (``mesh.mixed_surfaces``).
         """
+        mixed = getattr(mesh, "mixed_surfaces", None) or {}
+        if surface_name in mixed:
+            counts = ", ".join(f"{len(f)} {et}" for et, f in sorted(mixed[surface_name].items()))
+            raise ValueError(
+                f"Surface '{surface_name}' holds faces of more than one type ({counts}); a "
+                "radiation surface takes faces of one type"
+            )
         if not hasattr(mesh, "surfaces") or surface_name not in mesh.surfaces:
             raise KeyError(f"Surface '{surface_name}' not found in mesh")
 

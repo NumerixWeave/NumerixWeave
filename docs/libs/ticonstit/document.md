@@ -427,6 +427,172 @@ $$
 The tangent is computed by explicit loops over the fourth-order derivative and
 then mapped to Voigt with shear-column scaling compatible with `is_eng=2`.
 
+### Cohesive incremental dissipation
+
+`CohesiveLaw.dissipation(inp, start_n, start_s) -> CohesiveDissipation` (`m`,
+`dm_dn`, `dm_ds`, `damage_out`, `dm_dstart_n`, `dm_dstart_s`) returns the energy
+per unit area that the damage of a trial opening dissipates from the committed
+damage `inp.damage_in` for the bilinear and B-K laws. `start_n` and `start_s` are
+the normal opening and shear magnitude at the last commit (the step start); only
+the viscous law reads them, and the caller keeps them as history (tifem's
+`CohesiveInterface` stores them per point as `opening_n`, `opening_s`). The
+derivatives have units of traction in the local normal and effective shear
+directions, with respect to the trial opening (`dm_dn`, `dm_ds`) and the start
+opening (`dm_dstart_*`, zero without viscosity). The returned damage matches
+`update` for the same input. Use `dissipation_at(inp, start_n, start_s, point)`
+with the seven parameters of `update_at` for regional data. Viscosity stays on
+the law. Before 0.20 the call was `dissipation(inp)`.
+
+**Rate-independent law**
+
+Damage dissipates `Y dd` with `Y = 1/2 (K_n <dn>+^2 + K_s ds^2)`. On the
+softening line at fixed mixity `Y dd = 1/2 K_eff rho delta_m0 d delta_m`, so a
+step from `d_0` dissipates
+
+$$
+m = \tfrac12 K_{\rm eff}\,\rho\,\delta_{m0}\,\big(\min(\delta_m,\delta_{mf})-\delta_{ma}\big),
+\qquad \delta_{ma}=\delta_{m0}\,\frac{\rho}{\rho-d_0},
+$$
+
+which equals `sqrt(Y_a Y_1) (d_1 - d_0)` and is exact for any step at fixed
+mixity, onset and saturation inside the step included. The backward-endpoint
+rule `Y_1 (d_1 - d_0)` costs the same and is first order: on the 280 J/m^2
+mode-I interface of the tests it misses `G_Ic` by 11 % with 40 steps to the
+final opening and by 0.66 % with 640 (trapezoid in `d`: 1.0 % and 0.004 %).
+Under mixity rotating inside a step the rule evaluates the step at the trial
+mixity and converges at first order. The derivative is exact on the loading
+branch at fixed `d_0`; it is zero wherever the damage is frozen, and one side
+is returned on the switches. Near pure mode I the B-K term makes the slope in
+the shear opening go as `delta_s^(2 bk_eta - 1)`; `delta_s` is a magnitude, so
+the value at `delta_s = 0` is the `delta_s -> 0+` limit: 0 for `bk_eta > 1/2`,
+finite and not zero at `bk_eta = 1/2` (returned at `delta_s = 0` and at any tiny
+positive `B`), unbounded below 1/2. A brittle mixity (`r_f <= 1`) dissipates
+`1/2 K_eff delta_m0^2 (1 - d_0)`.
+
+**Experimental viscous law**
+
+Use the same time increment and viscosity as in the traction update.
+With `w = dt / (eta + dt)` and `h_1 = d_ri(trial) - d_0`, backward Euler
+advances damage by `w h_1`. Let `h_0 = max(d_trial(start), d_0) - d_0` be
+the lead of the target over the damage at the start opening and
+`r = min(h_0, h_1)` the part of it that relaxes in the step. The lag `r`
+relaxes while the driving force moves from `Y_0` (start) to `Y_1` (trial);
+the rest of the target change follows the softening envelope. Both parts
+scale with `w`, so their damage sums to `w h_1`:
+
+$$
+m = w\left[\big((1-\theta)Y_0 + \theta Y_1\big)\,r + m_{\rm ri}(d_0 + r)\right],
+\qquad \theta = \frac{1}{\kappa} - \frac{1}{e^{\kappa}-1},\quad \kappa = \frac{dt}{\eta}.
+$$
+
+`m_ri(s)` is the rate-independent integral above at the trial mixity, from
+damage `s`. `theta` is the mean time within the step of a relaxation that
+decays like `exp(-kappa t)`: 1/2 for short steps, about `1/kappa` for long
+ones. It is computed from its ten-term Bernoulli series below `kappa = 1`,
+from the closed form up to 60 and as `1/kappa` above, within a few ulp in
+`f64` over the whole range.
+
+- Exact: a held opening books `Y (d_1 - d_0)`, the drop of the stored
+  energy, for any step.
+- Second order in the discrete work balance of the backward-Euler update.
+  On an open interface the endpoint traction trapezoid less the change of
+  stored energy over a step is exactly `1/2 delta_0^T K delta_1 (d_1 - d_0)`.
+  The booked work equals it at a held opening and on a fixed-mixity step
+  from an envelope start without lag. Elsewhere the balance does not
+  telescope exactly: on a smooth path, as `dt` tends to zero at fixed `eta`,
+  the defect is `O(dt^3)` per step and `O(dt^2)` in sum. The unit tests
+  show ratio 4.00 per halving for a point held past the failure opening,
+  and order 2.0 on a ramp, a rotating mixity and a load-hold-unload path.
+  Against the continuous Duvaut-Lions integral of `Y dd` the error stays
+  first order, because the backward-Euler damage update is first order.
+- Rate-independent limit: with a consistent start (`h_0 = 0`, as every
+  rate-independent history leaves it) `m = w m_ri(d_0)`, which tends to the
+  integral above as viscosity tends to zero, steps across onset and
+  saturation included. One step from the undamaged state to full separation
+  books `w G_c(B) <= G_c(B)` in pure and mixed mode.
+- Changing mixity: the envelope share is integrated at the trial mixity
+  `B_1` from `s = d_0 + r`, so its mean driving force lies between
+  `Y_a(B_1, s)` (where that envelope reaches `s`) and `Y_1`. A step whose
+  mixity swings toward a weaker envelope can book it below every Y on the
+  straight opening path. Since `Y_0 <= Y_a(B_0, s)`, the shortfall below
+  `min(Y_0, Y_1)` is at most `Y_a(B_0, s) - Y_a(B_1, s)`: zero at fixed
+  mixity, and the endpoint-mixity error of the rate-independent rule scaled
+  by `w`. On the stored states of the demo 30 drop the shortfall is zero at
+  H, and at H/4 it reaches a mean of 0.9999 of `min(Y_0, Y_1)` at 8 points.
+- `m >= 0`, and along a loading ray at fixed history and step it does not
+  decrease. At zero time increment the result and gradients vanish.
+- Not improved: a step in which the opening crosses onset or the failure
+  opening is booked along the envelope, which is exact only at `w = 1`;
+  such steps stay first order in their own error and dominate at coarse
+  steps (`dt / eta` of 5 to 20 in the measured drop). Over a viscous
+  history the converged dissipation exceeds `G_c` while the damage still
+  lags past the failure opening.
+
+Before 0.20 the rule was `m = w(1-w) Y_1 h_1 + w^2 m_ri(d_0)`, first order in
+the discrete balance, with a defect of order `dt / eta` even at a held opening.
+
+The gradient holds time and history fixed. With the start fixed it is
+`w (theta h_0 grad Y_1 + grad m_ri(d_0 + h_0))` for `h_1 > h_0`, and
+`w (theta h_1 grad Y_1 + Ybar grad h_1)` otherwise, `Ybar` the weighted
+driving force; `grad h_1` uses the damage derivative of the traction
+tangent, both mixity-dependent openings included. The start derivative is
+`w (1 - theta) r grad Y_0`, plus `w (Ybar - Y_a) grad h_0` for `h_1 > h_0`
+with `Y_a` the envelope driving force at damage `d_0 + h_0`. One side is
+returned at `h_1 = h_0` and on the other switches.
+
+**Separating relaxation from opening changes**
+
+`law.dissipation_split(inp, start_n, start_s)` takes the trial input and
+the committed normal opening and shear magnitude in the local frame.
+`law.dissipation_split_at(inp, start_n, start_s, point)` uses the same
+seven regional parameters for both evaluations. A point lagging its target
+can dissipate even at the step-start opening.
+
+For fixed committed damage, time increment and viscosity, let `M(x)` be
+the discrete work per unit area returned by `dissipation`. The split
+compares two backward-Euler trials from that same committed state.
+
+| Result | Work `m` | Trial gradient `(dm_dn, dm_ds)` |
+| --- | --- | --- |
+| `total` | `M(trial)` | `grad M(trial)` |
+| `relaxation` | `M(start)` | zero |
+| `driven` | `M(trial) - M(start)` | `grad M(trial)` |
+
+Both trials use the same start opening, so `M(start)` is the held work
+`w Y(start) h_0`. Only `total.damage_out` advances history. The fields
+`drelaxation_dstart_n` and `drelaxation_dstart_s` give the derivatives of the
+held work with respect to the start opening. The driven contribution's start
+derivatives are `total.dm_dstart_*` less these.
+
+Backward Euler fixes the damage update. The choice to subtract a held trial
+using the same work quadrature defines this split. The exact stored-energy
+drop at fixed opening, `Y(start) Δd`, is what the held trial books.
+Using the same rule twice gives exactly zero driven work on
+a hold and can give negative driven work on unloading. The two
+terms sum to the full discrete work at each point and over any sequence
+of accepted steps. Use the total for energy accounting. On a smooth path
+at fixed positive viscosity, the driven term is generally of order
+`dt²` per step, so its sum tends to zero under refinement. A positive
+target for the driven term excludes pure relaxation but does not
+guarantee a positive load increment.
+
+For an integrated constraint with changing surface area, subtracting
+the two integrated measures requires `J_trial M(trial) - J_start M(start)`
+at each quadrature point. The start term is fixed, so differentiate the
+full trial term, including its area and frame. Multiplying `driven.m` by
+`J_trial` instead weights both contributions by the trial area.
+
+**Admissibility**
+
+`require_incremental_dissipation(law)` accepts either branch and refuses
+`Chen2021Law`, `VariationalInterfaceLaw`, `PlaneLaw` and a B-K law
+with `bk_eta <= 0.5` and `G_Ic != G_IIc` (`dissipation_point_problem` names the
+reason): below 1/2 the slope is unbounded, and at exactly 1/2 the one-sided slope
+`c` holds in every shear direction, so `m ~ m0 + c |delta_s|` is a cone at
+`delta_s = 0` with no single gradient (the assembled row there is zero while `m`
+changes to first order). With `G_Ic == G_IIc` the toughness derivative is zero
+for any `bk_eta`.
+
 ### Phase-field fracture coefficients
 
 `UniPF_Frac` defines
@@ -512,18 +678,143 @@ the `"Rate_Tangent"` update.
 
 The implicit (Aravas) return solves `R1 = dEp dPhi/dq - dEq dPhi/dp = 0` and
 `R2 = Phi = 0` in the volumetric and deviatoric increments `(dEp, dEq)`, with the
-hardening of the matrix flow stress lagged at the start-of-step matrix strain
-`eps_M0`. With a rate-dependent matrix (`do_rate=1`) the flow stress also depends
-on the matrix rate, `sigma_bar = R(eps_M0) H(d eps_M / dt) Q(T)`, and the matrix
-strain increment is fixed by the work closure
-`(1 - f0) d eps_M sigma_bar = p dEp + q dEq`. The return solves that closure at
-every iterate (a bracketed scalar Newton, monotone because `H` is non-decreasing)
-and its Newton matrix is the exact Jacobian of `(R1, R2)`, including the term
-`d sigma_bar / d(d eps_M) = R H'(edot) Q / dt`. That term grows as `1/dt`, so a
-return that lags the rate by one iterate, or leaves this term out of its Jacobian,
-stops converging at explicit time steps. The consistent tangent differentiates the
-same system. The return stops on `|R1|, |R2| < tol_res`, or on a Newton increment
-below `tol_inc` that is not larger than the previous one.
+matrix flow stress at the end of the step,
+`sigma_bar = R(eps_M0 + d eps_M) H(d eps_M / dt) Q(T)` (`H` and `Q` with a rate-dependent
+matrix, `do_rate=1`; `T` at the start of the step). The matrix strain increment is fixed by
+the work closure `(1 - f0) d eps_M sigma_bar = p dEp + q dEq`. The return solves that closure
+at every iterate ([below](#the-matrix-work-of-a-step)) and its Newton matrix is the exact Jacobian of
+`(R1, R2)`, including the term `d sigma_bar / d(d eps_M) = R' H Q + R H'(edot) Q / dt`. Its
+second part grows as `1/dt`, so a return that lags the rate by one iterate, or leaves this
+term out of its Jacobian, stops converging at explicit time steps. The consistent tangent
+differentiates the same system. The return stops when `|R2| < tol_res` and `R1` is small against its own two
+terms (relative `100 tol_res`, at most `1e-4` in f64 and `1e-3` in f32). It also stops after
+a Newton increment below `tol_inc` that is not larger than the previous one, provided both
+residuals of the state it led to are small against their own terms (relative `1e-4` in f64,
+`1e-3` in f32). `R1` has the unit strain/stress, so it is never compared with an absolute
+number, and the line search multiplies it by the flow stress: a model in MPa and the same
+model in Pa take the same iterates. All returned values belong to one state.
+
+The argument of the hyperbolic functions, `3 q2 p / (2 sigma_bar)`, is limited to 200 in f64
+and to 39.9 in f32, so that `cosh` and the products of two of them stay finite. Below the
+limit nothing changes. Beyond it the yield function no longer grows with the pressure; the
+von Mises stress of a point without porosity is still returned to the flow stress.
+
+Without voids the return is the backward-Euler J2 return; with a rate-independent matrix its
+stress on a proportional path does not depend on the number of steps. With voids the error is
+of first order in the step size: the closure and the void growth use the porosity `f0` of the
+step start, and the strain nucleation takes its rate at `eps_M0`. This does not hold for a step
+that jumps over a drop of the strength (below): its matrix strain does not go to zero with the
+step, so the error of these start-of-step values and of the plastic heat stays. The one-shot
+`"Rate_Tangent"` update with `theta = 0` is explicit in the flow stress as well.
+
+<a id="the-matrix-work-of-a-step"></a>
+**The matrix work of a step.** The closure asks for the strain increment `x` at which the work
+`x sigma_bar(x)` equals the plastic work of the iterate. Flow stress, slope and strain are always
+those of one evaluation of the law, whose residual is below `1e-14` of the work in f64 and `1e-6` in
+f32. Where the rounding of the law does not allow that (a strength that is a small difference of
+large terms), `x` lies between two neighbouring values with residuals of opposite sign.
+
+- *The work rises for certain*: Voce, Johnson-Cook, power-law and Swift-Voce matrices with hardening
+  parameters and rate exponents that are not negative, and the Nixon rate law. There is one solution,
+  and an explicit step takes two evaluations of the law per iterate.
+- *Tables*: the pieces are walked from the start of the step, so the solution is that of the first
+  rising branch.
+- *Any other law* (a negative `Q_inf` or `K`, Zerilli-Armstrong, a law of your own, also one derived from
+  a law above): the work is followed from small increments that double, which takes more evaluations.
+  A dip between two of them is not seen. A solution with less than half of the largest strength
+  met on the way is therefore not accepted.
+
+"Not solved" means that the matrix has no strength, that its work turns down before it reaches the
+one asked for, or that the step loses more than half of the strength. The Newton iteration of the return
+then ends. Where the search below is compiled it looks for the state; otherwise the return is not
+converged. On `explicit_dynamic` the point repeats the step in smaller sub-steps, and the run stops if
+none succeeds. On the implicit routes the step is cut back (`solver.time.cutback`) or the run stops.
+
+Newton can end without a solution, or on a wrong root of the two equations: a negative
+deviatoric increment, a negative `q`, a porosity below 0, or a matrix strain that falls. It can
+also end on a right root that is not the state of the step, where the matrix softens steeply and
+the equations have several. The return then finds the state by bracketing. It follows the matrix
+strain increment `x` from 0. At a given `x` the flow stress is known, so the stress and the
+plastic increments follow from the trial stress, and their plastic work supplies a matrix strain
+`X(x)`. The state is the first `x` with `x = X(x)`. The search takes over:
+
+- after a Newton iteration without a solution or with a wrong root, for example where a matrix
+  hardens from almost no strength;
+- from the start, where the matrix may soften so steeply within reach of the step that several
+  states exist. Only tables are examined for this, piece by piece. Newton comes first for every
+  other law, so for a law of your own that drops steeply the state may not be the first one.
+
+Elsewhere the Newton iterates and the results are those of Newton alone. A search costs about ten
+times a Newton return, so points of a steep table under pressure take longer. `search` in the
+output struct is 1 for a state found by the search and 2 for one behind a drop of the strength.
+
+The search needs the cosh potential and Gurson void growth, and it doubles the time to compile the
+return. The constructor argument `state_search` says whether it is there. The default `None`
+compiles it for a table with a steep falling piece, for a law of a type the library does not know
+or with a falling strength, and for an initial strength below `2e-4` of `3 mu`. It is left out for
+power-law, Johnson-Cook and Voce matrices and for rising tables. There a step that Newton does not
+solve, or solves on a wrong root, is not converged and has to be cut. That
+happens in large steps at high mean stress, in 2 to 3 % of random steps up to 1 % strain and 16 % of
+steps up to 5 %. `state_search=True` avoids it. A model without the search refuses a step within reach of a steep
+piece of its table. The tangent of a return that is not converged is the elastic stiffness.
+
+**Which state a softening matrix takes.** `x - X(x)` rises from the start of the step, and the
+state follows a growing load continuously, as long as the matrix softens less steeply than the
+stress unloads elastically: `-d sigma_bar / dx < 3 mu` in shear, and less than that under
+pressure, where the elastic volume change adds to the unloading. The state is then unique for a
+held porosity. A steeper piece ends that path. The point carries the load up to the largest one of
+the branch before the piece. Beyond that load no state is connected to the start; the return takes
+the first one behind the drop, so the stress jumps down. The parts of a steep piece are finite: a
+load within about 1e-3 of the largest one may already get the state behind the drop.
+
+A return reports `converged = 0` where no state exists or none is found: the matrix has no
+strength at the start of the step (at the melting temperature) or loses it before a state is
+reached, or the porosity of the state is above `ff`. No porosity above `ff` is
+accepted, however small the excess: where `ff` is close to `fc`, the yield surface changes
+much over a small change of porosity. For the same reason `ff` must exceed `fc` by at least 4
+units in the last place of the float type. The shared `simulation_failed_flag` is not raised for a
+wrong root or a porosity above `ff`. The caller has to read `converged` and cut the increment.
+`failure` in the output struct holds the reason, and `GTN_Uni.RETURN_FAILURES` has the text of
+each value.
+
+**Coalesced points.** A point is coalesced when its effective porosity `f*` has reached the
+failure value `0.9/q1` (`1/q1` would be full loss of strength). The constructor argument
+`coalesced_response` of the implicit return says what such a point does:
+
+- `"frozen"` (default): it takes no more plastic flow, returns the elastic trial stress and
+  raises `simulation_failed_flag`. The caller has to remove the point; the explicit route of
+  TiFEM does so with a force ramp. Without that its stress grows without bound.
+- `"limit_surface"`: it keeps flowing on the yield surface with `f*` held at `0.9/q1`. That
+  surface leaves a small rest strength, `q <= 0.1 sigma_bar` and
+  `|p| <= 0.07 sigma_bar / q2`, for every `q1`. Its porosity no longer changes. A point that reaches the
+  limit within a step ends on the same surface, so the stress has no jump there, and the
+  tangents are those of this surface. No failure flag is raised. TiFEM selects this for
+  quasi-static and implicit runs. It needs the implicit return, the Tvergaard `f*` and no
+  phase field.
+
+With `"limit_surface"` the rest strength then goes to almost nothing. The matrix flow stress is
+multiplied by
+
+`g = max(1 - e / coalescence_drop_strain, g_min)`
+
+in the yield function and in the work closure alike. `e` is the sum of
+`sqrt(dEq^2 + 2/9 dEp^2)` over the steps that start on the limit surface, and
+`coalescence_drop_strain` is a constructor argument (default 0.05). `g_min` is `1e-5` in f64,
+which leaves a shear strength of `1e-6 sigma_bar`. In f32 it is `1e-3` (`1e-4 sigma_bar`),
+because the round-off of the trial stress is larger than the smaller value.
+
+- A step uses the `g` of its start. The matrix still hardens within the step: the flow stress
+  that `g` multiplies is that of the end of the step, and the tangent holds its slope. Only the
+  drop lags the strain, by one step: the error is of first order in the step size. The step in
+  which a point coalesces has `g = 1`.
+- The caller stores `e`: `inp.coalesced_strain` is the value at the start of the step and
+  `out.coalesced_strain` the one at its end. Unloading does not restore strength.
+- The consistent tangent of a plastic step on the limit surface gets `1e-6` of the elastic
+  stiffness added, so that an element of such points is not singular. The stress does not
+  contain it, and `implicit_update_jacobians` returns the derivatives without it
+  (`limit_surface_tangent_floor` gives the term).
+- The work per unit volume after coalescence depends on the drop strain, not on the element
+  size, so the energy of a crack depends on the mesh.
 
 The rate-tangent update:
 

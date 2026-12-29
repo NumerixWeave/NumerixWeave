@@ -31,7 +31,10 @@ from tifem.FE_integrators.FE_integrator_Disp_GTN import GroupedImplicitGTNIntegr
 from tifem.Sim_managers.config.loader import ConfigError
 from tifem.Sim_managers.factories.operator_factory import GroupedMechanicalOperator
 
-pytestmark = pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test")
+pytestmark = [
+    pytest.mark.usefixtures("fresh_taichi_cpu_runtime_per_test"),
+    pytest.mark.no_cfg_optimization,
+]
 
 _DT, _STRAIN, _STEPS = 0.01, 0.004, 3
 _T0 = 293.15
@@ -210,7 +213,7 @@ _OWNER_IDS = [
 
 def _mixed(tmp_path, owners, layout, element, formulation):
     """Run the prescribed column, checking every element against its reference each step."""
-    key = (owners, layout, element, formulation)
+    key = (owners, layout, element, formulation, ti.cfg.fast_math)
     finite = formulation == _TL
     if key in _MIXED_RUNS:
         return _MIXED_RUNS[key]
@@ -342,19 +345,23 @@ def test_quasi_static_elements_match_their_reference(
     [case for case in _OWNER_CASES if case[1] != "global"],
     ids=[name for name, case in zip(_OWNER_IDS, _OWNER_CASES, strict=True) if case[1] != "global"],
 )
+@pytest.mark.bit_identity
 def test_quasi_static_partial_rows_match_the_global_layout(
     tmp_path, owners, layout, element, formulation
 ):
-    """State stored on its owners advances as the state stored on every element."""
+    """State stored on its owners advances as the state stored on every element, to round-off.
+
+    The layout is a compile-time choice (``_grouped``, ``_gtn_group_rows``,
+    ``_mapped_gtn_state``): the two runs compile different kernels for the same arithmetic.
+    With fast math the compiler contracts and orders that arithmetic differently in each, and the
+    results differ by up to 18 ulp. The runs here use strict math, where that freedom is gone. The
+    bound is 8 ulp of each field's largest entry, on every backend.
+    """
     partial, _ = _mixed(tmp_path, owners, layout, element, formulation)
     reference, _ = _mixed(tmp_path, owners, "global", element, formulation)
-    exact = ti.lang.impl.current_cfg().arch == ti.arm64
     for name, value in reference.items():
-        if exact:
-            np.testing.assert_array_equal(partial[name], value, err_msg=name)
-        else:
-            budget = 8 * np.spacing(np.abs(value).max())
-            np.testing.assert_allclose(partial[name], value, rtol=0, atol=budget, err_msg=name)
+        budget = 8 * np.spacing(np.abs(value).max())
+        np.testing.assert_allclose(partial[name], value, rtol=0, atol=budget, err_msg=name)
 
 
 # ---------------------------------------------------------------------------------------------

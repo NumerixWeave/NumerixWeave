@@ -552,6 +552,10 @@ class MonolithicBlockNewton:
     required, ``evaluate_trial`` gets ``delta_extra`` as a fourth argument, the
     trust radius is shared over every field, and records carry per-field
     ``step_inf_by_field`` and ``r_<name>_lin`` / ``R_<name>`` / ``eta_<name>``.
+
+    Runs on one rank only: its GMRES is built without a reduction provider, so on
+    fields split between ranks the Krylov dot products, the step cap and the
+    residual norms are rank-local and the result is wrong.
     """
 
     def __init__(

@@ -7,12 +7,14 @@ name: 03_three_phase_three_species_solidification_3d
 # solidification demo.  The run.py guard will raise NotImplementedError
 # until the user has:
 #   1. Filled in all TODO physics values below.
-#   2. Removed the physics_complete: false line (or flipped it to true).
+#   2. Set physics_complete: true. run.py needs the key: without it the guard stays
+#      closed. It is not a schema key, so remove the line only from a copy that is
+#      validated or submitted without run.py.
 #
 # Once physics_complete: true is set, SimConfig validation will run and
 # any remaining null/placeholder values will be rejected by Pydantic.
 #
-# Transition contract (tested by test_P4-9.py::test_demo_03_not_implemented_then_transitions):
+# What run.py does with the key:
 #   physics_complete: false  → NotImplementedError raised in run.py before
 #                              SimConfig construction.
 #   physics_complete: true   → SimConfig validation runs; raises

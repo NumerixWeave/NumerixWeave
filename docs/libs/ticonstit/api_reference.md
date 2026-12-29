@@ -32,15 +32,18 @@ Family resolution order is:
 | `GTN_Uni.constitutive_model` | Active | GTN integrator with `Implicit` and `Rate_Tangent` algorithms, parameter palettes, per-element routing, and diagnostics |
 | `GTN_Uni.GTNParamPalette` | Active | Grouped GTN parameter data with per-element indices. A model built with a palette reads its GTN values, isotropic elastic constants, heating values and the hardening row of the four typed laws from the palette row at run time (`param_row_names`); `ff_elem(elem)` gives the per-element coalescence cap |
 | `HyperElastic.HyperElasticNeoHookean` | Active | Compressible Neo-Hookean finite-strain material |
-| `Cohesive.CohesiveLaw` | Active | Cohesive-zone constitutive law |
+| `Cohesive.CohesiveLaw` | Active | Cohesive-zone constitutive law; `dissipation(inp, start_n, start_s)` gives the incremental dissipation of a trial opening and its gradient; `start_n` and `start_s` are the normal opening and the shear magnitude at the last accepted step (viscous branch experimental). tifem keeps them in its checkpoints, so a cohesive checkpoint written with ticonstit before 0.20 does not load: start that run again from the beginning |
+| `Cohesive.CohesiveLaw.dissipation_split`, `dissipation_split_at` | Experimental | Return total work, held-opening relaxation and signed driven work with their gradients. See [Cohesive incremental dissipation](document.md#cohesive-incremental-dissipation). |
+| `Cohesive.require_incremental_dissipation` | Active | Returns a law that provides `dissipation`, refuses the others by name |
 
 `ticonstit.GTN` is the hook package used by `GTN_Uni`; it exports effective
 porosity, nucleation, porous-potential, and void-growth components. It does
 not export a `GTN.constitutive_model`.
 
-Application demos involving void nucleation currently use the
-`Rate_Tangent` path with the `newton_sbar` corrector. Consult the tifem demo
-guide for the current application-level caveat on the implicit Aravas path.
+`Rate_Tangent` is an explicit-dynamic update. tifem admits it with
+`analysis_type: explicit_dynamic` only and refuses it on quasi-static and
+implicit-dynamic runs, which use the `Implicit` (Aravas) return map; see the
+tifem demo guide.
 
 ## Stress-model components
 

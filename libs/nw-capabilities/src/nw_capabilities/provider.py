@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         AppManifest,
         AuthoringProfile,
         Catalog,
+        Diagnostic,
         DocumentEnvelope,
         DocumentSource,
         EvaluationResult,
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
         RecognitionCandidate,
         RenderProfile,
         RenderResult,
+        RunOptions,
+        RunOptionsDescriptor,
         RunSpec,
         SchemaBundle,
         SemanticVersion,
@@ -36,6 +39,20 @@ if TYPE_CHECKING:
         Template,
         Workflow,
     )
+
+
+class DocumentRefusedError(ValueError):
+    """The provider works and refuses this document.
+
+    Raise it from ``normalize``, ``render``, ``migrate`` or ``prepare_run`` when the document
+    is at fault. ``diagnostics`` say what to change, each with the pointer of the field. The
+    service passes them on and keeps the app available; any other exception counts as a
+    failure of the provider and marks the app degraded.
+    """
+
+    def __init__(self, message: str, diagnostics: tuple[Diagnostic, ...] = ()) -> None:
+        super().__init__(message)
+        self.diagnostics = tuple(diagnostics)
 
 
 @runtime_checkable
@@ -87,6 +104,24 @@ class SimulationCapabilityProvider(Protocol):
     def prepare_run(self, document: DocumentEnvelope) -> RunSpec: ...
 
 
+@runtime_checkable
+class RunOptionsProvider(Protocol):
+    """What a provider adds to :class:`SimulationCapabilityProvider` to take run options.
+
+    Optional. The service calls ``prepare_run`` with the document alone when a start carries no
+    options, and refuses options for a provider without this surface. ``run_options()`` must not
+    call ``ti.init``, start CUDA or import Torch. Both methods take the machine's facts from
+    :func:`nw_capabilities.machine.machine_facts`, and refuse a start with
+    :class:`nw_capabilities.run_refusals.RunRefusal`.
+    """
+
+    def run_options(self) -> RunOptionsDescriptor: ...
+
+    def prepare_run(
+        self, document: DocumentEnvelope, options: RunOptions | None = None
+    ) -> RunSpec: ...
+
+
 ProviderFactory: TypeAlias = Callable[[], SimulationCapabilityProvider]
 
 
@@ -96,12 +131,14 @@ class ProviderRegistration:
 
     ``app_id`` is the stable entry-point name used for collision detection.
     ``provider_factory`` must remain lazy: descriptor discovery stores it but
-    never calls it.
+    never calls it. ``label`` is the name of the application for a reader, such as
+    ``"TiFEM"``; without one a client shows ``app_id``.
     """
 
     app_id: str
     descriptor: ProviderDescriptor
     provider_factory: ProviderFactory
+    label: str = ""
 
     def __post_init__(self) -> None:
         from .contracts.apps import ProviderDescriptor
@@ -112,6 +149,8 @@ class ProviderRegistration:
             raise TypeError("descriptor must be a ProviderDescriptor")
         if not callable(self.provider_factory):
             raise TypeError("provider_factory must be callable")
+        if not isinstance(self.label, str):
+            raise TypeError("label must be a string")
 
     def load(self) -> SimulationCapabilityProvider:
         """Import and construct the selected provider implementation."""
@@ -127,8 +166,10 @@ ProviderDescriptorFactory: TypeAlias = Callable[[], ProviderRegistration]
 
 
 __all__ = [
+    "DocumentRefusedError",
     "ProviderDescriptorFactory",
     "ProviderFactory",
     "ProviderRegistration",
+    "RunOptionsProvider",
     "SimulationCapabilityProvider",
 ]

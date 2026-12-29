@@ -182,6 +182,12 @@ class TestLayeredPlyDemos:
 
         # --- law from schema C_voigt ---
         C_voigt = mat_cfg.Elastic.C_voigt
+        # The rows run 11, 22, 33, 12, 13, 23, so the ply has G12 = G13 in rows 4 and 5, G23 in 6.
+        compliance = np.linalg.inv(np.array(C_voigt))
+        moduli = 1.0 / np.diag(compliance)
+        np.testing.assert_allclose(moduli, [140e9, 9e9, 9e9, 4.5e9, 4.5e9, 3e9], rtol=1e-3)
+        ratios = [-compliance[0, 1] * moduli[0], -compliance[1, 2] * moduli[1]]
+        np.testing.assert_allclose(ratios, [0.30, 0.45], rtol=1e-3)
         law = ElasticAnisotropic({"C_voigt": C_voigt})
 
         # Palette from the demo: 0°, 45°, 90°, 135°

@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from nw_capabilities.strict_yaml import DuplicateKeyError, load_json, load_yaml
 from tipf.Sim_managers.config.schema import SimConfig
 
 SUPPORTED_VERSIONS = {"2.0"}
@@ -88,7 +89,7 @@ class ConfigLoader:
     def _parse_yaml(path: Path) -> Any:
         try:
             with open(path, encoding="utf-8") as f:
-                return yaml.safe_load(f)
+                return load_yaml(f.read())
         except yaml.YAMLError as exc:
             raise ConfigError(f"Failed to parse YAML from {path}: {exc}") from exc
 
@@ -96,8 +97,8 @@ class ConfigLoader:
     def _parse_json(path: Path) -> Any:
         try:
             with open(path, encoding="utf-8") as f:
-                return json.load(f)
-        except json.JSONDecodeError as exc:
+                return load_json(f.read())
+        except (json.JSONDecodeError, DuplicateKeyError) as exc:
             raise ConfigError(f"Failed to parse JSON from {path}: {exc}") from exc
 
 

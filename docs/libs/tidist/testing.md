@@ -81,9 +81,12 @@ On a node with GPUs, the self-test compares `nccl` with the host transport and t
 ```bash
 torchrun --standalone --nproc_per_node=2 -m tidist.selftest --out selftest.json
 torchrun --standalone --nproc_per_node=2 -m tidist.selftest --mask isolated --fence sync
+torchrun --standalone --nproc_per_node=2 -m tidist.selftest --suite allreduce --out allreduce.json
 ```
 
-Options: `--fence stream|sync|both`, `--mask permuted|isolated` (rotate the visible list, or
+Options: `--suite exchange|allreduce|all` (halo, row and redistribution exchanges, the default; the
+[lane allreduce](allreduce.md) against the host fold, with its ordering check and the time
+per call; or both), `--fence stream|sync|both`, `--mask permuted|isolated` (rotate the visible list, or
 narrow it to the rank's own GPU as cgroup isolation would), `--sizes 128,640,1280` (plane
 edges for the timing), `--repeat`, `--trials`, `--init-method`, `--device cpu`. Rank 0
 prints a JSON summary of every rank (checks, environment, NCCL version, timings with the

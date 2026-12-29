@@ -28,6 +28,7 @@ def validate_mesh_selected_route(config: SimConfig, mesh: Any) -> dict[str, list
         or mesh_config.volumetric != "standard"
         or mesh_config.hourglass_control != "none"
         or mesh_config.cohesive_block is not None
+        or isinstance(getattr(mesh_config, "precrack_block", None), str)
         or (types != linear and types != quadratic)
     ):
         raise NotImplementedError(
@@ -204,6 +205,9 @@ def validate_quadratic_reference_geometry(mesh: Any, name: str, element: Any) ->
         with np.errstate(invalid="ignore", over="ignore"):
             jacobians = np.einsum("eni,qnj->eqij", points, derivatives)
             determinant = np.linalg.det(jacobians)
+        # LAPACK does not define the determinant of a non-finite matrix: some builds (OpenBLAS
+        # on arm64) return 0 for a NaN row. Report such a Jacobian as NaN on every platform.
+        determinant[~np.isfinite(jacobians).all(axis=(-2, -1))] = np.nan
         invalid = np.flatnonzero(~np.isfinite(determinant) | (determinant <= 0.0))
         if invalid.size:
             row, gp = divmod(int(invalid[0]), element.nGP)

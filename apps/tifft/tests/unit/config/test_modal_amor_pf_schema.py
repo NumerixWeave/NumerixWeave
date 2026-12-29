@@ -67,6 +67,13 @@ class TestPFParams:
         with pytest.raises(ValidationError):
             PFParams(Gc=4.7, ell=0.125, xi=1.0, a1=1.0, a2=0.0, dev_degradation_beta=0.0)
 
+    @pytest.mark.parametrize("value", [float("inf"), float("nan")])
+    @pytest.mark.parametrize("name", ["Gc", "ell", "dev_degradation_beta"])
+    def test_non_finite_parameters_are_rejected(self, name, value):
+        kwargs = {"Gc": 4.7, "ell": 0.125, "xi": 1.0, "a1": 1.0, "a2": 0.0, name: value}
+        with pytest.raises(ValidationError, match="finite_number"):
+            PFParams(**kwargs)
+
     def test_extreme_dev_degradation_beta_warns_but_is_accepted(self):
         with pytest.warns(UserWarning, match="dev_degradation_beta"):
             params = PFParams(Gc=4.7, ell=0.125, xi=1.0, a1=1.0, a2=0.0, dev_degradation_beta=8.0)

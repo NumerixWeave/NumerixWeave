@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
         TimeVaryingValue,
     )
 
+
+logger = logging.getLogger(__name__)
 
 _COMP_MAP = {"x": 0, "y": 1, "z": 2}
 # Whole-body aliases: accepted by Dirichlet conditions and initial velocities, refused on loads.
@@ -289,6 +292,15 @@ class ScalarDirichletBCUpdater:
         return val
 
 
+def _records_bindings(config: SimConfig) -> bool:
+    """Whether the context keeps the nodes of each condition: only a checkpoint reads them,
+    and on a large mesh they are not small."""
+    restart = getattr(config, "restart", None)
+    return restart is not None and (
+        restart.checkpoint_frequency > 0 or restart.restart_from is not None
+    )
+
+
 class BCContextFactory:
     """Translate ``config.boundary_conditions`` into a ``BCContext`` (Dirichlet constraints + nodal loads)."""
 
@@ -311,22 +323,41 @@ class BCContextFactory:
 
         _validate_bc_regions(bc_config, mesh)
 
+        bindings: list[dict[str, Any]] | None = [] if _records_bindings(config) else None
         if bc_config.dirichlet:
             constraints, field_constraints, dirichlet_time_bcs = _build_dirichlet(
-                bc_config.dirichlet, mesh, nnodes, dim, ti_type
+                bc_config.dirichlet, mesh, nnodes, dim, ti_type, bindings=bindings
             )
             time_bcs.extend(dirichlet_time_bcs)
         else:
             field_constraints = None
 
         explicit_loads: list[Any] = []
-        for load_bc in bc_config.loads:
+        nodal_rows: list[tuple[np.ndarray, np.ndarray]] = []
+        for index, load_bc in enumerate(bc_config.loads):
+            binding = {"condition": f"loads[{index}]", "type": load_bc.type}
+            binding["region"] = load_bc.region
+            if load_bc.type == "pressure" and table_face_mesh(mesh):
+                pressure = _build_table_pressure_load(load_bc, mesh)
+                # The implicit operators assemble f_ext and its tangent from ``loads``.
+                implicit = config.physics.mechanics.analysis_type != "explicit_dynamic"
+                (loads_list if implicit else explicit_loads).append(pressure)
+                time_bcs.append(pressure)
+                if bindings is not None:
+                    bindings.append(dict(binding, load=pressure))
+                continue
             if load_bc.type == "pressure":
-                pressure = _build_pressure_load(load_bc, mesh)
+                pressure = _build_pressure_load(load_bc, mesh, erosion=_erosion_enabled(config))
                 explicit_loads.append(pressure)
                 time_bcs.append(pressure)
+                if bindings is not None:
+                    bindings.append(dict(binding, load=pressure))
                 continue
-            loads_list.append(_build_load(load_bc, mesh, nnodes, dim, ti_type))
+            nodal_rows.append(_nodal_load_rows(load_bc, mesh, dim))
+            if bindings is not None:
+                bindings.append(dict(binding, node_ids=nodal_rows[-1][0]))
+        if nodal_rows:
+            loads_list.append(_build_nodal_load(nodal_rows, dim, ti_type))
 
         return (
             BCContext(
@@ -334,9 +365,64 @@ class BCContextFactory:
                 loads=loads_list or None,
                 field_constraints=field_constraints or None,
                 explicit_loads=explicit_loads or None,
+                bindings=None if bindings is None else tuple(bindings),
             ),
             time_bcs,
         )
+
+    @staticmethod
+    def driven_displacement_pairs(
+        config: SimConfig, mesh: Any, nnodes: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+        """Displacement components that path following drives with lambda.
+
+        A displacement entry whose value is a ``ramp``, or a ``tabular`` with exactly two
+        rows, is driven: ``u_D(lambda) = v0 + lambda (v1 - v0)`` with ``v0``, ``v1`` its start
+        and end values; its time fields are not used. Constant entries stay fixed. Other
+        time-varying kinds, longer tables and ``after_ramp`` other than ``hold`` raise.
+
+        Returns ``(pairs, v0, v1, nodes_by_region)``: ``(n, 2)`` (node, component) rows, their
+        start and end values, and the driven nodes of each region (for error messages). A
+        pair named twice keeps its last entry, as the constraint itself does.
+        """
+        rows: dict[tuple[int, int], tuple[float, float]] = {}
+        regions: dict[str, np.ndarray] = {}
+        for index, dbc in enumerate(config.boundary_conditions.dirichlet):
+            if dbc.field != "displacement" or isinstance(dbc.value, (int, float)):
+                continue
+            value = dbc.value
+            label = f"boundary_conditions.dirichlet[{index}] (region {dbc.region!r})"
+            if dbc.after_ramp != "hold":
+                raise ValueError(
+                    f"{label}: after_ramp {dbc.after_ramp!r} is refused under solver.path "
+                    "'arc_length'"
+                )
+            if value.type == "ramp":
+                v0, v1 = float(value.start), float(value.end)
+            elif value.type == "tabular" and value.table is not None and len(value.table) == 2:
+                v0, v1 = float(value.table[0][1]), float(value.table[1][1])
+            else:
+                raise ValueError(
+                    f"{label}: under solver.path 'arc_length' a driven displacement is a "
+                    f"'ramp' or a two-row 'tabular'; got {value.type!r}"
+                )
+            nodes = _resolve_nodes(mesh, nnodes, dbc.region)
+            if nodes is None or len(nodes) == 0:
+                continue
+            nodes = np.asarray(nodes, dtype=np.int64)
+            comps = [_COMP_MAP[c] for c in (dbc.components or ["x", "y", "z"])]
+            for node in nodes:
+                for comp in comps:
+                    rows[(int(node), comp)] = (v0, v1)
+            regions[dbc.region] = np.unique(nodes)
+        if not rows:
+            empty = np.zeros(0, dtype=np.float64)
+            return np.zeros((0, 2), dtype=np.int32), empty, empty, regions
+        keys = sorted(rows)
+        pairs = np.asarray(keys, dtype=np.int32)
+        v0 = np.asarray([rows[k][0] for k in keys], dtype=np.float64)
+        v1 = np.asarray([rows[k][1] for k in keys], dtype=np.float64)
+        return pairs, v0, v1, regions
 
     @staticmethod
     def resolve_held_displacement(
@@ -467,17 +553,26 @@ class BCContextFactory:
 
 
 def _validate_bc_regions(bc_config: Any, mesh: Any) -> None:
-    """Raise if a BC names a region missing from the mesh (empty regions are allowed)."""
-    referenced: set[str] = set()
+    """Raise if a BC names a region missing from the mesh; warn if the region has no nodes.
+
+    Every reference is checked by its own type: only a pressure load on a table element mesh
+    may name a face set; an initial velocity, a Dirichlet condition and every other load need
+    a node set, also when a pressure names the same face set.
+    """
+    # region -> whether a face set satisfies every reference to it
+    referenced: dict[str, bool] = {}
+
+    def refer(region: str, face_set_allowed: bool) -> None:
+        if region not in _SPECIAL_REGIONS:
+            referenced[region] = referenced.get(region, True) and face_set_allowed
+
     for ivc in getattr(bc_config, "initial_velocity", []):
-        if ivc.region not in _SPECIAL_REGIONS:
-            referenced.add(ivc.region)
+        refer(ivc.region, False)
     for dbc in bc_config.dirichlet:
-        if dbc.region not in _SPECIAL_REGIONS:
-            referenced.add(dbc.region)
+        refer(dbc.region, False)
+    face_loads = table_face_mesh(mesh)
     for load_bc in bc_config.loads:
-        if load_bc.region not in _SPECIAL_REGIONS:
-            referenced.add(load_bc.region)
+        refer(load_bc.region, face_loads and load_bc.type == "pressure")
 
     if not referenced:
         return
@@ -487,8 +582,14 @@ def _validate_bc_regions(bc_config: Any, mesh: Any) -> None:
         if not hasattr(mesh, "get_nodes_by_region"):
             break
         nodes = mesh.get_nodes_by_region(region_name)
-        if nodes is None:
+        if nodes is None and not (referenced[region_name] and face_set(mesh, region_name)):
             missing.append(region_name)
+        elif nodes is not None and len(nodes) == 0:
+            logger.warning(
+                "boundary_conditions: the node set %r has no nodes, so every entry on it does "
+                "nothing.",
+                region_name,
+            )
 
     if missing:
         available = _get_available_regions(mesh)
@@ -597,9 +698,17 @@ def _build_dirichlet(
     nnodes: int,
     dim: int,
     ti_type: Any,
+    *,
+    bindings: list[dict[str, Any]] | None = None,
 ) -> tuple[Any, dict[str, Any], list[TimeBCUpdater]]:
-    """Build vector and scalar Dirichlet constraint policies from config."""
+    """Build vector and scalar Dirichlet constraint policies from config.
+
+    With ``bindings`` every entry appends, in configuration order, the nodes and components it
+    was resolved to (``condition``, ``field``, ``region``, ``components``, ``node_ids``).
+    """
     from tifem.bc_loads import DirichletNodesScalar, DirichletNodesVector
+
+    resolved: dict[int, dict[str, Any]] = {}
 
     _refuse_velocity_displacement_overlap(dirichlet_bcs, mesh, nnodes, dim)
 
@@ -627,10 +736,11 @@ def _build_dirichlet(
 
         for dbc in field_bcs:
             nodes = _resolve_nodes(mesh, nnodes, dbc.region)
+            comps = [_COMP_MAP[c] for c in (dbc.components or ["x", "y", "z"])]
+            resolved[id(dbc)] = {"components": comps, "node_ids": nodes}
             if nodes is None or len(nodes) == 0:
                 continue
 
-            comps = [_COMP_MAP[c] for c in (dbc.components or ["x", "y", "z"])]
             tbc = TimeDependentBC.from_config(dbc.value)
             initial_val = tbc(0.0)
 
@@ -672,6 +782,7 @@ def _build_dirichlet(
 
         for dbc in field_bcs:
             nodes = _resolve_nodes(mesh, nnodes, dbc.region)
+            resolved[id(dbc)] = {"components": [], "node_ids": nodes}
             if nodes is None or len(nodes) == 0:
                 continue
 
@@ -692,16 +803,35 @@ def _build_dirichlet(
 
         field_constraints[field_name] = scalar_constraint
 
+    if bindings is not None:
+        for index, dbc in enumerate(dirichlet_bcs):
+            nodes = resolved[id(dbc)]["node_ids"]
+            bindings.append(
+                {
+                    "condition": f"dirichlet[{index}]",
+                    "field": dbc.field,
+                    "region": dbc.region,
+                    "components": resolved[id(dbc)]["components"],
+                    "node_ids": np.asarray(() if nodes is None else nodes, dtype=np.int64),
+                }
+            )
     return constraint, field_constraints, time_bcs
 
 
-def _build_pressure_load(load_bc: LoadBC, mesh: Any) -> Any:
+def _erosion_enabled(config: Any) -> bool:
+    damage = getattr(getattr(config, "physics", None), "damage", None)
+    return getattr(getattr(damage, "erosion", None), "enabled", False) is True
+
+
+def _build_pressure_load(load_bc: LoadBC, mesh: Any, *, erosion: bool = False) -> Any:
     """``PressureLoad`` on the boundary HEX8 faces of the node set ``load_bc.region``.
 
     The amplitude is ``TimeDependentBC.from_config(load_bc.value)``; the strategy calls the
-    load with the step's end time (it is also a ``TimeBCUpdater``).
+    load with the step's end time (it is also a ``TimeBCUpdater``). With ``erosion`` the load
+    also holds the element of each face, which :func:`end_pressure_with_eroded_elements` needs.
     """
     from tifem.bc_loads import PressureLoad, hex8_boundary_faces
+    from tifem.bc_loads.pressure import hex8_face_owners
 
     nodes = resolve_load_nodes(mesh, load_bc.type, load_bc.region)
     el_dict = getattr(mesh, "El_dict", {})
@@ -709,10 +839,110 @@ def _build_pressure_load(load_bc: LoadBC, mesh: Any) -> Any:
         raise NotImplementedError(
             f"pressure loads need an all-HEX8 mesh; got element types {sorted(el_dict)}"
         )
-    faces = hex8_boundary_faces(el_dict["hexahedron"]["connectivity"], mesh.XYZnp, nodes)
+    quads = getattr(mesh, "pressure_quads", None)
+    if not isinstance(quads, dict):
+        faces = hex8_boundary_faces(el_dict["hexahedron"]["connectivity"], mesh.XYZnp, nodes)
+    else:
+        faces = quads[load_bc.region]
     return PressureLoad(
-        faces, TimeDependentBC.from_config(load_bc.value), name=f"pressure_{load_bc.region}"
+        faces,
+        TimeDependentBC.from_config(load_bc.value),
+        # Rows of the connectivity, which are the element ids of the erosion latch.
+        owners=hex8_face_owners(el_dict["hexahedron"]["connectivity"], faces) if erosion else None,
+        name=f"pressure_{load_bc.region}",
     )
+
+
+def table_face_mesh(mesh: Any) -> bool:
+    """Whether ``mesh`` was read for a table element whose cell has no built-in element (the
+    6-node wedge), whose face loads take the table's faces."""
+    return getattr(mesh, "_table", None) is not None
+
+
+def face_set(mesh: Any, name: str) -> dict[str, np.ndarray] | None:
+    """The faces of the face set ``name`` by meshio face type, or None when there is none."""
+    mixed = getattr(mesh, "mixed_surfaces", None) or {}
+    if name in mixed:
+        return dict(mixed[name])
+    faces = (getattr(mesh, "surfaces", None) or {}).get(name)
+    if faces is None:
+        return None
+    by_count = {3: "triangle", 4: "quad", 6: "triangle6", 8: "quad8"}
+    return {by_count.get(faces.shape[1], f"{faces.shape[1]}-node face"): faces}
+
+
+def table_pressure_faces(load_bc: Any, mesh: Any) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """The faces a pressure ``load_bc`` acts on in a table element mesh, ``{type: (nodes,
+    owner)}``, each in its owner's outward node order; ``ValueError`` names what is wrong.
+
+    The region is a face set (triangles, quadrilaterals or both) or a node set
+    (``tifem.bc_loads.face_pressure``); a name that is both is refused, since either reading
+    could be the one meant. Needs no Taichi.
+    """
+    from tifem.bc_loads.face_pressure import MESHIO_FACE, node_set_faces, owned_faces
+
+    region = load_bc.region
+    where = f"pressure load on {region!r}"
+    table = mesh._table
+    conn = mesh.El_dict[mesh.el_type_names[0]]["connectivity"]
+    faces = face_set(mesh, region)
+    problem = mesh.unread_face_set_problem(region, where)
+    if problem:
+        raise ValueError(problem)
+    nodes = mesh.get_nodes_by_region(region)
+    if faces is not None and nodes is not None:
+        raise ValueError(
+            f"{where}: the mesh has a face set and a node set of this name; rename one"
+        )
+    if faces is not None:
+        other = sorted(set(faces) - set(MESHIO_FACE))
+        if other:
+            raise ValueError(
+                f"{where}: the face set holds {other} faces; a pressure on {table.cell} "
+                f"elements takes {sorted(MESHIO_FACE)} faces"
+            )
+        owned = owned_faces(conn, table, {MESHIO_FACE[k]: v for k, v in faces.items()}, where=where)
+    else:
+        nodes = resolve_load_nodes(mesh, load_bc.type, region)
+        owned = node_set_faces(conn, table, mesh.XYZnp, nodes, where=where)
+    return owned
+
+
+def _build_table_pressure_load(load_bc: LoadBC, mesh: Any) -> Any:
+    """``TableFacePressureLoad`` on the faces of :func:`table_pressure_faces`."""
+    from tifem.bc_loads.face_pressure import TableFacePressureLoad
+
+    owned = table_pressure_faces(load_bc, mesh)
+    return TableFacePressureLoad(
+        {kind: nodes for kind, (nodes, _owner) in owned.items()},
+        TimeDependentBC.from_config(load_bc.value),
+        name=f"pressure_{load_bc.region}",
+    )
+
+
+def bind_face_pressure_loads(bc_context: Any, sim: Any) -> None:
+    """Give the table face pressure loads the sim whose positions they read when a caller
+    passes no state (the Krylov products of the implicit route)."""
+    from tifem.bc_loads.face_pressure import TableFacePressureLoad
+
+    for load in [*(bc_context.loads or ()), *(bc_context.explicit_loads or ())]:
+        if isinstance(load, TableFacePressureLoad):
+            load.bind(sim)
+
+
+def end_pressure_with_eroded_elements(bc_context: Any, mechanical_op: Any) -> None:
+    """Bind the pressure loads to the erosion latch of ``mechanical_op``; nothing without erosion.
+
+    A decomposed run needs no exchange: the rank that holds a face holds its element and that
+    element's latch, and the nodal forces are summed over the ranks as without erosion.
+    """
+    erosion = getattr(mechanical_op, "erosion", None)
+    if erosion is None:
+        erosion = getattr(mechanical_op, "integrator", None)
+    if getattr(erosion, "_erosion", False) is not True:
+        return
+    for load in bc_context.explicit_loads or ():
+        load.end_with_element(erosion.eroded, 2 if erosion._ero_pressure_only else 1)
 
 
 def _exterior_thermal_faces(load_type, region, mesh, support, label):
@@ -793,44 +1023,60 @@ def _heat_flux_face_load(
     return dofs, values, _original_face_rows(owners, faces)
 
 
-def _build_load(
-    load_bc: LoadBC,
-    mesh: Any,
-    nnodes: int,
-    dim: int,
-    ti_type: Any,
-) -> Any:
-    """Build the ``NodalLoadVector`` of a ``traction`` or ``body_force`` load.
+def _nodal_load_rows(load_bc: LoadBC, mesh: Any, dim: int) -> tuple[np.ndarray, np.ndarray]:
+    """Node ids and per-node force vectors of a ``traction`` or ``body_force`` load.
 
     The authored vector acts once per listed node of the named node set (no element
-    integration); the region goes through ``resolve_load_nodes``.
+    integration); the region goes through ``resolve_load_nodes``. A scalar value is the
+    x component.
     """
-    from tifem.bc_loads import NodalLoadVector
-
     if load_bc.type in {"heat_flux", "radiation"}:
         raise NotImplementedError(
             f"{load_bc.type} requires the standalone thermal boundary context"
         )
     if load_bc.type not in ("traction", "body_force"):
-        raise ValueError(f"_build_load builds traction and body_force loads, not {load_bc.type!r}")
+        raise ValueError(f"nodal loads are traction and body_force loads, not {load_bc.type!r}")
 
-    nodes = resolve_load_nodes(mesh, load_bc.type, load_bc.region)
-
-    n_loads = len(nodes)
-
-    idx = ti.Vector.field(1, ti.i32, shape=(n_loads,))
-    idx.from_numpy(np.array([[n] for n in nodes], dtype=np.int32))
-
+    nodes = np.asarray(resolve_load_nodes(mesh, load_bc.type, load_bc.region), dtype=np.int64)
     if isinstance(load_bc.value, (int, float)):
-        vals_np = np.zeros((n_loads, dim), dtype=np.float64)
-        vals_np[:, 0] = float(load_bc.value)
+        vector = np.zeros(dim, dtype=np.float64)
+        vector[0] = float(load_bc.value)
     else:
         val_vec = list(load_bc.value)
         while len(val_vec) < dim:
             val_vec.append(0.0)
-        vals_np = np.tile(val_vec[:dim], (n_loads, 1)).astype(np.float64)
+        vector = np.asarray(val_vec[:dim], dtype=np.float64)
+    return nodes, np.tile(vector, (len(nodes), 1))
 
-    vals = ti.Vector.field(dim, ti_type, shape=(n_loads,))
-    vals.from_numpy(vals_np)
 
+def _build_nodal_load(rows: list[tuple[np.ndarray, np.ndarray]], dim: int, ti_type: Any) -> Any:
+    """One ``NodalLoadVector`` for every traction and body_force entry of a config.
+
+    The index and value fields form one SNode tree whatever the number of entries. The
+    engine allows 512 trees per program, so per-entry fields would fail setup once a
+    config had a few hundred entries (one entry per node is common for consistent nodal
+    forces).
+
+    Contributions to the same node are summed on the host in config order, in the field's
+    precision, so each node gets one row and the device adds have no write conflicts.
+    ``f_ext`` is zeroed before loads are assembled, so the result has the same bits as
+    adding the entries one after another into it.
+    """
+    from tifem.bc_loads import NodalLoadVector
+
+    value_dtype = np.float32 if ti_type == ti.f32 else np.float64
+    nodes = np.concatenate([node_ids for node_ids, _ in rows])
+    # Round each entry's vector to the field precision before summing, as storing it did.
+    values = np.concatenate([vectors.astype(value_dtype) for _, vectors in rows])
+    unique_nodes, inverse = np.unique(nodes, return_inverse=True)
+    summed = np.zeros((len(unique_nodes), dim), dtype=value_dtype)
+    # np.add.at is unbuffered and visits the rows in order, so repeated nodes add in
+    # config order.
+    np.add.at(summed, inverse.reshape(-1), values)
+
+    # Both fields are declared before either is written, so they share one SNode tree.
+    idx = ti.Vector.field(1, ti.i32, shape=(len(unique_nodes),))
+    vals = ti.Vector.field(dim, ti_type, shape=(len(unique_nodes),))
+    idx.from_numpy(unique_nodes.astype(np.int32).reshape(-1, 1))
+    vals.from_numpy(summed)
     return NodalLoadVector(idx, vals)

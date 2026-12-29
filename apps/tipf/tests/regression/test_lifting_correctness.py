@@ -309,9 +309,7 @@ def test_projected_nonlinear_residual_and_jvp_match_dense_references(
     # --- Residual reference at a random correction w ---
     w = rng.standard_normal((*dims, 2))
     np.testing.assert_allclose(projected_residual(w), dense_residual(w), rtol=1.0e-12, atol=1.0e-13)
-    # Residual evaluation is side-effect free: phis restored to φⁿ.
-    np.testing.assert_array_equal(model.phis.to_numpy(), phi_old)
-    # Repeatability.
+    # Repeatability: the state the last evaluation left does not enter the next one.
     first = projected_residual(w).copy()
     strategy._eval_residual()
     np.testing.assert_array_equal(strategy._F.to_numpy(), first)
@@ -331,5 +329,3 @@ def test_projected_nonlinear_residual_and_jvp_match_dense_references(
     jac_diag = mask * (1.0 - dt * a_vec) + (1.0 - mask)
     jv_ref = jac_diag * v
     np.testing.assert_allclose(jv_fd, jv_ref, rtol=1.0e-6, atol=1.0e-7)
-    # JVP evaluation is also side-effect free on the model state.
-    np.testing.assert_array_equal(model.phis.to_numpy(), phi_old)

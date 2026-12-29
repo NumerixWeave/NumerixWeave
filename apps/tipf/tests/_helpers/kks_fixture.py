@@ -68,12 +68,18 @@ def kks_dict(newton_tol: float = 1.0e-6) -> dict[str, Any]:
 
 
 def build_kks(
-    d: dict[str, Any], folder: str, dtype=ti.f64, *, clamp_dt: tuple[str, ...] = ("phi", "c")
+    d: dict[str, Any],
+    folder: str,
+    dtype=ti.f64,
+    *,
+    clamp_dt: tuple[str, ...] = ("phi", "c"),
+    anisotropy: Any = None,
 ) -> KKSModel:
     """Build the fixture model with uniform Neumann faces on ``phis`` and ``c``.
 
     ``clamp_dt=()`` lifts the model's explicit ``dt`` clamps, as the manager does for an
-    ``implicit_fd`` run whose concentration update is not ``explicit``.
+    ``implicit_fd`` run whose concentration update is not ``explicit``. ``anisotropy`` is an
+    anisotropy kernel; ``None`` is isotropic.
     """
     grid = grid_2D(d)
     specs = (BoundaryFieldSpec("phis", 3), BoundaryFieldSpec("c", 1))
@@ -83,7 +89,15 @@ def build_kks(
         grid,
         dtype,
     )
-    return KKSModel(d, grid, str(folder) + "/", dtype=dtype, boundary_plan=plan, clamp_dt=clamp_dt)
+    return KKSModel(
+        d,
+        grid,
+        str(folder) + "/",
+        dtype=dtype,
+        anisotropy=anisotropy,
+        boundary_plan=plan,
+        clamp_dt=clamp_dt,
+    )
 
 
 def subcycled_c_plan(model: KKSModel, n_sub: int) -> ExplicitFDStepPlan:

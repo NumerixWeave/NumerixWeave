@@ -83,6 +83,11 @@ from tiprpo.post import (
 | `SPRRecovery` | Superconvergent patch recovery of nodal fields. |
 | `SPRMethod` | Enumeration selecting the SPR recovery method. |
 
+`VTUAssembler(SPR_order=...)` sets the order of the SPR fit, `"Linear"` (default) or
+`"Quadratic"`. Where the integration points around a node do not determine the quadratic fit,
+as on the surface of a regular HEX8 mesh, the linear fit is used; where they do not determine
+that either, the weighted mean of the points.
+
 ## Leaf boundary
 
 `tiprpo.post` depends only on `numpy`, `pyvista`/`vtk`, and (optionally)

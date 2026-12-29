@@ -34,8 +34,8 @@ class SignedCompensatedReduction:
         # ``nonnegative`` is a runtime value so LLVM cannot prove the guard's zero
         for group in range(self.groups):
             zero = opaque_zero(nonnegative)
-            total = 0.0
-            correction = 0.0
+            total = ti.cast(0.0, ti.f64)
+            correction = ti.cast(0.0, ti.f64)
             for offset in range(ti.static(self.group_size)):
                 index = group * ti.static(self.group_size) + offset
                 if index < ti.static(self.n):
@@ -47,8 +47,8 @@ class SignedCompensatedReduction:
 
     @ti.kernel
     def _fold_groups(self, out: ti.template(), nonnegative: ti.i32):
-        total = 0.0
-        correction = 0.0
+        total = ti.cast(0.0, ti.f64)
+        correction = ti.cast(0.0, ti.f64)
         ti.loop_config(serialize=True)
         for group in range(self.groups):
             zero = opaque_zero(nonnegative)

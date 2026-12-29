@@ -26,9 +26,15 @@ VALID_CASE = REPO_ROOT / "examples/pf/demos/05_binary_allen_cahn_mixed_bc_3d/con
 
 #: Whole fields marked experimental (any non-default value). A new marker must be listed
 #: here and in the Experimental tier of docs/apps/tipf/api/stability.md.
-MARKED_FIELDS = {"/parallel/decomposition"}
+MARKED_FIELDS = {
+    "/parallel/decomposition",
+    "/restart/checkpoint_frequency",
+    "/restart/restart_from",
+    "/solver/implicit/fallback",
+}
 #: Fields of which only some values are experimental; same listing rule.
 MARKED_VALUES = {
+    "/physics/anisotropy/kind": frozenset({"cubic"}),
     "/parallel/transport": frozenset({"nccl", "nccl_native"}),
     "/solver/implicit/concentration_update": frozenset({"linearly_implicit"}),
 }

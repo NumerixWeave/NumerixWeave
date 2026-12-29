@@ -20,6 +20,7 @@ class SwitchableFEOperator(FEOperatorBase):
 
         self.partial_op = partial_op
         self.mf_op = mf_op
+        self._updates = 0  # tangent key when the active backend keeps no revision
         self.mode: Mode = "mf"
         self.set_mode(mode)
 
@@ -59,6 +60,7 @@ class SwitchableFEOperator(FEOperatorBase):
         else:
             self._active().update_operator(state, policy)
 
+        self._updates += 1
         self._stats["n_operator_updates"] += 1
 
     def apply_precond(self, r, state, out_z) -> None:
@@ -82,6 +84,52 @@ class SwitchableFEOperator(FEOperatorBase):
         s["mode_is_partial"] = 1 if self.mode == "partial" else 0
 
         return s
+
+    def cohesive_element_tangents(self):
+        """The active backend's cohesive element tangents; ``None`` if it has no cohesive part.
+
+        hp_multigrid builds its matrix from this, so a wrapper that did not forward it
+        would leave the cohesive terms out of the preconditioner without an error.
+        """
+        get = getattr(self._active(), "cohesive_element_tangents", None)
+        return get() if callable(get) else None
+
+    def load_tangent_node_blocks(self, positive_only: bool | None = None):
+        """The active backend's roller (tangent-load) node blocks; ``None`` without them.
+
+        Forwarded for the same reason as :meth:`cohesive_element_tangents`.
+        """
+        get = getattr(self._active(), "load_tangent_node_blocks", None)
+        if not callable(get):
+            return None
+        return get() if positive_only is None else get(positive_only=positive_only)
+
+    def tangent_interface_parts(self):
+        """The active backend's consistent interface parts of ``apply_A`` (``[]`` if none)."""
+        get = getattr(self._active(), "tangent_interface_parts", None)
+        if callable(get):
+            return get()
+        parts = (self.cohesive_element_tangents(), self.load_tangent_node_blocks(False))
+        return [p for p in parts if p is not None]
+
+    def preconditioner_interface_parts(self):
+        """The active backend's interface parts of the preconditioner matrix (``[]`` if none)."""
+        get = getattr(self._active(), "preconditioner_interface_parts", None)
+        if callable(get):
+            return get()
+        return [p for p in (self.cohesive_element_tangents(), self.load_tangent_node_blocks()) if p]
+
+    @property
+    def tangent_revision(self):
+        """A key that changes whenever the tangent hp_multigrid sees may have changed.
+
+        ``(mode, revision)`` of the active backend; switching backends therefore counts as a
+        new tangent even at equal assembly counts. A backend that keeps no revision is keyed
+        on the mode and this wrapper's :meth:`update_operator` calls instead, so a mode switch
+        or an update always gives a new key.
+        """
+        rev = getattr(self._active(), "tangent_revision", None)
+        return (self.mode, rev) if rev is not None else ("updates", self.mode, self._updates)
 
     def assemble_residual_free(
         self, u_hat, state, out_r_free, work: FEOpWork | None = None

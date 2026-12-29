@@ -44,3 +44,18 @@ def registry_for() -> Any:
         return ProviderRegistry(entry_points=lambda: entries)
 
     return make
+
+
+@pytest.fixture
+def start_worker() -> Any:
+    """Start an app's provider process, so that a test can time the call alone."""
+
+    def start(registry: ProviderRegistry, app_id: str) -> None:
+        registry.workers.invoke(
+            registry.invocation_target(app_id),
+            "manifest",
+            timeout_seconds=10.0,
+            start_timeout_seconds=60.0,
+        )
+
+    return start

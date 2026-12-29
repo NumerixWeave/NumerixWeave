@@ -1,0 +1,19 @@
+[build-system]
+requires = ["uv_build>=0.9.24,<0.10.0"]
+build-backend = "uv_build"
+
+[project]
+name = "law-template"
+version = "0.1.0"
+description = "A hardening law for NumerixWeave, to copy and change"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+
+# One line per law: the name a card uses, and the package that holds nw_target.json.
+[project.entry-points."numerixweave.laws"]
+DoubleVoce = "law_template"
+
+[tool.uv.build-backend]
+module-root = "src"
+module-name = "law_template"

@@ -3,7 +3,7 @@
 #            2023 SS304L Stainless Steel,
 #            Johnson-Cook plasticity, elastic bulk (no EOS),
 #            COUPLED Phase-Field Fracture (spall + ASB drivers, Eq.11 form)
-#            Explicit forward-Euler, P2-4 cross-coupling, P2-5 demo.
+#            Explicit forward-Euler with cross-coupled drivers.
 #
 # Reference: Zhang et al. 2023, expanding-shell SS304L, coupled spall + ASB.
 #
@@ -17,9 +17,9 @@
 #     - Spall driver (SPALL/vol+): Zhang 2023 PF-CZM, eta_t=5e-9 s, b_t=10 um.
 #     - ASB driver (SHEAR/dev): canonical, eta_s=1e-8 s, b_s=10 um, drive pinned to
 #       the elastic deviatoric energy (asb.drive: {elastic: true, plastic: false}),
-#       the drive its CI test is tuned for (owner decision).
+#       the drive its CI test is tuned for.
 #     - Cross-coupling (2023 Eq.11): (1-d_other) factor + d_combined = 1-(1-d_t)(1-d_s).
-#     - solver_approach="explicit" -> ExplicitForwardEulerPFFStrategy (P1-4/P2-4).
+#     - solver_approach="explicit" -> ExplicitForwardEulerPFFStrategy.
 #     - One forward-Euler nodal sweep per driver per step (no inner solve).
 #
 # SS304L material parameters (Zhang et al. 2023, Table 1; the EOS row is not used):
@@ -105,7 +105,7 @@ physics:
     model: phase_field
     coupling: staggered
     pf_type: coupled               # COUPLED: both spall (vol+) + ASB (dev) drivers active
-    solver_approach: explicit      # -> ExplicitForwardEulerPFFStrategy (P1-4 / P2-4)
+    solver_approach: explicit      # -> ExplicitForwardEulerPFFStrategy
     pf_viscosity: 5.0e-9           # eta_t [TIME units] spall driver (5e-3 us = 5e-9 s)
     pf_viscosity_asb: 1.0e-8       # eta_s [TIME units] ASB driver (0.01 us = 1e-8 s)
     pf_coupling: coupled           # 2023 Eq.11 cross-coupling: (1-d_other) + d_combined
@@ -250,7 +250,7 @@ solver:
     #   dt_damage (asb)   ~ 1e-8*(2.5e-3)^2/(1*2*(10e-6)^2) ~ 31.2 s  (not governing)
     # Mechanical CFL governs by far on the coarse mesh. dt=auto uses min(dt_mech, dt_damage).
     total: 5.0e-6                  # 5 us total run time
-    dt: auto                       # P1-6 min(dt_mech, dt_damage); mechanical CFL governs here
+    dt: auto                       # min(dt_mech, dt_damage); mechanical CFL governs here
     cfl_factor: 0.5                # conservative safety factor
     integrator:
       type: central_difference

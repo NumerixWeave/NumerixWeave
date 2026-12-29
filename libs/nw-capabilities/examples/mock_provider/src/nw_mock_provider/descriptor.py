@@ -25,6 +25,7 @@ def registration() -> ProviderRegistration:
             revision="mockapp-provider-0.1.0",
         ),
         provider_factory=_load_provider,
+        label="Mock application",
     )
 
 

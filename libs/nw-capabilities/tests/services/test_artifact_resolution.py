@@ -60,6 +60,9 @@ def _registry_for(spec: RunSpec) -> Any:
             assert app_id == "artifact-provider"
             return Provider()
 
+        def close(self) -> None:
+            """The app stops the provider processes at shutdown; this double has none."""
+
     return Registry()
 
 

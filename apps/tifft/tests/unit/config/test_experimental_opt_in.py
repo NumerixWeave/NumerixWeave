@@ -91,6 +91,7 @@ def _stub_manager(cfg: SimConfig, directory: Path):
     manager._energy_field_fft = False
     manager._phase_field_fft = False
     manager._jfft_field_fft = False
+    manager._unresolved_layers = ()
     manager.jfft_subsolver = None
     manager.damage_frozen = False
     manager.fft_backend = SimpleNamespace(backend_name="pytorch")

@@ -1,0 +1,62 @@
+{
+  "target": "numerixweave-target/1",
+  "revision": 1,
+  "generator": {
+    "name": "hand-written",
+    "version": "1"
+  },
+  "items": [
+    {
+      "kind": "hardening/1",
+      "name": "DoubleVoce",
+      "version": "1",
+      "licence": "MIT",
+      "device": "double_voce.py:DoubleVoceRadius",
+      "parameters": [
+        {
+          "name": "sigma0",
+          "units": "Pa",
+          "min": 0.0,
+          "min_open": true,
+          "doc": "initial yield radius"
+        },
+        {
+          "name": "Q1",
+          "units": "Pa",
+          "min": 0.0,
+          "doc": "saturation of the fast term"
+        },
+        {
+          "name": "b1",
+          "units": "1",
+          "min": 0.0,
+          "doc": "rate of the fast term"
+        },
+        {
+          "name": "Q2",
+          "units": "Pa",
+          "min": 0.0,
+          "default": 0.0,
+          "doc": "saturation of the slow term"
+        },
+        {
+          "name": "b2",
+          "units": "1",
+          "min": 0.0,
+          "default": 1.0,
+          "doc": "rate of the slow term"
+        }
+      ],
+      "less_than": [],
+      "p_max": 10.0,
+      "guards": [],
+      "spec": "spec/double_voce.yaml",
+      "reference": "reference/double_voce.json",
+      "sha256": {
+        "double_voce.py": "02e1f53c912885ffb29240f4662ad814a04a40e803bc17d38450287b9a56edf5",
+        "spec/double_voce.yaml": "df233ac88292edad5a6f66aaced970aac4a8b6045e66f9a5234fc3438ecdf8db",
+        "reference/double_voce.json": "bb77a35b5f1e20b67f9ef1741519ab6120009f51ad9a52091e211e0911a59763"
+      }
+    }
+  ]
+}

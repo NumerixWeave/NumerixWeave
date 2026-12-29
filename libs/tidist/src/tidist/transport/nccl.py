@@ -34,6 +34,25 @@ Fences
     Both give the same bytes; the GPU self-test (``python -m tidist.selftest``) compares them
     with the host transport bit for bit.
 
+Lane allreduce
+    :meth:`TorchTensorTransport.allreduce_device` runs on the same NCCL group as the
+    exchanges, so it needs no second communicator, and under the same fences: ``stream``
+    queues it behind the kernel that wrote the buffer and queues every later kernel behind
+    it, with no device synchronisation (a checked call still waits on the host for the
+    agreement gather; ``check=False`` avoids that wait); ``sync`` synchronises before, polls the collective
+    against the timeout and synchronises after. ``order="rank"`` is one
+    ``all_gather_into_tensor`` of the lanes into an R x lanes scratch tensor (kept per dtype
+    and lane count) followed by the rank-order fold on the device, written back into the
+    buffer: bitwise identical on every rank and equal to the host fold. ``order="any"`` is
+    one in-place ``all_reduce`` (``or`` still gathers: NCCL has no bitwise reduction).
+
+    Before a checked allreduce every rank reports whether it can run it (an earlier device
+    failure, the stream checks of :meth:`TorchTensorTransport._device_problem`), and a
+    refusal on any rank is raised on every rank. A failed or timed-out allreduce may still
+    complete later on the device, so it closes the device route for good: a later
+    ``post`` or allreduce raises ``TransportError``. The host collectives keep working, for
+    a collective status check; then close the transport (or abort the job).
+
 Timeouts
     Under ``sync`` an exchange that does not complete within the timeout raises
     :class:`~tidist.transport.TransportTimeout`. Under ``stream`` the host never waits on the
@@ -45,8 +64,10 @@ Start-up
     Construction is collective. It joins or creates the default process group (as the host
     gloo transport does: ``env://`` from torchrun, or ``NW_TIDIST_INIT_METHOD``), then every
     rank checks its prerequisites: Torch sees a CUDA device and has NCCL, Taichi is
-    version 1.7.4 and was initialised with ``arch=ti.cuda``, and the current stream is the
-    default one. The ranks gather the results, and if any rank failed every rank raises the
+    version 1.7.4 and was initialised with ``arch=ti.cuda``, the current stream is the
+    default one and, under ``stream``, the engine does not report another launch stream. The
+    ranks gather the results with their GPUs, and if any rank failed, or two share a GPU, every
+    rank raises the
     same :class:`~tidist.transport.TransportUnavailable` before any device buffer is
     allocated. Only then is the NCCL group created and its communicator set up with one
     all-reduce on every rank.
@@ -61,6 +82,7 @@ Testing without a GPU
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -69,12 +91,14 @@ from typing import Any
 
 import numpy as np
 
+from ..device import cuda_device_identity
 from .base import (
     SUPPORTED_DTYPES,
     Message,
     TransportError,
     TransportTimeout,
     TransportUnavailable,
+    _check_timeout,
 )
 from .torchdist import TorchDistributedTransport
 
@@ -187,6 +211,7 @@ class TorchTensorTransport(TorchDistributedTransport):
         self._fence = mode
         self._is_cuda = kind == "cuda"
         torch = self._torch
+        dist_ops = self._dist.ReduceOp
         self._device = torch.device("cuda", 0) if self._is_cuda else torch.device("cpu")
         self._dtypes = {
             np.dtype(np.float32): torch.float32,
@@ -198,14 +223,25 @@ class TorchTensorTransport(TorchDistributedTransport):
         if set(self._dtypes) != set(SUPPORTED_DTYPES):  # keeps the two lists in step
             raise AssertionError("TorchTensorTransport dtypes differ from SUPPORTED_DTYPES")
         self._torch_dtypes = frozenset(self._dtypes.values())
+        self._numpy_dtypes = {t: n for n, t in self._dtypes.items()}
+        self._reduce_ops = {
+            "sum": dist_ops.SUM,
+            "min": dist_ops.MIN,
+            "max": dist_ops.MAX,
+        }
+        self._scratch: dict[tuple[Any, int], Any] = {}
+        self._device_broken = ""  # why device work is refused, once a collective failed
         # Every rank reports its prerequisites, so that a failure on one rank refuses the
         # transport on all of them before any device buffer exists.
+        gpu = None
         try:
             problems = self._prerequisites()
+            gpu = self._own_gpu()
         except Exception as exc:
             problems = [f"{type(exc).__name__}: {exc}"]
-        gathered = self.allgather_object(list(problems))
-        refusals = [f"rank {r}: {p}" for r, items in enumerate(gathered) for p in items]
+        gathered = self.allgather_object((list(problems), gpu))
+        refusals = [f"rank {r}: {p}" for r, (items, _) in enumerate(gathered) for p in items]
+        refusals.extend(_shared_gpus([gpu for _, gpu in gathered]))
         if refusals:
             self.close()
             raise TransportUnavailable(
@@ -256,6 +292,95 @@ class TorchTensorTransport(TorchDistributedTransport):
             raise TransportError(f"buffer allocated on {buffer.device}, not {self._device}")
         return buffer
 
+    def _buffer_shape(self, buffer: Any) -> tuple[tuple[int, ...], np.dtype]:
+        return tuple(buffer.shape), self._numpy_dtypes[buffer.dtype]
+
+    # -- lane allreduce -----------------------------------------------------------------------
+
+    def allreduce_route(self, op: str, order: str = "rank") -> str:
+        """Always ``device``: the lanes stay in the transport's tensors (on CPU, its CPU)."""
+        return "device"
+
+    def _device_problem(self) -> str:
+        """Why this rank cannot run a device collective now; empty when it can.
+
+        Refused after an earlier device failure, and under ``fence="stream"`` on CUDA when
+        the fence cannot order the collective against the kernels: Torch's current stream
+        is not its default stream, or the engine reports (``ti.nw.cuda_stream()``,
+        capabilities version 8 or later) that Taichi launches on another stream than the
+        legacy default one. An engine or Taichi build that does not report its stream is
+        assumed to launch on the legacy default stream, as Taichi 1.7.4 does.
+        """
+        if self._device_broken:
+            return f"rank {self._rank}: {self._device_broken}"
+        if not self._is_cuda or self._fence != "stream":
+            return ""
+        cuda = self._torch.cuda
+        if cuda.current_stream(self._device) != cuda.default_stream(self._device):
+            return (
+                f"rank {self._rank}: fence='stream' needs Torch's default CUDA stream; leave "
+                f"the torch.cuda.stream(...) context or use fence='sync' ({FENCE_ENV}=sync)"
+            )
+        return engine_stream_problem(sys.modules.get("taichi"))
+
+    def _allreduce(
+        self, buffer: Any, dtype: np.dtype, lanes: int, op: str, order: str, timeout: float | None
+    ) -> None:
+        if lanes == 0:  # every rank agrees on the count; nothing to move
+            return
+        dist = self._dist
+        seconds = self._timeout if timeout is None else _check_timeout(timeout)
+        view = buffer[:lanes]
+        if not self._is_cuda:
+            self._keep(view)  # the group is a gloo group then
+        self._fence_before_post()
+        deadline = time.monotonic() + seconds
+        try:
+            if order == "any" and op != "or":
+                work = dist.all_reduce(
+                    view, op=self._reduce_ops[op], group=self._p2p, async_op=True
+                )
+                self._complete(work, deadline)
+            else:
+                scratch = self._gather_scratch(buffer.dtype, lanes)
+                work = dist.all_gather_into_tensor(scratch, view, group=self._p2p, async_op=True)
+                self._complete(work, deadline)
+                view.copy_(fold_rows(self._torch, scratch.view(self._size, lanes), op))
+            # Under fence='sync' this synchronises and can surface an asynchronous failure.
+            self._fence_before_unpack()
+        except RuntimeError as exc:
+            # The collective may still complete later (a late peer), so its buffers stay in
+            # use: no further device work may run on this transport.
+            self._device_broken = f"an earlier allreduce failed ({type(exc).__name__}: {exc})"
+            if isinstance(exc, TransportError):
+                raise
+            raise TransportError(f"rank {self._rank}: allreduce failed: {exc}") from exc
+
+    def _gather_scratch(self, torch_dtype: Any, lanes: int) -> Any:
+        """The R x lanes receive tensor of a rank-order allreduce, allocated once per shape.
+
+        Reusing it is safe under ``stream``: the next gather into it is queued behind the
+        fold that read it, on the same stream.
+        """
+        key = (torch_dtype, lanes)
+        scratch = self._scratch.get(key)
+        if scratch is None:
+            scratch = self._torch.empty(self._size * lanes, dtype=torch_dtype, device=self._device)
+            self._scratch[key] = scratch
+        return scratch
+
+    def _complete(self, work: Any, deadline: float) -> None:
+        """Wait for one collective as the fence mode says (see the module docstring)."""
+        if not self._is_cuda:
+            self._wait_work(work, deadline, "allreduce")
+            return
+        if self._fence == "sync":
+            self._poll_completion([work], deadline)
+        else:
+            self._check_default_stream()
+        # Orders the current stream after the collective; does not block the host.
+        work.wait()
+
     def _check_buffer(self, buffer: Any, *, writeable: bool, what: str) -> Any:
         torch = self._torch
         if not isinstance(buffer, torch.Tensor):
@@ -282,6 +407,9 @@ class TorchTensorTransport(TorchDistributedTransport):
     # -- point to point -----------------------------------------------------------------------
 
     def _fence_before_post(self) -> float:
+        broken = getattr(self, "_device_broken", "")
+        if broken:
+            raise TransportError(f"rank {self._rank}: no device work after {broken}")
         if self._fence == "stream":
             if self._is_cuda:
                 self._check_default_stream()
@@ -363,6 +491,8 @@ class TorchTensorTransport(TorchDistributedTransport):
             except Exception:  # a failed device must not keep the groups from being torn down
                 pass
         super()._close()
+        # Released after the groups, like the collective tensors (see TorchDistributedTransport).
+        self._scratch = {}
 
     # -- start-up -----------------------------------------------------------------------------
 
@@ -377,13 +507,25 @@ class TorchTensorTransport(TorchDistributedTransport):
         if not dist.is_nccl_available():
             problems.append("this Torch build has no NCCL backend")
         torch.cuda.set_device(0)
-        problems.extend(_taichi_problems())
+        taichi_problems = _taichi_problems()
+        problems.extend(taichi_problems)
+        if self._fence == "stream" and not taichi_problems:
+            stream_problem = engine_stream_problem(sys.modules.get("taichi"))
+            if stream_problem:
+                problems.append(stream_problem)
         if torch.cuda.current_stream(0) != torch.cuda.default_stream(0):
             problems.append(
                 "the current CUDA stream is not the default stream; select the transport "
                 "outside torch.cuda.stream(...)"
             )
         return problems
+
+    def _own_gpu(self) -> tuple[str, str] | None:
+        """``(host, device UUID)`` of this rank's GPU; ``None`` on CPU or when it is unknown."""
+        if not self._is_cuda:
+            return None
+        uuid = (cuda_device_identity() or {}).get("uuid")
+        return (socket.gethostname(), uuid) if uuid else None
 
     def _warm_up(self) -> None:
         """Set up the NCCL communicator on every rank at once, with one all-reduce."""
@@ -399,6 +541,25 @@ class TorchTensorTransport(TorchDistributedTransport):
                 f"rank {self._rank}: NCCL set-up all-reduce gave {int(probe.item())}, "
                 f"expected {self._size}"
             )
+
+
+def _shared_gpus(gpus: Sequence[tuple[str, str] | None]) -> list[str]:
+    """One message per rank whose GPU, ``(host, UUID)``, an earlier rank already has.
+
+    NCCL would fail on such a pair inside its set-up, with an error that does not name the cause.
+    A rank with an unknown GPU is skipped.
+    """
+    first: dict[tuple[str, str], int] = {}
+    clashes = []
+    for rank, gpu in enumerate(gpus):
+        if gpu is None:
+            continue
+        owner = first.setdefault(gpu, rank)
+        if owner != rank:
+            clashes.append(
+                f"ranks {owner} and {rank} share GPU {gpu[1]} on {gpu[0]}; start one rank per GPU"
+            )
+    return clashes
 
 
 def _taichi_problems() -> list[str]:
@@ -424,6 +585,64 @@ def _taichi_problems() -> list[str]:
             "ti.init(arch=ti.cuda)"
         )
     return problems
+
+
+def fold_rows(torch: Any, rows: Any, op: str) -> Any:
+    """The rank-order fold of an ``(R, lanes)`` tensor, on the tensor's device.
+
+    The same rules and the same bits as
+    :func:`tidist.transport.allreduce.fold_in_work_dtype`: float rows are folded in float64,
+    integer rows in int64, in ascending row order, and rounded once to the rows' dtype; a
+    ``min``/``max`` tie keeps the lower row's value, a NaN in any row gives NaN. Every
+    operation is queued on the current stream; nothing synchronises with the host.
+    """
+    is_float = rows.dtype.is_floating_point
+    work = torch.float64 if is_float else torch.int64
+    acc = rows[0].to(work, copy=True)
+    track_nan = is_float and op in ("min", "max")
+    nan = torch.isnan(acc) if track_nan else None
+    for r in range(1, rows.shape[0]):
+        row = rows[r].to(work)
+        if op == "sum":
+            acc = acc + row
+        elif op == "or":
+            acc = acc | row
+        else:
+            replace = row < acc if op == "min" else row > acc
+            acc = torch.where(replace, row, acc)
+            if track_nan:
+                nan = nan | torch.isnan(row)
+    if track_nan:
+        acc = torch.where(nan, torch.full_like(acc, float("nan")), acc)
+    out = acc.to(rows.dtype)
+    if is_float:
+        # The canonical quiet NaN of the lane dtype, as the host fold writes it: devices
+        # differ in the sign and payload of a NaN from arithmetic or a narrowing cast.
+        out = torch.where(torch.isnan(out), torch.full_like(out, float("nan")), out)
+    return out
+
+
+def engine_stream_problem(ti: Any) -> str:
+    """Why ``fence="stream"`` cannot order against the engine's kernels; empty when it can.
+
+    ``ti`` is the imported Taichi module, or ``None``. Only an engine that reports its launch
+    stream (``ti.nw.cuda_stream()``, capabilities version 8 or later) can be checked; any
+    other build is assumed to launch on the legacy default stream.
+    """
+    if ti is None:
+        return ""
+    from .native_nccl import _LEGACY, _kernel_stream
+
+    try:
+        stream = _kernel_stream(ti)
+    except TransportUnavailable as exc:
+        return f"the engine's kernel stream is unknown: {exc}"
+    if stream is _LEGACY or getattr(stream, "value", None) == _LEGACY.value:
+        return ""
+    return (
+        f"the engine launches Taichi kernels on CUDA stream {stream.value:#x}, not the legacy "
+        f"default stream fence='stream' orders against; use fence='sync' ({FENCE_ENV}=sync)"
+    )
 
 
 class NcclTransport(TorchTensorTransport):

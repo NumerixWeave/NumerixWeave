@@ -284,15 +284,13 @@ lookup data. Simulation kernels should not call PyCALPHAD directly.
 
 ## Anisotropy roadmap
 
-The model layer already has isotropic and cubic implementations, but only
-isotropic anisotropy is currently wired through configuration.
+The model layer has isotropic and cubic implementations. Both are reachable from a
+configuration; cubic is experimental, 2-D and explicit only, with one strength and
+one angle for all phases.
 
 ### Phase A: expose existing cubic anisotropy
 
-- Add schema fields for anisotropy strength, phase orientations, and optional
-  temperature-cooling behavior.
-- Construct `CubicAnisotropy` in the unified manager.
-- Validate dimensional restrictions and required orientation data.
+- Add phase orientations and optional temperature-cooling behavior.
 - Add deterministic Wulff-shape and dendrite-orientation tests.
 
 ### Phase B: add general weak anisotropy

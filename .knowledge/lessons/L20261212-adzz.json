@@ -1,0 +1,31 @@
+{
+  "id": "L20261212-adzz",
+  "date_found": "2026-12-12",
+  "date_found_precision": "exact",
+  "date_fixed": "2026-12-12",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "tisolvers",
+    "module": "tisolvers.nonlinear.arc_length",
+    "file": "libs/tisolvers/src/tisolvers/nonlinear/arc_length.py",
+    "symbol": "ArcLengthSolver.step",
+    "line_hint": "the ds < ds_min check at the top of the attempt loop, and the restore of x and lambda at the end of step()"
+  },
+  "found_by": {
+    "type": "design review",
+    "trigger": "A review of the roller-contact path-following design read ArcLengthSolver.step to check what a rejected step restores."
+  },
+  "symptom": "When step() was called with a first ds below ds_min (or not positive), it returned ds_below_min but left the unknown at its current value and the load factor at the value saved at the start of the previous step, so the pair no longer lay on the equilibrium path.",
+  "root_cause": "The bound check broke out of the attempt loop before _k_begin_step saved the start state of this step, and the failure branch at the end of step() then restored x and lambda from x_start and lam_start, which still held the previous step's start.",
+  "fix": "step() checks the step bounds before writing anything and returns ds_below_min with the state untouched; every exception or refusal after the start state is saved restores it and rolls back the step transaction.",
+  "prevention": "Save the start state before any exit that restores it, or exit before any write. Test every early-return and failure path of a step from a nonzero load factor against an undisturbed solver. Regression test: libs/tisolvers/tests/regression/nonlinear/test_arc_length_ds_below_min_restore.py.",
+  "references": {
+    "commit": "f68f9c80f",
+    "issue": "",
+    "pr": "",
+    "plan": "roller-contact path-following design"
+  },
+  "related": [],
+  "notes": "Found while adding the step transaction for path following; the same change made the transaction restore on exceptions raised by callbacks."
+}

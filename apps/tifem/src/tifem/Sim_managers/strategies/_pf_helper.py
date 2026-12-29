@@ -76,7 +76,7 @@ def _linear_history_pf_solve(
     preconditioner: Any | None = None,
     require_converged: bool = False,
     prescribed: Any | None = None,
-) -> None:
+) -> Any:
     """One linear *history* PF Newton increment: ``K_phi dPhi = -R``, ``Phi += dPhi``, then the bounds.
 
     For a ``LinearSolverBase`` damage solver (``set_operator`` + ``solve(b, x)``,
@@ -93,6 +93,10 @@ def _linear_history_pf_solve(
     (``require_converged``) rejects a non-finite field or one above 1 with
     ``PhaseFieldSolveError`` before clamping, so the step is cut back instead.
     see lesson L20261203-j3fg
+
+    Returns what the solver returned (``(info, iterations, residual)`` for the tisolvers Krylov
+    solvers). Without ``require_converged`` a failed solve is applied all the same, so the caller
+    must judge this value.
     """
     phi_field = getattr(sim, fields.phi)
     dphi_field = getattr(sim, fields.dphi)
@@ -153,6 +157,7 @@ def _linear_history_pf_solve(
     else:
         phi_field.from_numpy(phi_field.to_numpy() + dphi_field.to_numpy())
     _clamp_history_phi(sim, fields, strict=require_converged)
+    return result
 
 
 def _clamp_history_phi(sim: Any, fields: FieldTriplet, *, strict: bool) -> None:
@@ -187,7 +192,10 @@ def damage_solve_kwargs_of(solvers: Any) -> dict[str, Any] | None:
 
 
 class PhaseFieldSolveError(RuntimeError):
-    """A phase-field trial did not return a usable increment."""
+    """A phase-field trial did not return a usable increment, or the stagger over it did not end.
+
+    On ranks it is raised from reduced values only, so by every rank at the same place.
+    """
 
 
 def box_solve_converged(result: Any) -> bool:
@@ -205,6 +213,16 @@ def box_solve_converged(result: Any) -> bool:
     return True
 
 
+def box_solve_nonfinite(result: Any) -> bool:
+    """Whether a damage-solver result reports a non-finite start, bound, load or gradient.
+
+    FISTA / PDAS-CG / hybrid say so in ``stop_reason``, PDAS-VI in ``status``.
+    """
+    if not isinstance(result, dict):
+        return False
+    return "nonfinite" in (result.get("stop_reason"), result.get("status"))
+
+
 def box_solve_iterations(result: Any) -> int:
     """Iterations a tisolvers damage-solver result reports (0 when it reports none).
 
@@ -219,6 +237,19 @@ def box_solve_iterations(result: Any) -> int:
         if key in result:
             return int(result[key])
     return 0
+
+
+def _largest_over_ranks(pf_op: Any, value: float) -> float:
+    """``value``, or the largest one of all ranks where ``pf_op`` works on a piece of the mesh."""
+    if getattr(type(pf_op), "publishes_phase", False) is not True:
+        return value
+    return pf_op.largest(value)
+
+
+def _publish_phase(pf_op: Any, phi_field: Any) -> None:
+    """Make a solved phase field current at the ghosts of a piece (a solver leaves them open)."""
+    if getattr(type(pf_op), "publishes_phase", False) is True:
+        pf_op.publish_phase(phi_field)
 
 
 #: Keyword names of the iteration budget per solver, doubled on the retry.
@@ -249,7 +280,15 @@ def _retry_kwargs(damage_solver: Any, phi_field: Any, kwargs: dict[str, Any]) ->
 def _describe(result: Any) -> str:
     if not isinstance(result, dict):
         return repr(result)
-    keys = ("iterations", "pdas_iters", "residual_norm", "pg_norm", "stop_reason", "lipschitz")
+    keys = (
+        "iterations",
+        "pdas_iters",
+        "residual_norm",
+        "pg_norm",
+        "stop_reason",
+        "status",
+        "lipschitz",
+    )
     parts = []
     for key in keys:
         if key in result:
@@ -275,6 +314,7 @@ def run_box_solve(
 
     ``attempts``, when given, receives the result of every attempt (one or two).
 
+    A solve that reports a non-finite start, bound, load or gradient raises at once.
     An unconverged box solve is not a usable iterate (a collapsed Lipschitz estimate drives
     every free dof to the upper bound; see lesson L20261106-y014), so it is never passed on.
     The retry restarts from ``start`` (the iterate the first attempt began from; taken here
@@ -292,6 +332,12 @@ def run_box_solve(
     if box_solve_converged(result):
         return result
     first = _describe(result)
+    # A doubled budget or a fresh step size cannot repair a non-finite start, bound or operator.
+    if box_solve_nonfinite(result):
+        raise PhaseFieldSolveError(
+            f"{label} box solve stopped on a non-finite value ({first}); not retried. Check "
+            f"{label}, its lower bound and the PF operator for NaN/inf."
+        )
     if start is not None:
         phi_field.from_numpy(start)
     retry = _retry_kwargs(damage_solver, phi_field, kwargs)
@@ -310,6 +356,71 @@ def run_box_solve(
         f"{label} box solve did not converge on its retry either (first: {first}; retry: "
         f"{_describe(result)}). Raise solver.damage.phi_solver.maxiter, loosen its rtol, or "
         "check the PF operator (a damaged region with no live element?)."
+    )
+
+
+# Round-off allowance of an f64 energy change, in units of eps64 times the summed absolute
+# element energies: a few dozen operations per density (power, rational function, products).
+_ENERGY_ROUNDOFF_FACTOR = 64.0
+_energy_rise_counts: dict[str, int] = {}
+_energy_skip_noted = False
+
+
+def _energy_reference(pf_op: Any, phi_field: Any) -> Any | None:
+    """Device copy of ``phi_field`` for the energy report, or ``None`` if it is not available."""
+    global _energy_skip_noted
+    # Declared on the class, so a stand-in operator without the hooks is never asked.
+    if getattr(type(pf_op), "reports_energy_change", False) is not True:
+        return None
+    reference = pf_op.energy_reference(phi_field)
+    if reference is None and not _energy_skip_noted:
+        _energy_skip_noted = True
+        logging.getLogger(__name__).info(
+            "phase-field energy report skipped: the backend has no f64 to form the change in"
+        )
+    return reference
+
+
+def _report_energy_change(
+    pf_op: Any,
+    phi_field: Any,
+    reference: Any | None,
+    *,
+    label: str,
+    logger: logging.Logger | None,
+    report: dict[str, Any] | None,
+) -> None:
+    """Measure the energy change of one box solve; WARN when it is a rise above round-off.
+
+    Diagnostic only: it reads the fields and changes nothing the solve returns. The box solve
+    minimises a quadratic model of the energy; for a law whose reaction tangent is negative
+    (a PF-CZM law below its onset-convexity floor) the model's minimiser can raise the energy.
+    The warning is logged on the 1st, 10th, 100th, ... rise of a field.
+    """
+    if reference is None:
+        return
+    measured = pf_op.energy_change(phi_field, reference)
+    change, scale = measured["change"], measured["scale"]
+    roundoff = _ENERGY_ROUNDOFF_FACTOR * float(np.finfo(np.float64).eps) * scale
+    if report is not None:
+        report["energy_change"] = change
+        report["energy_roundoff"] = roundoff
+        report["energy_nonfinite_elements"] = measured["nonfinite"]
+    if not change > roundoff:
+        return
+    count = _energy_rise_counts.get(label, 0) + 1
+    _energy_rise_counts[label] = count
+    if count != 10 ** (len(str(count)) - 1):  # 1, 10, 100, ...
+        return
+    (logger or logging.getLogger(__name__)).warning(
+        "%s box solve raised the phase-field energy by %.6e (round-off estimate %.1e, element "
+        "energy scale %.6e; occurrence %d): the box model's minimiser is not an energy "
+        "decrease, as for a law below its onset-convexity floor. The result is kept.",
+        label,
+        change,
+        roundoff,
+        scale,
+        count,
     )
 
 
@@ -342,7 +453,13 @@ def solve_phase_field(
     history path clamps to them), so the change is the one irreversibility leaves; stagger
     tests compare it with ``stagger_tol``.
     ``report``, when given, receives on the constrained path ``box_result`` (the box solver's
-    result dict) and ``box_iterations`` (the iterations of every attempt, retry included).
+    result dict) and ``box_iterations`` (the iterations of every attempt, retry included), on
+    the history path ``history_result`` (what the linear solver returned).
+
+    On ranks (``PhaseFieldOperatorPartial.bind_exchange``) the solver reduces over them, so its
+    result, its retry and its failure are the same on every rank; the ``"max"`` change is that of
+    the whole mesh, and the solved field is current at the ghosts. The ``"l2"`` change and
+    ``||R||`` are those of the piece: the route that runs on ranks takes neither.
 
     Returns:
         the phase-field change in ``change_norm`` if ``return_phi_change`` else ``0.0``; with
@@ -419,11 +536,13 @@ def solve_phase_field(
                     prescribed.constrain_rhs(apply, dphi_field)
 
                 damage_solver.set_rhs(dphi_field)
+                # The field the model was assembled at (seed excluded): the energy reference.
+                energy_reference = _energy_reference(pf_op, phi_field)
                 # Seed an all-zero Phi so FISTA's power iteration does not start from 0
                 # (speed only; the L_FLOOR clamp keeps the zero case safe).
                 # The retry of a failed attempt starts from this same seeded, held field.
                 start = phi_old
-                if seed and float(np.max(np.abs(phi_old))) < 1e-14:
+                if seed and _largest_over_ranks(pf_op, float(np.max(np.abs(phi_old)))) < 1e-14:
                     phi_field.fill(1e-10)
                     start = phi_field.to_numpy().copy()
                 elif prescribed is not None:
@@ -439,12 +558,21 @@ def solve_phase_field(
                     start=start,
                     attempts=attempts,
                 )
+                _publish_phase(pf_op, phi_field)
                 if report is not None:
                     report["box_result"] = box_result
                     report["box_iterations"] = sum(box_solve_iterations(r) for r in attempts)
+                _report_energy_change(
+                    pf_op,
+                    phi_field,
+                    energy_reference,
+                    label=fields.phi,
+                    logger=logger,
+                    report=report,
+                )
             elif has_dphi:
                 # Linear history path: K_phi dPhi = -R, Phi += dPhi, clamped to [Phi0, 1].
-                _linear_history_pf_solve(
+                history_result = _linear_history_pf_solve(
                     sim,
                     damage_solver,
                     lambda y, x: pf_op.apply_A(x, None, y),
@@ -454,11 +582,17 @@ def solve_phase_field(
                     require_converged=require_converged_history,
                     prescribed=prescribed,
                 )
+                _publish_phase(pf_op, phi_field)
+                if report is not None:
+                    report["history_result"] = history_result
 
         if return_phi_change and phi_old is not None and has_phi:
             phi_new = phi_field.to_numpy()
             delta = np.abs(phi_new - phi_old)
-            phi_change = float(np.linalg.norm(delta) if change_norm == "l2" else np.max(delta))
+            if change_norm == "l2":
+                phi_change = float(np.linalg.norm(delta))
+            else:
+                phi_change = _largest_over_ranks(pf_op, float(np.max(delta)))
             if require_converged_history and not math.isfinite(phi_change):
                 raise PhaseFieldSolveError(
                     f"{fields.phi} history CG produced an invalid phase field"

@@ -2,15 +2,15 @@
 
 Loads ``config.yaml`` (pairwise ComBoNormal HDF5s + fine labels), builds
 ``UnifiedSimManager``, runs the ramped deformation-gradient schedule, and
-prints the F6 four-physical-phase report plus the F6.4 local-solve
+prints the four-physical-phase report plus the local-solve
 diagnostics and CPU timings.
 
-The run also instruments the Plan-2 §12.4 acceptance invariant: the local
+The run also checks an invariant of the solve: the local
 Newton runs **once per residual evaluation** and **never** inside a Krylov
 action, which is what makes the cached condensed 9×9 tangent worth
 storing. The counters are printed and written into the JSON report.
 
-Usage (from the NumerixWeave worktree root):
+Usage (from the repository root):
 
     TI_BACKEND=cpu python examples/fft/composite_boxel_4phase_finite/run.py --help
     TI_BACKEND=cpu python examples/fft/composite_boxel_4phase_finite/run.py
@@ -35,7 +35,7 @@ GEOMETRY_CLASS = "four_phase_slabs"
 
 
 def _compact_composite_nbytes(manager) -> int:
-    """Host bytes of the compact §12.1 pair fields and §12.5 fallback cache."""
+    """Host bytes of the compact pair fields and the fallback cache."""
     total = 0
     for domain in manager.domains:
         for holder in ("composite_data", "composite_finite_cache"):
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     bridge = manager._bridge
     sim_data = bridge._sim_data
 
-    # §12.4 instrumentation. ``composite_pair_solve_launches`` counts local
+    # ``composite_pair_solve_launches`` counts local
     # Newton launches; wrapping the tangent-apply wrapper counts cached-K4
     # replays. A correct run has many replays and one solve per residual
     # evaluation — never a solve from inside a Krylov action.
@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     taylor_launches = int(sim_data.composite_taylor_eval_launches)
     replays = int(tangent_applications["n"])
 
-    # Gate F7: a burst of pure tangent actions at the converged state must
+    # A burst of pure tangent actions at the converged state must
     # move the solve counter by exactly zero. This is the acceptance test
     # for "the example uses cached condensed tangents".
     import torch
@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print(format_finite_phase_report(recon, report))
     print()
-    print("Cached condensed tangent (plan section 12.4):")
+    print("Cached condensed tangent:")
     print(f"  local pair solve launches (whole run): {solve_launches}")
     print(f"  Taylor mixture evaluations (whole run): {taylor_launches}")
     print(f"  cached-K4 tangent applications (whole run): {replays}")

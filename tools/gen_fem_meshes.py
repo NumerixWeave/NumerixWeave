@@ -118,16 +118,27 @@ def mesh_path_for(demo_id: str) -> Path:
 # ---------------------------------------------------------------------------
 # gmsh setup + Abaqus conversion
 # ---------------------------------------------------------------------------
+# gmsh option name -> value before ``_apply_gmsh_options`` first changed it.
+_OPTION_DEFAULTS: dict[str, float] = {}
+
+
 def _setup(name: str) -> None:
-    """Init gmsh, clear the model, reset every Mesh.* option we touch.
+    """Init gmsh, clear the model, undo earlier option overrides, set our Mesh.* options.
 
     gmsh is initialized without reading the user's ``~/.gmshrc`` /
     ``~/.gmsh-options``: options saved there (mesh size limits, smoothing,
     recombination) change the unstructured meshes and would make the output
-    depend on the machine.
+    depend on the machine. Options survive ``gmsh.clear()``, so every option an
+    earlier call set through ``_apply_gmsh_options`` is put back to the value it had
+    before: otherwise the ``gmsh_options`` of one generator call (smoothing off, for
+    example) would change the next mesh built in the same process. Do not use
+    ``gmsh.option.restoreDefaults()`` for this: it deletes the user's ``~/.gmshrc``
+    and ``~/.gmsh-options``.
     """
     if not gmsh.isInitialized():
         gmsh.initialize(readConfigFiles=False)
+    for name, value in _OPTION_DEFAULTS.items():
+        gmsh.option.setNumber(name, value)
     gmsh.clear()
     gmsh.model.add(name)
     gmsh.option.setNumber("General.Terminal", 0)
@@ -140,8 +151,13 @@ def _setup(name: str) -> None:
 
 
 def _apply_gmsh_options(options: dict[str, float] | None) -> None:
-    """Set numeric gmsh options (``{"Mesh.MeshSizeMax": 0.2, ...}``) on top of the defaults."""
+    """Set numeric gmsh options (``{"Mesh.MeshSizeMax": 0.2, ...}``) on top of the defaults.
+
+    The value an option had before its first override is kept in ``_OPTION_DEFAULTS``
+    so that ``_setup`` can put it back for the next mesh.
+    """
     for name, value in (options or {}).items():
+        _OPTION_DEFAULTS.setdefault(name, gmsh.option.getNumber(name))
         gmsh.option.setNumber(name, float(value))
 
 
@@ -460,23 +476,43 @@ def gen_round_bar_quarter(
     n_layers: int | None = None,
     gmsh_options: dict[str, float] | None = None,
 ) -> None:
-    """Quarter notched round bar R=5, L=20, notch root r=2.5 at z=10.
+    """Quarter round bar R=5, L=20 with a semicircular groove of radius 2.5 centred at z=10.
+
+    The outer radius is ``R - sqrt(r_n^2 - (z - 10)^2)`` for ``|z - 10| < r_n`` and ``R``
+    elsewhere: 2.5 at the notch root (z = 10), back to 5 at the shoulders z = 7.5 and
+    12.5. The straight bar is meshed first and its nodes are then moved radially, the
+    outer surface onto the groove and the interior in proportion to the radius.
 
     With gmsh 4.15 the transfinite counts set on the cross-section curves do not reach
     the mesh: the cross-section is meshed unstructured from the global size options and
     then swept along the bar. ``n_layers`` (element layers along the bar) overrides the
-    count derived from ``h_mm``. ``gmsh_options`` are set after the generator's own
-    options. The shipped demo mesh (41,700 HEX8) is ``n_layers=60`` with
+    count derived from ``h_mm``; it must be a multiple of 8 so that the notch plane and
+    both shoulders are node layers (the derived count is rounded to one). ``gmsh_options``
+    are set after the generator's own options. The shipped demo mesh (44,480 HEX8) is
+    ``n_layers=64`` with
     ``{"Mesh.MeshSizeMax": 0.2, "Mesh.Smoothing": 0, "Mesh.RecombineOptimizeTopology": 0}``.
+
+    The unstructured cross-section is recombined into quadrilaterals, and at some sizes
+    (``Mesh.MeshSizeMax`` 0.4 or 0.15, for example) gmsh leaves a few triangles, which
+    the sweep turns into wedges. The tifem demos need hexahedra only, so such a mesh is
+    refused with ``ValueError`` before anything is written; pick another size.
     """
     _setup("round_bar_quarter")
     gmsh.option.setNumber("Mesh.RecombineAll", 1)
-    _apply_gmsh_options(gmsh_options)
+    # The cross-section size comes from the size options (see above), so h_mm caps it
+    # unless gmsh_options say otherwise.
+    _apply_gmsh_options({"Mesh.MeshSizeMax": h_mm, **(gmsh_options or {})})
     R, L, z_n, r_n = 5.0, 20.0, 10.0, 2.5
     a = R / 2.0
     n_inner = n_nodes(a, h_mm)
     n_radial = n_nodes(R - a, h_mm)
-    n_z = n_layers if n_layers is not None else n_nodes(L, h_mm)
+    # Layers of L/8 = 2.5 mm hold the notch plane and both shoulders on node layers.
+    n_z = n_layers if n_layers is not None else max(8, 8 * round(L / h_mm / 8))
+    if n_z <= 0 or n_z % 8:
+        raise ValueError(
+            f"round_bar_quarter: n_layers={n_z} is not a positive multiple of 8, so "
+            f"z={z_n - r_n:g}, {z_n:g} and {z_n + r_n:g} would not all be node layers"
+        )
 
     surfaces = _build_quarter_ogrid_disk(R, a, n_inner, n_radial)
     gmsh.model.geo.extrude(
@@ -485,19 +521,35 @@ def gen_round_bar_quarter(
     gmsh.model.geo.synchronize()
     gmsh.model.mesh.generate(3)
 
-    # Radial node warp to carve the circumferential notch.
+    volume_types = {
+        gmsh.model.mesh.getElementProperties(t)[0] for t in gmsh.model.mesh.getElementTypes(3)
+    }
+    if volume_types != {"Hexahedron 8"}:
+        raise ValueError(
+            f"round_bar_quarter: h_mm={h_mm}, n_layers={n_z}, gmsh_options={gmsh_options} "
+            f"gives volume elements {sorted(volume_types)}; the quad recombination of the "
+            "cross-section left triangles. Use another element size."
+        )
+
+    # Radial node warp that carves the groove: every node of a layer is scaled by
+    # R_local / R, so the outer surface lands on the groove and radial spacing shrinks
+    # uniformly. A scale that grows with the radius instead (moving the surface but
+    # not the axis) has a radial derivative of zero at the surface when R_local = R / 2
+    # and inverts the outer elements at the notch root.
+    # Layer z values come from the extrusion in floating point, so a node within
+    # ``z_tol`` of a shoulder counts as on it: the profile has a vertical tangent there
+    # and a round-off dz would move it visibly.
+    z_tol = 1e-9 * L
     node_tags, node_coords, _ = gmsh.model.mesh.getNodes()
     node_coords = node_coords.reshape(-1, 3)
     for i, tag in enumerate(node_tags):
         x, y, z = node_coords[i]
         dz = z - z_n
-        if abs(dz) >= r_n:
+        if abs(dz) >= r_n - z_tol:
             continue
-        r_here = math.sqrt(x * x + y * y)
-        if r_here < 1e-12:
-            continue
-        R_local = R - (r_n - math.sqrt(r_n * r_n - dz * dz))
-        scale = 1.0 - (1.0 - R_local / R) * (r_here / R)
+        if abs(dz) < z_tol:
+            dz = 0.0
+        scale = (R - math.sqrt(r_n * r_n - dz * dz)) / R
         gmsh.model.mesh.setNode(int(tag), [x * scale, y * scale, z], [])
 
     gmsh.model.setPhysicalName(

@@ -369,13 +369,26 @@ def test_native_nonfinite_input_gives_nan():
 # Path selection
 
 
-def test_default_selection_is_reference():
-    assert frozenset() == ts.SPECTRAL_QUALIFIED
+@pytest.mark.parametrize("arch", ["x64", "arm64", "cuda", "metal"], ids=lambda a: f"on_{a}")
+@pytest.mark.parametrize("dtype", [ti.f32, ti.f64], ids=["f32", "f64"])
+def test_default_selection_per_dtype_and_arch(monkeypatch, arch, dtype):
+    """On an engine that provides every operation the default is native in f64 on x64, arm64
+    and CUDA and the reference elsewhere; the reference override and upstream Taichi always
+    give the reference."""
+    monkeypatch.setattr(_nw_engine, "current_arch_name", lambda: arch)
+    monkeypatch.setattr(
+        _nw_engine, "engine", lambda: _FakeEngine(ts.SPECTRAL_MIN_CAPABILITIES_VERSION)
+    )
     previous = _nw_engine.set_path_override(None)
     try:
-        for dtype in (ti.f32, ti.f64):
-            assert ts.spectral_selected_path(dtype) == _nw_engine.REFERENCE
-        assert not ts.use_native_spectral()
+        native = dtype == ti.f64 and arch in ("x64", "arm64", "cuda")
+        expected = _nw_engine.NATIVE if native else _nw_engine.REFERENCE
+        assert ts.spectral_selected_path(dtype) == expected
+        _nw_engine.set_path_override(_nw_engine.REFERENCE)
+        assert ts.spectral_selected_path(dtype) == _nw_engine.REFERENCE
+        _nw_engine.set_path_override(None)
+        monkeypatch.setattr(_nw_engine, "engine", lambda: None)
+        assert ts.spectral_selected_path(dtype) == _nw_engine.REFERENCE
     finally:
         _nw_engine.set_path_override(previous)
 
@@ -465,15 +478,19 @@ def hencky_native(hencky_block):
 
 
 @pytest.mark.slow
-def test_hencky_default_path_is_the_reference_bitwise(hencky_reference):
-    """With the switch off the brick compiles the reference, on any Taichi. The comparison
-    is exact: it is one path against itself on one machine."""
+def test_hencky_default_path_is_the_selected_path_bitwise(hencky_block, hencky_reference):
+    """Without an override the brick compiles the path the selection picks: the native
+    adapters on an engine that provides them in f64 here, the reference otherwise. The
+    comparison is exact: it is one path against itself on one machine."""
     default, reference = hencky_reference
     assert reference["converged"] == 1
     assert reference["plastic"] == 1
+    expected = reference
+    if ts.spectral_selected_path(ti.f64) == _nw_engine.NATIVE:
+        expected = _hencky(_nw_engine.NATIVE, hencky_block)
     for key in ("P", "be", "dPdF"):
-        np.testing.assert_array_equal(default[key], reference[key])
-    assert default["ep"] == reference["ep"]
+        np.testing.assert_array_equal(default[key], expected[key])
+    assert default["ep"] == expected["ep"]
 
 
 @pytest.mark.slow

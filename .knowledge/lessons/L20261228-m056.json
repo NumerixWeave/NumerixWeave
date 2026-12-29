@@ -1,0 +1,34 @@
+{
+  "id": "L20261228-m056",
+  "date_found": "2026-12-28",
+  "date_fixed": "2026-12-28",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "app",
+    "package": "tifem",
+    "module": "tifem.Sim_managers.strategies.explicit_dynamic",
+    "file": "apps/tifem/src/tifem/Sim_managers/strategies/explicit_dynamic.py and apps/tifem/src/tifem/FE_integrators/FE_integrator_Disp_GTN.py",
+    "symbol": "explicit GTN step, flag of failed returns",
+    "line_hint": "host read of a one-element flag after the stress update of every step"
+  },
+  "found_by": {
+    "type": "hardware run",
+    "trigger": "Step times of an explicit GTN run on a shared GPU, compared with main."
+  },
+  "symptom": "After an explicit GTN step began to report failed returns, a step took 10 to 45 % longer on a shared GPU, although the kernels themselves were as fast as before. Tests and CPU runs showed nothing.",
+  "root_cause": "The flag was reset, reduced and read by the host in every step. A host read waits until the device has finished everything queued, and the device is then idle until the host launches again. On a shared GPU the next kernel after the read also took twice as long.",
+  "fix": "The update writes a failed point to one of ten flags, one per step. The host looks at them every 10 steps, in the kernel of the time-step refresh that it reads anyway, and before output, element dumps and checkpoints. The error names the step that failed.",
+  "prevention": "Time a step on a GPU against main before merging any change to an explicit step; kernel times alone do not show a lost queue. Do not add a host read to a step that has none: collect flags on the device and read them together with a value the host already needs, and before anything is written.",
+  "references": {
+    "commit": "pending",
+    "issue": "",
+    "pr": "",
+    "plan": ""
+  },
+  "related": [
+    "L308",
+    "L401"
+  ],
+  "notes": "Commit on branch fix/gtn-hardening-end-of-step, not on main when this was recorded: 'tifem: an explicit GTN step waits no more for the device to report failed returns' and 'tifem: the time-step refresh looks at the flags of failed GTN returns in its own kernel'."
+}

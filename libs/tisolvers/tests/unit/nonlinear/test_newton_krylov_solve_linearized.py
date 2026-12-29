@@ -145,3 +145,61 @@ def test_maxiter_caps_the_solve_and_reports_it():
 
     assert res["krylov_info"] == 1
     assert res["krylov_iters"] == 2
+
+
+# Base residual and the right-hand side in the residual field (built-in FD product).
+
+_N = 8
+
+
+@pytest.mark.parametrize("method", ["gmres", "fgmres"])
+def test_solve_linearized_differences_against_f_of_x_whatever_f_held(method):
+    """Mutation caught: a product takes the incoming ``F`` (a fresh zero field) as
+    ``F(x)``, adding ``(F(x) - 0) / h ~ 1e8`` to every product. ``F(x) = x + 1`` at
+    ``x = 0``, ``J = I``: the solution of ``J out = 1`` is 1."""
+    layout = NonlinLayout(ndim=1, dims=(_N,), kind="scalar")
+    solver = NewtonKrylov(layout, dtype=ti.f64, method=method, krylov_restart=4)
+    x, F, rhs, out = (solver.build_field(n) for n in ("x", "F", "rhs", "out"))
+    solver.place_fields(x, F, rhs, out)
+    solver.finalize()
+    solver.set_residual(lambda: F.from_numpy(x.to_numpy() + 1.0))
+    rhs.fill(1.0)
+    result = solver.solve_linearized(x, F, rhs, out, atol=1e-12)
+    assert result["krylov_info"] == 0
+    np.testing.assert_allclose(out.to_numpy(), np.ones(_N), rtol=1e-6)
+    assert not x.to_numpy().any()
+    np.testing.assert_array_equal(F.to_numpy(), np.ones(_N))
+
+
+def _linear(method, user_jvp=False):
+    layout = NonlinLayout(ndim=1, dims=(_N,), kind="scalar")
+    solver = NewtonKrylov(layout, dtype=ti.f64, method=method, krylov_restart=4)
+    x, F, out = (solver.build_field(n) for n in ("x", "F", "out"))
+    solver.place_fields(x, F, out)
+    solver.finalize()
+    solver.set_residual(lambda: F.from_numpy(x.to_numpy() + 1.0))
+    if user_jvp:
+        solver.set_jacobian_vector_product(lambda o, v: o.copy_from(v))
+    return solver, x, F, out
+
+
+@pytest.mark.parametrize("method", ["gmres", "fgmres"])
+def test_solve_linearized_refuses_a_rhs_that_is_the_residual_field(method):
+    """Mutation caught: ``rhs is F`` accepted. ``F(x)`` is written into ``F`` at entry, so
+    the requested right-hand side 2 became ``F(0) = 1`` and the solve returned 1 for
+    ``J = I``."""
+    solver, x, F, out = _linear(method)
+    F.fill(2.0)
+    with pytest.raises(ValueError, match="rhs is the residual field"):
+        solver.solve_linearized(x, F, F, out, atol=1e-12)
+    np.testing.assert_array_equal(F.to_numpy(), np.full(_N, 2.0))
+    assert solver.x is not x
+
+
+def test_solve_linearized_takes_a_rhs_in_the_residual_field_with_a_user_product():
+    """The user product never writes ``F``: the alias is safe and accepted."""
+    solver, x, F, out = _linear("fgmres", user_jvp=True)
+    F.fill(2.0)
+    result = solver.solve_linearized(x, F, F, out, atol=1e-12)
+    assert result["krylov_info"] == 0
+    np.testing.assert_allclose(out.to_numpy(), np.full(_N, 2.0), rtol=1e-12)

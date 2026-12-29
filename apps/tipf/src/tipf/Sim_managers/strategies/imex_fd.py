@@ -170,6 +170,11 @@ class ImexFDStrategy(Strategy):
                 viz_manager.dump(step=step_index, t=t, fields={self._field_name: dump_source})
         return sr
 
+    def restart_fields(self) -> dict[str, Any]:
+        """The solution of the last solve, where the next solve starts from it."""
+        start = self._integrator.solve_start
+        return {} if start is None else {"imex_x": start}
+
     def exchange_bytes(self) -> dict[str, dict[str, int]]:
         """Bytes per operand exchange of an x-slab run; empty for a serial run."""
         exchange_bytes = getattr(self._integrator, "exchange_bytes", None)

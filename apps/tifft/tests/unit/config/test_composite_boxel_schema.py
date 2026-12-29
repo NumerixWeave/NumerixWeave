@@ -401,6 +401,81 @@ class TestSimConfigCompositeInterface:
             )
 
 
+_LAW = {"t0n": 53.0, "t0t": 105.0, "GIc": 0.5, "GIIc": 0.9}
+
+
+def _interface_deck(tmp_path, interface, *, allow=True):
+    deck = _small_strain_combo_pf_deck(tmp_path)
+    deck["physics"]["damage"] = {"enabled": False, "model": "none", "coupling": "staggered"}
+    deck["composite_boxel"] = {"interface": interface}
+    deck["allow_experimental"] = allow
+    return deck
+
+
+class TestPerPairInterfaceCards:
+    """The per-pair list mirrors tifem's ``composite_boxel.interface`` list (experimental here)."""
+
+    def test_list_and_default_validate(self, tmp_path) -> None:
+        cards = [dict(_LAW, pair=[2, 0]), dict(_LAW, t0n=60.0, pair="default")]
+        cfg = SimConfig(**_interface_deck(tmp_path, cards))
+        first, default = cfg.composite_boxel.interface
+        assert first.pair_key == (0, 2) and default.pair_key is None
+        assert cfg.composite_boxel.interface_setting("bulk_coupling") == "none"
+
+    def test_list_form_needs_allow_experimental(self, tmp_path) -> None:
+        deck = _interface_deck(tmp_path, [dict(_LAW, pair=[0, 1])], allow=False)
+        with pytest.raises(ValidationError, match=r"composite_boxel\.interface\[0\]\.pair"):
+            SimConfig(**deck)
+
+    def test_single_card_needs_no_opt_in(self, tmp_path) -> None:
+        cfg = SimConfig(**_interface_deck(tmp_path, dict(_LAW), allow=False))
+        assert isinstance(cfg.composite_boxel.interface, CompositeBoxelInterfaceConfig)
+
+    @pytest.mark.parametrize(
+        ("cards", "reason"),
+        [
+            ([dict(_LAW, pair=[0, 1]), dict(_LAW, pair=[1, 0])], r"lists pair \[0, 1\] more"),
+            ([dict(_LAW, pair="default")] * 2, "lists pair 'default' more"),
+            ([dict(_LAW, pair=[-1, 1])], r"phase ids in 0\.\.32766"),
+            ([dict(_LAW, pair=[0, 32767])], r"phase ids in 0\.\.32766"),
+            ([dict(_LAW, bodies=[2, 2])], "two different body ids"),
+            ([dict(_LAW, bodies=[0, 1]), dict(_LAW, pair="default")], "no body labels yet"),
+            ([], "at least one card"),
+            ([dict(_LAW)], "exactly one of 'pair'"),
+            ([dict(_LAW, pair=[0, 1], bodies=[0, 1])], "exactly one of 'pair'"),
+            (
+                [dict(_LAW, pair=[0, 1]), dict(_LAW, pair=[1, 2], residual="condensed_linear")],
+                "must use the same residual",
+            ),
+        ],
+    )
+    def test_refusals_name_the_reason(self, tmp_path, cards, reason) -> None:
+        with pytest.raises(ValidationError, match=reason):
+            SimConfig(**_interface_deck(tmp_path, cards))
+
+    def test_pair_card_keys_are_tifem_keys(self) -> None:
+        from tifft.Sim_managers.config.schema import CompositeBoxelPairInterfaceConfig
+
+        assert set(CompositeBoxelPairInterfaceConfig.model_fields) == {
+            *CompositeBoxelInterfaceConfig.model_fields,
+            "pair",
+            "bodies",
+        }
+
+    def test_same_phase_and_high_phase_pairs_validate(self, tmp_path) -> None:
+        """Validated as in tifem; the bundle refuses the pairs it lacks when the run is built."""
+        cards = [dict(_LAW, pair=[1, 1]), dict(_LAW, pair=[4, 7])]
+        same, beyond = SimConfig(**_interface_deck(tmp_path, cards)).composite_boxel.interface
+        assert (same.pair_key, beyond.pair_key) == ((1, 1), (4, 7))
+
+    def test_body_card_keys_are_unordered(self) -> None:
+        from tifft.Sim_managers.config.schema import CompositeBoxelPairInterfaceConfig
+
+        body = CompositeBoxelPairInterfaceConfig(**_LAW, bodies=[3, 2])
+        assert body.body_key == (2, 3) and body.pair_key is None
+        assert body.card_key == ("bodies", 2, 3)
+
+
 class TestSimConfigDumpRoundTrip:
     """A dump re-parses as the same deck: ``local_solver`` is omitted off finite strain."""
 

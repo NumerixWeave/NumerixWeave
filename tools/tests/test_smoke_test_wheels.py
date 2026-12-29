@@ -120,11 +120,18 @@ class TestArtifactChecks:
             ("tisolvers/Mesh_base.old", "forbidden file type '.old'"),
             ("tisolvers/logs/run.txt", "forbidden directory 'logs'"),
             ("dev/plan.md", "forbidden directory 'dev'"),
+            ("tisolvers/capabilities/mesh.inp", "forbidden file type '.inp'"),
+            ("tisolvers/capabilities/demo_templates/a/u.vtu", "forbidden file type '.vtu'"),
         ],
     )
     def test_forbidden_members(self, dist: Path, member: str, reason: str) -> None:
         _wheel(dist, files={member: b"x"})
         assert _problems(dist) == [f"{member}: {reason}"]
+
+    def test_input_data_of_the_demo_templates_passes(self, dist: Path) -> None:
+        folder = "tisolvers/capabilities/demo_templates/01_demo"
+        _wheel(dist, files={f"{folder}/meshes/block.inp": b"x", f"{folder}/voxels.npz": b"x"})
+        assert _problems(dist) == []
 
     def test_large_file(self, dist: Path) -> None:
         _wheel(dist, files={"tisolvers/blob.json": b"0" * (stw.MAX_FILE_BYTES + 1)})
@@ -170,9 +177,7 @@ class TestArtifactChecks:
 
     def test_taichi_fork_is_not_a_first_party_requirement(self, dist: Path) -> None:
         """numerixweave-engine needs nw-engine, which is released apart from this repository."""
-        _wheel(
-            dist, name="numerixweave-engine", version="0.1.0", requires=["nw-engine>=0.1.0,<0.2"]
-        )
+        _wheel(dist, name="numerixweave-engine", version="0.2.0", requires=["nw-engine>=0.2,<0.3"])
         assert _problems(dist) == []
 
     def test_plain_torch_requirement_passes(self, dist: Path) -> None:

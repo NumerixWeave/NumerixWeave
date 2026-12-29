@@ -15,13 +15,16 @@ Three index spaces, kept apart on purpose:
 
 The grid carries no stencil math and no communication. Its primary neighbor map has the
 storage shape and is filled from the global face policy by
-:mod:`tipf.bcs.neighbor_builder`.
+:mod:`tipf.bcs.neighbor_builder`. :meth:`SlabGrid.layout` describes a slab field to
+:mod:`tidist` (owned planes, ghosts, padding, topology), for binding it to an exchange.
 """
 
 import math
 
+import numpy as np
 import taichi as ti
 
+from tidist import pack
 from tipf.grid.neighbor_map import NeighborMap2D, NeighborMap3D
 
 _INT32_MAX = 2**31 - 1
@@ -96,6 +99,8 @@ class SlabGrid:
                 f"{widest} elements, beyond the int32 index range of Taichi kernels; use "
                 "more ranks."
             )
+        # tidist's own check of the same map, kept beside the one above.
+        partition.layout("point", (), np.int32, rank=self.rank).check_stencil_map(int(self.stencil))
 
         self._neighbor_map = self.allocate_neighbor_map()
 
@@ -113,6 +118,34 @@ class SlabGrid:
         if self.ndim == 2:
             return NeighborMap2D(self.d_size, self.stencil)
         return NeighborMap3D(self.d_size, self.stencil)
+
+    def layout(self, field, *, periodic: bool):
+        """The :class:`tidist.layout.SlabLayout` of a slab field on this rank.
+
+        ``field`` has the storage shape, optionally followed by axes that are never cut
+        (``D_phi_i`` has one per phase); its components and dtype are taken from it.
+        ``periodic`` is the x topology its ghost planes follow.
+
+        Raises:
+            ValueError: the field's first axes are not the storage shape.
+            tidist.layout.LayoutLimitError: an index or buffer of the field would leave the
+                int32 range.
+        """
+        shape = tuple(field.shape)
+        grid_axes = len(self.d_size)
+        if shape[:grid_axes] != tuple(self.d_size):
+            raise ValueError(
+                f"slab field of shape {shape}: its first axes must be the storage shape "
+                f"{tuple(self.d_size)}."
+            )
+        return self.partition.layout(
+            "point",
+            pack.component_shape(field),
+            pack.field_dtype(field),
+            topology="periodic" if periodic else "bounded",
+            rank=self.rank,
+            trailing=shape[grid_axes:],
+        )
 
     def storage_x(self, global_x: int) -> int:
         """Storage plane of an owned global plane.

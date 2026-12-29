@@ -3,6 +3,9 @@
 Wires grid, materials, microstructure, FFT backend, Green operator, solver bundles, output,
 the precision invariant and the solve strategy. Without override callables a ``SimDataBridge``
 supplies the production hooks; any override skips the bridge (all-or-nothing when damage is on).
+
+With ``parallel.decomposition: x_slab`` every rank builds the same manager on its slab
+(:mod:`tifft.parallel.runtime`) and the constructor and ``run`` are collectives.
 """
 
 from __future__ import annotations
@@ -19,6 +22,8 @@ import taichi as ti
 
 from nw_capabilities.experimental import experimental_options_in_use, warn_experimental_options
 from tifft.Math.cufft_fields import check_cufft_libraries
+from tifft.parallel.admission import solves_by_newton
+from tifft.Sim_managers.config.restart import restart_in_use
 from tifft.Sim_managers.config.schema import (
     LoadingComponentEntry,
     SimConfig,
@@ -34,10 +39,13 @@ from tifft.Sim_managers.factories import (
     OutputFactory,
     SolverFactory,
 )
+from tifft.Sim_managers.factories.fft_backend_factory import FFTBackend
 from tifft.Sim_managers.factories.material_factory import (
     generate_composite_boxel_runtime_configs,
 )
+from tifft.Sim_managers.layer_resolution import LayerError, describe, unresolved_layers
 from tifft.Sim_managers.precision import MPS_F64_ERROR, assert_precision_invariant
+from tifft.Sim_managers.restart import RunCheckpoint, run_identity
 from tifft.Sim_managers.run_diagnostics import RunDiagnostics
 from tifft.Sim_managers.strategies import (
     MacroDeformationGradientStrategy,
@@ -238,6 +246,11 @@ def _build_anderson_controller(bridge: Any, damage_cfg: Any) -> AndersonCoupledC
     )
 
 
+def _build_locally(what: str, factory: Callable[[], Any]) -> Any:
+    """A construction step of a serial run; the counterpart of ``SlabRun.build``."""
+    return factory()
+
+
 def _cufft_unavailable(arch, torch_device, *, tensor_fft):
     if arch != ti.cuda:
         return "cuFFT requires Taichi CUDA"
@@ -341,7 +354,15 @@ def _select_fft(config: SimConfig, arch, torch_device: str, overrides: bool):
 
 
 class UnifiedSimManager:
-    """User-facing entry point: wires factories + orchestrator + run loop."""
+    """User-facing entry point: wires factories + orchestrator + run loop.
+
+    ``context`` is the :class:`tidist.DistributedContext` of an x-slab run, required by
+    ``parallel.decomposition: x_slab`` and refused without it; ``device`` is this rank's device
+    record for the manifest. ``python -m tifft.parallel`` provides both.
+    """
+
+    slab_run: Any = None
+    _checkpoint: RunCheckpoint | None = None
 
     @snode_tree_budget("tifft UnifiedSimManager")
     def __init__(
@@ -360,6 +381,8 @@ class UnifiedSimManager:
         rollback_load_step_fn: LoadStepTransactionFn | None = None,
         commit_load_step_fn: LoadStepTransactionFn | None = None,
         config_dir: Path | None = None,
+        context: Any = None,
+        device: Any = None,
     ) -> None:
         # Before any allocation: Metal is not supported (lesson L251, f64-only paths).
         ensure_supported_backend()
@@ -383,23 +406,54 @@ class UnifiedSimManager:
             rollback_load_step_fn=rollback_load_step_fn,
             commit_load_step_fn=commit_load_step_fn,
         )
+        # On x slabs the admission refuses callables, also those of one rank only, on every rank.
+        if _override_mode and context is None and restart_in_use(config):
+            raise ValueError(
+                "restart cannot be used with callables passed to UnifiedSimManager: their state is "
+                "not in a checkpoint."
+            )
+        # Refuses, on every rank alike and before any allocation, what x slabs cannot run.
+        if context is not None:
+            from tifft.parallel.runtime import SlabRun
+
+            self.slab_run = SlabRun(context, config, overrides=_override_mode, device=device)
+        elif config.parallel.decomposition != "none":
+            raise ValueError(
+                f"parallel.decomposition={config.parallel.decomposition!r} needs one process per "
+                "rank; start the run with python -m tifft.parallel."
+            )
+        slab_run = self.slab_run
+        # Runs a construction step; on x slabs its failure on one rank raises on every rank.
+        build = _build_locally if slab_run is None else slab_run.build
+
         # one torch device for FFT and SimData; 'auto' skips MPS for f64 (no complex128)
-        self._torch_device = resolve_torch_device(
-            config.optimization.torch_device,
-            allow_mps=(ti_type is ti.f32),
+        self._torch_device = (
+            resolve_torch_device(
+                config.optimization.torch_device,
+                allow_mps=(ti_type is ti.f32),
+            )
+            if slab_run is None
+            else "cpu"  # the slab route holds no tensors
         )
 
-        fft, self._fft_selection, self._fft_reason = _select_fft(
-            config, ti.lang.impl.current_cfg().arch, self._torch_device, _override_mode
-        )
+        if slab_run is None:
+            fft, self._fft_selection, self._fft_reason = _select_fft(
+                config, ti.lang.impl.current_cfg().arch, self._torch_device, _override_mode
+            )
+        else:
+            phase = "x_slab" if config.physics.damage.enabled else "legacy"
+            fft = config.solver.fft.model_copy(
+                update={"mechanical_backend": "x_slab", "phase_backend": phase}
+            )
+            self._fft_selection, self._fft_reason = "default", "parallel.decomposition"
         self._resolved_fft = fft
-        field_mechanics = fft.mechanical_backend == "cufft_fields"
+        field_mechanics = fft.mechanical_backend in ("cufft_fields", "x_slab")
         self._jfft_field_fft = (
             field_mechanics and config.solver.mechanical.formulation == "displacement_jfft"
         )
         self._energy_field_fft = field_mechanics and config.solver.route == "variational_energy"
         self._field_fft = field_mechanics and not (self._jfft_field_fft or self._energy_field_fft)
-        self._phase_field_fft = fft.phase_backend == "cufft_fields"
+        self._phase_field_fft = fft.phase_backend in ("cufft_fields", "x_slab")
 
         # reject explicit mps+f64 before any torch allocation
         if self._torch_device == "mps" and ti_type is ti.f64:
@@ -422,41 +476,87 @@ class UnifiedSimManager:
                 composite_materials=composite_materials,
             )
         else:
-            self.materials = MaterialFactory.create(
-                config.materials, ti_type=ti_type, formulation=self._formulation
+            self.materials = build(
+                "the materials",
+                lambda: MaterialFactory.create(
+                    config.materials, ti_type=ti_type, formulation=self._formulation
+                ),
             )
-            self.microstructure = MicrostructureFactory.build(config.microstructure, grid=self.grid)
+            self.microstructure = build(
+                "the microstructure",
+                lambda: MicrostructureFactory.build(config.microstructure, grid=self.grid),
+            )
+        # Here every rank still holds the whole phase map, so the rank that reports looks alone.
+        self._unresolved_layers: tuple[LayerError, ...] = ()
+        if not _override_mode:
+            looks = slab_run is None or slab_run.is_root
+            self._unresolved_layers = build(
+                "the check of the layers",
+                lambda: unresolved_layers(config, self.microstructure) if looks else (),
+            )
+        identity = (
+            build("the run identity", lambda: run_identity(config, self.microstructure))
+            if restart_in_use(config)
+            else None
+        )
         nphases = max(self.materials.keys()) + 1 if self.materials else 1
 
-        self.fft_backend = FFTBackendFactory.build(
-            fft,
-            dims=self.grid.dims,
-            ti_type=config.optimization.ti_type,
-            torch_device=self._torch_device,
-        )
+        if slab_run is None:
+            self.fft_backend = FFTBackendFactory.build(
+                fft,
+                dims=self.grid.dims,
+                ti_type=config.optimization.ti_type,
+                torch_device=self._torch_device,
+            )
+        else:
+            transform = slab_run.open_transform(check=config.parallel.check_exchanges)
+            self.fft_backend = FFTBackend(f"x_slab_{transform.backend}", transform)
 
-        self.gops = OperatorFactory.build(
-            config.solver.fft,
-            self.grid,
-            nphases=nphases,
-            default_fp=ti_type,
-            formulation=self._formulation,
+        self.gops = build(
+            "the Green operator",
+            lambda: OperatorFactory.build(
+                config.solver.fft,
+                self.grid,
+                nphases=nphases,
+                default_fp=ti_type,
+                formulation=self._formulation,
+            ),
         )
 
         # created early so test stubs can introspect the directory
-        self.output_manager = OutputFactory.build(config.output, sim_name=config.name)
+        if slab_run is None:
+            self.output_manager = OutputFactory.build(
+                config.output, sim_name=config.name, identity=identity
+            )
+        else:
+            from tifft.parallel.output import SlabOutputManager
+
+            self.output_manager = SlabOutputManager(
+                slab_run, config.output, grid=self.grid, sim_name=config.name, identity=identity
+            )
 
         from tisolvers.utils.layout import Layout
 
         is_displacement_jfft = config.solver.mechanical.formulation == "displacement_jfft"
+        voxel_dims = self.grid.dims if slab_run is None else slab_run.slab.local_dims
         mech_layout = (
-            Layout(ndim=3, dims=self.grid.dims, kind="vector", vec_dim=3)
+            Layout(ndim=3, dims=voxel_dims, kind="vector", vec_dim=3)
             if is_displacement_jfft
-            else Layout(ndim=3, dims=self.grid.dims, kind="matrix", mat_dim=3)
+            else Layout(ndim=3, dims=voxel_dims, kind="matrix", mat_dim=3)
         )
-        self.mech_solver = SolverFactory.build_mechanical(
-            config.solver.mechanical, mech_layout, dtype=ti_type
-        )
+
+        def _mechanical_solver() -> Any:
+            mechanical = config.solver.mechanical
+            if slab_run is None:
+                return SolverFactory.build_mechanical(mechanical, mech_layout, dtype=ti_type)
+            space = slab_run.collective_space(mech_layout, "tifft_mechanical_space")
+            if solves_by_newton(config):
+                return SolverFactory.describe_newton_inner(mechanical, space)
+            return SolverFactory.build_mechanical(
+                mechanical, mech_layout, dtype=ti_type, space=space
+            )
+
+        self.mech_solver = build("the Krylov solver", _mechanical_solver)
 
         # defensive arm: the schema already rejects GTN/monolithic
         damage_cfg = config.physics.damage
@@ -540,7 +640,7 @@ class UnifiedSimManager:
                 microstructure_phases=self.microstructure,
                 gops=self.gops,
                 mech_solver_bundle=self.mech_solver,
-                fft_backend=self.fft_backend,
+                fft_backend=self.fft_backend if slab_run is None else None,
                 ti_type=ti_type,
                 mech_solver_cfg=config.solver.mechanical,
                 damage_enabled=damage_active,
@@ -582,7 +682,12 @@ class UnifiedSimManager:
                 a1_latch=damage_cfg.a1_latch,
                 stub_dead_staging_fields=config.optimization.stub_dead_staging_fields,
                 cache_cohesive_jump_inverses=(config.optimization.cache_cohesive_jump_inverses),
+                slab=None if slab_run is None else slab_run.slab,
+                keep_output=config.restart.restart_from is not None,
             )
+            if slab_run is not None:
+                # The planes of this rank; the array of the whole grid is no longer needed.
+                self.microstructure = self._bridge._microstructure_phases
             if damage_active:
                 _enable_anisotropic_ell(self._bridge, config)
 
@@ -591,28 +696,47 @@ class UnifiedSimManager:
         self.phase_preconditioner = None
         self.pff_subsolver: PFFSubSolver | None = None
         if damage_enabled and config.solver.damage is not None:
-            damage_layout = Layout(ndim=3, dims=self.grid.dims, kind="scalar")
-            self.damage_solver = SolverFactory.build_damage(
-                config.solver.damage.phi_solver, damage_layout, dtype=ti_type
+            damage_layout = Layout(ndim=3, dims=voxel_dims, kind="scalar")
+
+            def _damage_solver() -> Any:
+                bundle = SolverFactory.build_damage(
+                    config.solver.damage.phi_solver,
+                    damage_layout,
+                    dtype=ti_type,
+                    space=(
+                        None
+                        if slab_run is None
+                        else slab_run.collective_space(damage_layout, "tifft_phase_space")
+                    ),
+                    first_index=0 if slab_run is None else slab_run.slab.geometry.x_range[0],
+                )
+                # Finalize the damage solver's FieldsBuilder now: a later ti.ndarray launch needs every builder finalized.
+                solver = bundle.solver if hasattr(bundle, "solver") else bundle
+                if hasattr(solver, "finalize"):
+                    solver.finalize()
+                return bundle
+
+            self.damage_solver = build("the phase-field solver", _damage_solver)
+            self.pff_subsolver = PFFSubSolver(
+                self.damage_solver,
+                config.solver.damage,
+                slab=None if slab_run is None else slab_run.slab,
             )
-            # Finalize the damage solver's FieldsBuilder now: a later ti.ndarray launch needs every builder finalized.
-            _solver_obj = (
-                self.damage_solver.solver
-                if hasattr(self.damage_solver, "solver")
-                else self.damage_solver
-            )
-            if hasattr(_solver_obj, "finalize"):
-                _solver_obj.finalize()
-            self.pff_subsolver = PFFSubSolver(self.damage_solver, config.solver.damage)
-            phase_preconditioner = _build_phase_preconditioner(
-                config.solver.damage.phi_solver, self._bridge, damage_layout
+            phase_preconditioner = build(
+                "the phase-field preconditioner",
+                lambda: _build_phase_preconditioner(
+                    config.solver.damage.phi_solver, self._bridge, damage_layout
+                ),
             )
             if phase_preconditioner is not None:
                 self.pff_subsolver.set_preconditioner(phase_preconditioner)
             self.phase_preconditioner = phase_preconditioner
             # fiber-rupture channels: one bounded solver per channel
             if self._bridge is not None and self._bridge.has_secondary_damage_channels:
-                self._bridge.configure_secondary_damage_solvers(config.solver.damage)
+                build(
+                    "the fiber phase-field solvers",
+                    lambda: self._bridge.configure_secondary_damage_solvers(config.solver.damage),
+                )
             # Duvaut-Lions viscosity (no-op unless solver.damage.viscosity is set)
             if self._bridge is not None:
                 self._bridge.configure_viscosity(config.solver.damage)
@@ -707,7 +831,7 @@ class UnifiedSimManager:
             if self._bridge is None:
                 raise ValueError("cufft_fields requires the production SimDataBridge")
             sd = self._bridge.sim_data
-            sd.enable_mechanical_field_fft()
+            sd.enable_mechanical_field_fft(None if slab_run is None else slab_run.fft)
 
         if self._phase_field_fft:
             if self._bridge is None:
@@ -719,11 +843,12 @@ class UnifiedSimManager:
                 config.composite_boxel is not None and config.composite_boxel.bulk_pf is not None
             )
             sd.enable_phase_field_fft(
+                None if slab_run is None else slab_run.fft,
                 heterogeneous=(
                     bulk_pf
                     or config.solver.route == "variational_energy"
                     or self._bridge.pf_assembly_tag() == "het"
-                )
+                ),
             )
 
         if self._energy_field_fft:
@@ -916,6 +1041,7 @@ class UnifiedSimManager:
                 ),
                 anderson_controller=_build_anderson_controller(_bridge, _damage_cfg),
                 coupled_correction_fn=self._build_coupled_corrections(_bridge, _damage_cfg),
+                slab=None if slab_run is None else slab_run.slab,
             )
             self.composite_bulk_pf = None
             _bulk_cfg = (
@@ -928,6 +1054,16 @@ class UnifiedSimManager:
             self.variational_energy = None
             if config.solver.route == "variational_energy":
                 self.strategy = self._build_variational_energy_strategy(_bridge)
+
+        if identity is not None:
+            route = {
+                "device": ti.lang.impl.current_cfg().arch.name,
+                "tensor_device": self._torch_device,
+                "fft_backend": self.fft_backend.backend_name,
+                "mechanical_backend": fft.mechanical_backend,
+                "phase_backend": fft.phase_backend,
+            }
+            self._checkpoint = RunCheckpoint(config, self._bridge, identity, slab_run, route=route)
 
         self.debug = _DebugNamespace(
             print_solver_diagnostics=config.debug.print_solver_diagnostics,
@@ -1026,37 +1162,88 @@ class UnifiedSimManager:
 
         The ``debug`` block (``manager.debug`` flags plus the CSV paths) is applied for this call
         only; see :mod:`tifft.Sim_managers.run_diagnostics`.
+
+        With ``restart.restart_from`` the run continues that checkpoint. The checkpoint and the
+        earlier output are validated on every rank before a field changes, and no file changes
+        before the fields are loaded on every rank.
+
+        Returns:
+            The results of the steps this call has run. ``manifest.json`` lists those from before
+            a restart too.
         """
-        warn_experimental_options(experimental_options_in_use(self.config), app="tifft")
+        slab_run = self.slab_run
+        # Every rank has the same numbers, so one rank reports them.
+        reports = slab_run is None or slab_run.is_root
+        if reports:
+            warn_experimental_options(experimental_options_in_use(self.config), app="tifft")
+        if self._unresolved_layers:
+            logging.getLogger(__name__).warning(
+                "%s", describe(self._unresolved_layers, self.config.solver.fft.nyquist)
+            )
         strategy = self.strategy
-        strategy.print_solver_diagnostics = self.debug.print_solver_diagnostics
+        strategy.print_solver_diagnostics = self.debug.print_solver_diagnostics and reports
         stagger_rows = isinstance(strategy, MacroStrainStrategy) and strategy.damage_enabled
-        run_diag = RunDiagnostics(
-            print_solver_diagnostics=self.debug.print_solver_diagnostics,
-            check_nan_inf=self.debug.check_nan_inf,
-            nan_inf_raise=self.debug.nan_inf_raise,
-            solver_iteration_csv=self.config.debug.solver_iteration_csv,
-            step_diagnostics_csv=self.config.debug.step_diagnostics_csv,
-            sim_data=self._bridge.sim_data if self._bridge is not None else None,
-            stagger_rows=stagger_rows,
+        build = _build_locally if slab_run is None else slab_run.build
+        checkpoint, start = self._checkpoint, 0
+        completed: list[dict[str, Any]] = []
+        if checkpoint is not None and self.config.restart.restart_from is not None:
+            start = checkpoint.open()
+            self.output_manager.plan_resume(start, self.grid)
+        run_diag = build(
+            "the run diagnostics",
+            lambda: RunDiagnostics(
+                print_solver_diagnostics=self.debug.print_solver_diagnostics and reports,
+                check_nan_inf=self.debug.check_nan_inf,
+                nan_inf_raise=self.debug.nan_inf_raise,
+                solver_iteration_csv=self.config.debug.solver_iteration_csv if reports else None,
+                step_diagnostics_csv=self.config.debug.step_diagnostics_csv if reports else None,
+                sim_data=self._bridge.sim_data if self._bridge is not None else None,
+                stagger_rows=stagger_rows,
+                first_step=start,
+            ),
         )
         previous_progress_fn = getattr(strategy, "stagger_progress_fn", None)
-        if run_diag.wants_stagger_records:
+        # One rank writes the rows of the passes; all of them take part in the check of each.
+        shared_rows = (
+            slab_run is not None
+            and stagger_rows
+            and self.config.debug.solver_iteration_csv is not None
+        )
+        follows_stagger = shared_rows or run_diag.wants_stagger_records
+        if follows_stagger:
 
             def _progress(step_idx: int, record: dict) -> None:
-                run_diag.on_stagger(step_idx, record)
+                if shared_rows:
+                    slab_run.checked(lambda: run_diag.on_stagger(step_idx, record), root_only=True)
+                else:
+                    run_diag.on_stagger(step_idx, record)
                 if previous_progress_fn is not None:
                     previous_progress_fn(step_idx, record)
 
             strategy.stagger_progress_fn = _progress
         results: list[StepResult] = []
         try:
+            if checkpoint is not None and start:
+                completed = checkpoint.load()
+                strategy.first_step = start
+            # From here on the files of an earlier run change.
+            if checkpoint is not None:
+                checkpoint.retire_others()
+            build("the diagnostics files", run_diag.open)
+            if start:
+                self.output_manager.resume()
             if self._jfft_field_fft:
                 assert self.jfft_subsolver is not None
                 self.jfft_subsolver.enable_field_path()
             for result in strategy.execute():
-                run_diag.on_step(result)
+                if slab_run is None:
+                    run_diag.on_step(result)
+                else:
+                    slab_run.checked(lambda result=result: run_diag.on_step(result))
                 results.append(result)
+                completed.append(_step_record(result))
+                if checkpoint is not None:
+                    checkpoint.after_step(completed)
             cufft_fields = self._cufft_fields_fence()
         finally:
             try:
@@ -1074,11 +1261,13 @@ class UnifiedSimManager:
                         if self._jfft_field_fft and self.jfft_subsolver is not None:
                             self.jfft_subsolver.close_field_path()
                     finally:
-                        if self.fft_backend.backend_name == "cufft":
+                        if slab_run is not None:
+                            slab_run.close()
+                        elif self.fft_backend.backend_name == "cufft":
                             self.fft_backend.backend_obj.close()
-            if run_diag.wants_stagger_records:
+            if follows_stagger:
                 strategy.stagger_progress_fn = previous_progress_fn
-        self._write_manifest(results, cufft_fields=cufft_fields)
+        self._write_manifest(completed, cufft_fields=cufft_fields)
         finalize = getattr(self.output_manager, "finalize", None)
         if callable(finalize):
             finalize()
@@ -1168,6 +1357,8 @@ class UnifiedSimManager:
 
     def _cufft_fields_fence(self):
         """Read the run's stream choice before teardown releases its projectors."""
+        if self.slab_run is not None:
+            return self.slab_run.fft.fence
         sd = self._bridge.sim_data if self._bridge is not None else None
         green = getattr(self.jfft_subsolver, "green", None)
         for owner, name in (
@@ -1181,10 +1372,10 @@ class UnifiedSimManager:
                 return {"fence_mode": projector.fence_mode, "fence_reason": projector.fence_reason}
         return None
 
-    def _write_manifest(self, results: list[StepResult], *, cufft_fields=None) -> None:
+    def _write_manifest(self, steps: list[dict[str, Any]], *, cufft_fields=None) -> None:
         manifest = {
             "config_name": self.config.name,
-            "n_steps": len(results),
+            "n_steps": len(steps),
             "fft_backend": self.fft_backend.backend_name,
             "fft_backend_selection": self._fft_selection,
             "fft_backend_reason": self._fft_reason,
@@ -1192,14 +1383,7 @@ class UnifiedSimManager:
             "phase_backend": self._resolved_fft.phase_backend,
             "grid_dims": list(self.grid.dims),
             "damage_model": self.config.physics.damage.model,
-            "steps": [
-                {
-                    "step": r.step,
-                    "time": r.time,
-                    "mech_converged": bool(r.diagnostics.get("mech", {}).get("converged", False)),
-                }
-                for r in results
-            ],
+            "steps": steps,
         }
         if cufft_fields is not None:
             manifest["cufft_fields"] = cufft_fields
@@ -1230,7 +1414,22 @@ class UnifiedSimManager:
         if fp_map is not None:
             manifest["mechanical_fixed_point"] = {**fp_map.inventory(), "work": dict(fp_map.work)}
         path = self.output_manager.directory / "manifest.json"
-        path.write_text(json.dumps(manifest, indent=2))
+        if self.slab_run is None:
+            path.write_text(json.dumps(manifest, indent=2))
+            return
+        manifest["parallel"] = self.slab_run.manifest()
+        self.slab_run.checked(
+            lambda: path.write_text(json.dumps(manifest, indent=2)), root_only=True
+        )
+
+
+def _step_record(result: StepResult) -> dict[str, Any]:
+    """The line of ``manifest.json`` for one accepted step."""
+    return {
+        "step": int(result.step),
+        "time": float(result.time),
+        "mech_converged": bool(result.diagnostics.get("mech", {}).get("converged", False)),
+    }
 
 
 def _enable_anisotropic_ell(bridge: SimDataBridge, config: SimConfig) -> None:

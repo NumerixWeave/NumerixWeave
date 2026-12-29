@@ -47,6 +47,10 @@ class BlockOrthogonalizer:
     In metric mode the Euclidean compression ``V`` runs first, then one
     ``apply_metric(image, basis)`` and an in-place B-sweep (rank test
     ``q^T B q > tol^2 v^T B v``), which bounds the image error by ``sqrt(cond(B))``.
+
+    Runs on one rank only: it takes no reduction provider, so on fields split
+    between ranks its projections and column norms are rank-local and the block is
+    not orthonormal.
     """
 
     def __init__(
@@ -218,7 +222,7 @@ class BlockOrthogonalizer:
     @ti.func
     def _fold_dots(self):
         for k in range(self.capacity):
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             zero = self.opaque_zero()
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
@@ -243,13 +247,13 @@ class BlockOrthogonalizer:
         ti.loop_config(serialize=True)
         for _ in range(1):
             zero = self.opaque_zero()
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
                     total, correction, self.norm_partials[0, chunk], zero, self.guarded
                 )
             self.original[None] = total
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
                     total, correction, self.norm_partials[1, chunk], zero, self.guarded
@@ -314,7 +318,7 @@ class BlockOrthogonalizer:
                 for lane in ti.static(range(self.lanes)):
                     i = chunk * CHUNK + step * self.lanes + lane
                     if i < self.size:
-                        value = 0.0
+                        value = ti.cast(0.0, ti.f64)
                         if active:
                             value = source[i, j] / scale
                         if k == 0:
@@ -421,8 +425,8 @@ class BlockOrthogonalizer:
                 for lane in ti.static(range(self.lanes)):
                     i = chunk * CHUNK + step * self.lanes + lane
                     if i < self.size:
-                        value = 0.0
-                        image = 0.0
+                        value = ti.cast(0.0, ti.f64)
+                        image = ti.cast(0.0, ti.f64)
                         if active:
                             value = self.basis[i, j] / scale
                             image = self.image[i, j] / scale
@@ -569,7 +573,7 @@ class BlockOrthogonalizer:
 
     @ti.func
     def _fold_row(self, target: ti.i32):
-        total, correction = 0.0, 0.0
+        total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
         zero = self.opaque_zero()
         ti.loop_config(serialize=True)
         for chunk in range(self.chunks):
@@ -617,7 +621,7 @@ class BlockOrthogonalizer:
                             )
             self.partials[k, chunk] = lanes_total(acc, zero, self.guarded)
         for k in range(self.capacity):
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             zero = self.opaque_zero()
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
@@ -668,7 +672,7 @@ class BlockOrthogonalizer:
                     if i < self.size:
                         value = self.scratch[i] * self.scratch[i]
                         if k >= 0:
-                            value = 0.0
+                            value = ti.cast(0.0, ti.f64)
                             if k < self.rank[None]:
                                 value = self.basis[i, k] * self.scratch[i]
                         acc = lanes_add(acc, lane, value, zero, self.guarded)
@@ -752,7 +756,7 @@ class BlockOrthogonalizer:
                             )
             self.partials[k, chunk] = lanes_total(acc, zero, self.guarded)
         for k in range(self.capacity):
-            total, correction = 0.0, 0.0
+            total, correction = ti.cast(0.0, ti.f64), ti.cast(0.0, ti.f64)
             zero = self.opaque_zero()
             for chunk in range(self.chunks):
                 total, correction = kahan_add(
@@ -830,7 +834,7 @@ class BlockOrthogonalizer:
                     if i < self.size:
                         value = self.scratch[i] * self.scratch_image[i]
                         if k >= 0:
-                            value = 0.0
+                            value = ti.cast(0.0, ti.f64)
                             if k < self.rank[None]:
                                 value = self.image[i, k] * self.scratch[i]
                         acc = lanes_add(acc, lane, value, zero, self.guarded)

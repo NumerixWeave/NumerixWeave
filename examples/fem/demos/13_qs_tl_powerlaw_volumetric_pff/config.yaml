@@ -3,7 +3,7 @@
 #          Linear Elastic + Power-Law Plasticity,
 #          Phase-Field Fracture driven by the VOLUMETRIC (tensile) component
 # =============================================================================
-# Flow stress:   sigma_y(eps_p) = sigma0 + K * eps_p^n       (PowerLawSimple)
+# Flow stress:   sigma_y(eps_p) = sigma0 + K * ((eps_p + p0)^n - p0^n)   (PowerLawSimp, p0 = 1e-4)
 # PFF driver:    pf_type = "spall" — the SPALL adapter in
 #                  thirdparty/ticonstit/.../PFF/decomposition_adapter.py
 #                uses `StrainEnergyDecomposition.volumetric_energy_tensile`,

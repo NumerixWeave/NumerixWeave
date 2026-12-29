@@ -2,11 +2,18 @@
 
 Per step: ``u = u0 + dt v + dt^2 a / 2``, BCs, stress update, internal force,
 ``a = -f_int / M``, ``v = v0 + dt ((1-gamma) a0 + gamma a)`` with gamma = 0.5.
+A velocity-driven DOF takes ``v = V(t_n)`` and ``a = (V(t_n+1) - V(t_n)) / dt`` in the
+predictor, so its displacement advances by ``dt (V(t_n) + V(t_n+1)) / 2``.
 ``dt = min(dt_mech, dt_damage)`` from the P-wave CFL (tightened by the element frequency
 bound of the hourglass-stabilised HEX8 when enabled) and, with PF damage, the
-viscous-damage limit. On the total-Lagrangian route the P-wave limit follows the deformed
+viscous-damage limit. The P-wave step is ``C h / c`` with ``C = cfl_factor``, or less on a mesh
+that is not stable up to it, such as one a single element wide: the largest stable ``C`` of the
+assembled mesh is measured at the start (``_stable_courant``), and on the total-Lagrangian route
+again whenever the elements have changed shape enough for the step to pass it
+(``_follow_element_shape``).
+On the total-Lagrangian route the P-wave limit follows the deformed
 mesh: every ``_CFL_REFRESH_INTERVAL`` steps the smallest current element length rescales it,
-and dt drops to the rescaled limit once the running dt would exceed ``_CFL_COURANT_MAX`` of the
+and dt drops to the rescaled limit once the running dt would exceed ``_courant_max`` of the
 deformed stability length (``_refresh_deformed_cfl``). The viscous-damage limit keeps its
 reference value, because the phase-field operator is assembled on the reference mesh.
 """
@@ -20,6 +27,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
+from tifem.Sim_managers.strategies._stable_courant import CUT_SHARE, START_SHARE
 from tifem.Sim_managers.strategies.base import (
     CutbackBudgetExhausted,
     ExplicitDtCollapse,
@@ -104,15 +112,16 @@ def _mech_cfl_length_factor(nverts: int | None) -> float:
 
 
 # Deformed-mesh CFL (total Lagrangian): the smallest current element length h is measured every
-# _CFL_REFRESH_INTERVAL steps. dt drops to the rescaled limit cfl_factor * h / c only once the
+# _CFL_REFRESH_INTERVAL steps. dt drops to the rescaled limit C * h / c only once the
 # running dt reaches _CFL_COURANT_MAX of h / c, so a run whose elements do not shrink that far
-# keeps its initial dt (and its time grid) unchanged.
+# keeps its initial dt (and its time grid) unchanged. On a mesh that is unstable at that value
+# the trigger is lower (``ExplicitDynamicStrategy._courant_max``).
 _CFL_REFRESH_INTERVAL: int = 10
 _CFL_COURANT_MAX: float = 0.9
 
 
 class DeformedCflLimits(NamedTuple):
-    """The stability limits of one deformed-mesh CFL check [s], with cfl_factor applied.
+    """The stability limits of one deformed-mesh CFL check [s], with the Courant number applied.
 
     ``ratio``: smallest current over reference dilatational length, h / h0. ``dt_mech``: the
     P-wave (or hourglass) limit dt_mech0 * h / h0. ``dt_diffusion``: the reference viscous-damage
@@ -165,13 +174,20 @@ def _hex_volume(Xc: np.ndarray) -> np.ndarray:
     return vol
 
 
-def _characteristic_lengths(X: np.ndarray, conn: np.ndarray) -> np.ndarray | None:
-    """Per-element dilatational length ``V / A_max`` (hex) or ``3 V / A_max`` (tet), or ``None``.
+#: Node counts with a geometric element length (``_characteristic_lengths``).
+GEOMETRIC_LENGTH_NODES = (4, 8, 10, 20)
+
+
+def _characteristic_lengths(X: np.ndarray, conn: np.ndarray) -> np.ndarray:
+    """Per-element dilatational length ``V / A_max`` (hex) or ``3 V / A_max`` (tet).
 
     For a cube it is the edge, but for a skewed or tapered element it is the face-to-face height,
     which can be several times shorter than the shortest edge (the governing P-wave length).
     Quadratic elements (20 / 10 nodes) use their corner element at half the length. Only the
-    corner nodes are read, so other connectivities return ``None``.
+    corner nodes are read. Any other node count raises ``ValueError``: no length of its nodes
+    alone is known to bound its frequencies, and the shortest node distance can give a step
+    above the stable one. A table element without this formula has its own lengths
+    (``_table_cfl``).
     """
     nverts = conn.shape[1]
     if nverts in (8, 20):
@@ -202,28 +218,31 @@ def _characteristic_lengths(X: np.ndarray, conn: np.ndarray) -> np.ndarray | Non
         ]
         lengths = 3.0 * vol / np.max(areas, axis=0)
     else:
-        return None
+        raise ValueError(
+            f"no element length is known for {nverts}-node elements, so no stable explicit "
+            f"step; elements with a length: {GEOMETRIC_LENGTH_NODES} nodes, and table elements"
+        )
     if nverts in (20, 10):
         lengths = 0.5 * lengths
     return lengths
 
 
-def _eigenstrain_pair_flags(config: Any) -> dict[str, bool]:
-    """``get_old_state_pairs`` flags of the rate-form eigenstrain, both False without materials.
+def _old_state_pairs(config: Any) -> list[tuple[str, str]]:
+    """The old-state pairs of ``config``, derived as the allocator derives them.
 
     Light test configs (mocks) carry no material list; they keep the physics-only pairs.
+
+    Raises:
+        AttributeError: ``config`` has no ``physics``.
     """
-    from tifem.Sim_managers.config.predicates import (
-        has_plasticity,
-        uses_rate_form_eigenstrain_rotation,
+    from tifem.Sim_managers.allocation.field_registry import (
+        config_old_state_pairs,
+        get_old_state_pairs,
     )
 
     if not isinstance(getattr(config, "materials", None), (list, tuple)):
-        return {}
-    return {
-        "has_plasticity": has_plasticity(config),
-        "eigenstrain_rotation": uses_rate_form_eigenstrain_rotation(config),
-    }
+        return get_old_state_pairs(config.physics)
+    return config_old_state_pairs(config)
 
 
 def _is_f64_field(*objs: Any) -> bool:
@@ -313,6 +332,11 @@ def _element_nverts(sim: Any) -> int | None:
     return None
 
 
+class _LawRetry(Exception):
+    """A Law card's step attempt whose failed points all ask for a shorter step; the message
+    names the first of them. Raised and caught inside ``_advance_law_step``."""
+
+
 class ExplicitDynamicStrategy(SolveStrategyBase):
     """Central-difference explicit dynamics with a lumped (diagonal) mass, no linear solve."""
 
@@ -331,6 +355,33 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
     # Host copy of the start-of-step velocity for the numpy displacement-BC rates when
     # ``Velocity0`` is ``Velocity`` (in-place archive, ``_velocity_in_place``).
     _velocity_old_host: np.ndarray | None = None
+    # Largest stable Courant number of the assembled mesh: the last measurement, at most the value
+    # of the start mesh; inf where it is not measured (``_compute_stable_courant``).
+    # ``_stable_courant_products``: the matrix products of all measurements.
+    _stable_courant: float = math.inf
+    _stable_courant_products: int = 0
+    _start_stable_courant: float = math.inf
+    # The mesh the element shapes are compared with (``_follow_element_shape``): its stable Courant
+    # number, its smallest element length [m] and its displacement (``None``: the start mesh).
+    _shape_courant: float = math.inf
+    _shape_length: float = math.inf
+    _shape_reference: Any = None
+    # Kept from the first measurement on a deformed mesh to the end of the run: freeing a field
+    # tree makes every kernel of the run compile again.
+    _lanczos_vectors: Any = None
+    _start_card_moduli: Any = None
+    # ``_mech_courant`` when ``_cfl_dt_mech0`` was set.
+    _cfl_start_courant: float | None = None
+
+    @property
+    def _mech_courant(self) -> float:
+        """Courant number of the P-wave step: ``cfl_factor``, or less where the mesh needs it."""
+        return min(self._cfl_factor, START_SHARE * self._stable_courant)
+
+    @property
+    def _courant_max(self) -> float:
+        """Courant number above which the deformed-mesh check cuts dt."""
+        return min(_CFL_COURANT_MAX, CUT_SHARE * self._stable_courant)
 
     @property
     def _lumped_mass(self) -> np.ndarray | None:
@@ -390,18 +441,53 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         self._vel_bc_curr: np.ndarray | None = None
         self._frozen_dofs = None
 
+    def _debug_refresh(self, *names):
+        run = self.parallel_run
+        if (
+            run is not None
+            and run.options.refresh_every
+            and self._step_count % run.options.refresh_every == 0
+        ):
+            for name in names:
+                run.refresh(getattr(self._sim, name))
+
     def initialize(self) -> None:
         """Compute lumped mass and initial CFL time step."""
         self._mech_op = self.components.fe_operators["mechanical"]
         self._sim = self._mech_op.sim
 
         self._cfl_factor = self.config.solver.time.cfl_factor
+        if self.parallel_run is not None:
+            self.parallel_run.bind_fields(self._sim)
 
         self._compute_lumped_mass()
         self._assert_lumped_mass_is_positive()
+        if self.parallel_run is not None:
+            rows = self._lumped_mass.reshape(-1, 3)
+            self.parallel_run.assemble_host(rows)
+            self._sim.Mass.from_numpy(np.ascontiguousarray(rows[:, 0]))
+            self._parallel_h_min = self.parallel_run.reduce(
+                "min", self._estimate_min_element_length(self._sim)
+            )
 
         # Mechanical CFL from pristine properties (damage only lowers wave speed).
         dt_mech = self._compute_cfl_dt()
+        # A Law integrator keeps the wave speed and moduli of this step to guard later row changes.
+        record = getattr(getattr(self._mech_op, "integrator", None), "record_step_wave_speed", None)
+        if record is not None:
+            record()
+        self._stable_courant = self._compute_stable_courant(dt_mech)
+        if self._mech_courant < self._cfl_factor:
+            logger.info(
+                "ExplicitDynamicStrategy: the mesh is stable up to Courant number %.3f; the "
+                "P-wave step uses %.3f instead of cfl_factor %.3f (dt=%.6e from %.6e)",
+                self._stable_courant,
+                self._mech_courant,
+                self._cfl_factor,
+                dt_mech * (self._mech_courant / self._cfl_factor),
+                dt_mech,
+            )
+            dt_mech *= self._mech_courant / self._cfl_factor
         # Stabilised one-point HEX8: the element bound 2 / omega_max of K_0 + K_h may be
         # tighter than the P-wave estimate.
         dt_hourglass = self._compute_hourglass_dt()
@@ -417,6 +503,18 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         # None for configs without PF viscosity.
         dt_damage = self._base_step_damage_cfl_dt()
 
+        self._roller_omega_sq = self._roller_frequency_sq()
+        dt_mech_bulk = dt_mech
+        dt_mech = self._with_contact_stiffness(dt_mech)
+        if dt_mech < dt_mech_bulk:
+            logger.info(
+                "ExplicitDynamicStrategy: roller penalty lowers the mechanical limit "
+                "(dt=%.6e from %.6e, omega_c^2=%.6e)",
+                dt_mech,
+                dt_mech_bulk,
+                self._roller_omega_sq,
+            )
+
         dt_cfl = dt_mech if dt_damage is None else min(dt_mech, dt_damage)
 
         time_cfg = self.config.solver.time
@@ -427,7 +525,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             dt_selected = dt_cfl
 
         self._dt_base = float(dt_selected)
-        self._start_deformed_cfl(dt_mech, dt_damage)
+        # The deformed-mesh rescale scales the bulk limit; the contact term is applied after it.
+        self._start_deformed_cfl(dt_mech_bulk, dt_damage)
         self._start_dt_floor()
         self.dt = self._resolve_explicit_dt(self._time, dt_selected)
 
@@ -478,6 +577,20 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         ``initialize`` calls it last; with ``defer_start_state`` the owner calls it once it has
         written the start velocity.
         """
+        if self.parallel_run is not None:
+            for name in (
+                "Displacement",
+                "Displacement0",
+                "Velocity",
+                "Velocity0",
+                "Phi",
+                "Phi0",
+                "Phi_shear",
+                "Phi0_shear",
+            ):
+                field = getattr(self._sim, name, None)
+                if field is not None:
+                    self.parallel_run.refresh(field)
         self._start_acceleration()
 
     def _start_acceleration(self) -> None:
@@ -487,15 +600,15 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         ``t = 0`` that started from ``a_0 = 0`` would carry a velocity error of ``dt a_0 / 2``
         for the whole run. ``f_int(u_0) - f_ext(0)`` is evaluated by the same stress update and
         force assembly as a step (``_evaluate_start_force``, loads and follower pressures
-        included), at the start displacement, and divided by the lumped mass. A failure the step
-        would report (a grouped return map, invalid kinematics, a nonfinite force) raises once
-        the state, ``Force`` included, is restored: the start has no dt to cut. On
-        displacement-prescribed DOFs ``a_0`` is the boundary value's own start acceleration
-        (``prescribed_start_acceleration``, as for implicit dynamics), on velocity-prescribed
-        DOFs zero (``apply_start_velocity_constraints``); a step overwrites both before it reads
-        them. ``Force`` keeps the start residual; nothing else changes: the evaluation runs
-        under a ``StartStateGuard`` over every Taichi field of the state and of the mechanical
-        operator, so plastic strain, damage, porosity, phase-field history, erosion and
+        included), at the start displacement with the values prescribed at ``t = 0`` on it, and
+        divided by the lumped mass. A failure the step would report (a grouped return map, invalid
+        kinematics, a nonfinite force) raises once the state, ``Force`` included, is restored: the
+        start has no dt to cut. On displacement-prescribed DOFs ``a_0`` is the boundary value's own
+        start acceleration (``prescribed_start_acceleration``, as for implicit dynamics), on
+        velocity-prescribed DOFs zero (``apply_start_velocity_constraints``); a step overwrites
+        both before it reads them. ``Force`` keeps the start residual; nothing else changes: the
+        evaluation runs under a ``StartStateGuard`` over every Taichi field of the state and of the
+        mechanical operator, so plastic strain, damage, porosity, phase-field history, erosion and
         hourglass state are written back bitwise. A body unloaded and stress-free at ``t = 0``
         keeps ``a_0 = 0`` exactly. A restart takes the checkpointed acceleration and skips this.
         """
@@ -523,21 +636,42 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         # see lesson L20261128-fm24
         try:
             force_before = force.to_numpy()
-            self._evaluate_start_force()
-            # Read before the restore, which clears the failure flags with the rest.
-            failure = self._start_evaluation_failure()
+            try:
+                self._evaluate_start_force()
+                # The guard also restores the failure flags.
+                failure = self._start_evaluation_failure()
+            except Exception as exc:
+                if self.parallel_run is None:
+                    raise
+                self.parallel_run.status.fail(exc)
+                failure = None
         finally:
             guard.restore()
+            # The restore zeroes the roller reaction fields the evaluation assembled; the
+            # reactions belong to no step until the first step assembles them again.
+            self._mark_rollers_stale()
+        if self.parallel_run is not None:
+            self.parallel_run.guard = guard.record()
         residual = force.to_numpy()
         if failure is None and not np.all(np.isfinite(residual)):
             failure = "nonfinite internal force"
         if failure is not None:
-            force.from_numpy(force_before)
-            raise RuntimeError(
+            message = (
                 f"{type(self).__name__}: the start-acceleration evaluation at t = 0 failed "
                 f"({failure}); the state is restored and there is no smaller step to retry "
                 "at the start"
             )
+            if self.parallel_run is None:
+                force.from_numpy(force_before)
+                raise RuntimeError(message)
+            self.parallel_run.status.fail(message)
+        if self.parallel_run is not None:
+            try:
+                self.parallel_run.assemble_host(residual)
+            except RuntimeError:
+                force.from_numpy(force_before)
+                raise
+            force.from_numpy(residual)
         mass = np.asarray(self._lumped_mass, dtype=np.float64).reshape(residual.shape)
         acceleration = -residual.astype(np.float64) / mass
         prescribed_start_acceleration(
@@ -551,6 +685,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         if self._frozen_dofs is not None:
             acceleration[np.asarray(self._frozen_dofs).reshape(residual.shape)] = 0.0
         # -F / M of a zero force is -0.0; store +0.0, so an unloaded start keeps its zero bits.
+        if self.parallel_run is not None:
+            self.parallel_run.refresh_host(acceleration)
         acceleration += 0.0
         acceleration_field.from_numpy(acceleration.astype(residual.dtype))
 
@@ -559,10 +695,26 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
 
         The grouped route reduces its material, nodal and Gauss-point status
         (``_observe_explicit_status``); the ungrouped route reads the stateless TL kinematic
-        status (``_raise_on_kinematic_failure``).
+        status (``_raise_on_kinematic_failure``) and, for a Law card or a GTN card, the flags of
+        its failed points.
         """
         if self._grouped_step_snapshot is not None:
             return self._observe_explicit_status()
+        flags = self.__dict__.get("_start_local_flags") or ()
+        if flags:
+            import taichi as ti
+
+            from tifem.Sim_managers.strategies._material_trial import first_failed_flag
+
+            status = self.__dict__.get("_local_flag_status")
+            if status is None:
+                status = self._local_flag_status = ti.field(ti.i32, shape=())
+            index = first_failed_flag(flags, status)
+            if index is not None:
+                return self._mech_op.explicit_local_failure_report(index)
+        failed_return = self._read_failed_return()
+        if failed_return is not None:
+            return failed_return[2]
         if getattr(type(self._mech_op), "kinematic_status", None) is None:
             return None
         status = self._mech_op.kinematic_status
@@ -574,10 +726,23 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         """Write ``f_int(u) - f_ext`` of the current state to ``Force`` as a step's assembly does.
 
         The ungrouped route runs the stress update and the internal-force assembly (with the
-        nodal and follower loads), the grouped route its residual assembly. History the
-        update writes is the caller's to restore (``_start_acceleration``).
+        nodal and follower loads), the grouped route its residual assembly. The values
+        ``U(0)`` of the displacement constraints are written to ``Displacement`` first, so the
+        free neighbours of a displacement prescribed as nonzero feel it from the start. On those
+        DOFs ``U(0)`` replaces whatever the state holds, as the first step does with ``U(dt)``.
+        Every other DOF keeps its displacement: a velocity-driven one has no prescribed
+        displacement, and the first step adds its travel to the accepted value, ``Displacement0``.
+        That field is not changed here: the first step takes the whole prescribed increment
+        through the constitutive update. ``Displacement`` and the history the update writes are the
+        caller's to restore (``_start_acceleration``).
         """
+        constraints = self._get_constraints("displacement")
+        if constraints is not None:
+            constraints.apply_state(self._sim.Displacement, self._sim)
         if self._grouped_step_snapshot is None:
+            integrator = getattr(self._mech_op, "integrator", None)
+            if callable(getattr(integrator, "law_failure_fields", None)):
+                self._start_local_flags = self._reset_explicit_local_flags()
             self._update_stress()
             self._assemble_internal_forces()
         else:
@@ -682,8 +847,9 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         """Publish the host mirrors of a mass and frozen-dof mask erosion wrote on the device.
 
         ``_frozen_dev`` already holds ``frozen`` and, when ``mass_dev_current``, ``_mass_dev``
-        holds ``lumped`` (otherwise the corrector uploads it). The grouped route also removes
-        the boundary pairs on frozen nodes.
+        holds ``lumped`` (otherwise the corrector uploads it). The velocity and displacement
+        constraints of the frozen nodes are removed: applied after the corrector, they would
+        move a node that no element holds.
         """
         from tifem.Sim_managers.strategies._explicit_kernels import clear_frozen_constraints
 
@@ -691,12 +857,10 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         self.__dict__["_frozen_dofs_host"] = frozen
         self._mass_dev_stale = not mass_dev_current
         self._frozen_dev_stale = False
-        if getattr(self._mech_op, "erosion", None) is None:
-            return
         for name in ("displacement", "velocity"):
-            constraints = self._get_constraints(name)
-            if constraints is not None:
-                clear_frozen_constraints(constraints.mask, self._frozen_dev)
+            mask = getattr(self._get_constraints(name), "mask", None)
+            if mask is not None:
+                clear_frozen_constraints(mask, self._frozen_dev)
 
     def _erosion_assembly(self):
         """Resolve shared erosion state, or the singleton integrator."""
@@ -708,27 +872,82 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
     def _checkpoint_load(self) -> tuple[int, float, float] | None:
         result = super()._checkpoint_load()
         if result is not None:
+            if self.parallel_run is not None and self._cfl_h0 is not None:
+                # What the end of the last step gave the check of the deformed mesh.
+                self.parallel_run.next_length = self._current_dilatational_length()
+            if self._checkpoint_mgr.solver_settings_changed:
+                self._keep_stricter_step(result)
             self._after_checkpoint_load(result)
         return result
+
+    def _current_dilatational_length(self) -> float | None:
+        """``_min_current_dilatational_length`` of the deformed mesh, over all ranks (collective);
+        infinite there without a valid length."""
+        h = self._min_current_dilatational_length(self._sim, displaced=True)
+        if self.parallel_run is not None:
+            h = self.parallel_run.reduce("min", math.inf if h is None else h)
+        return h
+
+    def _keep_stricter_step(self, restored: tuple[int, float, float]) -> None:
+        """Lower the restored ``_dt_base`` to what the changed ``solver`` settings allow;
+        ``restored`` is the ``(step, time, dt)`` of the checkpoint.
+
+        The bounds are the start step of this run (a numeric ``solver.time.dt``, ``cfl_factor``)
+        and, on the total-Lagrangian route, the limit of the restored mesh. A looser setting never
+        raises the step: the checkpoint's run may have lowered it for a distorted element. With
+        unchanged settings the caller leaves the step as restored, since between two rescales it
+        may lie above the limit of the mesh (``_courant_max``). A limit of the mesh below the dt
+        floor raises ``ExplicitDtCollapse``, as it does in a rescale, also where the restored
+        step is within that limit: the floor (``min_dt_ratio``) may be what changed.
+        """
+        allowed = self._dt_initial
+        if self._cfl_h0 is not None:
+            h = self._current_dilatational_length()
+            if h is not None and math.isfinite(h) and h > 0.0:
+                limit = self._deformed_cfl_limits(h).dt_limit
+                # The message names the step and time, which the run loop sets only later.
+                self._step_count, self._time = restored[0] + 1, restored[1]
+                self._check_dt_floor(limit, lambda: self._deformed_cfl_source(h), bound="P-wave")
+                allowed = min(allowed, limit)
+        if allowed < self._dt_base:
+            logger.warning(
+                "The current solver settings (solver.time.dt, cfl_factor) allow dt=%.6e; the "
+                "restart lowers the checkpoint's dt=%.6e to it",
+                allowed,
+                self._dt_base,
+            )
+            self._dt_base = float(allowed)
 
     def _after_checkpoint_load(self, result: tuple[int, float, float]) -> None:
         """Rebuild the derived state a checkpoint does not hold; ``result`` is ``(step, time, dt)``.
 
         Called after the fields and controls are restored, also by an owner that restores the
         checkpoint itself and drives this strategy step by step (the thermo-mechanical
-        stagger). The grouped trial reconstructs the prescribed values the next step's BC rates
-        difference (see lesson L20261111-3tkx); grouped erosion restores them from its own
-        checkpoint fields.
+        stagger). The prescribed values the next step's BC rates difference are evaluated again
+        (see lesson L20261111-3tkx); grouped erosion restores them from its own checkpoint fields.
+
+        The values are a function of time alone, so evaluating every updater at the checkpoint
+        time gives the bits the uninterrupted run held there, whatever the length of the step
+        that reached it (a ramp window, an event landing, a retried step). An ``after_ramp:
+        release`` updater past its release time releases again here, which zeroes the same
+        mask entries and sets its latch.
         """
-        if (
-            self._grouped_step_snapshot is None
-            or getattr(self._mech_op, "erosion", None) is not None
-        ):
+        if getattr(self._mech_op, "erosion", None) is not None:
             return
         _, time, dt = result
         self.dt = dt
         self._update_bcs(time - dt)
         self._update_bcs(time)
+
+    def _law_route(self) -> bool:
+        """True when the mechanical integrator runs a Law card (``commit_law_state`` on its
+        class, which a test double does not have)."""
+        integrator = getattr(getattr(self, "_mech_op", None), "integrator", None)
+        return callable(getattr(type(integrator), "commit_law_state", None))
+
+    def _takes_fixed_steps(self) -> bool:
+        """The CFL limit sizes each step, and the step lands on the end time by itself."""
+        return False
 
     def _run_step_limit(self) -> int | None:
         """``solver.time.n_steps``, else ``None``: the run ends at the end time.
@@ -739,12 +958,44 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         """
         return self.config.solver.time.n_steps
 
+    def _run_ends(self, step: int, n_steps: int | None, total_time: float) -> bool:
+        """Also at the end time while steps of ``n_steps`` are left: the CFL limit sizes the
+        steps, so the run may be there before the budget is used up."""
+        return super()._run_ends(step, n_steps, total_time) or self._time >= total_time
+
+    def _step_number(self) -> int:
+        """The number of the step under way, counted from 1.
+
+        ``execute`` counts a step before it advances it; a direct first ``_step()`` leaves 0.
+        """
+        return max(self._step_count, 1)
+
+    def _advance_execution_step(self, step: int) -> StepResult:
+        if self.parallel_run is None:
+            return super()._advance_execution_step(step)
+        with self.parallel_run.step():
+            return super()._advance_execution_step(step)
+
+    def _finish_execution_step(self) -> None:
+        if self.parallel_run is not None:
+            refresh = (
+                self._cfl_h0 is not None and (self._step_count + 1) % _CFL_REFRESH_INTERVAL == 0
+            )
+            self.parallel_run.finish_step(self, refresh)
+
     def _step(self) -> StepResult:
         """Advance central difference, with transactional retry for grouped material trials."""
         snapshot = self._grouped_step_snapshot
         if snapshot is None:
             self.dt = self._resolve_explicit_dt(self._time)
-            result = self._advance_explicit_trial()
+            if self._step_count % _CFL_REFRESH_INTERVAL == 0:
+                # Reads nothing where the CFL refresh of this step has looked at the flags.
+                self._check_steps()
+            cutback = self._law_retry_policy()
+            if cutback is None:
+                result = self._advance_explicit_trial()
+            else:
+                result = self._advance_law_step(cutback)
             self._swap_state()
             return result
 
@@ -788,6 +1039,131 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             # The snapshot restored dt_field. Restore its host mirror without another write.
             self._sim._dt_value = accepted_dt
             raise
+
+    def _law_retry_policy(self) -> Any:
+        """``solver.time.cutback`` when a Law card's step may be retried, else ``None``.
+
+        Only on the Law route with cut-back enabled, on one process and without a rigid-wall
+        contact (whose arming a retry does not undo; the Law route refuses contact anyway).
+        """
+        if self.parallel_run is not None or not self._law_route():
+            return None
+        cutback = getattr(getattr(self.config.solver, "time", None), "cutback", None)
+        if cutback is None or not cutback.enabled or self._get_contacts():
+            return None
+        return cutback
+
+    def _advance_law_step(self, cutback: Any) -> StepResult:
+        """Advance one step of a Law card, repeating it with a shorter dt while its law asks
+        for one.
+
+        An attempt in which every failed point reports status 1 (retry) is rolled back
+        (``_roll_back_law_attempt``) and repeated from the same start with ``dt *
+        cutback.factor``; the attempt is not committed. Status 2 or 3 at any point stops the
+        run as before. More than ``cutback.max_cuts`` cuts, a dt below ``cutback.dt_min``, or
+        one that no longer advances the time raises ``CutbackBudgetExhausted``. An accepted
+        short step does not land on an event; the next step takes its dt from the CFL limit
+        and the events again.
+
+        No field is copied per step: an attempt that fails has only run the boundary update,
+        the predictor and the force evaluation, and what they write is either rebuilt from the
+        time and the committed values or overwritten by the next attempt before it is read.
+        """
+        t_start = self._time
+        dt = self._dt
+        cuts = 0
+        while True:
+            release = self._release_state(t_start + dt)
+            self._law_retry_armed = True
+            try:
+                return self._advance_explicit_trial()
+            except _LawRetry as request:
+                failure = str(request)
+            finally:
+                self._law_retry_armed = False
+            retry_dt = dt * cutback.factor
+            if (
+                cuts >= cutback.max_cuts
+                or retry_dt < (cutback.dt_min or 0.0)
+                or t_start + retry_dt <= t_start
+            ):
+                raise CutbackBudgetExhausted(
+                    f"{failure}. The step was cut {cuts} time(s) and the next dt "
+                    f"{retry_dt:.6g} is beyond the cut-back budget (solver.time.cutback: "
+                    f"factor={cutback.factor}, max_cuts={cutback.max_cuts}, "
+                    f"dt_min={cutback.dt_min}); the run stops"
+                )
+            self._roll_back_law_attempt(t_start, release)
+            dt = retry_dt
+            cuts += 1
+            self.dt = dt
+            self._landing = None
+            logger.warning("%s; the attempt is rolled back and retried with dt=%.6g", failure, dt)
+
+    def _releasing_updaters(self) -> list[Any]:
+        """The time-BC updaters with an ``after_ramp: release`` time."""
+        return [
+            updater
+            for updater in getattr(self.components, "time_bcs", ())
+            if getattr(updater, "release_at", None) is not None
+            and callable(getattr(updater, "snapshot_state", None))
+        ]
+
+    def _release_state(self, t_end: float) -> tuple[list[Any], list[Any], list[Any]]:
+        """The release latches of the updaters, and a host copy of each constraint mask that
+        an attempt ending at ``t_end`` may change (an updater not yet released whose release
+        time is before ``t_end``). Only those few steps copy a mask."""
+        updaters = self._releasing_updaters()
+        latches = [updater.snapshot_state() for updater in updaters]
+        masks = {}
+        for updater, released in zip(updaters, latches, strict=True):
+            mask = updater.constraint.mask
+            # One copy per mask, however many updaters share it.
+            if not released and updater.release_at < t_end and id(mask) not in masks:
+                masks[id(mask)] = (mask, mask.to_numpy())
+        return updaters, latches, list(masks.values())
+
+    def _roll_back_law_attempt(self, t_start: float, release: tuple) -> None:
+        """Undo what a failed attempt of a Law step changed, before the next attempt.
+
+        The release latches and masks come back from ``release``. Every time-BC updater is
+        evaluated again at ``t_start``, which gives the load amplitudes the step started with;
+        the prescribed displacements and velocities then take back the values the attempt
+        started from, out of the start-of-step buffers its BC update kept (``_update_bcs``).
+        Those are the values the step began with also where a constant condition and one that
+        varies in time prescribe the same DOF, which evaluating the updaters alone would not
+        give: at the start of the run the entry later in the configuration holds the DOF, an
+        updater would hand it to the varying one. The next attempt's previous values are taken
+        from them. The law's trial state, the point stress and strain and its status fields
+        take the committed values. The attempt's displacement is overwritten by the next
+        predictor, which reads only ``Displacement0``, the velocity and the acceleration; it
+        changed the velocity and acceleration only on velocity-prescribed DOFs, where the next
+        attempt writes them again before reading them, and its force is assembled again from
+        zero.
+        """
+        updaters, latches, masks = release
+        for updater, released in zip(updaters, latches, strict=True):
+            updater.restore_state(released)
+        for mask, values in masks:
+            mask.from_numpy(values)
+        for updater in getattr(self.components, "time_bcs", ()):
+            updater(t_start)
+        self._restore_start_constraint_values()
+        self._mech_op.integrator.sync_trial_from_committed()
+
+    def _restore_start_constraint_values(self) -> None:
+        """Write the start-of-step buffers of ``_update_bcs`` back to the displacement and
+        velocity constraint values: on the device for Taichi constraints, from the host
+        snapshots otherwise."""
+        host = {"displacement": self._disp_bc_prev, "velocity": self._vel_bc_prev}
+        for name, previous in host.items():
+            constraints = self._get_constraints(name)
+            if constraints is None or getattr(constraints, "xD", None) is None:
+                continue
+            if self._constraint_on_device(name):
+                constraints.xD.copy_from(self._bc_prev_dev[name])
+            elif previous is not None and hasattr(constraints.xD, "from_numpy"):
+                constraints.xD.from_numpy(previous)
 
     def _finalize_explicit_trial(self, result: StepResult) -> None:
         """Archive a grouped attempt after it passes the aggregate validity check."""
@@ -853,14 +1229,29 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
 
         self._update_bcs(t)
 
-        # Velocity BCs before the predictor so the impacted face integrates the
-        # commanded wall motion.
+        self._advance_nodal_mechanics(t)
+
+        return StepResult(
+            step=step,
+            time=t,
+            dt=self._dt,
+            converged=True,
+            iterations=1,
+            residual_norm=0.0,
+        )
+
+    def _advance_nodal_mechanics(self, t: float) -> None:
+        """Advance the replicated nodal fields from element-local stresses and forces."""
+        # The predictor integrates the prescribed motion of the velocity-driven DOFs.
         self._apply_predictor_velocity_bcs()
 
         # Predictor: u^{n+1} = u^n + dt*v^n + 0.5*dt^2*a^n
         self._update_displacement()
 
         self._apply_displacement_bcs()
+        self._debug_refresh("Displacement")
+        if self.parallel_run is not None:
+            self.parallel_run.expect_assembly(self._sim.Force)
 
         if self._grouped_step_snapshot is None:
             local_flags = self._reset_explicit_local_flags()
@@ -872,18 +1263,12 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             self._mech_op.assemble_residual(x=None, state=self._sim, out_r=None)
             self._subtract_explicit_loads()
 
+        if self.parallel_run is not None:
+            self.parallel_run.assemble(self._sim.Force)
         self._update_acceleration_velocity()
 
         self._apply_velocity_bcs()
-
-        return StepResult(
-            step=step,
-            time=t,
-            dt=self._dt,
-            converged=True,
-            iterations=1,
-            residual_norm=0.0,
-        )
+        self._debug_refresh("Acceleration", "Velocity")
 
     def _compute_lumped_mass(self) -> None:
         """Cache the operator's lumped mass after validating it (no unit-mass fallback)."""
@@ -1025,7 +1410,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         speed); on the total-Lagrangian route ``_refresh_deformed_cfl`` rescales it by the
         deformed element length. On HEX20 and TET10 meshes ``h_min`` is scaled by
         ``_mech_cfl_length_factor`` (0.45 each): the corner-to-midside length alone
-        overestimates the stable step of the HRZ-lumped quadratic elements. A configured
+        overestimates the stable step of the HRZ-lumped quadratic elements. ``initialize`` lowers
+        the result where the mesh is not stable at it (``_compute_stable_courant``). A configured
         ``solver.time.dt`` is capped by this value, so every explicit run needs it;
         ``_max_material_wave_speed`` raises when a material gives no wave speed.
         """
@@ -1051,6 +1437,220 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         h_min *= _mech_cfl_length_factor(_element_nverts(sim))
         return self._cfl_factor * h_min / c_max
 
+    def _compute_stable_courant(self, dt_mech: float) -> float:
+        """Largest stable Courant number ``dt c / h`` of the start mesh, or ``inf`` if not measured.
+
+        ``_remeasure_stable_courant`` repeats the measurement on the deformed mesh.
+
+        ``dt_mech`` is the step at ``cfl_factor`` (``_compute_cfl_dt``), which fixes ``h / c``.
+        The value is ``2 / omega_max`` over ``h / c``, with the upper bound of ``omega_max`` from
+        ``_stable_courant.assembled_eigenvalue_bound``. Element erosion can separate elements
+        that the start mesh holds together, so with erosion it is capped at the value of one free
+        element (``_free_element_courant``), which also replaces an estimate that cannot be made
+        (moduli that cannot be read, no device memory). Not measured, because another bound applies: a step the sim provides,
+        a fixed ``sim.h_min``, and hourglass control, whose element frequency bound is already a
+        bound of the assembled system. A sim without Taichi fields (test doubles) is skipped.
+        """
+        from tifem.Sim_managers.strategies._initial_state import _is_taichi_field
+
+        sim = self._sim
+        self._stable_courant_products = 0
+        fields = [getattr(sim, name, None) for name in ("position", "ICON", "Mass", "Force")]
+        h_fixed = getattr(sim, "h_min", None)
+        if (
+            hasattr(sim, "compute_dt_CFL")
+            or (isinstance(h_fixed, (int, float)) and h_fixed > 0.0)
+            or not all(_is_taichi_field(field) for field in fields)
+        ):
+            return math.inf
+        integrator = self._erosion_assembly()
+        if getattr(integrator, "_hourglass_control", False) is True:
+            return math.inf
+
+        unit = dt_mech / self._cfl_factor
+        self._start_card_moduli = tables = self._pristine_card_moduli()
+        value = self._assembled_courant(unit)
+        if value is None:
+            single = self._free_element_courant(unit, tables)
+            logger.warning(
+                "ExplicitDynamicStrategy: the largest frequency of the mesh could not be "
+                "estimated; the P-wave step uses the limit of a single free element "
+                "(Courant number %.3f), which is lower than most meshes need.",
+                single,
+            )
+            return single
+        if getattr(integrator, "_erosion", False) is True:
+            value = min(value, self._free_element_courant(unit, tables))
+        return value
+
+    def _assembled_courant(self, unit: float, *, displaced: bool = False) -> float | None:
+        """Stable Courant number of the assembled mesh, rounded down; ``unit`` is ``h / c`` [s].
+
+        ``displaced``: of the deformed mesh, with work vectors that stay allocated. ``None`` when
+        a card's moduli cannot be read, there is no room for the vectors, or no finite value
+        comes out.
+        """
+        from tifem.Sim_managers.strategies import _stable_courant as courant
+
+        sim, tables = self._sim, self._start_card_moduli
+        # One table: every card's moduli are known. Two: their extremes, for the elements only.
+        readable = tables is not None and len(tables) == 1
+        if self.parallel_run is not None:
+            readable = self.parallel_run.reduce("min", float(readable)) > 0.0
+        if not readable:
+            return None
+        if displaced and self._lanczos_vectors is None:
+            nnodes = int(sim.position.shape[0])
+            self._lanczos_vectors = courant.LanczosVectors.allocate(nnodes, self.parallel_run)
+            if self._lanczos_vectors is None:
+                return None
+        estimate = courant.assembled_eigenvalue_bound(
+            sim,
+            tables[0],
+            self.parallel_run,
+            displacement=sim.Displacement if displaced else None,
+            vectors=self._lanczos_vectors if displaced else None,
+        )
+        if estimate is None:
+            return None
+        bound, products = estimate
+        self._stable_courant_products += products
+        if not (math.isfinite(bound) and bound > 0.0):
+            return None
+        return courant.round_down(2.0 / math.sqrt(bound) / unit)
+
+    def _erosion_latch(self) -> tuple[Any, bool]:
+        """``(eroded, pressure_only)`` for the device kernels; ``(None, False)`` without erosion."""
+        integrator = self._erosion_assembly()
+        if getattr(integrator, "_erosion", False) is not True:
+            return None, False
+        return integrator.eroded, bool(getattr(integrator, "_ero_pressure_only", False))
+
+    def _free_element_courant(
+        self, unit: float, tables: list[np.ndarray] | None, *, displaced: bool = False
+    ) -> float:
+        """Stable Courant number of single free elements; ``unit`` is ``h / c`` [s].
+
+        The smaller of two values: the worst element in its own shape on the start mesh, or with
+        ``displaced`` the worst live one on the deformed mesh (``element_eigenvalue_bound``), and
+        the cube (``element_courant``), into which bricks of other proportions may deform. Without
+        ``tables`` only the second is left, which is no bound for sheared elements.
+        """
+        from tifem.Sim_managers.strategies import _stable_courant as courant
+
+        poisson = 0.5
+        if tables is not None and len(tables) == 1:
+            lame, mu = tables[0][:, 0], tables[0][:, 1]
+            owned = lame + mu > 0.0
+            # nu = lame / (2 (lame + mu)); the value of the cube falls with it.
+            ratios = lame[owned] / (2.0 * (lame[owned] + mu[owned]))
+            poisson = float(ratios.max(initial=0.0))
+        measured = tables is not None
+        if self.parallel_run is not None:
+            poisson = self.parallel_run.reduce("max", poisson)
+            measured = self.parallel_run.reduce("min", float(measured)) > 0.0
+        value = courant.element_courant(_element_nverts(self._sim), poisson)
+        if not measured:
+            return value
+        deformed = {}
+        if displaced:
+            eroded, pressure_only = self._erosion_latch()
+            deformed = {
+                "displacement": self._sim.Displacement,
+                "eroded": eroded,
+                "pressure_only": pressure_only,
+            }
+        bound = courant.element_eigenvalue_bound(self._sim, tables, self.parallel_run, **deformed)
+        return min(value, 2.0 / math.sqrt(bound) / unit)
+
+    def _pristine_card_moduli(self) -> list[np.ndarray] | None:
+        """``(lame, mu, rho)`` of every material card that owns elements, zero for the others.
+
+        One table when all moduli are known. When a card gives a wave speed but no moduli, two
+        tables with the extremes of its Poisson ratio (``poisson_ends``). ``None`` when a card
+        gives no wave speed or density, or the sim has no element or material tables.
+        ``rho`` is the density of the lumped mass, ``rho_by_mat``.
+        """
+        from tifem.Sim_managers.strategies import _stable_courant as courant
+
+        sim = self._sim
+        cards = list(getattr(self.config, "materials", None) or [])
+        domains = getattr(getattr(sim, "domain_manager", None), "domains", None)
+        densities = getattr(sim, "rho_by_mat", None)
+        if (
+            not isinstance(domains, (list, tuple))
+            or not cards
+            or densities is None
+            or getattr(sim, "mat_id_ti", None) is None
+            or getattr(sim, "element", None) is None
+        ):
+            return None
+        densities = np.asarray(densities.to_numpy(), dtype=np.float64)
+        low, high = np.zeros((len(cards), 3)), np.zeros((len(cards), 3))
+        known = True
+        for index in sorted({domain.mat for domain in domains if domain.nelem > 0}):
+            card = cards[index]
+            material = self.components.materials.get(card.id)
+            rho = getattr(getattr(card, "Physical", None), "rho", None)
+            rho = None if rho is None else float(rho)
+            speed = self._eos_wave_speed(
+                material, self._estimate_material_wave_speed(material, physical_rho=rho)
+            )
+            density = float(densities[index])
+            if speed is None or not density > 0.0:
+                return None
+            moduli = courant.pristine_isotropic_moduli(material, rho, speed)
+            known = known and moduli is not None
+            ends = courant.poisson_ends(density * speed**2) if moduli is None else (moduli, moduli)
+            low[index] = (*ends[0], density)
+            high[index] = (*ends[1], density)
+        return [low] if known else [low, high]
+
+    def _roller_frequency_sq(self) -> float:
+        """``omega_c^2 = max_i sum_r k_i,r / m_i`` of the roller penalty (0 without rollers)."""
+        from tifem.Sim_managers.strategies._path_following import find_rollers
+
+        rollers = find_rollers(getattr(self._mech_op, "bc_context", None))
+        if rollers is None:
+            return 0.0
+        if getattr(self._erosion_assembly(), "_erosion", False) is True:
+            # The bound uses the start masses; erosion would replace them during the run.
+            raise NotImplementedError("contact.rollers does not run with element erosion")
+        return float(rollers.contact_frequency_sq(self._sim.Mass.to_numpy()))
+
+    def _mark_rollers_stale(self) -> None:
+        """Block the roller reactions until the next force assembly (no-op without rollers)."""
+        from tifem.Sim_managers.strategies._path_following import find_rollers
+
+        rollers = find_rollers(getattr(self._mech_op, "bc_context", None))
+        if rollers is not None:
+            rollers.mark_stale()
+
+    def _roller_history_every(self) -> int:
+        """``contact.history_every``: explicit steps are many and cheap, so the roller history
+        samples them (the first and last step are always written)."""
+        from tifem.Sim_managers.strategies._roller_history import DEFAULT_EXPLICIT_EVERY
+
+        contact = getattr(self._config, "contact", None)
+        return int(getattr(contact, "history_every", DEFAULT_EXPLICIT_EVERY))
+
+    def _with_contact_stiffness(self, dt_mech: float) -> float:
+        """Lower a mechanical limit for the roller penalty springs.
+
+        With the unfactored bulk step ``dt_b = dt_mech / C`` (``C`` = ``_mech_courant``) and
+        ``omega_max^2 <= omega_b^2 + omega_c^2`` (Weyl), the stable step is
+        ``dt_b / sqrt(1 + (omega_c dt_b / 2)^2)`` for ``dt_b = 2 / omega_b``; the Courant number
+        is applied again after. On a mesh stable only up to ``r < 1`` the bulk limit
+        ``2 / omega_b`` is ``r dt_b``; ``C`` stays below ``r``, and the larger ``dt_b`` under the
+        root only lowers the result.
+        """
+        omega_sq = self.__dict__.get("_roller_omega_sq", 0.0)
+        if not omega_sq:
+            return dt_mech
+        courant = self._mech_courant
+        dt_b = dt_mech / courant
+        return courant * dt_b / math.sqrt(1.0 + 0.25 * omega_sq * dt_b * dt_b)
+
     def _compute_hourglass_dt(self) -> float | None:
         """``cfl_factor * 2 / omega_max`` of the stabilised elements, or ``None`` without hourglass control."""
         integrator = getattr(self._mech_op, "integrator", None)
@@ -1062,6 +1662,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
                 "ExplicitDynamicStrategy: hourglass control is enabled but its element "
                 f"frequency bound is invalid (omega_max^2 = {omega_sq!r})."
             )
+        if self.parallel_run is not None:
+            omega_sq = self.parallel_run.reduce("max", omega_sq)
         return self._cfl_factor * 2.0 / math.sqrt(omega_sq)
 
     def _get_damage_viscosity(self) -> float | None:
@@ -1172,6 +1774,7 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         self._cfl_h0 = None
         self._cfl_last = None
         self._cfl_dt_mech0 = float(dt_mech)
+        self._cfl_start_courant = self._mech_courant
         self._cfl_dt_damage0 = None if dt_damage is None else float(dt_damage)
         sim = self._sim
         mechanics = getattr(getattr(self.config, "physics", None), "mechanics", None)
@@ -1187,8 +1790,15 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         if not hasattr(getattr(sim, "position", None), "to_numpy"):
             return
         h0 = self._min_current_dilatational_length(sim, displaced=False)
+        if self.parallel_run is not None:
+            h0 = self.parallel_run.reduce("min", h0 if h0 is not None else math.inf)
+            if not math.isfinite(h0):
+                h0 = None
         if h0 is not None and h0 > 0.0:
             self._cfl_h0 = float(h0)
+            self._start_stable_courant = self._shape_courant = self._stable_courant
+            self._shape_length = self._cfl_h0
+            self._shape_reference = None
 
     def _min_current_dilatational_length(self, sim: Any, *, displaced: bool) -> float | None:
         """``_min_dilatational_length`` at ``position`` (+ ``Displacement`` when ``displaced``).
@@ -1244,8 +1854,13 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
                 bool(displaced),
                 eroded is not None,
                 bool(getattr(integrator, "_ero_pressure_only", False)),
+                self._failed_return_flags(),
             )
         )
+        if h < 0.0:
+            self._check_steps()
+        else:
+            self._mark_steps_checked()
         # With no live element the reduction returns its identity, which Taichi gives as the
         # largest f64 rather than inf; both mean "no length", as in the numpy form.
         return h if math.isfinite(h) and 0.0 < h < sys.float_info.max else None
@@ -1267,22 +1882,23 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         if conn.ndim != 2 or conn.shape[0] == 0:
             return None
         lengths = _characteristic_lengths(np.asarray(X, dtype=float), conn)
-        if lengths is None:
-            return None
         lengths = lengths[np.isfinite(lengths) & (lengths > 0.0)]
         return float(lengths.min()) if lengths.size else None
 
     def _deformed_cfl_limits(self, h: float) -> DeformedCflLimits:
         """The deformed-mesh limits at the smallest current dilatational length ``h``.
 
-        Only the P-wave limit scales with ``h / h0``. The viscous-damage diffusion operator
-        ``M^-1 K`` is assembled from the reference positions, gradients and volumes
+        Only the P-wave limit scales with ``h / h0``, and with the Courant number of the step
+        once a measurement on the deformed mesh has changed that. The viscous-damage diffusion
+        operator ``M^-1 K`` is assembled from the reference positions, gradients and volumes
         (``PF_R`` reads ``get_el_pos`` and ``Vol0``; the lumped damage mass is filled on the
         reference mesh), so its largest eigenvalue, and the forward-Euler limit it sets, do not
         change when the mesh deforms. See lesson L20261119-0mzm.
         """
         ratio = h / self._cfl_h0
-        dt_mech = self._cfl_dt_mech0 * ratio
+        courant = self._mech_courant
+        change = courant / (self._cfl_start_courant or courant)
+        dt_mech = self._with_contact_stiffness(self._cfl_dt_mech0 * ratio * change)
         dt_diffusion = self._cfl_dt_damage0
         dt_limit = dt_mech if dt_diffusion is None else min(dt_mech, dt_diffusion)
         return DeformedCflLimits(ratio, dt_mech, dt_diffusion, dt_limit)
@@ -1297,10 +1913,12 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         of a Taylor rod reaches ``h / h0 ~ 0.3`` by 19 us) otherwise leaves the reference-mesh
         dt above the stability limit and the explicit update diverges. Checked every
         ``_CFL_REFRESH_INTERVAL`` steps; dt only shrinks, and only once the running dt reaches
-        ``_CFL_COURANT_MAX`` of the stability length (the limit over ``cfl_factor``). A limit below
+        ``_courant_max`` of the stability length (the limit over ``_mech_courant``). A limit below
         the dt floor raises ``ExplicitDtCollapse`` (``_check_dt_floor``); ``_regrow_deformed_cfl``
         raises dt again once the element that set it is eroded. The last check's limits are kept
-        in ``_cfl_last`` for the progress diagnostics.
+        in ``_cfl_last`` for the progress diagnostics. ``h`` does not see that a mesh loses
+        stability as its elements change shape: ``_follow_element_shape`` then lowers
+        ``_mech_courant`` and ``_courant_max``, and dt is checked against them at once.
         See lessons L20261107-vzjs, L20261108-ywf2 and L20261119-0mzm.
         """
         h0 = self.__dict__.get("_cfl_h0")
@@ -1309,13 +1927,24 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         step = int(getattr(self, "_step_count", 0) or 0)
         if step % _CFL_REFRESH_INTERVAL != 0:
             return
-        h = self._min_current_dilatational_length(self._sim, displaced=True)
+        if self.parallel_run is None:
+            h = self._min_current_dilatational_length(self._sim, displaced=True)
+        else:
+            h = self.parallel_run.next_length
+            if h is None or not math.isfinite(h):
+                return
         if h is None or h <= 0.0:
             return
+        self._cut_to_deformed_cfl(h, step)
+        if self._follow_element_shape(h, step):
+            self._cut_to_deformed_cfl(h, step)
+
+    def _cut_to_deformed_cfl(self, h: float, step: int) -> None:
+        """Cut ``_dt_base`` to the limit at element length ``h`` once it is above ``_courant_max``."""
         limits = self._deformed_cfl_limits(h)
         self._cfl_last = limits
         dt_limit = limits.dt_limit
-        if self._dt_base * self._cfl_factor > _CFL_COURANT_MAX * dt_limit:
+        if self._dt_base * self._mech_courant > self._courant_max * dt_limit:
             self._check_dt_floor(dt_limit, lambda: self._deformed_cfl_source(h), bound="P-wave")
             logger.info(
                 "ExplicitDynamicStrategy: deformed-mesh CFL at step %d (h_min/h0 = %.3f): "
@@ -1326,6 +1955,138 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
                 dt_limit,
             )
             self._dt_base = float(dt_limit)
+
+    def _follow_element_shape(self, h: float, step: int) -> bool:
+        """Measure the stable Courant number again when the element shapes no longer vouch for it.
+
+        ``change`` (``shape_change_kernel``) is 1 when the mesh has the shape it had at the last
+        measurement, and the stable Courant number ``r`` has since fallen by less than that
+        factor. This is exact for a free element with one Gauss point, where the frequencies grow
+        with each stretch of the gradients; on assembled HEX8 meshes a search for the steepest
+        fall found ``change^0.9``. The running Courant number therefore lies below the current
+        ``r`` while ``change`` times it is not above the measured one. At the start value
+        ``0.9 r`` that is a shape change of 11 percent, at the largest value before a cut 3
+        percent, and more for a step further below ``r``, by ``cfl_factor`` or a numeric dt.
+
+        The new value may be above the last one, since a flattened element is more stable than a
+        cube, but never above that of the start mesh. It only lowers dt here; a higher value
+        delays the next cut. Returns whether a measurement was made. Collective.
+        """
+        if not math.isfinite(self._start_stable_courant):
+            return False
+        unit = self._cfl_dt_mech0 / self._cfl_start_courant * (h / self._cfl_h0)
+        change = self._element_shape_change(h)
+        if change * (self._dt_base / unit) <= self._shape_courant:
+            return False
+        previous = self._stable_courant
+        self._remeasure_stable_courant(unit, h)
+        logger.info(
+            "ExplicitDynamicStrategy: element shapes changed by a factor %.3f at step %d; the "
+            "deformed mesh is stable up to Courant number %.3f (before: %.3f), the P-wave step "
+            "uses %.3f and is cut above %.3f",
+            change,
+            step,
+            self._stable_courant,
+            previous,
+            self._mech_courant,
+            self._courant_max,
+        )
+        return True
+
+    def _element_shape_change(self, h: float) -> float:
+        """Largest change of element shape since the last measurement (``shape_change_kernel``).
+
+        ``h``: the smallest element length now. Read at the Gauss points of the stiffness, the only
+        places where its gradients enter; for HEX8 always the 2x2x2 rule, which also sees the
+        hourglass motion that a single point misses.
+        """
+        from tifem.Sim_managers.strategies._cfl_kernels import _HEX_DN, shape_change_kernel
+
+        sim = self._sim
+        gradients = self.__dict__.get("_shape_gradients")
+        if gradients is None:
+            rule = _HEX_DN if sim.ICON.shape[1] == 8 else sim.element.dN_qp.to_numpy()
+            gradients = self._shape_gradients = np.ascontiguousarray(rule, dtype=np.float64)
+        eroded, pressure_only = self._erosion_latch()
+        reference = self._shape_reference
+        change = float(
+            shape_change_kernel(
+                sim.position,
+                sim.Displacement if reference is None else reference,
+                sim.Displacement,
+                sim.ICON,
+                sim.ICON if eroded is None else eroded,
+                gradients,
+                reference is not None,
+                eroded is not None,
+                pressure_only,
+                h / self._shape_length,
+            )
+        )
+        if self.parallel_run is not None:
+            change = self.parallel_run.reduce("max", change)
+        return change
+
+    def _remeasure_stable_courant(self, unit: float, h: float) -> None:
+        """Measure the deformed mesh and make it the one the shapes are compared with.
+
+        ``unit`` is ``h / c`` [s] on the deformed mesh. With element erosion, which may leave
+        single elements, only the live elements are bounded one by one; no assembled frequency
+        exceeds theirs. The same bound serves when the device has no room. Without room for the
+        reference displacement the shapes stay compared with the start mesh, so that every check
+        past the first measurement measures again.
+        """
+        from tifem.Sim_managers.strategies import _stable_courant as courant
+
+        sim = self._sim
+        if self._shape_reference is None:
+            nnodes = int(sim.Displacement.shape[0])
+            if courant.room_on_every_rank(nnodes * 3 * 8, self.parallel_run):
+                self._shape_reference = _like_field(sim.Displacement)
+        eroding = getattr(self._erosion_assembly(), "_erosion", False) is True
+        value = None
+        if self._shape_reference is not None and not eroding:
+            value = self._assembled_courant(unit, displaced=True)
+        if value is None:
+            if not eroding and not self.__dict__.get("_element_limit_logged"):
+                self._element_limit_logged = True
+                logger.warning(
+                    "ExplicitDynamicStrategy: the largest frequency of the deformed mesh could "
+                    "not be estimated; the P-wave step uses the limit of a single free element."
+                )
+            value = self._free_element_courant(unit, self._start_card_moduli, displaced=True)
+        if not value > 0.0:
+            # A collapsed element: its length already takes dt to zero.
+            value = self._stable_courant
+        self._stable_courant = min(self._start_stable_courant, value)
+        if self._shape_reference is not None:
+            self._shape_reference.copy_from(sim.Displacement)
+            self._shape_courant = value
+            self._shape_length = float(h)
+
+    def _checkpoint_controls(self) -> dict[str, int | float | None]:
+        """The base controls plus the state of ``_follow_element_shape``, where it is active."""
+        controls = super()._checkpoint_controls()
+        if math.isfinite(self._start_stable_courant):
+            for name in ("_stable_courant", "_shape_courant", "_shape_length"):
+                controls[name] = getattr(self, name)
+        return controls
+
+    def _checkpoint_arrays(self) -> dict[str, np.ndarray]:
+        if self._shape_reference is None:
+            return {}
+        return {"stable_courant_displacement": self._shape_reference.to_numpy()}
+
+    def _restore_checkpoint_arrays(self, arrays: dict[str, np.ndarray]) -> None:
+        """Restore the displacement of the last measurement; without one it was the start mesh."""
+        reference = arrays.get("stable_courant_displacement")
+        if reference is None or not math.isfinite(self._start_stable_courant):
+            return
+        nnodes, dim = self._sim.Displacement.shape[0], self._sim.Displacement.n
+        if reference.shape != (nnodes, dim) or not np.all(np.isfinite(reference)):
+            raise ValueError("Checkpoint stable_courant_displacement does not fit the mesh")
+        self._shape_reference = _like_field(self._sim.Displacement)
+        self._shape_reference.from_numpy(reference)
 
     def _start_dt_floor(self) -> None:
         """Record the dt floor ``solver.time.min_dt_ratio`` x the initial ``_dt_base``."""
@@ -1363,6 +2124,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         Only the P-wave limit can fall below the dt floor: the reference diffusion limit is at
         least the initial dt, which is above the floor ``min_dt_ratio`` x the initial dt.
         """
+        if self.parallel_run is not None:
+            return (
+                f"The global minimum deformed element length is {h:.3e} m "
+                f"({h / self._cfl_h0:.3e} of the reference minimum)."
+            )
         sim = self._sim
         conn = np.asarray(sim.ICON.to_numpy())
         reference = np.asarray(sim.position.to_numpy(), dtype=float)
@@ -1398,6 +2164,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         if h0 is None:
             return
         h = self._min_current_dilatational_length(self._sim, displaced=True)
+        if self.parallel_run is not None:
+            # The smallest length of every rank; inf from a rank without a live element.
+            h = self.parallel_run.reduce("min", math.inf if h is None else h)
+            if not math.isfinite(h):
+                return
         if h is None or h <= 0.0:
             return
         limits = self._deformed_cfl_limits(h)
@@ -1421,8 +2192,12 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         ``sim.position``; ``sim.h_min`` wins when set. Per element it is the smaller of the
         shortest intra-element node distance (for quadratic elements the corner-to-midside
         distance) and the dilatational length of ``_characteristic_lengths``; the edge
-        alone overestimates the stable dt of skewed elements.
+        alone overestimates the stable dt of skewed elements. A table element whose cell has no
+        such length (the wedge) takes ``2 / omega_e`` of each element at unit wave speed
+        (``_table_cfl``); any other node count raises ``ValueError``.
         """
+        if X is None and getattr(self, "_parallel_h_min", None) is not None:
+            return self._parallel_h_min
         h = getattr(sim, "h_min", None)
         if isinstance(h, (int, float)) and h > 0.0:
             return float(h)
@@ -1447,7 +2222,20 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         if X.ndim != 2 or X.shape[0] == 0 or conn.ndim != 2 or conn.shape[0] == 0:
             return None
 
+        table = getattr(getattr(sim, "element", None), "table", None)
+        if table is not None and table.cell != "hex":
+            from tifem.Sim_managers.strategies._table_cfl import table_element_lengths
+
+            lengths = table_element_lengths(X, conn, table)
+            smallest = float(lengths.min())
+            return smallest if np.isfinite(smallest) and smallest > 0.0 else None
+
         nverts = conn.shape[1]
+        if nverts not in GEOMETRIC_LENGTH_NODES:
+            raise ValueError(
+                f"no element length is known for {nverts}-node elements, so no stable explicit "
+                f"step; elements with a length: {GEOMETRIC_LENGTH_NODES} nodes, and table elements"
+            )
         # Pairwise to keep memory O(n_elements).
         min_d2 = np.full(conn.shape[0], np.inf, dtype=float)
         for i in range(nverts):
@@ -1457,9 +2245,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
                 np.minimum(min_d2, d2, out=min_d2)
 
         char_len = _characteristic_lengths(X, conn)
-        if char_len is not None:
-            valid = np.isfinite(char_len) & (char_len > 0.0)
-            min_d2 = np.where(valid, np.minimum(min_d2, char_len * char_len), min_d2)
+        valid = np.isfinite(char_len) & (char_len > 0.0)
+        min_d2 = np.where(valid, np.minimum(min_d2, char_len * char_len), min_d2)
 
         min_d2_overall = float(min_d2.min())
         if not np.isfinite(min_d2_overall) or min_d2_overall <= 0.0:
@@ -1527,7 +2314,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
     ) -> float | None:
         """Return the pristine P-wave speed of a material object, or ``None``.
 
-        Moduli come from ``mat.StressModel.elastic`` or ``mat`` (Lame/mu, K/mu or
+        A built ``UserLaw_v1`` law gives its resolved ``wave_speed_bound``. Otherwise moduli
+        come from ``mat.StressModel.elastic`` or ``mat`` (Lame/mu, K/mu or
         E/nu, and kappa/mu for the Neo-Hookean law, whose reference P-wave speed is
         ``sqrt((kappa + 4 mu / 3) / rho)``); ``physical_rho`` (the card's ``Physical.rho``)
         is used only when the object has no density. Laws with fibre stiffening (HGO)
@@ -1538,7 +2326,12 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         rotations need no separate estimate.
         """
         from ticonstit.HyperElastic import HyperElasticNeoHookean
+        from ticonstit.user_law import CONTRACT
         from ticonstit.utils.elastic_tensor import max_wave_speed_bound
+
+        if getattr(mat, "contract", None) == CONTRACT:
+            # A Law card: the bound its resolved description declares.
+            return float(mat.wave_speed_bound)
 
         candidates = [mat]
         stress_model = getattr(mat, "StressModel", None)
@@ -1602,6 +2395,16 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         records it, and ``_step_end_time`` returns the event itself rather than ``t + dt``
         (which can miss it by an ulp whatever the float dt).
         """
+        dt = self._local_explicit_dt(t, dt_base)
+        run = self.parallel_run
+        if run is not None and run.options.debug:
+            run.status.check()
+            signature = (float(dt).hex(), self._landing)
+            if len(set(run.ctx.transport.allgather_object(signature))) != 1:
+                raise RuntimeError("ranks disagree on dt or landing")
+        return dt
+
+    def _local_explicit_dt(self, t, dt_base):
         self._landing = None
         if dt_base is None:
             self._refresh_deformed_cfl()
@@ -1664,6 +2467,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
     def _get_velocity_transition_windows(self) -> list[tuple[float, float]]:
         """Return active velocity-transition windows as ``(t_start, t_end)`` pairs."""
         bc_cfg = getattr(self.config, "boundary_conditions", None)
+        if self.parallel_run is not None:
+            bc_cfg = self.parallel_run.global_bcs
         if bc_cfg is None:
             return []
 
@@ -1857,6 +2662,52 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             sim.Update()
         elif hasattr(integrator, "Update"):
             integrator.Update()
+        if callable(getattr(type(integrator), "read_failed_return", None)):
+            self.__dict__.setdefault("_unread_steps", []).append((self._step_end_time(), self._dt))
+
+    def _failed_return_flags(self) -> tuple:
+        """The device flags of failed explicit GTN returns, for a kernel that reduces them."""
+        integrator = getattr(getattr(self, "_mech_op", None), "integrator", None)
+        if getattr(type(integrator), "explicit_return_flags", None) is None:
+            return ()
+        flags = integrator.explicit_return_flags()
+        return () if flags is None else (flags,)
+
+    def _read_failed_return(self) -> tuple[float, float, str] | None:
+        """End time, dt and report of the first unread step with a failed local GTN return.
+
+        ``None`` without one. One host read, and none when no step was taken since the last one.
+        """
+        steps, self._unread_steps = self.__dict__.get("_unread_steps"), []
+        if not steps:
+            return None
+        failure = self._mech_op.integrator.read_failed_return()
+        if failure is None:
+            return None
+        update, report = failure
+        return *steps[min(update, len(steps) - 1)], report
+
+    def _mark_steps_checked(self) -> None:
+        """Skip the next read: the caller has seen that no step since the last one failed."""
+        if self.__dict__.get("_unread_steps"):
+            self._unread_steps = []
+            self._mech_op.integrator.forget_updates()
+
+    def _check_steps(self) -> None:
+        """Stop when a step since the last check left a failed local GTN return.
+
+        The flags are read with the deformed-mesh CFL limit (every ``_CFL_REFRESH_INTERVAL``
+        steps) and before anything is written, since a read each step would leave the device idle.
+        The run may thus stop up to that many steps after the failure; the message names the step
+        that failed, and no output or checkpoint holds a later state.
+        """
+        steps = self.__dict__.get("_unread_steps") or [(self._time, self._dt)]
+        failure = self._read_failed_return()
+        if failure is None:
+            return
+        t, dt, report = failure
+        later = "" if t == steps[-1][0] else f" (found after the step to t={steps[-1][0]:.6g})"
+        self._mechanical_failure(f"Explicit step at t={t:.6g}, dt={dt:.6g}: {report}{later}")
 
     def _assemble_internal_forces(self) -> None:
         """Assemble the internal force from the PK1 stress."""
@@ -1880,6 +2731,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             self._subtract_explicit_loads()
         self._raise_on_gp_inversion(integrator)
 
+    def _mechanical_failure(self, message: str) -> None:
+        if self.parallel_run is None:
+            raise RuntimeError(message)
+        self.parallel_run.status.fail(message)
+
     def _raise_on_gp_inversion(self, integrator: Any) -> None:
         """Stop when the force pass met an inverted live Gauss point that erosion will not remove.
 
@@ -1891,8 +2747,8 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             return
         failure = integrator.gp_inversion_failure()
         if failure is not None:
-            raise RuntimeError(
-                f"{type(self).__name__}: explicit step {self._step_count + 1} "
+            self._mechanical_failure(
+                f"{type(self).__name__}: explicit step {self._step_number()} "
                 f"(t = {self._time + self._dt:.6g}, dt = {self._dt:.6g}): {failure}"
             )
 
@@ -1900,7 +2756,7 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         """Reset and return the local-update failure flags of an ungrouped operator's law.
 
         ``MechanicalOperatorPartial.explicit_local_failure_fields``: the ``EVP_Uni`` return-map
-        flag and counters, or the ``GTN_Uni`` rate-tangent flag. Empty for other operators.
+        flag and counters. Empty for other operators.
         """
         fields = getattr(self._mech_op, "explicit_local_failure_fields", None)
         flags = tuple(fields().values()) if callable(fields) else ()
@@ -1913,7 +2769,9 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
     def _raise_on_local_failure(self, t: float, flags: tuple) -> None:
         """Stop when a local constitutive update of the step failed (one scalar read per step).
 
-        Like an invalid kinematic state, the ungrouped step has no snapshot to retry from.
+        Like an invalid kinematic state, the ungrouped step has no snapshot to retry from; only
+        a Law card's step under cut-back is repeated (``_advance_law_step``), and its statuses
+        are read only when the flag is set.
         """
         if not flags:
             return
@@ -1927,8 +2785,23 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         index = first_failed_flag(flags, status)
         if index is None:
             return
-        failure = self._mech_op.explicit_local_failure_report(index)
-        raise RuntimeError(f"Explicit step at t={t:.6g}, dt={self._dt:.6g}: {failure}")
+        if self.__dict__.get("_law_retry_armed", False):
+            # A Law card under cut-back: a step whose failed points all ask for a retry is
+            # repeated with a shorter dt (``_advance_law_step``); otherwise it stops, and the
+            # report names a point that stops it.
+            from ticonstit.user_law import STATUS_RETRY
+
+            integrator = self._mech_op.integrator
+            statuses = integrator.failed_statuses()
+            if statuses == {STATUS_RETRY}:
+                raise _LawRetry(
+                    f"Explicit step at t={t:.6g}, dt={self._dt:.6g}: "
+                    f"{integrator.law_failure_report()}"
+                )
+            failure = integrator.law_failure_report(skip=(STATUS_RETRY,))
+        else:
+            failure = self._mech_op.explicit_local_failure_report(index)
+        self._mechanical_failure(f"Explicit step at t={t:.6g}, dt={self._dt:.6g}: {failure}")
 
     def _raise_on_kinematic_failure(self, t: float) -> None:
         """Stop when a checked stateless TL owner saw a nonpositive Jacobian or a nonfinite response.
@@ -1941,7 +2814,7 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             return
         status = self._mech_op.kinematic_status
         if status is not None and int(status[None]) != 0:
-            raise RuntimeError(
+            self._mechanical_failure(
                 f"Explicit step at t={t:.6g}, dt={self._dt:.6g}: the stateless "
                 "total-Lagrangian trial had invalid kinematics or nonfinite response"
             )
@@ -1949,10 +2822,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
     def _subtract_explicit_loads(self, *, nodal: bool = False) -> None:
         """Subtract the external loads from ``sim.Force``: ``F = F_int - F_ext``.
 
-        Follower pressure loads (current configuration) are always subtracted here. The nodal
-        loads (traction, body force) are subtracted only with ``nodal=True``: the mechanical
-        operator's ``assemble_residual`` already subtracts them from the same boundary context,
-        but a ``Force_update`` kernel (the explicit GTN integrators) assembles ``F_int`` alone.
+        Follower pressure loads (current configuration) are always subtracted here, without the
+        faces of deleted elements. The nodal loads (traction, body force) are subtracted only with
+        ``nodal=True``: the mechanical operator's ``assemble_residual`` already subtracts them from
+        the same boundary context, but a ``Force_update`` kernel (the explicit GTN integrators)
+        assembles ``F_int`` alone.
         """
         sim = self._sim
         bc_ctx = getattr(self.components, "bc_context", None)
@@ -2152,11 +3026,17 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         return contacts
 
     def _apply_predictor_velocity_bcs(self) -> None:
-        """Apply velocity constraints before the predictor (unless the sim owns ``Apply_BC``)."""
+        """Put the prescribed motion over the step on the velocity-driven DOFs for the predictor.
+
+        The velocity is the prescribed one at the start of the step and the acceleration its
+        mean rate over the step, so ``dt v + dt^2 a / 2 = dt (V_n + V_n+1) / 2``: exact for a
+        velocity that varies linearly within the step. The end-of-step velocity here would add
+        ``dt (V_n+1 - V_n)`` to the travel of every step. Skipped when the sim owns ``Apply_BC``.
+        """
         sim = self._sim
         if hasattr(sim, "Apply_BC"):
             return
-        self._apply_velocity_constraint_policy()
+        self._apply_velocity_constraint_policy(start_of_step=True)
 
     def _apply_displacement_bcs(self) -> None:
         """Apply prescribed displacement BCs after predictor step."""
@@ -2174,8 +3054,13 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             if contact.active:
                 contact.project_displacement(sim.Displacement)
 
-    def _apply_velocity_constraint_policy(self) -> bool:
-        """Apply velocity constraints; set constrained acceleration from the BC rate."""
+    def _apply_velocity_constraint_policy(self, *, start_of_step: bool = False) -> bool:
+        """Apply velocity constraints; set constrained acceleration from the BC rate.
+
+        The velocity is the end-of-step value ``xD``, or with ``start_of_step`` the value kept
+        by ``_update_bcs`` from before it moved the constraints to the end of the step. The
+        acceleration is ``(end - start) / dt`` in both cases.
+        """
         sim = self._sim
         constraints = self._get_constraints("velocity")
         if constraints is None or not hasattr(sim, "Velocity"):
@@ -2189,8 +3074,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         if prev_dev is not None and self._constraint_on_device("velocity"):
             from tifem.Sim_managers.strategies._explicit_kernels import (
                 constrained_rate_kernel,
+                constrained_value_kernel,
             )
 
+            if start_of_step:
+                constrained_value_kernel(sim.Velocity, constraints.mask, prev_dev)
             constrained_rate_kernel(
                 sim.Acceleration, constraints.mask, constraints.xD, prev_dev, self._dt
             )
@@ -2213,6 +3101,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
         x_prev = self._vel_bc_prev
         if x_prev is None:
             x_prev = x_curr
+
+        if start_of_step:
+            velocity = sim.Velocity.to_numpy()
+            velocity[mask] = x_prev[mask]
+            sim.Velocity.from_numpy(velocity)
 
         if hasattr(sim, "Acceleration") and hasattr(sim.Acceleration, "to_numpy"):
             acceleration = sim.Acceleration.to_numpy()
@@ -2309,16 +3202,16 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             sim.Acceleration.from_numpy(acceleration)
 
     def _resolve_old_state_pairs(self) -> list[tuple[str, str]]:
-        """Return old-state field pairs (fallback for test configs without full physics).
+        """Return the old-state field pairs archived at step acceptance.
 
-        The plasticity flags add only the rate-form eigenstrain pairs here (``EigTemp`` and,
-        for an orthotropic card on corotational TL, ``EigRot``): the other plastic archives
-        are implicit-only and never allocated on explicit dynamics.
+        The same pairs the allocator allocates: on explicit dynamics the rate-form plastic
+        archives are implicit-only, so a plastic card adds the rate-form eigenstrain pairs
+        (``EigTemp``, and ``EigRot`` for an orthotropic card on corotational TL) and a
+        finite-strain plastic law its ``be_t`` / ``ep_t`` history, which the next step starts
+        from. Test configs without physics fall back to the pairs the sim carries.
         """
-        from tifem.Sim_managers.allocation.field_registry import get_old_state_pairs
-
         try:
-            return get_old_state_pairs(self.config.physics, **_eigenstrain_pair_flags(self.config))
+            return _old_state_pairs(self.config)
         except AttributeError:
             sim = self._sim
             fallback_pairs: list[tuple[str, str]] = []
@@ -2365,7 +3258,10 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             integrator.commit_hourglass_state()
 
     def _get_output_fields(self) -> dict[str, np.ndarray]:
-        """Read requested outputs in original mesh order (``mesh_order_numpy``)."""
+        """Read requested outputs in original mesh order (``mesh_order_numpy``).
+
+        A Law card adds its committed state variables under their declared names.
+        """
         from tifem.Sim_managers.strategies._output_fields import (
             MECHANICS_OUTPUT_NAMES,
             mesh_order_numpy,
@@ -2386,4 +3282,11 @@ class ExplicitDynamicStrategy(SolveStrategyBase):
             if data is not None:
                 for alias in aliases:
                     fields[alias] = data
+        # A Law card's committed state, by the names its layout declares.
+        integrator = getattr(self._mech_op, "integrator", None)
+        state_names = getattr(integrator, "state_output_names", None)
+        if callable(state_names):
+            for name in state_names():
+                if self._wants_output(name):
+                    fields[name] = integrator.state_output(name)
         return fields

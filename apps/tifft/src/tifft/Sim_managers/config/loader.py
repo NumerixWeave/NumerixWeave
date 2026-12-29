@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from nw_capabilities.strict_yaml import load_yaml
 from tifft.Sim_managers.config.schema import SimConfig
 
 SUPPORTED_VERSIONS = {"1.0"}
@@ -39,7 +40,7 @@ class ConfigLoader:
 
         try:
             with open(path, encoding="utf-8") as f:
-                raw = yaml.safe_load(f)
+                raw = load_yaml(f.read())
         except yaml.YAMLError as e:
             raise ConfigError(f"Failed to parse YAML from {path}: {e}") from e
 

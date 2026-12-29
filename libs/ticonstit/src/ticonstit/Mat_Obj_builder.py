@@ -369,12 +369,17 @@ def _build_pf_models(
 
 @dataclass(frozen=True)
 class _BuildContext:
-    """Cross-family build knobs; ``Stress_Update_Flag`` is used by ``evp`` only."""
+    """Cross-family build knobs; ``Stress_Update_Flag`` is used by ``evp`` only.
+
+    ``gtn_coalesced_response`` is read by the classical ``gtn`` family only: what its implicit
+    return does with a coalesced point (``GTN_Uni.constitutive_model``).
+    """
 
     is_eng: int = 2
     Stress_Update_Flag: str = "Closest_Point_Projection"
     Use_Is: bool = False
     ti_type: Any = ti.f64
+    gtn_coalesced_response: str = "frozen"
 
 
 @dataclass(frozen=True)
@@ -450,12 +455,14 @@ def build_material(
     Stress_Update_Flag="Closest_Point_Projection",
     Use_Is: bool = False,
     ti_type=ti.f64,
+    gtn_coalesced_response: str = "frozen",
 ):
     """Build one constitutive object from a material dict.
 
     Routing: ``family=``, else ``m["family"]``, else block presence (``GTN`` ->
     gtn, ``Cohesive`` -> cohesive, ``HyperElastic`` -> hyperelastic, else evp).
-    Returns the family's native object type.
+    Returns the family's native object type. ``gtn_coalesced_response`` is the caller's choice
+    for coalesced points of a classical GTN card with the implicit update; other cards ignore it.
     """
     name = family if family is not None else _detect_family(m)
     try:
@@ -469,6 +476,7 @@ def build_material(
         Stress_Update_Flag=Stress_Update_Flag,
         Use_Is=Use_Is,
         ti_type=ti_type,
+        gtn_coalesced_response=gtn_coalesced_response,
     )
     return family_builder.build(m, ctx)
 
@@ -481,6 +489,7 @@ def build_materials(
     Stress_Update_Flag="Closest_Point_Projection",
     Use_Is: bool = False,
     ti_type=ti.f64,
+    gtn_coalesced_response: str = "frozen",
 ):
     """Build ``{material_id: object}``; each material routes independently unless ``family=``."""
     return {
@@ -491,6 +500,7 @@ def build_materials(
             Stress_Update_Flag=Stress_Update_Flag,
             Use_Is=Use_Is,
             ti_type=ti_type,
+            gtn_coalesced_response=gtn_coalesced_response,
         )
         for m in materials
     }
@@ -773,6 +783,7 @@ def _build_single_gtn(
     is_eng=2,
     Use_Is: bool = False,
     ti_type=ti.f64,
+    coalesced_response: str = "frozen",
 ):
     """Build one ``GTN_Uni.constitutive_model`` over the matrix law ``m["type"]``.
 
@@ -781,7 +792,10 @@ def _build_single_gtn(
     (``sig_N``, ``f_N_stress``, ``s_N_stress``) in the model and its palette group.
     ``local_tol_res`` / ``local_tol_inc`` set the law's local return tolerances (absent or
     ``None`` keeps the dtype defaults). A ``PF_model`` block is ignored here (no GTN+PF
-    coupling).
+    coupling). ``coalesced_response`` reaches the model for the implicit update without a
+    ``PF_model`` block; the rate-tangent update and phase-field cards keep the frozen point.
+    ``coalescence_drop_strain`` is the plastic strain over which a coalesced point then loses its
+    strength (absent keeps the law's default); a frozen point does not read it.
     """
     gtn_block = m["GTN"]
     params = _parse_gtn_block(gtn_block)
@@ -847,6 +861,9 @@ def _build_single_gtn(
             f"expected one of {sorted(_GTN_CORRECTOR_VALUES)}."
         )
 
+    if gtn_update_flag != "Implicit" or m.get("PF_model") is not None:
+        coalesced_response = "frozen"
+
     return gtn_constitutive_model(
         MaterialModel,
         is_eng,
@@ -866,6 +883,8 @@ def _build_single_gtn(
         param_palette=palette,
         tol_res=gtn_block.get("local_tol_res"),
         tol_inc=gtn_block.get("local_tol_inc"),
+        coalesced_response=coalesced_response,
+        coalescence_drop_strain=gtn_block.get("coalescence_drop_strain"),
         **stress_kwargs,
     )
 
@@ -1060,6 +1079,7 @@ def _build_gtn(m, ctx: _BuildContext):
         is_eng=ctx.is_eng,
         Use_Is=ctx.Use_Is,
         ti_type=ctx.ti_type,
+        coalesced_response=ctx.gtn_coalesced_response,
     )
 
 

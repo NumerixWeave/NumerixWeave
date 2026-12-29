@@ -15,11 +15,14 @@ from pathlib import Path
 from types import FrameType, ModuleType
 from typing import Any
 
+import yaml
 from pydantic import ValidationError
 
+from nw_capabilities.rank_launcher import add_launch_arguments, parse_launch, run_decomposed
 from tipf.Sim_managers.config.loader import ConfigError, ConfigLoader
 
 from .documents import APP_ID, DOCUMENT_VERSION, PROVIDER_REVISION, SCHEMA_ID
+from .results import STATUS_FILE
 from .runs import SUPPORTED_BACKENDS
 
 _EVENT_PREFIX = "NW_RUN_EVENT "
@@ -90,6 +93,7 @@ def _media_type(path: Path) -> str:
         ".json": "application/json",
         ".npz": "application/x-npz",
         ".pvd": "application/vnd.vtk.pvd+xml",
+        ".pvti": "application/vnd.vtk.pvti+xml",
         ".vti": "application/vnd.vtk.vti+xml",
     }.get(path.suffix.lower(), "application/octet-stream")
 
@@ -131,7 +135,8 @@ def _announce_artifacts(run_directory: Path, output_directory: Path) -> None:
         )
 
 
-def _initialize_taichi(backend: str, default_fp: str) -> ModuleType:
+def _initialize_taichi(backend: str, default_fp: str, require_backend: bool = False) -> ModuleType:
+    """``ti.init``; with ``require_backend`` it raises instead of falling back to the CPU."""
     import taichi as ti
 
     backend_map = {
@@ -141,7 +146,11 @@ def _initialize_taichi(backend: str, default_fp: str) -> ModuleType:
         "vulkan": ti.vulkan,
     }
     precision_map = {"f32": ti.f32, "f64": ti.f64}
-    ti.init(arch=backend_map[backend], default_fp=precision_map[default_fp])
+    ti.init(
+        arch=backend_map[backend],
+        default_fp=precision_map[default_fp],
+        enable_fallback=not require_backend,
+    )
     ti.set_logging_level("critical")
     return ti
 
@@ -174,11 +183,32 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("config", type=Path)
     parser.add_argument("--backend", required=True, choices=sorted(SUPPORTED_BACKENDS))
     parser.add_argument("--default-fp", required=True, choices=("f32", "f64"))
+    add_launch_arguments(parser)
     return parser
 
 
+def _run_ranks(args: argparse.Namespace) -> int:
+    staged = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    root = f"results/{staged['name']}"
+    return run_decomposed(
+        args,
+        app_id=APP_ID,
+        module="tipf.parallel",
+        transport=staged["parallel"].get("transport", "auto"),
+        artifacts=(
+            *((name, f"{root}/{file}") for file, (name, _) in _HANDOFF_NAMES.items()),
+            ("visualization", f"{root}/*.pvd"),
+            ("visualization", f"{root}/*.json"),
+            ("visualization", f"{root}/*.pvti"),
+        ),
+        media_type=_media_type,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    args = parse_launch(_parser(), argv)
+    if args.processes > 1:
+        return _run_ranks(args)
     config_path = args.config.resolve()
     run_directory = Path.cwd().resolve()
     taichi: ModuleType | None = None
@@ -204,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
 
         _progress(0.1, "initialization", f"Initializing Taichi {args.backend}/{args.default_fp}")
         try:
-            taichi = _initialize_taichi(args.backend, args.default_fp)
+            taichi = _initialize_taichi(args.backend, args.default_fp, args.require_backend)
         except Exception as exception:
             _diagnostic(
                 "tipf.run.initialization_failed",
@@ -247,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
                 exception,
             )
             return _EXIT_RUNTIME
+        (run_directory / STATUS_FILE).write_text('{"completed": true}\n', encoding="utf-8")
 
         _progress(
             0.95,

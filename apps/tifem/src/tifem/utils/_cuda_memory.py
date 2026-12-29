@@ -9,14 +9,22 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from pathlib import Path
 from typing import Any
+
+_DEVICE_ATTRIBUTE_INTEGRATED = 18  # CU_DEVICE_ATTRIBUTE_INTEGRATED of cuda.h
 
 
 def cuda_memory_info(*, library: Any = None) -> tuple[int, int] | None:
     """``(free, total)`` bytes from ``cuMemGetInfo`` in the context current on this thread.
 
     After ``ti.init(arch=ti.cuda)`` Taichi's context is current on the thread that initialised
-    it. ``free`` is device-wide, so it includes what other processes on the GPU hold.
+    it. ``free`` is device-wide, so it excludes what other processes on the GPU hold.
+
+    An integrated GPU (DGX Spark, Jetson) shares the system memory, and the driver counts only
+    its unused pages. The kernel gives up file-cache pages to an allocation, so there ``free``
+    is the larger of the driver's value and ``MemAvailable``; otherwise the answer would
+    depend on which files were read before the run.
 
     Returns ``None`` when the driver library cannot be loaded or initialised, when no context
     is current on this thread (a context is never created or borrowed here, since that would
@@ -40,7 +48,35 @@ def cuda_memory_info(*, library: Any = None) -> tuple[int, int] | None:
             return None
     except (AttributeError, OSError, TypeError, ValueError):
         return None
-    return int(free.value), int(total.value)
+    free_bytes, total_bytes = int(free.value), int(total.value)
+    if _is_integrated(lib):
+        free_bytes = max(free_bytes, min(_available_system_bytes(), total_bytes))
+    return free_bytes, total_bytes
+
+
+def _is_integrated(lib: Any) -> bool:
+    """Whether the current context's device shares the system memory; False when unknown."""
+    device = ctypes.c_int(0)
+    value = ctypes.c_int(0)
+    try:
+        if lib.cuCtxGetDevice(ctypes.byref(device)) != 0:
+            return False
+        if lib.cuDeviceGetAttribute(ctypes.byref(value), _DEVICE_ATTRIBUTE_INTEGRATED, device) != 0:
+            return False
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return value.value != 0
+
+
+def _available_system_bytes(path: str = "/proc/meminfo") -> int:
+    """``MemAvailable`` of Linux in bytes; 0 when it cannot be read."""
+    try:
+        for line in Path(path).read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
 
 
 def _load_cuda_driver() -> Any:

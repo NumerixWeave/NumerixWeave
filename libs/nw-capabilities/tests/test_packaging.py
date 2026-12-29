@@ -81,7 +81,7 @@ def test_base_and_server_dependency_metadata_are_isolated() -> None:
         assert dependency in server
 
 
-def test_applications_do_not_request_the_server_extra() -> None:
+def test_applications_do_not_request_the_server_extras() -> None:
     for pyproject in sorted((REPO_ROOT / "apps").glob("*/pyproject.toml")):
         project = _load_toml(pyproject)["project"]
         requirements = list(project.get("dependencies", ()))
@@ -96,7 +96,7 @@ def test_applications_do_not_request_the_server_extra() -> None:
                 for extra in (match.group(2) or "").split(",")
                 if extra.strip()
             }
-            assert name != DIST_NAME or "server" not in extras, pyproject
+            assert name != DIST_NAME or not extras & {"server", "mcp"}, pyproject
 
 
 @pytest.mark.parametrize("forbidden_dependency", ["tifem", "numerixweave-fem"])
@@ -145,7 +145,7 @@ def test_cli_help_does_not_import_the_server_stack() -> None:
         "    main(['--help'])\n"
         "except SystemExit as exc:\n"
         "    assert exc.code == 0\n"
-        f"loaded = [name for name in {SERVER_PACKAGES!r} if name in sys.modules]\n"
+        f"loaded = [name for name in {(*SERVER_PACKAGES, 'mcp')!r} if name in sys.modules]\n"
         "assert not loaded, loaded\n"
     )
     completed = _run([sys.executable, "-c", script], cwd=REPO_ROOT)
@@ -174,6 +174,7 @@ def test_wheel_installs_with_both_cli_entry_paths(tmp_path: Path) -> None:
         members = set(archive.namelist())
     assert "nw_capabilities/cli.py" in members
     assert "nw_capabilities/__main__.py" in members
+    assert "nw_capabilities/supported_studies.json" in members
 
     target = tmp_path / "installed"
     install = _run(

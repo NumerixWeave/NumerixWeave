@@ -72,6 +72,7 @@ def _probe(specification: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": True,
             "app_id": registration.app_id,
+            "label": registration.label,
             "descriptor": registration.descriptor.model_dump(mode="json"),
             "provider_factory_module": module_name,
             "provider_factory_qualname": qualname,

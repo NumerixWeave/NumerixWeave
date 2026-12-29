@@ -23,10 +23,13 @@ from nw_capabilities.experimental import (
     experimental_options_in_use,
 )
 from tipf.Sim_managers.config.schema import SimConfig
+from tisolvers.block_fallback import BlockFallback
 
 DEMO = Path(__file__).resolve().parents[5] / (
     "examples/pf/demos/05_binary_allen_cahn_mixed_bc_3d/config.yaml"
 )
+#: A model with a concentration field.
+KKS_DEMO = DEMO.parents[1] / "01a_three_phase_liquid_layer_gb_2d/config.yaml"
 
 
 class _ConfigWithMarkedOption(SimConfig):
@@ -72,7 +75,7 @@ def _run(cfg: SimConfig, directory: Path) -> list:
     manager.cfg = cfg
     manager._output_dir = directory
     manager._strategy = SimpleNamespace(step=lambda step: None)
-    manager._viz_output_manager = SimpleNamespace()
+    manager._viz_output_manager = SimpleNamespace(prepare=lambda: None)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         # The stub strategy returns no StepResult, so run() stops at the handoff step;
@@ -96,11 +99,18 @@ def test_run_without_experimental_options_neither_warns_nor_writes(tmp_path: Pat
     assert not (tmp_path / "run_metadata.json").exists()
 
 
-def _implicit(concentration_update: str, **extra: Any) -> dict[str, Any]:
-    return _raw(
-        solver={"kind": "implicit_fd", "implicit": {"concentration_update": concentration_update}},
-        **extra,
-    )
+def _implicit(concentration_update: str, demo: Path = KKS_DEMO, **extra: Any) -> dict[str, Any]:
+    raw = yaml.safe_load(demo.read_text(encoding="utf-8"))
+    implicit = {"concentration_update": concentration_update}
+    raw.update(solver={"kind": "implicit_fd", "implicit": implicit}, **extra)
+    return raw
+
+
+@pytest.mark.parametrize("value", ["subcycled", "linearly_implicit"])
+def test_concentration_updates_need_a_model_with_a_concentration(value: str) -> None:
+    with pytest.raises(ValidationError, match="needs a model with a concentration field"):
+        SimConfig.model_validate(_implicit(value, DEMO, allow_experimental=True))
+    SimConfig.model_validate(_implicit("explicit", DEMO))
 
 
 def test_linearly_implicit_concentration_update_needs_the_opt_in() -> None:
@@ -113,6 +123,28 @@ def test_linearly_implicit_concentration_update_needs_the_opt_in() -> None:
     assert experimental_options_in_use(cfg) == (
         "solver.implicit.concentration_update='linearly_implicit'",
     )
+
+
+def test_the_staggered_fallback_is_refused_by_name() -> None:
+    raw = _implicit("explicit", allow_experimental=True)
+    raw["solver"]["implicit"]["fallback"] = {"kind": "none"}
+    fallback = SimConfig.model_validate(raw).solver.implicit.fallback
+    assert fallback.settings() == BlockFallback()
+
+    raw["solver"]["implicit"]["fallback"] = {"kind": "staggered"}
+    with pytest.raises(ValidationError, match="the concentration follows after it") as caught:
+        SimConfig.model_validate(raw)
+    assert caught.value.errors()[0]["loc"] == ("solver", "implicit", "fallback")
+
+    raw["solver"]["implicit"]["fallback"] = {"resume": 1.0}
+    with pytest.raises(ValidationError, match=r"resume must be in \[0, 1\)"):
+        SimConfig.model_validate(raw)
+
+
+def test_the_default_fallback_needs_no_opt_in() -> None:
+    raw = _implicit("explicit")
+    raw["solver"]["implicit"]["fallback"] = {"kind": "none"}
+    assert experimental_options_in_use(SimConfig.model_validate(raw)) == ()
 
 
 @pytest.mark.parametrize("value", ["explicit", "subcycled"])

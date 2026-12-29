@@ -1,7 +1,7 @@
 # Transport contract
 
 A transport moves typed buffers between the ranks of one job and runs the small collectives
-that the status check and the host reductions need. It knows nothing about fields or
+that the status check and the reductions of host values need. It knows nothing about fields or
 schedules: an exchange schedule packs field rows or planes into buffers, posts them, waits,
 and unpacks. The normative text is the module docstring of `tidist.transport.base`; this page
 summarises it.
@@ -133,14 +133,16 @@ waiting on it fail at their timeout, or at once where the transport sees the con
 | `serial` | `SerialTransport` | R = 1; self-messages only |
 | `loopback` | `LoopbackTransport` | one duplex pipe per rank pair, a sender and a receiver thread per peer (no deadlock on large two-way messages); detects a closed peer at once |
 | `host` (gloo) | `GlooTransport` | torch.distributed; joins or creates the default group, then uses two private gloo groups for exchanges and collectives |
-| `host` (MPI) | `MpiTransport` | mpi4py; two duplicated communicators; checks `MPI_TAG_UB`; chunks messages above 2³⁰ elements; waits poll `Testall` so they can time out |
+| `host` (MPI) | `MpiTransport` | mpi4py; two duplicated communicators; checks `MPI_TAG_UB`; chunks messages above 2³⁰ elements; waits poll `Testall` so they can time out, without a sleep for the first 0.1 ms, then sleeping a tenth of the time already waited, at most 10 ms |
 | `nccl` | `NcclTransport` | Torch CUDA tensors on device 0 over a private NCCL group, collectives on a private gloo group; see below |
 | `nccl_native` (experimental) | `NativeNcclTransport` | Taichi CUDA ndarrays over direct NCCL calls (loadable `libnccl.so.2`), MPI for bootstrap, control collectives and abort; see [Native NCCL pilot](#native-nccl-pilot) |
 | (test form of `nccl`) | `TorchTensorTransport(device="cpu")` | the `nccl` code path with CPU tensors over gloo, name `torch_gloo`; for tests without a GPU |
 | `cuda_mpi` | `CudaMpiTransport` | reserved slot; construction raises `TransportUnavailable` |
 
 The host transports over torch.distributed and `nccl` share their process-group set-up,
-collectives and teardown (`tidist.transport.torchdist.TorchDistributedTransport`).
+collectives and teardown (`tidist.transport.torchdist.TorchDistributedTransport`). Their
+`allgather_object` sends a pickled object of up to 1024 bytes with its length in one gloo gather;
+when any rank's object is larger, a second gather carries the objects.
 
 ## The `nccl` transport
 
@@ -157,8 +159,9 @@ collectives and teardown (`tidist.transport.torchdist.TorchDistributedTransport`
   pair issue in that order, so the n-th send to a peer matches its n-th receive, and the two
   faces of a two-rank periodic slab stay apart. Zero-element messages are skipped; messages
   to the rank itself are a device copy on the default stream.
-- **Collectives** (status checks, the host reductions of `CommReductions`) run on a private
-  gloo group and never touch the device.
+- **Host collectives** (status checks, the reductions of host values of `CommReductions`) run on a
+  private gloo group and never touch the device. Reductions of field entries run on the NCCL group
+  ([Lane allreduce](allreduce.md)).
 - **Fences.** `stream` (default) or `sync`, from `fence=` or `NW_TIDIST_NCCL_FENCE`; see
   [Fences](#fences). `stream` relies on Taichi launching on the legacy default stream, which
   Torch also uses by default: a `post` or a `wait` inside `torch.cuda.stream(...)` raises
@@ -173,8 +176,9 @@ collectives and teardown (`tidist.transport.torchdist.TorchDistributedTransport`
   CUDA device and has NCCL, that `taichi.__version__` is `(1, 7, 4)` (the stream and
   pointer behaviour the transport relies on; NW_Engine wheels report this version) and
   that Taichi was initialised with `arch=ti.cuda`,
-  and that the current stream is the default one. If any rank fails, every rank raises the
-  same `TransportUnavailable`, naming each rank's reason, before any device buffer exists.
+  that the current stream is the default one and, under the `stream` fence, that the engine does
+  not report another launch stream. The ranks also compare their GPUs. If any rank fails, or two
+  ranks have the same GPU, every rank raises the same `TransportUnavailable`, naming each rank's reason, before any device buffer exists.
   Then the NCCL group is created and its communicator set up with one all-reduce.
 
 Order in an entry point: `tidist.device.bind_from_environment()`, then
@@ -241,7 +245,8 @@ export, and loadable `libnccl.so.2`. Set `NW_TIDIST_NCCL_LIB` to an explicit
 library if needed. Taichi records a pack-ready event on its legacy stream; a
 separate nonblocking CUDA stream waits for it and runs grouped NCCL operations.
 The host polls the completion event and the communicator's asynchronous error
-state in `wait`. This first version has no background watchdog, and timeout
+state in `wait`, without a sleep for the first 2 ms, then sleeping a tenth of the
+time already waited, at most 1 ms. This first version has no background watchdog, and timeout
 polling does not bound blocking communicator initialization or the native
 enqueue itself; keep the MPI/job wall-time guard. It does not silently fall
 back to Torch. The inner field path does not copy to host; the explicitly

@@ -13,6 +13,8 @@ from tifem.capabilities import runner
 from tifem.capabilities.provider import TifemCapabilityProvider
 from tifem.capabilities.runs import RunPreparationError
 
+from ._block import stretched_block, write_block, write_case
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DEMO = REPO_ROOT / "examples" / "fem" / "demos" / "00_elastic_smoke" / "config.yaml"
 PREFIX = "NW_RUN_EVENT "
@@ -71,12 +73,66 @@ def test_prepare_run_is_argv_based_traceable_and_contained(
     assert staged["output"]["directory"] == "results"
     assert staged["restart"]["checkpoint_directory"] == "checkpoints"
     assert all(not Path(item.target).is_absolute() for item in spec.staging)
+    # A default written here would count as set by the deck in the quasi-static thermal stagger.
+    authored = _document().authored["solver"].get("mechanical", {})
+    for key in ("nk_krylov_maxiter", "atol"):
+        assert (key in staged["solver"]["mechanical"]) == (key in authored)
     assert {item.name for item in spec.artifacts} == {
         "results",
         "element-dumps",
         "checkpoints",
         "diagnostics",
     }
+
+
+def test_prepare_run_checks_the_files_of_every_damage_seed(tmp_path: Path) -> None:
+    mesh = tmp_path / "block.inp"
+    mesh.touch()
+    document = _document()
+    authored = yaml.safe_load(
+        (REPO_ROOT / "examples/fem/demos/14_expdyn_jc_pff_seeded_penny/config.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    authored["mesh"]["file"] = str(mesh)
+    seeds = authored["physics"]["damage"]["initial_damage"]
+    seeds.append({"type": "voxel", "path": "missing.npz", "origin": [0, 0, 0], "spacing": 1.0})
+
+    with pytest.raises(RunPreparationError, match="run inputs are missing") as raised:
+        _provider().prepare_run(document.model_copy(update={"authored": authored}))
+
+    assert [item.pointer for item in raised.value.diagnostics] == [
+        f"/physics/damage/initial_damage/{len(seeds) - 1}/path"
+    ]
+
+
+def test_a_restart_reads_a_folder_and_every_other_input_a_file(tmp_path: Path) -> None:
+    write_block(tmp_path / "block.inp")
+    (tmp_path / "checkpoints/step_00000001").mkdir(parents=True)
+    (tmp_path / "meshes").mkdir()
+
+    def prepare(mesh: str, restart_from: str):
+        case = {**stretched_block(mesh), "restart": {"restart_from": restart_from}}
+        file = write_case(tmp_path, case)
+        source = DocumentSource(format=SourceFormat.YAML, path=str(file))
+        provider = TifemCapabilityProvider(repository_root=tmp_path)
+        parsed = provider.parse(file.read_bytes(), source)
+        assert parsed.document is not None
+        inputs = provider.normalize(parsed.document).model_extra["resource_resolutions"]
+        there = {item["pointer"]: item["exists"] for item in inputs}
+        return there, lambda: provider.prepare_run(parsed.document)
+
+    there, start = prepare("block.inp", "checkpoints")
+    assert there == {"/mesh/file": True, "/restart/restart_from": True}
+    config = next(item for item in start().staging if item.action is StagingAction.WRITE)
+    staged = yaml.safe_load(config.content)
+    assert staged["restart"]["restart_from"] == str((tmp_path / "checkpoints").resolve())
+
+    there, start = prepare("meshes", "block.inp")
+    assert there == {"/mesh/file": False, "/restart/restart_from": False}
+    with pytest.raises(RunPreparationError, match="run inputs are missing") as raised:
+        start()
+    assert {item.pointer for item in raised.value.diagnostics} == set(there)
 
 
 def test_prepare_run_rejects_unsupported_backend(

@@ -5,8 +5,10 @@ restarts with steepest descent on a non-descent direction and every
 ``restart_period`` iterations.
 """
 
+import math
 from typing import Any
 
+import numpy as np
 import taichi as ti
 
 from .base import NonlinearBase, NonlinLayout
@@ -20,7 +22,15 @@ class FRNCGOptimizer(NonlinearBase):
 
     With ``use_ad=True`` in :meth:`set_objective`, ``x`` and ``loss`` must be
     created with ``needs_grad=True``.
+
+    With a ``space`` (:class:`~tisolvers.utils.collective.CollectiveSpace`) the vectors are the
+    rank-local storage; every inner product and the objective cover the owned entries of all
+    ranks once, so every rank takes the same steps. A rank may own no entry. See
+    :meth:`~tisolvers.nonlinear.base.NonlinearBase.set_objective` for what the closures then do.
+    What a solve leaves in the entries of ``x`` that a rank does not own is unspecified.
     """
+
+    ROUTES_COLLECTIVE_SPACE = True
 
     def __init__(
         self,
@@ -37,17 +47,25 @@ class FRNCGOptimizer(NonlinearBase):
         name: str = "FR_NCG",
         *,
         reductions=None,
+        space=None,
     ):
-        """``restart_period`` defaults to ``total_dof // 10`` clamped to ``[10, 50]``; only ``"armijo"`` line search."""
+        """``restart_period`` defaults to ``total_dof // 10`` clamped to ``[10, 50]``; only ``"armijo"`` line search.
+
+        On a ``space`` that owns a part of the entries the default counts the unknowns of all
+        ranks. It is taken in the solve, and ``self.restart_period`` stays ``None``.
+        """
         super().__init__(
             layout=layout,
             dtype=dtype,
             reduction_mode=reduction_mode,
             name=name,
             reductions=reductions,
+            space=space,
         )
+        self._dot_space = self._owned_space
 
-        assert line_search == "armijo", "Only Armijo line search currently supported"
+        if line_search != "armijo":
+            self._refuse(AssertionError("Only Armijo line search currently supported"))
 
         self.line_search = line_search
         self.armijo_c1 = armijo_c1
@@ -56,16 +74,35 @@ class FRNCGOptimizer(NonlinearBase):
         self.max_ls_iters = max_ls_iters
         self.tol_grad = tol_grad
 
-        # Default restart period: problem size / 10, capped at 50
-        if restart_period is None:
-            restart_period = min(max(layout.total_dof() // 10, 10), 50)
+        if restart_period is None and not self._owned_only:
+            restart_period = self._default_restart_period(layout.total_dof())
         self.restart_period = restart_period
+        self._global_restart_period = None
+        # A squared norm below this has lost digits, or all of them, and cannot be divided by.
+        self._smallest_norm_sq = float(
+            np.finfo(np.float32 if self._reduce_dtype == ti.f32 else np.float64).tiny
+        )
 
         self.x = None
         self.g = None
         self.loss = None
 
         self.alpha_prev = alpha_init
+
+    @staticmethod
+    def _default_restart_period(dofs: int) -> int:
+        """Problem size / 10, between 10 and 50."""
+        return min(max(dofs // 10, 10), 50)
+
+    def _restart_every(self) -> int:
+        """The restart period; the first call of a solve may be a collective."""
+        if self.restart_period is not None:
+            return self.restart_period
+        if self._global_restart_period is None:
+            self._global_restart_period = self._default_restart_period(
+                self._owned_space.global_size()
+            )
+        return self._global_restart_period
 
     def allocate_workspace(self):
         self.d = self.build_field("d")
@@ -75,10 +112,11 @@ class FRNCGOptimizer(NonlinearBase):
         self.place_fields(self.d, self.g_old, self.x_trial)
 
         self._ensure_open_builder()
-        self.g_norm_sq = ti.field(dtype=self.dtype, name=f"{self.name}_g_norm_sq")
-        self.g_old_norm_sq = ti.field(dtype=self.dtype, name=f"{self.name}_g_old_norm_sq")
+        # In the reduction dtype: the square of an f32 gradient can leave the range of f32.
+        self.g_norm_sq = ti.field(dtype=self._reduce_dtype, name=f"{self.name}_g_norm_sq")
+        self.g_old_norm_sq = ti.field(dtype=self._reduce_dtype, name=f"{self.name}_g_old_norm_sq")
         self.beta_fr = ti.field(dtype=self.dtype, name=f"{self.name}_beta_fr")
-        self.g_dot_d = ti.field(dtype=self.dtype, name=f"{self.name}_g_dot_d")
+        self.g_dot_d = ti.field(dtype=self._reduce_dtype, name=f"{self.name}_g_dot_d")
 
         self.builder.place(self.g_norm_sq, self.g_old_norm_sq, self.beta_fr, self.g_dot_d)
 
@@ -93,7 +131,7 @@ class FRNCGOptimizer(NonlinearBase):
         self.loss[None] = 0.0
         assert self._eval_objective is not None, "Objective not set"
         self._eval_objective()
-        return float(self.loss[None])
+        return self._global_value(self.loss)
 
     def _eval_f_at(self, x_field) -> float:
         """Objective at ``x_field``; ``self.x`` is restored afterwards (``tmp`` is the backup)."""
@@ -135,14 +173,27 @@ class FRNCGOptimizer(NonlinearBase):
         for I in ti.grouped(d):
             d[I] = -g[I]
 
+    def _restart_direction(self) -> float:
+        """``d = -g``; returns ``g^T d = -||g||^2`` from the norm that the step has reduced."""
+        self._steepest_descent_direction(self.d, self.g)
+        return -self.g_norm_sq[None]
+
     def _compute_fr_coefficient(self) -> float:
-        """``beta = ||g_k||^2 / ||g_{k-1}||^2`` (0 when the old norm is below 1e-14)."""
+        """``beta = ||g_k||^2 / ||g_{k-1}||^2``, or 0 where the quotient has no meaning: the old
+        square is zero, below the normal numbers or not finite, or the quotient is not finite.
+
+        No other cutoff: the size of a gradient depends on the units of the energy.
+        """
         self.dot_into(self.g_norm_sq, self.g, self.g)
 
         g_norm_sq_val = self.g_norm_sq[None]
         g_old_norm_sq_val = self.g_old_norm_sq[None]
 
-        beta = 0.0 if g_old_norm_sq_val < 1e-14 else g_norm_sq_val / g_old_norm_sq_val
+        beta = 0.0
+        if self._smallest_norm_sq <= g_old_norm_sq_val < math.inf:
+            beta = g_norm_sq_val / g_old_norm_sq_val
+        if not math.isfinite(beta):
+            beta = 0.0
 
         self.beta_fr[None] = beta
         return beta
@@ -194,12 +245,12 @@ class FRNCGOptimizer(NonlinearBase):
 
     def step(self, iter_num: int) -> dict[str, Any]:
         """One FR-NCG iteration; ``iter_num`` drives the periodic restart. Returns a diagnostics dict."""
+        self._admit_step()
+        restart_every = self._restart_every()
         f0 = self._eval_f()
         self._eval_g()
 
-        is_first_or_restart = iter_num == 0 or (
-            self.restart_period > 0 and iter_num % self.restart_period == 0
-        )
+        is_first_or_restart = iter_num == 0 or (restart_every > 0 and iter_num % restart_every == 0)
 
         restarted = False
         restart_reason = None
@@ -208,12 +259,12 @@ class FRNCGOptimizer(NonlinearBase):
         g_dot_d_val = None
 
         if is_first_or_restart:
-            self._steepest_descent_direction(self.d, self.g)
+            # The slope of this step, and the denominator of the next coefficient.
+            self.dot_into(self.g_norm_sq, self.g, self.g)
+            g_dot_d_val = self._restart_direction()
             restarted = True
             restart_reason = "first_iter" if iter_num == 0 else "periodic"
             beta = 0.0
-            self.dot_into(self.g_dot_d, self.g, self.d)
-            g_dot_d_val = self.g_dot_d[None]
         else:
             beta = self._compute_fr_coefficient()
 
@@ -221,17 +272,13 @@ class FRNCGOptimizer(NonlinearBase):
 
             is_descent, g_dot_d_val = self._check_descent_direction()
             if not is_descent:
-                self._steepest_descent_direction(self.d, self.g)
+                g_dot_d_val = self._restart_direction()
                 restarted = True
                 restart_reason = "non_descent"
                 beta = 0.0
-                self.dot_into(self.g_dot_d, self.g, self.d)
-                g_dot_d_val = self.g_dot_d[None]
 
         if g_dot_d_val >= 0:
-            self._steepest_descent_direction(self.d, self.g)
-            self.dot_into(self.g_dot_d, self.g, self.d)
-            g_dot_d_val = self.g_dot_d[None]
+            g_dot_d_val = self._restart_direction()
             restarted = True
             restart_reason = "emergency_descent"
             beta = 0.0
@@ -243,9 +290,7 @@ class FRNCGOptimizer(NonlinearBase):
         ls_accepted = ls_result["accepted"]
 
         if not ls_accepted:
-            self._steepest_descent_direction(self.d, self.g)
-            self.dot_into(self.g_dot_d, self.g, self.d)
-            g_dot_d_val = self.g_dot_d[None]
+            g_dot_d_val = self._restart_direction()
             ls_result = self._armijo_line_search(f0, g_dot_d_val)
 
             alpha = ls_result["alpha"]
@@ -296,21 +341,42 @@ class FRNCGOptimizer(NonlinearBase):
         """Run FR-NCG from ``x`` (updated in place).
 
         ``tol`` is the gradient-norm tolerance (default ``tol_grad``); ``tol_f`` an
-        optional relative objective-change tolerance.
+        optional relative objective-change tolerance. With a ``space`` every rank passes the
+        same options (``verbose`` and ``log_every`` may differ); a difference raises
+        ``CollectiveFailure`` on every rank before the first evaluation.
 
         Returns:
             dict with ``status`` (``"converged"``, ``"converged_f"``, ``"max_iters"``,
             ``"line_search_failed"``), ``iters``, ``f``, ``grad_norm``,
             ``total_ls_iters``, ``num_restarts``, ``history`` (verbose only).
         """
+        tol = tol if tol is not None else self.tol_grad
+
+        def check():
+            if verbose and log_every < 1:
+                raise ValueError(f"log_every must be at least 1, got {log_every!r}")
+
+        self._admit_solve(
+            check,
+            fields={"x": x, "g": g, "loss": loss},
+            verbose=verbose,
+            armijo_c1=self.armijo_c1,
+            armijo_rho=self.armijo_rho,
+            alpha_init=self.alpha_init,
+            restart_period=self.restart_period,
+            max_ls_iters=self.max_ls_iters,
+            max_iters=max_iters,
+            tol=tol,
+            tol_f=tol_f,
+            max_consecutive_failures=max_consecutive_failures,
+        )
         self.x = x
         self.g = g
         self.loss = loss
 
         self.finalize()
 
-        tol = tol if tol is not None else self.tol_grad
-
+        self._global_restart_period = None
         self.reset()
 
         consecutive_failures = 0
@@ -321,7 +387,11 @@ class FRNCGOptimizer(NonlinearBase):
         f_old = None
 
         for i in range(max_iters):
-            diags = self.step(i)
+            self._solving = True
+            try:
+                diags = self.step(i)
+            finally:
+                self._solving = False
 
             total_ls_iters += diags["ls_iters"]
             if diags["restarted"]:

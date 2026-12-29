@@ -3,8 +3,9 @@
 The implicit corotational route with the implicit (Aravas) return and the standard hooks
 arms the tangent at build. Every setting the tangent does not differentiate is refused with
 its reason before any kernel compiles: another formulation, no stress terms, no committed
-history (explicit analysis), the rate-tangent update, a hook whose derivatives the law does
-not know. The explicit GTN classes keep refusing.
+history (explicit analysis), the rate-tangent update (which the schema refuses first on an
+implicit route), a hook whose derivatives the law does not know. The explicit GTN classes
+keep refusing.
 """
 
 import gc
@@ -82,10 +83,17 @@ def test_gtn_local_return_tolerances_reach_the_bound_law(tmp_path):
     del step, law
 
 
-def test_rate_tangent_update_is_refused_at_build(tmp_path):
+def test_rate_tangent_update_is_refused_by_the_schema(tmp_path):
+    """The schema refuses the rate tangent on every implicit route, before any build.
+
+    The integrator keeps its own refusal for a law whose flag is flipped after the build (see
+    ``test_gtn_integrator_reports_why_a_setting_is_not_covered``).
+    """
+    from tifem.Sim_managers.config.schema import SimConfig
+
     raw = _raw(tmp_path, "consistent", update_flag="rate_tangent")
-    with pytest.raises((NotImplementedError, RuntimeError), match="not the implicit return map"):
-        hw.build(raw)
+    with pytest.raises(ValueError, match="update_flag='rate_tangent' requires"):
+        SimConfig(**raw)
 
 
 def test_explicit_gtn_is_refused_by_the_schema(tmp_path):

@@ -17,6 +17,11 @@ class BCContext:
     # (``subtract_from_internal_force``); kept out of ``loads``, whose f_ext the implicit
     # operators assemble.
     explicit_loads: list[ExternalLoadBase] | None = None
+    # What each boundary condition and load of the configuration was resolved to, in
+    # configuration order (``BCContextFactory.create``): the node ids, or for a pressure the
+    # load whose ``faces`` it acts on. A checkpoint records their digests, since region names do
+    # not identify their members; ``None`` for a run without checkpoints.
+    bindings: tuple[dict[str, Any], ...] | None = None
 
     def build(self, state: Any) -> None:
         if self.constraints is not None:

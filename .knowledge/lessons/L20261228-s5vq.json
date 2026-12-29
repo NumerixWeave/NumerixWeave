@@ -1,0 +1,33 @@
+{
+  "id": "L20261228-s5vq",
+  "date_found": "2026-12-25",
+  "date_fixed": "2026-12-26",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.GTN_Uni",
+    "file": "libs/ticonstit/src/ticonstit/GTN_Uni.py",
+    "symbol": "constitutive_model._Implicit_impl",
+    "line_hint": "small_inc: a small Newton increment is judged at the top of the next pass"
+  },
+  "found_by": {
+    "type": "user report",
+    "trigger": "Quasi-static GTN runs with large strain steps: a laterally held bar strained by 0.0337 in one step was accepted at 9075 MPa with a falling matrix plastic strain."
+  },
+  "symptom": "The implicit GTN return reported convergence for stresses far outside the yield surface. The returned stress and porosity did not belong to the returned strain increments, and with a single GTN material the step was accepted because nothing read the convergence flag.",
+  "root_cause": "The loop stopped on a small Newton increment alone. It had then already moved the increments, so p, q and f came from the iterate before the last update while the matrix strain and its rate came from the one after it. The residual of the final state was never evaluated. A small increment measures the error only where Newton contracts.",
+  "fix": "A small increment only marks the state it leads to. The next pass evaluates p, q, f, the matrix strain, its rate and both residuals at that one state and accepts it if the residuals are small against their own terms. A root with falling matrix strain is refused. TiFEM reads the flag on every implicit GTN route and cuts or stops the step.",
+  "prevention": "Every exit of a local Newton loop must return quantities evaluated at one iterate, and its residual must have been tested at that iterate. Check returned states outside the code, in NumPy, against yield surface, flow rule, elastic relation and work balance over random strain sizes up to large steps, and check that the caller acts on the flag: libs/ticonstit/tests/integration/gtn/test_implicit_return_acceptance.py.",
+  "references": {
+    "commit": "2fca625d3",
+    "issue": "",
+    "pr": "1525",
+    "plan": ""
+  },
+  "related": [
+    "L20261103-gtnf"
+  ],
+  "notes": ""
+}

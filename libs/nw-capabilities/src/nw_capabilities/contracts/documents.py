@@ -32,7 +32,7 @@ DEFAULT_AMBIGUITY_THRESHOLD = 0.15
 
 
 class SourceFormat(str, Enum):
-    """On-disk document formats. Closed vocabulary."""
+    """Document formats. An application takes only those in its ``document_formats``."""
 
     YAML = "yaml"
     JSON = "json"

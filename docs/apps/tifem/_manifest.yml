@@ -28,6 +28,7 @@ authored_scope:
   - docs/apps/tifem/workflows/eos-energy.md
   - docs/apps/tifem/workflows/forward-euler-damage-subcycling.md
   - docs/apps/tifem/workflows/phase-field-families.md
+  - docs/apps/tifem/workflows/quadrature-tangent.md
 source_methods:
   - Python AST signature inventory
   - direct source reads

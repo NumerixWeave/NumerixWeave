@@ -1,0 +1,34 @@
+{
+  "id": "L20261228-q8p7",
+  "date_found": "2026-12-27",
+  "date_fixed": "2026-12-27",
+  "date_found_precision": "exact",
+  "date_fixed_precision": "exact",
+  "location": {
+    "area": "lib",
+    "package": "ticonstit",
+    "module": "ticonstit.PFF.UniPF_Frac",
+    "file": "libs/ticonstit/src/ticonstit/PFF/UniPF_Frac.py",
+    "symbol": "UniPF_Frac.ddomega_a1",
+    "line_hint": "numpp = m (m - 1) num / (omd * omd) with omd = max(1 - d, 1e-30)"
+  },
+  "found_by": {
+    "type": "E2E demo",
+    "trigger": "Demo fem/14 in f32 stopped in its first steps."
+  },
+  "symptom": "A TiFEM phase-field run in f32 stopped in its first steps once elements were fully cracked at every point. The same run in f64 was fine.",
+  "root_cause": "The second derivative of the degradation divided by omd * omd, where omd = max(1 - d, 1e-30) guards against division by zero. At d = 1 the square is 1e-60, which is 0 in f32, and the numerator is 0 too, so the result is 0/0 = NaN. The guard is representable in f32, its square is not.",
+  "fix": "The division is gone: numpp = m (m - 1) omd^(m - 2).",
+  "prevention": "A guard protects only the expression it is used in. Check every power and product of a guarded value in the narrowest dtype: 1e-30 squared is zero in f32. Prefer an algebraic form without the division over a guard. Test derivatives in f32 exactly at the limit point and one rounding beside it against an f64 host reference: libs/ticonstit/tests/regression/test_degradation_second_derivative_f32.py.",
+  "references": {
+    "commit": "17e30be50",
+    "issue": "",
+    "pr": "1526",
+    "plan": ""
+  },
+  "related": [
+    "L120",
+    "L121"
+  ],
+  "notes": ""
+}

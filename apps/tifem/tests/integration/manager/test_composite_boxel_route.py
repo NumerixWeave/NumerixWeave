@@ -160,10 +160,9 @@ def test_mode_one_path_follows_the_laminate_closed_form(
     # softening outweighs the decayed shear stiffness). Its point-Jacobi contribution is |K_ii|,
     # so the diagonal preconditioner never sees the negative value (floored at 1e-10, it would
     # scale those rows by 1e10).
-    (pair,) = manager.strategy._mech_op.composite_integrators
     sim = manager.strategy._sim
     sim.GlobalDiag.fill(0.0)
-    pair.Calc_Element_Stiffness()
+    manager.strategy._mech_op.composite.Calc_Element_Stiffness()
     k_diag = np.diag(sim.Ktangent.to_numpy()[2])
     assert k_diag[0::3].max() < 0.0, k_diag
     nodes = sim.ICON.to_numpy()[2]
@@ -267,13 +266,6 @@ def test_mode_two_path_and_exact_rollback(tmp_path, fresh_taichi_cpu_runtime_per
     assert any(
         name.startswith("composite_local_failure_region_4") for name in op.trial_state_fields()
     )
-
-
-def test_restart_is_refused_for_the_interface_damage(tmp_path):
-    from tifem.Sim_managers.strategies.checkpoint import uncaptured_checkpoint_state
-
-    cfg = SimConfig(**composite_deck(tmp_path, dirichlet=uniaxial_strain_bcs(1.0e-7)))
-    assert "composite-boxel interface damage" in uncaptured_checkpoint_state(cfg, None, False)
 
 
 def test_newton_converges_quadratically_on_a_mixed_mode_interface(
@@ -423,7 +415,7 @@ def test_a_failed_local_newton_rolls_the_step_back(
         assert isinstance(cause, InvalidResidual), cause
         assert flags[cause.flag_index] == "composite_local_failure_region_4"
     np.testing.assert_array_equal(pair.accepted_damage(), 0.0)
-    assert set(np.unique(pair.state.status.to_numpy())) == {1}  # STATUS_NOT_CONVERGED
+    assert set(np.unique(pair.status())) == {1}  # STATUS_NOT_CONVERGED
 
 
 def test_commit_refuses_a_failed_local_solve(tmp_path, fresh_taichi_cpu_runtime_per_test):
@@ -431,15 +423,16 @@ def test_commit_refuses_a_failed_local_solve(tmp_path, fresh_taichi_cpu_runtime_
     write_specimen(tmp_path, column_labels(6, 2.0 + C))
     manager = _manager(composite_deck(tmp_path, dirichlet=uniaxial_strain_bcs(1.0e-6)))
     manager.run()
-    (pair,) = manager.strategy._mech_op.composite_integrators
+    composite = manager.strategy._mech_op.composite
+    (pair,) = composite.groups
     z_before = pair.accepted_damage().copy()
     sim = manager.strategy._sim
     # Four times the elastic end displacement crosses the interface strength.
     sim.Displacement.from_numpy(sim.Displacement.to_numpy() * 4.0)
-    pair.solver.max_iter = 1
+    composite.solver.max_iter = 1
     pair.failure[None] = 0
     with pytest.raises(RuntimeError, match="interface state was not committed"):
-        pair.commit_step()
+        composite.commit_step()
     np.testing.assert_array_equal(pair.accepted_damage(), z_before)
 
 
@@ -471,3 +464,154 @@ def test_two_interfaces_with_a_flipped_plus_phase_follow_the_series_laminate(
     assert sigma < WEAK["t0n"]
     # The closed form is exact for this column; the bound is the Newton tolerance.
     np.testing.assert_allclose(manager.Stress.to_numpy()[..., 0], sigma, rtol=1e-10)
+
+
+# ---------------------------------------------------------------- one interface card per pair
+
+E2 = 70.0e9
+#: Second and third laws: K = 5.1e14 / 6.0e14 Pa/m, sc = 8.9e-6 / 1.0e-5 m.
+MID = {"t0n": 45.0e6, "t0t": 45.0e6, "GIc": 200.0, "GIIc": 200.0, "eta_shape": 0.99}
+STRONG = {"t0n": 60.0e6, "t0t": 60.0e6, "GIc": 300.0, "GIIc": 300.0, "eta_shape": 0.99}
+
+
+def _three_phase_column(tmp_path):
+    """Phases 0 | 1 | 2 along x: element 2 cut 0|1 at c = 0.75, element 4 cut 1|2 at c = 0.5."""
+    labels = column_labels(6, 2.0 + C)
+    labels[18:] = 2
+    write_specimen(tmp_path, labels)
+    return H * (2 / E0 + C / E0 + (1 - C) / E1 + 1 / E1 + 0.5 / E1 + 0.5 / E2 + 1 / E2)
+
+
+@pytest.mark.parametrize(
+    ("cards", "soft", "soft_law", "intact_law"),
+    [
+        # Pair (0, 1) is the weak one; (1, 2) keeps its own stronger card.
+        ([dict(WEAK, pair=[1, 0]), dict(MID, pair=[1, 2])], 2, WEAK, MID),
+        # Pair (1, 2) takes the default card and is now the weaker one.
+        ([dict(STRONG, pair=[0, 1]), dict(MID, pair="default")], 4, MID, STRONG),
+    ],
+    ids=["listed_pairs", "default_card"],
+)
+def test_each_pair_peaks_and_dissipates_by_its_own_card(
+    tmp_path, fresh_taichi_cpu_runtime_per_test, cards, soft, soft_law, intact_law
+):
+    """Two Chen laws in one column loaded in mode I to the separation of the weaker plane.
+
+    In series both planes carry the same stress. Before the peak ``U = sigma (Phi + 1/K_a +
+    1/K_b)`` with each plane's own stiffness. The weaker plane peaks at its own ``t0`` at
+    ``U_p = t0 (Phi + 1/K_other) + s0``; it then softens while the other plane unloads
+    elastically (its damage stays zero), and at its ``sc`` the stress is zero. The response is
+    piecewise linear with kinks at step ends, so the trapezoidal work is the dissipation of the
+    weaker plane, its own ``Gc`` (per unit cut area, the column cross-section).
+    """
+    Phi = _three_phase_column(tmp_path)
+    t0, G, eta = soft_law["t0n"], soft_law["GIc"], soft_law["eta_shape"]
+    K_soft, s0, sc = _law(t0, G, eta)
+    K_other = _law(intact_law["t0n"], intact_law["GIc"], intact_law["eta_shape"])[0]
+    U_peak = t0 * (Phi + 1.0 / K_other) + s0
+    table = [[0.0, 0.0], [0.4, U_peak], [0.8, sc], [1.0, 1.1 * sc]]
+    cfg = composite_deck(
+        tmp_path,
+        phases=(0, 1, 2),
+        moduli={0: E0, 1: E1, 2: E2},
+        interface=None,
+        dirichlet=uniaxial_strain_bcs({"type": "tabular", "table": table}),
+        n_steps=20,
+        output_fields=("displacement", "stress", "interface_z"),
+    )
+    cfg["composite_boxel"]["interface"] = cards
+    manager = _manager(cfg)
+    manager.run()
+
+    integrators = {i.binding.region: i for i in manager.strategy._mech_op.composite_integrators}
+    assert sorted(integrators) == [4, 7]
+    soft_region = 4 if soft == 2 else 7
+    for region, integrator in integrators.items():
+        law = soft_law if region == soft_region else intact_law
+        assert (integrator.params.t0n, integrator.params.GIc) == (law["t0n"], law["GIc"])
+    other = 4 if soft == 2 else 2
+
+    U, sigma, z_soft, z_other = [0.0], [0.0], [], []
+    for fields in _steps(tmp_path / "out"):
+        U.append(float(fields["displacement"][:, 0].max()))
+        sigma.append(float(fields["stress"][0, :, 0].mean()))
+        z_soft.append(fields["interface_z"][soft])
+        z_other.append(fields["interface_z"][other])
+    U, sigma = np.asarray(U), np.asarray(sigma)
+    # Elastic prefix with both planes' compliances.
+    K_a, K_b = K_soft, K_other
+    np.testing.assert_allclose(sigma[1:5], U[1:5] / (Phi + 1 / K_a + 1 / K_b), rtol=1e-9)
+    # Peak at the weaker card's strength, reached at the step U = U_peak.
+    assert int(np.argmax(sigma)) == 8
+    assert sigma.max() == pytest.approx(t0, rel=1e-9)
+    # The other plane never damages; the weaker one separates fully.
+    assert max(float(z.max()) for z in z_other) == 0.0
+    assert float(z_soft[-1].min()) == pytest.approx(1.0, abs=1e-12)
+    assert abs(sigma[-1]) < 1.0e-9 * t0
+    work = float(np.sum(0.5 * (sigma[1:] + sigma[:-1]) * np.diff(U)))
+    assert work == pytest.approx(G, rel=1.0e-9), (work, G)
+
+
+def test_a_uniform_list_is_bitwise_the_single_card(tmp_path, fresh_taichi_cpu_runtime_per_test):
+    """The same law given once, per pair, or as the default gives bitwise identical runs."""
+    import shutil
+
+    Phi = _three_phase_column(tmp_path)
+    K, s0, sc = _law(WEAK["t0n"], WEAK["GIc"], WEAK["eta_shape"])
+    table = [[0.0, 0.0], [0.5, WEAK["t0n"] * (Phi + 1 / K) + s0], [1.0, 0.5 * sc]]
+    variants = {
+        "single": dict(WEAK),
+        "listed": [dict(WEAK, pair=[0, 1]), dict(WEAK, pair=[2, 1])],
+        "default": [dict(WEAK, pair="default")],
+    }
+    results = {}
+    for name, interface in variants.items():
+        cfg = composite_deck(
+            tmp_path,
+            phases=(0, 1, 2),
+            moduli={0: E0, 1: E1, 2: E2},
+            dirichlet=uniaxial_strain_bcs({"type": "tabular", "table": table}),
+            n_steps=8,
+            output_fields=("displacement", "stress", "interface_z", "interface_s"),
+        )
+        cfg["composite_boxel"]["interface"] = interface
+        _manager(cfg).run()
+        results[name] = list(_steps(tmp_path / "out"))
+        shutil.rmtree(tmp_path / "out")
+    assert max(float(s["interface_z"].max()) for s in results["single"]) > 0.0
+    for name in ("listed", "default"):
+        assert len(results[name]) == len(results["single"])
+        for got, ref in zip(results[name], results["single"], strict=True):
+            assert got.keys() == ref.keys()
+            for key in ref:
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=f"{name}: {key}")
+
+
+def test_a_present_pair_without_card_is_refused_at_build(
+    tmp_path, fresh_taichi_cpu_runtime_per_test
+):
+    """The operator factory reports the route's error (wrapped) before building any kernel."""
+    _three_phase_column(tmp_path)
+    cfg = composite_deck(
+        tmp_path, phases=(0, 1, 2), moduli={0: E0, 1: E1, 2: E2}, dirichlet=uniaxial_strain_bcs(0.0)
+    )
+    cfg["composite_boxel"]["interface"] = [dict(WEAK, pair=[0, 1]), dict(MID, pair=[2, 3])]
+    with pytest.raises(RuntimeError, match=r"no card for phase pair \[1, 2\] and no 'default'"):
+        _manager(cfg)
+
+
+def test_a_listed_pair_absent_from_the_geometry_is_refused_at_build(
+    tmp_path, fresh_taichi_cpu_runtime_per_test
+):
+    """A card for a pair no element joins is most likely a typo; a default card never is."""
+    _three_phase_column(tmp_path)
+    cfg = composite_deck(
+        tmp_path, phases=(0, 1, 2), moduli={0: E0, 1: E1, 2: E2}, dirichlet=uniaxial_strain_bcs(0.0)
+    )
+    cfg["composite_boxel"]["interface"] = [
+        dict(WEAK, pair=[0, 1]),
+        dict(MID, pair=[3, 0]),
+        dict(STRONG, pair="default"),
+    ]
+    with pytest.raises(RuntimeError, match=r"lists phase pair\(s\) \[\[0, 3\]\] that no element"):
+        _manager(cfg)

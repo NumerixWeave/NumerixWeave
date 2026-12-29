@@ -5,10 +5,10 @@
 divided differences; at an exactly zero root or trace the closed/lower branch is taken
 for ``C+``, so FD tangent checks must not centre on those sets.
 
-The spectral part is fixed when the kernel is compiled: the ``tensor_spectral`` reference
-by default, the NW_Engine adapter ``positive_part_split_nw`` (one decomposition for
-``eps+``, its tangent and the energies, same coefficient rule) when
-``tensor_spectral.use_native_spectral_damage`` selects it.
+The spectral part is fixed when the kernel is compiled: the NW_Engine adapter
+``positive_part_split_nw`` (one decomposition for ``eps+``, its tangent and the energies,
+same coefficient rule) when ``tensor_spectral.use_native_spectral_damage`` selects it, which
+it does by default on the engine in f64, else the ``tensor_spectral`` reference.
 """
 
 from __future__ import annotations
@@ -101,14 +101,24 @@ class ElasticSpectralDamage:
     def eval_small_strain(self, eps, phi):
         """Return ``(sigma, C_alg, psi_plus, psi_minus)`` at fixed ``phi``; ``C_alg`` is a flat
         ``R4`` (``i*27 + j*9 + k*3 + l``) contracting on the last pair."""
-        if ti.static(use_native_spectral_damage()):
-            return self._eval_small_strain_nw(eps, phi)
-        else:
-            return self._eval_small_strain_reference(eps, phi)
+        sigma_plus, sigma_minus, C_plus, C_minus, psi_plus, psi_minus = self.split_small_strain(eps)
+        g = self.degradation(phi)
+        return g * sigma_plus + sigma_minus, g * C_plus + C_minus, psi_plus, psi_minus
 
     @ti.func
-    def _eval_small_strain_nw(self, eps, phi):
-        """:meth:`eval_small_strain` on ``positive_part_split_nw``.
+    def split_small_strain(self, eps):
+        """Return ``(sigma+, sigma-, C+, C-, psi+, psi-)`` without degradation.
+
+        ``sigma+- = d psi+-/d eps`` and ``C+- = d sigma+-/d eps``, the latter as flat ``R4``.
+        """
+        if ti.static(use_native_spectral_damage()):
+            return self._split_small_strain_nw(eps)
+        else:
+            return self._split_small_strain_reference(eps)
+
+    @ti.func
+    def _split_small_strain_nw(self, eps):
+        """:meth:`split_small_strain` on ``positive_part_split_nw``.
 
         ``eps+`` comes back in f64 and is cast to ``ti_type`` like the reference's
         accumulator; ``D eps+/D eps`` is the same flat ``R4``. The energies are the adapter's
@@ -136,13 +146,11 @@ class ElasticSpectralDamage:
         C_minus = self.Lame * (1.0 - trace_plus_derivative) * II() + 2.0 * self.mu * (
             I4s() - derivative_plus
         )
-
-        g = self.degradation(phi)
-        return g * sigma_plus + sigma_minus, g * C_plus + C_minus, psi_plus, psi_minus
+        return sigma_plus, sigma_minus, C_plus, C_minus, psi_plus, psi_minus
 
     @ti.func
-    def _eval_small_strain_reference(self, eps, phi):
-        """:meth:`eval_small_strain` on the ``tensor_spectral`` reference."""
+    def _split_small_strain_reference(self, eps):
+        """:meth:`split_small_strain` on the ``tensor_spectral`` reference."""
         eps_sym, eps_plus, eps_minus, derivative_plus = self._split_kinematics(eps)
         trace = eps_sym.trace()
         trace_plus = ti.max(trace, 0.0)
@@ -161,9 +169,7 @@ class ElasticSpectralDamage:
         C_minus = self.Lame * (1.0 - trace_plus_derivative) * II() + 2.0 * self.mu * (
             I4s() - derivative_plus
         )
-
-        g = self.degradation(phi)
-        return g * sigma_plus + sigma_minus, g * C_plus + C_minus, psi_plus, psi_minus
+        return sigma_plus, sigma_minus, C_plus, C_minus, psi_plus, psi_minus
 
     @ti.func
     def apply_tangent(self, eps, phi, deps):

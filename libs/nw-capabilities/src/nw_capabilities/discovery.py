@@ -66,6 +66,11 @@ class DiscoveredProvider:
     def descriptor(self) -> ProviderDescriptor | None:
         return self.registration.descriptor if self.registration is not None else None
 
+    @property
+    def label(self) -> str:
+        """The name the application gives itself; empty when its descriptor failed."""
+        return self.registration.label if self.registration is not None else ""
+
     def load(self) -> ProviderLoadResult:
         return load_provider(self)
 

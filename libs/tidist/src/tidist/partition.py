@@ -4,6 +4,8 @@ Both classes are plain NumPy bookkeeping. They hold no Taichi fields and talk to
 so every rank can build them before anything is initialised, and tests can build every rank's
 view in one process.
 
+Both give the :mod:`tidist.layout` of a field through ``layout(...)``.
+
 Conventions shared by both:
 
 - A *rank* is a position in the communicator, ``0 <= rank < size``.
@@ -16,8 +18,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from .layout import NodeLayout, SlabLayout
 
 __all__ = ["LOWER", "UPPER", "NodePartition", "SlabPartition", "rank_of_labels"]
 
@@ -171,6 +177,40 @@ class SlabPartition:
             return (h, 2 * h), (0, h)
         return (n, n + h), (n + h, n + 2 * h)
 
+    def layout(
+        self,
+        entity: str,
+        components: Sequence[int],
+        dtype: Any,
+        *,
+        topology: str | None = None,
+        rank: int,
+        trailing: Sequence[int] = (),
+    ) -> SlabLayout:
+        """The :class:`~tidist.layout.SlabLayout` of one field on ``rank``'s slab.
+
+        Args:
+            entity: what a storage point holds; ``"point"``.
+            components: per-point component shape, ``()``, ``(n,)`` or ``(n, m)``.
+            dtype: element dtype, one of :data:`tidist.schedule.FIELD_DTYPES`.
+            topology: ``"periodic"`` or ``"bounded"`` along the cut axis for this field;
+                ``None`` takes this partition's :attr:`periodic`.
+            rank: the rank whose slab it is. A partition describes every rank, so the rank
+                is named here; a mesh piece already is one rank's.
+            trailing: extents of axes appended after the grid's, never cut (for example one
+                per phase).
+
+        Raises:
+            ValueError: an unknown entity or topology, a bad component shape or dtype, a rank
+                out of range, or a non-positive trailing extent.
+            tidist.layout.LayoutLimitError: an index or buffer would leave the int32 range.
+        """
+        from .layout import slab_layout
+
+        return slab_layout(
+            self, entity, components, dtype, topology=topology, rank=rank, trailing=trailing
+        )
+
     def _check_rank(self, rank: int) -> int:
         if not 0 <= rank < self.size:
             raise ValueError(f"rank {rank} is outside [0, {self.size})")
@@ -302,6 +342,30 @@ class NodePartition:
         """Labels of every piece this one exchanges with, ascending."""
         return tuple(sorted(self.owned_rows_by_peer.keys() | self.ghost_rows_by_owner.keys()))
 
+    def layout(
+        self,
+        entity: str,
+        components: Sequence[int],
+        dtype: Any,
+        *,
+        topology: str | None = None,
+    ) -> NodeLayout:
+        """The :class:`~tidist.layout.NodeLayout` of one nodal field on this piece.
+
+        Args:
+            entity: what a row holds; ``"node"``.
+            components: per-row component shape, ``()``, ``(n,)`` or ``(n, m)``.
+            dtype: element dtype, one of :data:`tidist.schedule.FIELD_DTYPES`.
+            topology: ``None`` or ``"mesh"``; a node piece has the one topology of its mesh.
+
+        Raises:
+            ValueError: an unknown entity or topology, or a bad component shape or dtype.
+            tidist.layout.LayoutLimitError: an index or buffer would leave the int32 range.
+        """
+        from .layout import node_layout
+
+        return node_layout(self, entity, components, dtype, topology=topology)
+
     def rows_by_rank(
         self, rank_of_label: Mapping[int, int]
     ) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:
@@ -363,6 +427,7 @@ class NodePartition:
             or not np.issubdtype(conn.dtype, np.integer)
         ):
             raise ValueError("connectivity must be a non-empty (elements, nodes) integer array")
+        _check_int64_range(conn.reshape(-1), "connectivity node IDs")
         conn = conn.astype(np.int64, copy=False)
         if conn.min() < 0:
             raise ValueError("connectivity contains negative node IDs")
@@ -418,7 +483,14 @@ def _int64_vector(values: np.ndarray, name: str) -> np.ndarray:
     array = np.asarray(values)
     if array.ndim != 1 or not (array.size == 0 or np.issubdtype(array.dtype, np.integer)):
         raise ValueError(f"{name} must be a one-dimensional integer array")
+    _check_int64_range(array, name)
     return array.astype(np.int64, copy=False)
+
+
+def _check_int64_range(array: np.ndarray, name: str) -> None:
+    """Refuse unsigned values that the conversion to int64 would wrap to negatives."""
+    if array.size and array.dtype.kind == "u" and int(array.max()) > np.iinfo(np.int64).max:
+        raise ValueError(f"{name} hold values beyond the int64 range")
 
 
 def _row_vector(rows: np.ndarray, count: int, name: str) -> np.ndarray:

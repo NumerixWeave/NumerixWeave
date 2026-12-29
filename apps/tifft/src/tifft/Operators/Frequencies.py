@@ -9,6 +9,53 @@ from taichi.math import cos, sin
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
+@ti.func
+def _pinned_axis_mode(k, n: ti.template()):
+    """Signed wavenumber of index ``k`` on an axis of length ``n``; zero at the Nyquist index."""
+    mode = ti.cast(k, ti.f64)
+    if k > n // 2:
+        mode = ti.cast(k - n, ti.f64)
+    if ti.static(n % 2 == 0):
+        if k == n // 2:
+            mode = 0.0
+    return mode
+
+
+@ti.func
+def standard_gradient_wave(
+    x,
+    y,
+    z,
+    nx: ti.template(),
+    ny: ti.template(),
+    nz: ti.template(),
+    sx,
+    sy,
+    sz,
+    plane: ti.template(),
+):
+    """``q`` of the Fourier derivative ``i q`` at the global mode ``(x, y, z)``, always in f64.
+
+    ``nx, ny, nz`` are the global extents and ``sx, sy, sz`` the steps ``2 pi / (N h)``. ``plane``
+    zeroes ``q`` on every Nyquist plane; without it only the Nyquist component is zero.
+    """
+    q = ti.Vector(
+        [
+            _pinned_axis_mode(x, nx) * sx,
+            _pinned_axis_mode(y, ny) * sy,
+            _pinned_axis_mode(z, nz) * sz,
+        ]
+    )
+    if ti.static(plane):
+        if (
+            (nx % 2 == 0 and x == nx // 2)
+            or (ny % 2 == 0 and y == ny // 2)
+            or (nz % 2 == 0 and z == nz // 2)
+        ):
+            q = ti.Vector.zero(ti.f64, 3)
+    return q
+
+
 # %%
 @ti.data_oriented
 class Frequencies:

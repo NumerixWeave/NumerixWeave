@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nw_capabilities.contracts import DocumentEnvelope, SemanticVersion
+from nw_capabilities.process_supervisor import DisconnectPolicy
 from nw_capabilities.server import AUTH_HEADER, create_app
 from nw_capabilities.services import ServicePolicy
 
@@ -44,6 +45,7 @@ def test_create_app_registers_the_complete_provider_neutral_route_surface() -> N
 
     assert {
         "/api/apps",
+        "/api/apps/{app_id}/run-options",
         "/api/documents/recognize",
         "/api/apps/{app_id}/documents/parse",
         "/api/apps/{app_id}/documents/evaluate",
@@ -65,6 +67,7 @@ def test_ephemeral_run_root_exists_only_during_app_lifespan() -> None:
     with TestClient(app):
         run_root = app.state.run_supervisor.run_root
         assert app.state.run_supervisor.env_allowlist == frozenset({"HOME"})
+        assert app.state.run_supervisor.disconnect_policy is DisconnectPolicy.CANCEL
         assert run_root.exists()
 
     assert not run_root.exists()
@@ -153,7 +156,7 @@ def test_run_route_preserves_prepare_run_timeout_envelope(
     app = create_app(
         TOKEN,
         provider_registry=registry,
-        service_policy=ServicePolicy(provider_timeout_seconds=0.02),
+        service_policy=ServicePolicy(run_preparation_timeout_seconds=0.02),
     )
 
     with TestClient(app) as client:

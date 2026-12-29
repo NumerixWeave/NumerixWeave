@@ -380,7 +380,7 @@
       },
       "AuthoringPage": {
         "additionalProperties": true,
-        "description": "A page of blocks, plus the actions offered from it.",
+        "description": "A page of blocks, plus the questions asked and the actions offered on it.",
         "properties": {
           "actions": {
             "default": [],
@@ -404,6 +404,19 @@
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "questions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AuthoringQuestion"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
+          "questions_unmatched": {
+            "default": "",
+            "title": "Questions Unmatched",
             "type": "string"
           },
           "title": {
@@ -488,6 +501,34 @@
           "widget_vocabulary_version"
         ],
         "title": "AuthoringProfile",
+        "type": "object"
+      },
+      "AuthoringQuestion": {
+        "additionalProperties": true,
+        "description": "A question about the user's problem; the answers of a page choose a workflow.\n\n``Workflow.answers`` lists the option ids that lead to a workflow, by question id.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "options"
+        ],
+        "title": "AuthoringQuestion",
         "type": "object"
       },
       "AuthoringView": {
@@ -588,6 +629,143 @@
         "title": "CapabilitySpec",
         "type": "object"
       },
+      "CaseCheck": {
+        "description": "``valid`` means that the structure and the values are right. ``ready`` means that the\ninput files are there as well and the application can run the case. Neither means that the\nphysics is right.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "findings": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseFinding"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "inputs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CaseInput"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "supported_study": {
+            "default": "",
+            "title": "Supported Study",
+            "type": "string"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app_id",
+          "sha256",
+          "valid",
+          "ready"
+        ],
+        "title": "CaseCheck",
+        "type": "object"
+      },
+      "CaseFinding": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "folder": {
+            "default": "",
+            "title": "Folder",
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/FindingLevel"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pointer": {
+            "default": "",
+            "title": "Pointer",
+            "type": "string"
+          },
+          "scope": {
+            "default": "document",
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "code",
+          "message"
+        ],
+        "title": "CaseFinding",
+        "type": "object"
+      },
+      "CaseInput": {
+        "description": "One file that the case reads.",
+        "properties": {
+          "authored": {
+            "title": "Authored",
+            "type": "string"
+          },
+          "exists": {
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "pointer": {
+            "title": "Pointer",
+            "type": "string"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pointer",
+          "authored",
+          "resolved",
+          "exists"
+        ],
+        "title": "CaseInput",
+        "type": "object"
+      },
       "Catalog": {
         "additionalProperties": true,
         "description": "A revisioned list of choices, resolved at runtime rather than hard-coded.",
@@ -677,6 +855,34 @@
           "label"
         ],
         "title": "CatalogEntry",
+        "type": "object"
+      },
+      "CheckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/DocumentSource"
+          }
+        },
+        "required": [
+          "content",
+          "source"
+        ],
+        "title": "CheckRequest",
         "type": "object"
       },
       "Comparison": {
@@ -1379,6 +1585,17 @@
         "title": "FallbackPolicy",
         "type": "string"
       },
+      "FindingLevel": {
+        "description": "What a finding asks of the engineer.",
+        "enum": [
+          "block",
+          "ask",
+          "warn",
+          "suggest"
+        ],
+        "title": "FindingLevel",
+        "type": "string"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1399,7 +1616,7 @@
             "$ref": "#/components/schemas/SemanticVersion",
             "default": {
               "major": 1,
-              "minor": 0,
+              "minor": 4,
               "patch": 0
             }
           },
@@ -1450,6 +1667,11 @@
           "health": {
             "$ref": "#/components/schemas/ProviderHealth",
             "default": "ok"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
           },
           "manifest": {
             "anyOf": [
@@ -1538,6 +1760,53 @@
         ],
         "title": "LogStream",
         "type": "string"
+      },
+      "MachineFacts": {
+        "additionalProperties": true,
+        "description": "What the choices were derived from.",
+        "properties": {
+          "cpu_count": {
+            "minimum": 1,
+            "title": "Cpu Count",
+            "type": "integer"
+          },
+          "gpu_count": {
+            "minimum": 0,
+            "title": "Gpu Count",
+            "type": "integer"
+          },
+          "gpu_source": {
+            "enum": [
+              "mask",
+              "nvidia-smi",
+              "none"
+            ],
+            "title": "Gpu Source",
+            "type": "string"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "torch_installed": {
+            "title": "Torch Installed",
+            "type": "boolean"
+          },
+          "tree_stop": {
+            "default": false,
+            "title": "Tree Stop",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "platform",
+          "cpu_count",
+          "gpu_count",
+          "gpu_source",
+          "torch_installed"
+        ],
+        "title": "MachineFacts",
+        "type": "object"
       },
       "MigrationOutcome": {
         "description": "Closed vocabulary.",
@@ -1817,6 +2086,53 @@
         "title": "OperationSpec",
         "type": "object"
       },
+      "OptionChoice": {
+        "additionalProperties": true,
+        "description": "One value a client can offer, with the reason when this machine cannot use it.",
+        "properties": {
+          "available": {
+            "default": true,
+            "title": "Available",
+            "type": "boolean"
+          },
+          "maturity": {
+            "$ref": "#/components/schemas/SupportMaturity",
+            "default": "stable"
+          },
+          "max_processes": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Processes"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "default": "",
+            "title": "Unavailable Reason",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "OptionChoice",
+        "type": "object"
+      },
       "ParseRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1983,6 +2299,31 @@
         ],
         "title": "ProviderState",
         "type": "string"
+      },
+      "QuestionOption": {
+        "additionalProperties": true,
+        "description": "One answer to a question of a page, with a one-sentence description.",
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description"
+        ],
+        "title": "QuestionOption",
+        "type": "object"
       },
       "RecognitionCandidate": {
         "additionalProperties": true,
@@ -2499,6 +2840,19 @@
             "default": null,
             "title": "Memory Bytes"
           },
+          "terminate_grace_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminate Grace Seconds"
+          },
           "wall_time_seconds": {
             "anyOf": [
               {
@@ -2756,6 +3110,19 @@
         "additionalProperties": true,
         "description": "One chunk of output, attributed to a stream.",
         "properties": {
+          "rank": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rank"
+          },
           "stream": {
             "$ref": "#/components/schemas/LogStream"
           },
@@ -2769,6 +3136,143 @@
           "text"
         ],
         "title": "RunLog",
+        "type": "object"
+      },
+      "RunOptions": {
+        "additionalProperties": false,
+        "description": "The choices of one start. An app narrows them in a subclass.\n\nUnknown keys are refused, unlike in the other contract models: an option that is silently\nignored would start another run than the one that was asked for.",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cpu",
+                  "cuda",
+                  "vulkan",
+                  "metal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Where the kernels run. Without a value the service's TI_BACKEND decides, and cpu when that is not set.",
+            "title": "Backend"
+          },
+          "devices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "GPU numbers, one per process, counted among the GPUs the service sees. Without a value the first ones are used.",
+            "title": "GPUs"
+          },
+          "launcher": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "loopback",
+                  "torchrun"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Program that starts the processes. Without a value: none for one process, loopback on cpu, torchrun on cuda.",
+            "title": "Launcher"
+          },
+          "processes": {
+            "default": 1,
+            "description": "Number of processes. Several processes split the domain and need a decomposition in the document.",
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Processes",
+            "type": "integer"
+          }
+        },
+        "title": "RunOptions",
+        "type": "object"
+      },
+      "RunOptionsDescriptor": {
+        "additionalProperties": true,
+        "description": "The run options of one app on this machine.",
+        "properties": {
+          "app_id": {
+            "title": "App Id",
+            "type": "string"
+          },
+          "backends": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OptionChoice"
+            },
+            "title": "Backends",
+            "type": "array"
+          },
+          "defaults": {
+            "$ref": "#/components/schemas/RunOptions",
+            "default": {
+              "backend": null,
+              "devices": null,
+              "launcher": null,
+              "processes": 1
+            }
+          },
+          "launchers": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/OptionChoice"
+            },
+            "title": "Launchers",
+            "type": "array"
+          },
+          "machine": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MachineFacts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "options_schema": {
+            "additionalProperties": true,
+            "title": "Options Schema",
+            "type": "object"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "unsupported_reason": {
+            "default": "",
+            "title": "Unsupported Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app_id",
+          "supported"
+        ],
+        "title": "RunOptionsDescriptor",
         "type": "object"
       },
       "RunProgress": {
@@ -2869,12 +3373,18 @@
             "title": "Env Passthrough",
             "type": "array"
           },
+          "lifeline": {
+            "default": false,
+            "title": "Lifeline",
+            "type": "boolean"
+          },
           "limits": {
             "$ref": "#/components/schemas/ResourceLimits",
             "default": {
               "cpu_count": null,
               "max_output_bytes": null,
               "memory_bytes": null,
+              "terminate_grace_seconds": null,
               "wall_time_seconds": null
             }
           },
@@ -3078,7 +3588,7 @@
         "type": "string"
       },
       "SourceFormat": {
-        "description": "On-disk document formats. Closed vocabulary.",
+        "description": "Document formats. An application takes only those in its ``document_formats``.",
         "enum": [
           "yaml",
           "json"
@@ -3168,6 +3678,16 @@
           },
           "document": {
             "$ref": "#/components/schemas/DocumentEnvelope-Input"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -3231,6 +3751,14 @@
       "SystemMetadataResponse": {
         "description": "Authenticated, client-neutral service metadata.",
         "properties": {
+          "allowed_roots": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Roots",
+            "type": "array"
+          },
           "auth_header": {
             "title": "Auth Header",
             "type": "string"
@@ -3244,7 +3772,7 @@
             "$ref": "#/components/schemas/SemanticVersion",
             "default": {
               "major": 1,
-              "minor": 0,
+              "minor": 4,
               "patch": 0
             }
           },
@@ -3487,8 +4015,18 @@
       },
       "Workflow": {
         "additionalProperties": true,
-        "description": "An ordered set of steps, optionally seeding a document.",
+        "description": "An ordered set of steps, optionally seeding a document.\n\n``seed`` starts a new document. ``identity`` and ``starting_values`` turn a document that\nalready has content into this workflow; :func:`apply_workflow_seed` is the reference for\nhow a client applies them.",
         "properties": {
+          "answers": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Answers",
+            "type": "object"
+          },
           "applies_to": {
             "$ref": "#/components/schemas/CompatibilityPredicate",
             "default": {
@@ -3513,6 +4051,9 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/JsonPatch"
           },
           "seed": {
             "anyOf": [
@@ -3539,6 +4080,9 @@
             ],
             "default": null,
             "title": "Seed"
+          },
+          "starting_values": {
+            "$ref": "#/components/schemas/JsonPatch"
           },
           "steps": {
             "items": {
@@ -3620,7 +4164,7 @@
   "info": {
     "description": "Client-neutral local service for NumerixWeave capability providers.",
     "title": "NumerixWeave capability service",
-    "version": "1.0.0"
+    "version": "1.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -3748,6 +4292,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
           }
         },
         "security": [
@@ -3758,6 +4312,133 @@
         "summary": "Get Catalogs",
         "tags": [
           "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/documents/check": {
+      "post": {
+        "operationId": "checkDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCheck"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Check Document",
+        "tags": [
+          "documents"
         ]
       }
     },
@@ -4470,6 +5151,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
           }
         },
         "security": [
@@ -4814,6 +5505,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
           }
         },
         "security": [
@@ -4822,6 +5523,113 @@
           }
         ],
         "summary": "Get Presentation",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/run-options": {
+      "get": {
+        "operationId": "getCapabilityProviderRunOptions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOptionsDescriptor"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Run options of an app on this machine; refresh asks the machine again",
         "tags": [
           "apps"
         ]
@@ -4905,6 +5713,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
           }
         },
         "security": [
@@ -4996,6 +5814,16 @@
               }
             },
             "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
           }
         },
         "security": [
@@ -5004,6 +5832,107 @@
           }
         ],
         "summary": "Get Templates",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/api/apps/{app_id}/workflows": {
+      "get": {
+        "operationId": "getCapabilityProviderWorkflows",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Workflow"
+                  },
+                  "title": "Response Getcapabilityproviderworkflows",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid capability-service authentication token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "security": [
+          {
+            "AuthToken": []
+          }
+        ],
+        "summary": "Get Workflows",
         "tags": [
           "apps"
         ]

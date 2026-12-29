@@ -345,6 +345,20 @@ class TestFiniteTwoPass:
         with pytest.raises(ValueError, match="reference_stress_scale"):
             _create_finite(materials)
 
+    def test_both_ways_to_write_an_anisotropic_constituent_get_the_same_refusal(self) -> None:
+        block = {"model": "anisotropic", "C_voigt": _ANISO_C}
+        messages = []
+        for card in (
+            {"type": "Elastic", "Elastic": block},
+            {"type": "ElasticAnisotropic", "Anisotropic": block},
+        ):
+            materials = _four_neo_hookean()
+            materials[1] = MaterialConfig.model_validate({"id": 1, **card})
+            with pytest.raises(ValueError, match="reference_stress_scale") as caught:
+                _create_finite(materials)
+            messages.append(str(caught.value))
+        assert messages[0] == messages[1]
+
     def test_history_law_constituent_is_rejected(self) -> None:
         materials = _four_neo_hookean()
         materials[2] = MaterialConfig.model_validate(

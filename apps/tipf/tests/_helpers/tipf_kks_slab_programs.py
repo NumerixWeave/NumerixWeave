@@ -197,18 +197,24 @@ def _hashed(shape: tuple[int, ...], salt: float) -> np.ndarray:
     return 2.0 * (hashed - np.floor(hashed)) - 1.0
 
 
-def perturbed_state(phis: np.ndarray, c: np.ndarray, x_range: slice, shape: tuple[int, ...]):
+def perturbed_state(
+    phis: np.ndarray,
+    c: np.ndarray,
+    x_range: slice,
+    shape: tuple[int, ...],
+    amplitudes: tuple[float, float] = (_PHI_AMPLITUDE, _C_AMPLITUDE),
+):
     """``phis`` reweighted per phase and renormalised, and ``c`` scaled, in f64 then cast.
 
     ``phis`` and ``c`` are the owned block (``x_range`` of the global grid ``shape``).
     """
     weights = np.stack(
-        [1.0 + _PHI_AMPLITUDE * _hashed(shape, 3.1 * a)[x_range] for a in range(phis.shape[-1])],
+        [1.0 + amplitudes[0] * _hashed(shape, 3.1 * a)[x_range] for a in range(phis.shape[-1])],
         axis=-1,
     )
     raw = phis.astype(np.float64) * weights
     new_phis = raw / raw.sum(axis=-1, keepdims=True)
-    scale = 1.0 + _C_AMPLITUDE * _hashed(shape, 11.7)[x_range]
+    scale = 1.0 + amplitudes[1] * _hashed(shape, 11.7)[x_range]
     new_c = c.astype(np.float64) * scale[..., None]
     return new_phis.astype(phis.dtype), new_c.astype(c.dtype)
 
@@ -251,11 +257,15 @@ class Views:
             return slice(self.grid.owned_start, self.grid.owned_stop)
         return slice(None)
 
-    def perturb(self) -> None:
+    def perturb(self, amplitudes: tuple[float, float] = (_PHI_AMPLITUDE, _C_AMPLITUDE)) -> None:
         """Apply :func:`perturbed_state` to the owned cells, then the Dirichlet writeback."""
         model = self.model
         phis, c = perturbed_state(
-            self.get(model.phis), self.get(model.c), self.x_range(), tuple(model.global_size)
+            self.get(model.phis),
+            self.get(model.c),
+            self.x_range(),
+            tuple(model.global_size),
+            amplitudes,
         )
         self.put(model.phis, phis)
         self.put(model.c, c)

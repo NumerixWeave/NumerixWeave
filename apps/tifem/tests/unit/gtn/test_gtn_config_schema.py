@@ -1,4 +1,4 @@
-"""GTNParams validators, the GTN/solver pairing warning and the demo-04 GTN config."""
+"""GTNParams validators, the rate-tangent route refusal and the demo-04 GTN config."""
 
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ import yaml
 from pydantic import ValidationError
 
 from tifem.Sim_managers.config.schema import (
-    GTNGroupParams,
-    GTNParamPaletteConfig,
     GTNParams,
     GTNStressNucleationConfig,
     SimConfig,
@@ -27,12 +25,16 @@ _DEMO04 = (
 )
 
 
-def _gtn_sim_dict(update_flag: str = "implicit", mech_type: str = "explicit_central_diff"):
+def _gtn_sim_dict(
+    update_flag: str = "implicit",
+    mech_type: str = "explicit_central_diff",
+    analysis_type: str = "explicit_dynamic",
+):
     return {
         "name": "gtn_schema",
         "mesh": {"file": "mesh.inp", "element_type": "hex8"},
         "physics": {
-            "mechanics": {"analysis_type": "explicit_dynamic"},
+            "mechanics": {"analysis_type": analysis_type},
             "damage": {"enabled": True, "model": "gtn"},
         },
         "materials": [
@@ -91,20 +93,55 @@ def test_disabled_stress_nucleation_block_is_inert_without_values():
     assert block.f_N is None and block.s_N is None and block.sig_N is None
 
 
-def test_palette_reports_active_group_ids():
-    g = GTNParams(
-        fc=0.1,
-        ff=0.3,
-        palette={
-            "groups": [
-                {"q1": 1.5, "q2": 1.0, "fc": 0.1, "ff": 0.3},
-                {"q1": 2.0, "q2": 1.0, "fc": 0.05, "ff": 0.2},
-            ],
-            "assignments": [{"group_id": 1, "regions": [7]}],
-        },
-    )
-    assert isinstance(g.palette, GTNParamPaletteConfig)
-    assert g.palette.active_group_ids() == {0, 1}
+GROUP = {"q1": 1.5, "q2": 1.0, "fc": 0.1, "ff": 0.3}
+
+
+@pytest.mark.parametrize("generalized", [False, True])
+@pytest.mark.parametrize(
+    "palette",
+    [
+        {"groups": [GROUP, GROUP], "assignments": [{"group_id": 1, "regions": [2]}]},
+        {"groups": [GROUP]},
+        {},
+    ],
+)
+def test_a_palette_is_refused_by_name(palette, generalized):
+    """No law reads it: the regions would all run with the flat values."""
+    raw = _gtn_sim_dict()
+    card = raw["materials"][0]
+    card["GTN"]["palette"] = palette
+    if generalized:
+        card["Behaviour"] = {"model": "GeneralizedAnisotropicGTN"}
+    with pytest.raises(ValidationError, match=r"GTN\.palette is not supported") as error:
+        SimConfig(**raw)
+    (found,) = [e for e in error.value.errors() if "palette" in e["loc"]]
+    assert "one material card per group of regions" in found["msg"]
+
+
+@pytest.mark.parametrize("generalized", [False, True])
+@pytest.mark.parametrize(
+    ("flag", "flat"),
+    [("per_gp_f_N_strain", "GTN.f_N"), ("per_gp_f_N_stress", "GTN.stress_nucleation.f_N")],
+)
+def test_nucleation_per_point_is_refused_by_name(flag, flat, generalized):
+    """No route reads it: every point would run with the flat value."""
+    raw = _gtn_sim_dict()
+    card = raw["materials"][0]
+    card["GTN"][flag] = True
+    if generalized:
+        card["Behaviour"] = {"model": "GeneralizedAnisotropicGTN"}
+    with pytest.raises(ValidationError, match=f"{flag} is not supported") as error:
+        SimConfig(**raw)
+    (found,) = [e for e in error.value.errors() if flag in e["loc"]]
+    assert f"the one value of {flat}." in found["msg"]
+
+
+def test_the_refused_keys_are_not_offered_and_their_defaults_are_accepted():
+    offered = GTNParams.model_json_schema()["properties"]
+    assert not {"palette", "per_gp_f_N_strain", "per_gp_f_N_stress"} & set(offered)
+    assert GTNParams(fc=0.1, ff=0.3, per_gp_f_N_strain=False).per_gp_f_N_strain is False
+    assert GTNParams(fc=0.1, ff=0.3, palette=None).palette is None
+    assert "palette" not in GTNParams(fc=0.1, ff=0.3).model_dump(exclude_none=True)
 
 
 def test_local_return_tolerances_default_to_the_law_defaults():
@@ -126,11 +163,20 @@ def test_local_return_tolerances_refuse_non_positive_or_non_finite(name, value):
         GTNParams(fc=0.1, ff=0.3, **{name: value})
 
 
+def test_the_drop_strain_after_coalescence_has_a_default_and_no_upper_bound():
+    assert GTNParams(fc=0.1, ff=0.3).coalescence_drop_strain == 0.05
+    assert GTNParams(fc=0.1, ff=0.3, coalescence_drop_strain=20.0).coalescence_drop_strain == 20.0
+
+
+@pytest.mark.parametrize("value", [0.0, -0.05, float("inf"), float("nan")])
+def test_the_drop_strain_after_coalescence_is_positive_and_finite(value):
+    with pytest.raises(ValidationError, match="coalescence_drop_strain"):
+        GTNParams(fc=0.1, ff=0.3, coalescence_drop_strain=value)
+
+
 def test_fc_not_below_ff_rejected():
     with pytest.raises(ValidationError, match="fc must be less than ff"):
         GTNParams(fc=0.3, ff=0.3)
-    with pytest.raises(ValidationError, match="fc must be less than ff"):
-        GTNGroupParams(q1=1.5, q2=1.0, fc=0.4, ff=0.2)
 
 
 def test_demo04_config_validates_with_implicit_update_and_no_pairing_warning():
@@ -146,38 +192,67 @@ def test_demo04_config_validates_with_implicit_update_and_no_pairing_warning():
     assert not [x for x in w if "rate_tangent" in str(x.message)]
 
 
-def test_rate_tangent_with_implicit_global_solver_warns():
-    cfg = _gtn_sim_dict(update_flag="rate_tangent", mech_type="newton_krylov")
-    with pytest.warns(UserWarning, match="rate_tangent.*implicit"):
+_IMPLICIT_ROUTES = [
+    ("quasi_static", "newton_krylov"),
+    ("quasi_static", "newton_raphson"),
+    ("implicit_dynamic", "newton_krylov"),
+    ("implicit_dynamic", "newton_raphson"),
+]
+
+
+@pytest.mark.parametrize(("analysis_type", "mech_type"), _IMPLICIT_ROUTES)
+def test_rate_tangent_is_refused_on_every_implicit_route(analysis_type, mech_type):
+    cfg = _gtn_sim_dict(
+        update_flag="rate_tangent", mech_type=mech_type, analysis_type=analysis_type
+    )
+    with pytest.raises(ValidationError) as info:
+        SimConfig(**cfg)
+    message = str(info.value)
+    # The refusal names the key, the route and the alternative, and cites no issue.
+    assert "GTN.update_flag='rate_tangent'" in message
+    assert f"analysis_type='{analysis_type}'" in message
+    assert "update_flag: implicit" in message and "Aravas" in message
+    assert "#" not in message
+
+
+@pytest.mark.parametrize("formulation", ["total_lagrangian", "small_strain", "updated_lagrangian"])
+def test_rate_tangent_is_refused_on_quasi_static_for_every_formulation(formulation):
+    cfg = _gtn_sim_dict(
+        update_flag="rate_tangent", mech_type="newton_krylov", analysis_type="quasi_static"
+    )
+    cfg["physics"]["mechanics"]["formulation"] = formulation
+    with pytest.raises(ValidationError, match=r"GTN\.update_flag='rate_tangent' requires"):
         SimConfig(**cfg)
 
 
-def test_rate_tangent_with_explicit_solver_does_not_warn():
-    cfg = _gtn_sim_dict(update_flag="rate_tangent", mech_type="explicit_central_diff")
+def test_rate_tangent_on_one_grouped_card_refuses_the_quasi_static_run():
+    cfg = _gtn_sim_dict(
+        update_flag="implicit", mech_type="newton_krylov", analysis_type="quasi_static"
+    )
+    second = {**cfg["materials"][0], "id": 1, "regions": [2]}
+    second["GTN"] = {**second["GTN"], "update_flag": "rate_tangent", "fc": 0.05}
+    cfg["materials"].append(second)
+    with pytest.raises(ValidationError, match=r"on material\(s\) \[1\]"):
+        SimConfig(**cfg)
+
+
+def test_implicit_update_is_admitted_on_the_implicit_routes():
+    for analysis_type, mech_type in _IMPLICIT_ROUTES:
+        cfg = _gtn_sim_dict(
+            update_flag="implicit", mech_type=mech_type, analysis_type=analysis_type
+        )
+        assert SimConfig(**cfg).materials[0].GTN.update_flag == "implicit"
+
+
+@pytest.mark.parametrize("mech_type", ["explicit_central_diff", "newton_krylov"])
+def test_rate_tangent_is_admitted_on_explicit_dynamics(mech_type):
+    """Explicit dynamics steps by central difference whatever ``solver.mechanical.type`` says."""
+    cfg = _gtn_sim_dict(update_flag="rate_tangent", mech_type=mech_type)
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        SimConfig(**cfg)
+        sc = SimConfig(**cfg)
+    assert sc.materials[0].GTN.update_flag == "rate_tangent"
     assert not [x for x in w if "rate_tangent" in str(x.message)]
-
-
-@pytest.mark.parametrize(
-    ("flag", "palette_key"),
-    [("per_gp_f_N_strain", "f_N"), ("per_gp_f_N_stress", "f_N_stress")],
-)
-def test_per_gp_nucleation_rejected_when_active_palette_sets_fN(flag, palette_key):
-    group = {"q1": 1.5, "q2": 1.0, "fc": 0.1, "ff": 0.3, palette_key: 0.05}
-    with pytest.raises(ValidationError, match=flag):
-        GTNParams(fc=0.1, ff=0.3, palette={"groups": [group]}, **{flag: True})
-
-
-def test_per_gp_nucleation_allowed_without_palette_fN():
-    g = GTNParams(
-        fc=0.1,
-        ff=0.3,
-        per_gp_f_N_strain=True,
-        palette={"groups": [{"q1": 1.5, "q2": 1.0, "fc": 0.1, "ff": 0.3}]},
-    )
-    assert g.per_gp_f_N_strain is True
 
 
 def _with_thermal(raw, analysis, stress_nucleation):

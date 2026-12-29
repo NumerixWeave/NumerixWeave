@@ -69,9 +69,11 @@ nav:
   - Workflows:
       - Entry Points: workflows/entrypoints.md
       - FEM Demo Reference: workflows/fem-demos.md
+      - Cohesive Interfaces: workflows/cohesive-interface.md
       - Composite Boxels (Chen Interface): workflows/composite-boxel-interface.md
       - HEX8 Hourglass Control: workflows/hourglass-control.md
       - HEX8 F-bar: workflows/fbar-hex8.md
+      - Tangent Without Element Matrices: workflows/quadrature-tangent.md
       - Element Erosion: workflows/element-erosion.md
       - EOS Energy: workflows/eos-energy.md
       - Forward-Euler Damage Subcycling: workflows/forward-euler-damage-subcycling.md

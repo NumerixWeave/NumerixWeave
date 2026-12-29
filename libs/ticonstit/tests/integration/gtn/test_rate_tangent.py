@@ -1,9 +1,12 @@
 """Forward-gradient ``Rate_Tangent`` GTN update and its consistent tangent at a material point.
 
-The rate path has no oracle: it is cross-validated against the implicit return
-map in the Delta-t -> 0 limit (a ~1e-3..2e-2 path floor remains: one large
-implicit increment vs many small rate steps), driven to coalescence, and its
-tangent checked against central differences of the executed step.
+The rate path and the implicit return integrate the same rate equations, each with an error
+proportional to the step. The common limit is computed here in NumPy by a Runge-Kutta integration
+of those equations with its own flow stress, so an error that both updates share shows up. The
+implicit path is held to it too, also in the size of its step error: a flow stress taken at the
+start of the step has the same limit but a much larger error. The rate path is also driven to
+coalescence,
+and its tangent is checked against central differences of the executed step.
 """
 
 import gc
@@ -107,8 +110,9 @@ def rt_env():
     inp_stress = ti.Vector.field(6, ti.f64, shape=())
     inp_scalars = ti.field(ti.f64, shape=(6,))  # peeq, f, T, dt, theta, (spare)
     out_scalars = ti.field(dtype=ti.f64, shape=(10,))
+    strain_in = ti.Vector.field(6, ti.f64, shape=())
     stress_io = ti.Vector.field(6, ti.f64, shape=())
-    sub_state = ti.field(dtype=ti.f64, shape=(4,))  # peeq, f, conv_all, (spare)
+    path_state = ti.field(dtype=ti.f64, shape=(4,))  # peeq, f, theta, all steps converged
 
     def _build_step_kernel(model):
         @ti.kernel
@@ -142,6 +146,37 @@ def rt_env():
 
         return run
 
+    def _build_strain_path_kernel(model):
+        """Strain ``strain_in`` over unit time in ``n_sub`` equal steps at 300 K."""
+
+        @ti.kernel
+        def run(n_sub: ti.i32):
+            s = stress_io[None]
+            peeq = path_state[0]
+            f = path_state[1]
+            conv_all = 1.0
+            ti.loop_config(serialize=True)
+            for _k in range(n_sub):
+                dt = ti.f64(1.0) / n_sub
+                inp = model._make_input(strain_in[None], s, peeq, f, ti.f64(300.0), dt)
+                inp.theta = path_state[2]
+                inp.tol_res = ti.f64(1e-13)
+                inp.tol_inc = ti.f64(1e-16)
+                inp.max_iter = 100
+                inp.line_iter_max = 30
+                out = model.Stress_Update(inp)
+                s = out.stress
+                peeq = out.peeq
+                f = out.f
+                if out.converged == 0:
+                    conv_all = 0.0
+            stress_io[None] = s
+            path_state[0] = peeq
+            path_state[1] = f
+            path_state[3] = conv_all
+
+        return run
+
     yield {
         "prm": prm,
         **models,
@@ -149,8 +184,12 @@ def rt_env():
         "inp_stress": inp_stress,
         "inp_scalars": inp_scalars,
         "out_scalars": out_scalars,
+        "strain_path_kernels": {
+            key: _build_strain_path_kernel(models[key]) for key in ("model_impl", "model_rate")
+        },
+        "strain_in": strain_in,
         "stress_io": stress_io,
-        "sub_state": sub_state,
+        "path_state": path_state,
         "mu": prm.mu,
         "K": prm.K,
     }
@@ -218,131 +257,118 @@ def _run_rt_single(env, *, p_tr, q_tr, eps_M0, f0, dt, theta, T=300.0):
     }
 
 
-def _implicit_one_step(env, *, T_tri, q_tr, eps_M0, f0, dt):
-    """One implicit step at converged triaxiality ``T_tri`` (outer secant on p_tr)."""
+def _triaxiality_step(env, model_key, *, T_tri, q_tr, eps_M0, f0, dt, theta=1.0):
+    """One step that ends at ``p = T_tri q``, by a secant iteration on the trial pressure."""
     p_tr = T_tri * q_tr
-    res = None
-    p_prev = None
-    g_prev = None
+    p_prev = g_prev = None
     for _outer in range(40):
-        res = _run_step(env, "model_impl", p_tr=p_tr, q_tr=q_tr, eps_M0=eps_M0, f0=f0, dt=dt)
-        if res["converged"] != 1 or T_tri == 0.0:
-            break
+        res = _run_step(
+            env, model_key, p_tr=p_tr, q_tr=q_tr, eps_M0=eps_M0, f0=f0, dt=dt, theta=theta
+        )
+        assert res["converged"] == 1, f"{model_key}, T={T_tri}, theta={theta}: step failed"
         g = res["p"] - T_tri * res["q"]
         if abs(g) <= 1e-9 * max(1.0, abs(res["q"])):
-            break
+            return res
         if p_prev is None or g_prev == g:
             p_next = p_tr - g
         else:
-            slope = (g - g_prev) / (p_tr - p_prev)
-            p_next = p_tr - g / slope
+            p_next = p_tr - g * (p_tr - p_prev) / (g - g_prev)
         p_prev, g_prev = p_tr, g
         p_tr = p_next
-    return res
+    raise AssertionError(f"{model_key}, T={T_tri}, theta={theta}: triaxiality not reached")
 
 
-def _rate_substep_path(env, mu, *, T_tri, q_tr_total, eps_M0, f0, dt_total, n_sub, theta=1.0):
-    """The implicit step's deviatoric trial increment split into ``n_sub`` rate substeps.
+def _triaxiality_path(env, model_key, *, T_tri, q_tr_total, eps_M0, f0, n_sub, theta=1.0):
+    """The deviatoric trial increment ``q_tr_total`` from zero stress over unit time in ``n_sub`` steps.
 
-    Each substep re-imposes the target triaxiality on its own trial.
+    Every step must end at ``T_tri``. With the ratio imposed on the trial stress only, a plastic
+    step ends off it, the next one starts with a pressure jump, and the path alternates between
+    plastic and elastic steps with an error in q of a whole elastic increment.
     """
-    deqps_sub = q_tr_total / (3.0 * mu) / n_sub
-    dt_sub = dt_total / n_sub
-
-    eps_M = eps_M0
-    f = f0
-    q_cur = 0.0
+    q, eps_M, f = 0.0, eps_M0, f0
     res = None
     for _s in range(n_sub):
-        q_tr = q_cur + 3.0 * mu * deqps_sub
-        res = _run_step(
+        res = _triaxiality_step(
             env,
-            "model_rate",
-            p_tr=T_tri * q_tr,
-            q_tr=q_tr,
+            model_key,
+            T_tri=T_tri,
+            q_tr=q + q_tr_total / n_sub,
             eps_M0=eps_M,
             f0=f,
-            dt=dt_sub,
+            dt=1.0 / n_sub,
             theta=theta,
         )
-        if res["converged"] != 1:
-            break
-        q_cur = res["q"]
-        eps_M = res["eps_M"]
-        f = res["f"]
+        q, eps_M, f = res["q"], res["eps_M"], res["f"]
     return res
 
 
-def _rt_substep_endstate(env, *, sigma0, peeq0, f0, D6, n, theta, T=300.0):
-    """Strain-controlled: total deformation ``D6`` (dt = 1) in ``n`` serial rate substeps."""
-    model = env["model_rate"]
-    stress_io = env["stress_io"]
-    sub_state = env["sub_state"]
-    theta_v = float(theta)
-    D_np = np.asarray(D6, dtype=float)
-
-    stress_io[None] = ti.Vector(sigma0.tolist())
-    sub_state[0] = peeq0
-    sub_state[1] = f0
-    sub_state[2] = 1.0
-    nsub = int(n)
-    dt_sub = 1.0 / float(n)
-
-    # nsub / dt_sub are closure constants: a typed i32 argument on a kernel
-    # defined inside a helper trips Taichi's _inside_class heuristic.
-    @ti.kernel
-    def run():
-        D = ti.Vector([D_np[i] for i in ti.static(range(6))])
-        s = stress_io[None]
-        peeq = sub_state[0]
-        f = sub_state[1]
-        conv_all = 1.0
-        ti.loop_config(serialize=True)
-        for _k in range(nsub):
-            inp = model._make_input(D, s, peeq, f, T, dt_sub)
-            inp.theta = theta_v
-            out = model.Stress_Update(inp)
-            s = out.stress
-            peeq = out.peeq
-            f = out.f
-            if out.converged == 0:
-                conv_all = 0.0
-        stress_io[None] = s
-        sub_state[0] = peeq
-        sub_state[1] = f
-        sub_state[2] = conv_all
-
-    run()
-    return {
-        "peeq": float(sub_state[0]),
-        "f": float(sub_state[1]),
-        "conv_all": round(float(sub_state[2])),
-    }
+def _strain_path(env, model_key, *, sigma0, peeq0, f0, strain, n_sub, theta=1.0):
+    """End state (peeq, f) of the total ``strain`` applied in ``n_sub`` steps from ``sigma0``."""
+    env["strain_in"][None] = ti.Vector(strain.tolist())
+    env["stress_io"][None] = ti.Vector(sigma0.tolist())
+    env["path_state"][0] = peeq0
+    env["path_state"][1] = f0
+    env["path_state"][2] = theta
+    env["strain_path_kernels"][model_key](n_sub)
+    state = env["path_state"].to_numpy()
+    assert state[3] == 1.0, f"{model_key}, theta={theta}, n_sub={n_sub}: a step failed"
+    return state[:2]
 
 
-def _imp_onestep_endstate(env, *, sigma0, peeq0, f0, D6, T=300.0):
-    """One implicit step over the same total deformation ``D6`` (dt = 1)."""
-    model = env["model_impl"]
-    out_scalars = env["out_scalars"]
-    D_np = np.asarray(D6, dtype=float)
+def _rate_solution(prm, start, d_q, d_p=None, triax=None, steps=2000):
+    """``(p, q, f, peeq)`` of the GTN rate equations after a trial increment, by Runge-Kutta.
 
-    @ti.kernel
-    def run():
-        D = ti.Vector([D_np[i] for i in ti.static(range(6))])
-        s0 = ti.Vector([sigma0[i] for i in ti.static(range(6))])
-        inp = model._make_input(D, s0, peeq0, f0, T, 1.0)
-        inp.tol_res = 1e-13
-        inp.tol_inc = 1e-16
-        inp.max_iter = 100
-        inp.line_iter_max = 30
-        out = model.Stress_Update(inp)
-        out_scalars[0] = out.peeq
-        out_scalars[1] = out.f
-        out_scalars[2] = ti.cast(out.converged, ti.f64)
+    ``start`` is a state on the yield surface with ``f < fc``. The elastic trial stress moves by
+    ``d_q`` (von Mises) at a fixed deviatoric direction and by ``d_p``, or with the mean stress
+    held at ``triax q``. The matrix hardens as ``sig_y0 + H peeq``.
+    """
 
-    run()
-    s = out_scalars.to_numpy()
-    return {"peeq": s[0], "f": s[1], "converged": round(s[2])}
+    def partials(p, q, f, peeq):
+        strength = prm.sig_y0 + prm.H * peeq
+        x = 1.5 * prm.q2 * p / strength
+        phi = (q / strength) ** 2 + 2.0 * prm.q1 * f * np.cosh(x) - 1.0 - (prm.q1 * f) ** 2
+        phi_p = 3.0 * prm.q1 * prm.q2 * f * np.sinh(x) / strength
+        phi_q = 2.0 * q / strength**2
+        phi_f = 2.0 * prm.q1 * np.cosh(x) - 2.0 * prm.q1**2 * f
+        return strength, phi, phi_p, phi_q, phi_f
+
+    def slope(state):
+        p, q, f, peeq = state
+        strength, _phi, phi_p, phi_q, phi_f = partials(*state)
+        phi_s = -(p * phi_p + q * phi_q) / strength  # Phi depends on p and q over the strength
+        gauss = np.exp(-0.5 * ((peeq - prm.eN) / prm.sN) ** 2)
+        nucleation = prm.fN / (prm.sN * np.sqrt(2.0 * np.pi)) * gauss
+        matrix = (p * phi_p + q * phi_q) / ((1.0 - f) * strength)  # per unit multiplier
+        growth = (1.0 - f) * phi_p + nucleation * matrix
+        softening = phi_s * prm.H * matrix + phi_f * growth
+        if triax is None:
+            load = phi_p * d_p + phi_q * d_q
+            unload = prm.K * phi_p**2 + 3.0 * prm.mu * phi_q**2
+        else:
+            load = (phi_q + triax * phi_p) * d_q
+            unload = (phi_q + triax * phi_p) * 3.0 * prm.mu * phi_q
+        rate = load / (unload - softening)
+        q_rate = d_q - 3.0 * prm.mu * rate * phi_q
+        p_rate = triax * q_rate if triax is not None else d_p - prm.K * rate * phi_p
+        return np.array([p_rate, q_rate, rate * growth, rate * matrix])
+
+    state, h = np.array(start, dtype=float), 1.0 / steps
+    for _ in range(steps):
+        k1 = slope(state)
+        k2 = slope(state + 0.5 * h * k1)
+        k3 = slope(state + 0.5 * h * k2)
+        k4 = slope(state + h * k3)
+        state = state + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    assert abs(partials(*state)[1]) < 1e-9 and state[2] < prm.fc
+    return state
+
+
+def _triaxiality_solution(prm, *, T_tri, q_tr_total, eps_M0, f0):
+    """``(q, f)`` at the end of the path of :func:`_triaxiality_path`, by :func:`_rate_solution`."""
+    s = _yield_point(prm, triax=T_tri, eps_M0=eps_M0, f0=f0)
+    q = 1.5 * (s[0] - (s[0] + s[1] + s[2]) / 3.0)
+    end = _rate_solution(prm, (T_tri * q, q, f0, eps_M0), q_tr_total - q, triax=T_tri)
+    return end[[1, 2]]
 
 
 def _lagged_sigbar(prm, eps_M0):
@@ -355,9 +381,22 @@ def _plastic_trial(prm, *, triax, eps_M0, over=1.05):
     return triax * q_tr, q_tr
 
 
-def _yielded_state(prm, *, triax, eps_M0):
+def _yield_point(prm, *, triax, eps_M0, f0):
+    """The stress on the yield surface at ``triax``.
+
+    A path must not start outside the surface: the first step then has a finite return however
+    small it is, and the two updates differ in it.
+    """
     sigbar0 = _lagged_sigbar(prm, eps_M0)
-    return stage(sigbar0, triax * sigbar0)
+    fst0 = o.fstar(f0, prm.fc, prm.ff, prm.q1)
+    q_in, q_out = 0.0, sigbar0
+    for _ in range(60):
+        q = 0.5 * (q_in + q_out)
+        if o.Phi(q, triax * q, sigbar0, fst0, prm.q1, prm.q2) > 0.0:
+            q_out = q
+        else:
+            q_in = q
+    return stage(q_in, triax * q_in)
 
 
 class TestRateTangentUpdate:
@@ -385,10 +424,14 @@ class TestRateTangentUpdate:
         assert final_f[1.0 / 3.0] < final_f[1.0] < final_f[3.0], final_f
 
     def test_theta_limits(self, rt_env):
-        """theta in {0, 0.5, 1} gives finite plastic steps; |dEq|(0) > |dEq|(1); both endpoints reach the implicit limit.
+        """theta in {0, 0.5, 1} gives finite plastic steps; |dEq|(0) > |dEq|(1); all reach the rate equations.
 
         Interior theta runs a Picard iteration onto the surface, so its step is
         not bracketed by the one-shot endpoints.
+
+        On the strain path the relative error is ``C / n_sub``. Measured ``C`` for theta
+        0, 0.5, 1 at 4096 steps: 0.042, 0.038, 0.037 (peeq) and 0.168, 0.168, 0.169 (f); the
+        limits are 10 % above the largest.
         """
         prm = rt_env["prm"]
         f0 = 0.02
@@ -406,100 +449,131 @@ class TestRateTangentUpdate:
             assert np.isfinite(r["dEq"]) and abs(r["dEq"]) > 0.0, f"theta={theta}: no flow"
         assert abs(steps[0.0]["dEq"]) > abs(steps[1.0]["dEq"]) > 0.0
 
-        sigma0 = _yielded_state(prm, triax=1.0, eps_M0=eps_M0)
         eps_total = 0.01
-        D6 = np.array([eps_total, -0.5 * eps_total, -0.5 * eps_total, 0.0, 0.0, 0.0])
-        imp = _imp_onestep_endstate(rt_env, sigma0=sigma0, peeq0=eps_M0, f0=f0, D6=D6)
-        assert imp["converged"] == 1, "implicit reference diverged"
-        assert imp["peeq"] > eps_M0, "implicit reference did not flow"
+        load = {
+            "sigma0": _yield_point(prm, triax=1.0, eps_M0=eps_M0, f0=f0),
+            "peeq0": eps_M0,
+            "f0": f0,
+            "strain": np.array([eps_total, -0.5 * eps_total, -0.5 * eps_total, 0.0, 0.0, 0.0]),
+        }
+        q = 1.5 * (load["sigma0"][0] - load["sigma0"][:3].mean())
+        start = (load["sigma0"][:3].mean(), q, f0, eps_M0)
+        ref = _rate_solution(prm, start, 3.0 * prm.mu * eps_total, d_p=0.0)[[3, 2]]
+        assert ref[0] > eps_M0, "the reference did not flow"
 
-        for theta in (0.0, 1.0):
-            coarse, fine = (
-                _rt_substep_endstate(
-                    rt_env, sigma0=sigma0, peeq0=eps_M0, f0=f0, D6=D6, n=n, theta=theta
-                )
-                for n in (1, 64)
-            )
-            assert fine["conv_all"] == 1, f"theta={theta}: a fine substep failed"
-            err_coarse = abs(coarse["peeq"] - imp["peeq"]) / imp["peeq"]
-            err_fine = abs(fine["peeq"] - imp["peeq"]) / imp["peeq"]
-            assert err_fine < 2e-3, f"theta={theta}: rel peeq err at N=64 = {err_fine:.3e}"
-            assert err_fine < 0.02 * err_coarse, (theta, err_coarse, err_fine)
+        ends = [_strain_path(rt_env, "model_impl", n_sub=n, **load) for n in (256, 512, 1024)]
+        errors = np.abs(np.array(ends) - ref) / ref
+        print(f"implicit strain path: n * error {errors * np.array([[256], [512], [1024]])}")
+        order = np.log2(errors[:-1] / errors[1:])
+        assert np.all((order > 0.95) & (order < 1.05)), order
+
+        limit = np.array([0.046, 0.186])  # n_sub * relative error of (peeq, f)
+        for theta in (0.0, 0.5, 1.0):
+            errs = {}
+            for n in (1024, 4096):
+                end = _strain_path(rt_env, "model_rate", n_sub=n, theta=theta, **load)
+                errs[n] = np.abs(end - ref) / ref
+                assert np.all(errs[n] < limit / n), f"theta={theta}, n_sub={n}: {errs[n] * n}"
+            # Four times the steps, a quarter of the error: no part of it is left at a zero step.
+            order = errs[1024] / errs[4096]
+            assert np.all((order > 3.5) & (order < 4.2)), f"theta={theta}: {order}"
+
+    @pytest.mark.parametrize(
+        ("T_tri", "one_step", "limit_q", "limit_f"),
+        [
+            (o.GOLDEN_TRIAXIALITIES[0], 5.5e-8, 8.8e-8, 4.3e-5),
+            (o.GOLDEN_TRIAXIALITIES[1], 3.9e-6, 5.5e-6, 7.2e-5),
+            (o.GOLDEN_TRIAXIALITIES[2], 5.6e-4, 6.9e-4, 3.7e-3),
+        ],
+    )
+    def test_implicit_path_converges_to_the_rate_equations(
+        self, rt_env, T_tri, one_step, limit_q, limit_f
+    ):
+        """The implicit path at fixed triaxiality: first order, with the error of one hardening-free step.
+
+        The limits are 10 % above the measured relative errors: of ``q`` after a single step, and
+        ``n_sub * error`` of ``q`` and ``f`` at 128 steps. With the hardening taken at the start of
+        the step the order is the same, but the error in ``q`` is that of a missing hardening
+        increment, 1e-2 in a single step.
+        """
+        prm = rt_env["prm"]
+        load = {"q_tr_total": 3.0 * prm.mu * 4.0e-3, "eps_M0": 0.05, "f0": 0.02}
+        ref = _triaxiality_solution(prm, T_tri=T_tri, **load)
+        n_subs = np.array([1, 32, 64, 128])
+        ends = [
+            _triaxiality_path(rt_env, "model_impl", T_tri=T_tri, n_sub=n, **load) for n in n_subs
+        ]
+        errors = np.abs(np.array([[end["q"], end["f"]] for end in ends]) / ref - 1.0)
+        print(f"n * error of (q, f) {errors * n_subs[:, None]}")
+        assert errors[0, 0] < one_step
+        assert np.all(errors[1:] * n_subs[1:, None] < [limit_q, limit_f])
+        order = np.log2(errors[1:-1] / errors[2:])
+        assert np.all((order > 0.95) & (order < 1.05)), order
 
     def test_dt_refinement_agreement(self, rt_env):
-        """Substepped Rate_Tangent converges toward one implicit step and stops at a path floor.
+        """At fixed triaxiality the rate path converges to the rate equations at first order.
 
-        Measured max(q, f) relative errors on this ladder::
+        Measured relative errors against their solution::
 
-            n_sub:      2       8       32      128
-            T=1/3:   5.6e-1  8.3e-2  1.3e-2  9.2e-3
-            T=1  :   4.9e-1  4.4e-2  5.9e-3  7.9e-3
-            T=3  :   3.7e+0  7.9e-1  9.6e-2  1.7e-2
+            n_sub:             64       128      256     n_sub * error at 2048
+            T=1/3   f:       1.4e-4   7.2e-5   3.6e-5   0.0094
+                    q:       1.2e-3   3.1e-4   7.8e-5
+            T=1     f:       5.4e-4   2.8e-4   1.4e-4   0.0367
+                    q:       1.2e-3   3.1e-4   7.7e-5
+            T=3     f:       3.5e-3   1.8e-3   9.4e-4   0.2462
+                    q:       1.4e-3   4.4e-4   1.6e-4
+
+        The limits of f are 10 % above ``n_sub * error``. The first-order part of the error in q
+        is so small that a second-order part still leads here, so q falls faster than f.
         """
-        mu = rt_env["mu"]
-        q_tr_total = 3.0 * mu * 4.0e-3
-        eps_M0 = 0.05
+        n_subs = np.array([64, 128, 256])
         f0 = 0.02
-        n_subs = [2, 8, 32, 128]
-        PATH_FLOOR = 3e-2
+        load = {"q_tr_total": 3.0 * rt_env["mu"] * 4.0e-3, "eps_M0": 0.05, "f0": f0}
 
-        for T_tri in o.GOLDEN_TRIAXIALITIES:
-            ref = _implicit_one_step(
-                rt_env, T_tri=T_tri, q_tr=q_tr_total, eps_M0=eps_M0, f0=f0, dt=1.0
+        for T_tri, limit_f in zip(o.GOLDEN_TRIAXIALITIES, (0.0103, 0.0404, 0.271), strict=True):
+
+            def end_state(model_key, n, T_tri=T_tri):
+                end = _triaxiality_path(rt_env, model_key, T_tri=T_tri, n_sub=n, **load)
+                return np.array([end["q"], end["f"]])
+
+            ref = _triaxiality_solution(rt_env["prm"], T_tri=T_tri, **load)
+            assert ref[1] > f0, f"T={T_tri}: the reference did not yield"
+
+            err_q, err_f = np.transpose(
+                [np.abs(end_state("model_rate", n) - ref) / ref for n in n_subs]
             )
-            assert ref["converged"] == 1, f"implicit reference diverged at T={T_tri}"
-            assert ref["f"] > f0, f"T={T_tri}: implicit reference did not yield"
-
-            errs = []
-            for n in n_subs:
-                rate = _rate_substep_path(
-                    rt_env,
-                    mu,
-                    T_tri=T_tri,
-                    q_tr_total=q_tr_total,
-                    eps_M0=eps_M0,
-                    f0=f0,
-                    dt_total=1.0,
-                    n_sub=n,
-                )
-                assert rate["converged"] == 1, f"T={T_tri}, n_sub={n}: rate substep diverged"
-                assert np.isfinite(rate["q"]) and np.isfinite(rate["f"])
-                err_q = abs(rate["q"] - ref["q"]) / max(abs(ref["q"]), 1e-30)
-                err_f = abs(rate["f"] - ref["f"]) / max(abs(ref["f"]), 1e-30)
-                errs.append(max(err_q, err_f))
-
-            errs = np.asarray(errs)
-            for i in range(1, len(errs) - 1):
-                assert errs[i] < errs[i - 1], f"T={T_tri}: not refining at n_sub={n_subs[i]}"
-            assert errs[-1] <= errs[-2] * 1.5 + 1e-12, f"T={T_tri}: {errs}"
-            assert errs[0] > errs[-1] * 10.0, f"T={T_tri}: {errs}"
-            assert 1e-5 < errs[-1] < PATH_FLOOR, f"T={T_tri}: {errs}"
+            assert np.all(err_f < limit_f / n_subs), f"T={T_tri}: {err_f * n_subs}"
+            order_f = err_f[:-1] / err_f[1:]
+            assert np.all((order_f > 1.8) & (order_f < 2.1)), f"T={T_tri}: {order_f}"
+            assert np.all(err_q[:-1] > 2.0 * err_q[1:]), f"T={T_tri}: {err_q}"
+            assert err_q[-1] < 2e-4, f"T={T_tri}: {err_q}"
 
     def test_theta_sweep_bounded(self, rt_env):
-        """Substepped theta=0.5 (Picard) and theta=1 paths stay within 5e-2 of each other."""
+        """Substepped theta=0.5 (Picard) and theta=1 paths stay within their step errors of each other.
+
+        At 32 steps the measured gap is at most 4.9e-3 (q, T=1/3), the error of theta=1.
+        """
         mu = rt_env["mu"]
         eps_M0 = 0.05
         f0 = 0.02
         q_tr_total = 3.0 * mu * 4.0e-3
-        THETA_BOUND = 5e-2
+        THETA_BOUND = 6e-3
 
         for T_tri in o.GOLDEN_TRIAXIALITIES:
             res = {}
             for theta in (0.5, 1.0):
                 rt_env["model_rate"].reset_rate_tangent_status()
-                res[theta] = _rate_substep_path(
+                res[theta] = _triaxiality_path(
                     rt_env,
-                    mu,
+                    "model_rate",
                     T_tri=T_tri,
                     q_tr_total=q_tr_total,
                     eps_M0=eps_M0,
                     f0=f0,
-                    dt_total=1.0,
                     n_sub=32,
                     theta=theta,
                 )
                 r = res[theta]
-                assert r["converged"] == 1, f"T={T_tri}, theta={theta} diverged"
                 assert np.isfinite(r["q"]) and np.isfinite(r["f"])
                 assert r["f"] > f0, f"T={T_tri}, theta={theta}: void did not grow"
                 assert abs(r["theta"] - theta) < 1e-12

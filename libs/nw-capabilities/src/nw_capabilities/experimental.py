@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
 from .contracts.authoring import AuthoringView
@@ -44,6 +44,7 @@ EXPERIMENTAL_VALUES_KEY = "experimental_values"
 OPT_IN_FIELD = "allow_experimental"
 
 _EXPERIMENTAL = SupportMaturity.EXPERIMENTAL.value
+_OPT_IN = TypeAdapter(bool)
 
 
 class ExperimentalOptionWarning(UserWarning):
@@ -166,6 +167,25 @@ def opt_in_error_message(labels: Sequence[str]) -> str:
         f"deprecation period. To use them, add '{OPT_IN_FIELD}: true' at the top level of "
         "the configuration."
     )
+
+
+def asks_for_opt_in(message: str) -> bool:
+    """Whether a validation message is the one of :func:`opt_in_error_message`."""
+    return f"add '{OPT_IN_FIELD}: true'" in message
+
+
+def opts_in(document: Any) -> bool:
+    """Whether an authored document carries the opt-in, in any spelling a configuration accepts.
+
+    The configurations read the field as a pydantic ``bool``, which also takes ``1``, ``"yes"``
+    and ``"on"``. This reads it the same way.
+    """
+    if not isinstance(document, Mapping):
+        return False
+    try:
+        return _OPT_IN.validate_python(document.get(OPT_IN_FIELD, False))
+    except ValidationError:
+        return False
 
 
 def require_experimental_opt_in(model: BaseModel, *, allowed: bool) -> tuple[str, ...]:
@@ -348,12 +368,14 @@ __all__ = [
     "OPT_IN_FIELD",
     "ExperimentalOptionWarning",
     "ExperimentalUse",
+    "asks_for_opt_in",
     "experimental_field",
     "experimental_options_in_use",
     "experimental_values",
     "find_experimental_uses",
     "hide_experimental_fields",
     "opt_in_error_message",
+    "opts_in",
     "require_experimental_opt_in",
     "schema_experimental_pointers",
     "schema_experimental_values",

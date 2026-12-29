@@ -7,8 +7,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from nw_capabilities.contracts import (
     JSON_SCHEMA_2020_12,
+    SUMMARIZE_RUN_OPERATION_ID,
     CoreCapability,
     Diagnostic,
     DiagnosticSource,
@@ -23,7 +26,10 @@ from nw_capabilities.contracts import (
     SemanticVersion,
     Severity,
 )
+from nw_capabilities.input_files import usable_folders
+from nw_capabilities.run_summaries import UNREADABLE, summary_operation, summary_result
 
+from .blocks import BLOCK, DESCRIPTION, TITLE, BlockInputs, generate_block
 from .resources import (
     ResourceContainmentError,
     contained_resource_path,
@@ -39,6 +45,9 @@ _MESH_INPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifem/mesh-inspect
 _MESH_OUTPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifem/mesh-inspect-output"
 _FLOWTRACE_INPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifem/flowtrace-preview-input"
 _FLOWTRACE_OUTPUT_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifem/flowtrace-preview-output"
+_SUMMARY_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifem/run-summary-output"
+_BLOCK_INPUT_SCHEMA_ID = f"https://numerixweave.invalid/schemas/tifem/{BLOCK}"
+_CASE_SCHEMA_ID = "https://numerixweave.invalid/schemas/tifem/generated-case-output"
 _MESH_FILE_FILTERS = (
     {
         "label": "Finite-element mesh",
@@ -63,9 +72,42 @@ def _schema_bundle(schema_id: str, body: dict[str, Any]) -> SchemaBundle:
     )
 
 
+def _case_schema_bundles() -> tuple[SchemaBundle, ...]:
+    """The input of the case generator (``path`` is the case file to be) and its answer."""
+    parameters = BlockInputs.model_json_schema()
+    return (
+        _schema_bundle(
+            _BLOCK_INPUT_SCHEMA_ID,
+            {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1},
+                    "parameters": {"$ref": "#/$defs/Parameters"},
+                },
+                "required": ["path", "parameters"],
+                "additionalProperties": False,
+                "$defs": {**parameters.pop("$defs", {}), "Parameters": parameters},
+            },
+        ),
+        _schema_bundle(
+            _CASE_SCHEMA_ID,
+            {
+                "type": "object",
+                "properties": {
+                    "authored": {"type": "object"},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                    "node_sets": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["authored", "files"],
+            },
+        ),
+    )
+
+
 def operation_schema_bundles() -> tuple[SchemaBundle, ...]:
     """Self-contained schemas referenced by TiFEM operation descriptors."""
     return (
+        *_case_schema_bundles(),
         _schema_bundle(
             _MESH_INPUT_SCHEMA_ID,
             {
@@ -84,6 +126,19 @@ def operation_schema_bundles() -> tuple[SchemaBundle, ...]:
                     "catalogs": {"type": "array", "items": {"type": "object"}},
                 },
                 "required": ["resource_id", "catalogs"],
+                "additionalProperties": False,
+            },
+        ),
+        _schema_bundle(
+            _SUMMARY_SCHEMA_ID,
+            {
+                "type": "object",
+                "properties": {
+                    "steps": {"type": "array", "items": {"type": "integer"}},
+                    "finished": {"type": "boolean"},
+                    "converged": {"type": "boolean"},
+                },
+                "required": ["steps", "finished", "converged"],
                 "additionalProperties": False,
             },
         ),
@@ -144,6 +199,24 @@ def operation_specs() -> tuple[OperationSpec, ...]:
             side_effects=False,
             resource_kind="mesh",
         ),
+        summary_operation(
+            "Summarize a TiFEM run",
+            "Read the results of one run folder and return displacements, volume averages and "
+            "extremes.",
+            _schema_ref(_MESH_INPUT_SCHEMA_ID),
+            _schema_ref(_SUMMARY_SCHEMA_ID),
+        ),
+        OperationSpec(
+            id=BLOCK,
+            title=TITLE,
+            description=DESCRIPTION,
+            safety=OperationSafety.MUTATES_WORKSPACE,
+            input_schema=_schema_ref(_BLOCK_INPUT_SCHEMA_ID),
+            output_schema=_schema_ref(_CASE_SCHEMA_ID),
+            requires_capability=CoreCapability.OPERATION_INVOKE,
+            side_effects=True,
+            timeout_seconds=300,
+        ),
         OperationSpec(
             id=FLOWTRACE_PREVIEW_OPERATION_ID,
             title="Preview execution flow",
@@ -194,6 +267,12 @@ def _failure(
             recovery_hints=recovery_hints,
         ),
     )
+
+
+def _reason(exception: Exception) -> str:
+    """One bounded line about a file that a reader could not make sense of."""
+    text = " ".join(str(exception).split())[:200]
+    return f"{type(exception).__name__}: {text}" if text else type(exception).__name__
 
 
 def _mesh_extensions_from_metadata() -> tuple[str, ...]:
@@ -257,7 +336,7 @@ def _invoke_mesh(request: OperationRequest, *, repository_root: str | Path) -> O
         return _failure(
             request.operation_id,
             code="tifem.mesh.malformed",
-            message="The selected mesh could not be parsed.",
+            message=f"The selected mesh could not be parsed: {_reason(exception)}",
             details={"exception_type": type(exception).__name__},
             recovery_action="repair_or_replace_resource",
         )
@@ -274,6 +353,75 @@ def _invoke_mesh(request: OperationRequest, *, repository_root: str | Path) -> O
         inspection=projection.inspection,
         diagnostics=projection.inspection.diagnostics,
     )
+
+
+def _invoke_summary(request: OperationRequest, *, repository_root: str | Path) -> OperationResult:
+    if not isinstance(request.input, dict) or not isinstance(request.input.get("path"), str):
+        return _failure(
+            request.operation_id,
+            code="tifem.operation.input_invalid",
+            message="A run summary requires an object with a non-empty path string.",
+        )
+    from .results import summarize_run
+
+    try:
+        folder = contained_resource_path(request.input["path"], repository_root=repository_root)
+        summary = summarize_run(folder, mesh_root=Path(repository_root), usable=usable_folders())
+        return summary_result("tifem", folder, summary)
+    except ResourceContainmentError:
+        return _failure(
+            request.operation_id,
+            code="tifem.resource.outside_root",
+            message="The run folder is outside the provider's allowed resource root.",
+            recovery_action="select_contained_resource",
+        )
+    except UNREADABLE as exception:
+        return _failure(
+            request.operation_id,
+            code="tifem.results.unreadable",
+            message=f"The results of this run cannot be read: {_reason(exception)}",
+            details={"exception_type": type(exception).__name__},
+            recovery_action="select_run_folder",
+        )
+
+
+def _invoke_block(request: OperationRequest, *, repository_root: str | Path) -> OperationResult:
+    values = request.input if isinstance(request.input, dict) else {}
+    try:
+        case_file = contained_resource_path(
+            str(values.get("path") or ""), repository_root=repository_root
+        )
+        output = generate_block(values.get("parameters") or {}, case_file)
+    except ResourceContainmentError:
+        return _failure(
+            request.operation_id,
+            code="tifem.resource.outside_root",
+            message="The case is outside the provider's allowed resource root.",
+            recovery_action="select_contained_resource",
+        )
+    except ValidationError as exception:
+        problems = "; ".join(
+            f"{'.'.join(map(str, item['loc']))}: {item['msg']}".removeprefix(": ")
+            for item in exception.errors()[:10]
+        )
+        return _failure(
+            request.operation_id,
+            code="tifem.block.parameters",
+            message=f"The block cannot be built. {problems}",
+        )
+    except FileExistsError as exception:
+        return _failure(
+            request.operation_id,
+            code="tifem.block.file_exists",
+            message=f"{Path(exception.filename).name} exists already. Choose another name.",
+        )
+    except (ValueError, OSError) as exception:
+        return _failure(
+            request.operation_id,
+            code="tifem.block.failed",
+            message=f"The block cannot be built: {_reason(exception)}",
+        )
+    return OperationResult(operation_id=request.operation_id, ok=True, output=output)
 
 
 def _invoke_flowtrace(request: OperationRequest) -> OperationResult:
@@ -333,6 +481,10 @@ def invoke_tifem_operation(
         )
     if request.operation_id == MESH_INSPECT_OPERATION_ID:
         return _invoke_mesh(request, repository_root=repository_root)
+    if request.operation_id == SUMMARIZE_RUN_OPERATION_ID:
+        return _invoke_summary(request, repository_root=repository_root)
+    if request.operation_id == BLOCK:
+        return _invoke_block(request, repository_root=repository_root)
     if request.operation_id == FLOWTRACE_PREVIEW_OPERATION_ID:
         return _invoke_flowtrace(request)
     return _failure(

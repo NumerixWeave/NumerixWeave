@@ -14,8 +14,9 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -39,6 +40,8 @@ from .contracts import (
     Severity,
     StagingAction,
 )
+from .gpu_claims import GpuClaim, gpu_claim, refuse_gpus_in_use
+from .kept_kernels import KeptKernels, kernel_request
 from .run_events import (
     RUN_EVENT_VERSION,
     ArtifactAnnouncement,
@@ -49,20 +52,35 @@ from .run_events import (
 _ACTIVE_PIDS: set[int] = set()
 _ACTIVE_PIDS_LOCK = threading.Lock()
 _GUARD_PAYLOAD_LIMIT = 4 * 1024 * 1024
-_GUARD_STATUS_LIMIT = 64 * 1024
+_GUARD_POLL_SECONDS = 0.05
+#: No run may ask for a longer grace than this.
+_MAX_GRACE_SECONDS = 30.0
+#: How long the guard may take to start the program.
+_LAUNCH_SECONDS = 30.0
+#: How long the output may stay open after the program ended by itself.
+_EXIT_DRAIN_SECONDS = 0.5
+#: How long the output may stay open after the run group was killed.
+_KILL_DRAIN_SECONDS = 5.0
+#: The same bound while the service itself is ending.
+_SHUTDOWN_DRAIN_SECONDS = 1.0
+#: How long a killed process may take to be reaped.
+_REAP_SECONDS = 2.0
 
 
 def _windows_job_launcher() -> None:
     """Wait for post-assignment authorization, then run structured argv on Windows."""
 
     payload = json.loads(sys.stdin.buffer.readline())
+    kernels = KeptKernels(payload.get("kernels"), payload["env"])
+    kernels.announce()
     child = subprocess.Popen(
         payload["argv"],
         cwd=payload["cwd"],
-        env=payload["env"],
+        env=kernels.environment,
         stdin=subprocess.DEVNULL,
         shell=False,
     )
+    kernels.clean_up()
     raise SystemExit(child.wait())
 
 
@@ -88,33 +106,31 @@ def _read_guard_payload() -> dict[str, Any]:
 
 def _write_guard_status(status_fd: int, payload: Mapping[str, object]) -> None:
     encoded = json.dumps(payload, separators=(",", ":")).encode("utf-8") + b"\n"
-    try:
-        while encoded:
-            encoded = encoded[os.write(status_fd, encoded) :]
-    finally:
-        os.close(status_fd)
-
-
-def _read_guard_status(status_fd: int) -> dict[str, Any]:
-    payload = bytearray()
-    while b"\n" not in payload:
-        chunk = os.read(status_fd, 4096)
-        if not chunk:
-            raise EOFError("run guard closed without reporting launch status")
-        payload.extend(chunk)
-        if len(payload) > _GUARD_STATUS_LIMIT:
-            raise ValueError("run guard status exceeds its size limit")
-    line, trailing = payload.split(b"\n", 1)
-    if trailing:
-        raise ValueError("run guard emitted trailing status data")
-    value = json.loads(line)
-    if not isinstance(value, dict):
-        raise TypeError("run guard status must be an object")
-    return value
+    while encoded:
+        encoded = encoded[os.write(status_fd, encoded) :]
 
 
 def _posix_run_guard(status_fd: int) -> None:
-    """Own one POSIX run group and kill it if the service owner disappears."""
+    """Lead one POSIX run group, stop it on request, and end only with it.
+
+    The guard is the one process that outlives a crash of the program and a
+    death of the service, so it owns the stop:
+
+    - ``stop SECONDS`` on the owner pipe sends SIGTERM to the group and, after
+      that time, SIGKILL. A later ``stop`` can only shorten the time.
+    - End of file on the owner pipe means that the service is gone or has
+      finished with the run. The group is killed at once, also during a grace.
+    - The end of the program is reported on the status pipe. The guard stays,
+      because a living leader keeps the group id from being used again.
+
+    A run can ask for a lifeline. The program then gets the read end of a pipe
+    as its standard input, and the guard holds the only write end. It closes
+    when the program ends, when the group is killed and when the guard itself
+    is killed. :mod:`nw_capabilities.rank_guard` uses it to end ranks that a
+    launcher started outside the group.
+
+    It always ends by the SIGKILL that it sends to its own group.
+    """
 
     if os.name == "nt":  # pragma: no cover - POSIX-only construction
         raise OSError("the POSIX run guard is unavailable on Windows")
@@ -122,14 +138,29 @@ def _posix_run_guard(status_fd: int) -> None:
     if group_id != os.getpid():
         raise RuntimeError("the POSIX run guard must be its own process-group leader")
 
+    terminated = False
+
+    def note_termination(_signum: int, _frame: object) -> None:
+        nonlocal terminated
+        terminated = True
+
+    # A handler, not SIG_IGN: the program would inherit an ignored signal.
+    signal.signal(signal.SIGTERM, note_termination)
+
     payload = _read_guard_payload()
+    grace_seconds = float(payload.get("terminate_grace_seconds", 1.0))
+    lifeline_read, lifeline_write = os.pipe() if payload.get("lifeline") else (None, None)
+    # The guard outlives the program, so it holds the lock of the kernel folder.
+    kernels = KeptKernels(payload.get("kernels"), payload["env"])
+    kernels.announce()
     try:
         child = subprocess.Popen(
             payload["argv"],
             cwd=payload["cwd"],
-            env=payload["env"],
-            stdin=subprocess.DEVNULL,
+            env=kernels.environment,
+            stdin=subprocess.DEVNULL if lifeline_read is None else lifeline_read,
             shell=False,
+            pass_fds=kernels.pass_fds,
         )
     except Exception as exception:
         _write_guard_status(
@@ -141,29 +172,72 @@ def _posix_run_guard(status_fd: int) -> None:
             },
         )
         raise SystemExit(127) from None
+
+    # End of file on the run's output must mean that the program and its
+    # descendants closed it, so the guard lets go of its own copies.
+    null_fd = os.open(os.devnull, os.O_RDWR)
+    os.dup2(null_fd, 1)
+    os.dup2(null_fd, 2)
+    os.close(null_fd)
+
+    def cut_lifeline() -> None:
+        nonlocal lifeline_write
+        if lifeline_write is not None:
+            os.close(lifeline_write)
+            lifeline_write = None
+
+    if lifeline_read is not None:
+        os.close(lifeline_read)
+
+    def kill_group() -> None:
+        cut_lifeline()
+        os.killpg(group_id, signal.SIGKILL)
+
     try:
         _write_guard_status(status_fd, {"ok": True, "pid": child.pid})
     except OSError:
-        # The service disappeared after the provider spawned but before it
-        # received launch acknowledgement. The verified exact run group is
-        # already owned, so close the race by killing that group immediately.
-        os.killpg(group_id, signal.SIGKILL)
+        # The service disappeared before it could take the acknowledgement.
+        kill_group()
+    kernels.clean_up()
+
     owner_fd = sys.stdin.fileno()
-    while child.poll() is None:
-        readable, _, _ = select.select([owner_fd], [], [], 0.05)
+    deadline: float | None = None
+    exit_reported = False
+    commands = b""
+    while True:
+        if not exit_reported and child.poll() is not None:
+            exit_reported = True
+            cut_lifeline()
+            try:
+                _write_guard_status(status_fd, {"exit": child.returncode})
+            except OSError:
+                pass  # The owner pipe reports the loss of the service.
+        if terminated and deadline is None:
+            # Somebody outside the service asked for the end of the run.
+            deadline = time.monotonic() + grace_seconds
+            os.killpg(group_id, signal.SIGTERM)
+        if deadline is not None and time.monotonic() >= deadline:
+            kill_group()
+        readable, _, _ = select.select([owner_fd], [], [], _GUARD_POLL_SECONDS)
         if not readable:
             continue
-        if os.read(owner_fd, 1):
-            continue
-        # EOF means the capability service died or relinquished ownership.
-        # This process is the verified group leader, so the signal can reach
-        # only this run and its same-group descendants.
         try:
-            os.killpg(group_id, signal.SIGKILL)
-        except (OSError, ProcessLookupError):
-            child.kill()
-            raise SystemExit(child.wait()) from None
-    raise SystemExit(child.returncode)
+            received = os.read(owner_fd, 4096)
+        except OSError:
+            received = b""
+        if not received:
+            kill_group()
+        *lines, commands = (commands + received).split(b"\n")
+        for line in lines:
+            verb, _, seconds = line.partition(b" ")
+            if verb != b"stop":
+                continue
+            requested = time.monotonic() + float(seconds)
+            if deadline is None:
+                deadline = requested
+                os.killpg(group_id, signal.SIGTERM)
+            else:
+                deadline = min(deadline, requested)
 
 
 class DisconnectPolicy(str, Enum):
@@ -226,6 +300,9 @@ class _PreparedSpec:
     cwd_relative: Path
     staging_snapshots: dict[int, _StagingSnapshot]
     output_limit: int
+    terminate_grace_seconds: float
+    #: For :class:`nw_capabilities.kept_kernels.KeptKernels` in the guard of the run.
+    kernels: dict[str, Any] | None = None
 
 
 @dataclass
@@ -235,11 +312,15 @@ class _RunRecord:
     run_directory: Path
     prepared: _PreparedSpec
     events: OrderedRunEvents
+    #: Held from the registration of the run until ``done`` is set, however the run ends.
+    gpu_claim: GpuClaim | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     started_at: datetime | None = None
     finished_at: datetime | None = None
     process: asyncio.subprocess.Process | None = None
     group_id: int | None = None
+    guard_status: asyncio.StreamReader | None = None
+    guard_status_transport: asyncio.ReadTransport | None = None
     windows_job: _WindowsJob | None = None
     monitor_task: asyncio.Task[None] | None = None
     stage_task: asyncio.Task[None] | None = None
@@ -248,12 +329,15 @@ class _RunRecord:
     state: str = "starting"
     stop_kind: str = ""
     stop_reason: str = ""
+    #: Event-loop time at which a requested stop turns into a kill.
+    stop_deadline: float | None = None
+    stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    tree_killed: bool = False
     output_bytes: int = 0
     announced_artifacts: set[tuple[str, Path]] = field(default_factory=set)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     stop_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    terminate_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     output_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -277,21 +361,9 @@ def _relative_path(value: str, label: str, *, allow_empty: bool = False) -> Path
     return Path(*parts)
 
 
-def _pid_exists(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, PermissionError):
-        return False
-    except OSError:
-        return False
-    return True
-
-
 def _kill_pid_tree_at_exit(pid: int) -> None:
     """Last-resort synchronous cleanup after the normal async shutdown hook."""
 
-    if not _pid_exists(pid):
-        return
     if os.name == "nt":
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
@@ -300,14 +372,12 @@ def _kill_pid_tree_at_exit(pid: int) -> None:
             stderr=subprocess.DEVNULL,
         )
         return
+    # The guard's pid is the group id. The group is addressed directly, because
+    # it can outlive a guard that was killed alone.
     try:
-        group_id = os.getpgid(pid)
-        own_group = os.getpgid(0)
-        if group_id > 1 and group_id != own_group:
-            os.killpg(group_id, signal.SIGKILL)
-        else:
-            os.kill(pid, signal.SIGKILL)
-    except (OSError, ProcessLookupError):
+        if pid > 1 and pid != os.getpgrp():
+            os.killpg(pid, signal.SIGKILL)
+    except OSError:
         return
 
 
@@ -480,7 +550,13 @@ async def _claim_windows_job(
 class ProcessSupervisor:
     """Own process groups, event history, cancellation, limits, and artifacts.
 
-    POSIX children start in a new session and are signalled with ``killpg``.
+    On POSIX a guard process leads a new session and starts the program in it.
+    The guard sends the signals of a stop, so the stop also completes when the
+    service dies in the middle of it. The end of a run follows from the guard's
+    report and from the end of the output, and every wait for them has a bound:
+    a process that survives and keeps the output open turns the run into a
+    ``cleanup_incomplete`` failure instead of leaving it active.
+
     Windows children use ``CREATE_NEW_PROCESS_GROUP`` and a kill-on-close Job
     Object; graceful cancellation sends ``CTRL_BREAK_EVENT`` before the whole
     owned job is terminated, including after the root process exits naturally.
@@ -497,6 +573,7 @@ class ProcessSupervisor:
         service_environment: Mapping[str, str] | None = None,
         disconnect_policy: DisconnectPolicy = DisconnectPolicy.CANCEL,
         terminate_grace_seconds: float = 1.0,
+        shutdown_grace_seconds: float | None = None,
         max_staging_bytes: int = 16 * 1024 * 1024,
         max_output_bytes: int = 8 * 1024 * 1024,
         max_events_per_run: int = 1024,
@@ -504,6 +581,8 @@ class ProcessSupervisor:
     ) -> None:
         if terminate_grace_seconds <= 0:
             raise ValueError("terminate_grace_seconds must be positive")
+        if shutdown_grace_seconds is not None and shutdown_grace_seconds <= 0:
+            raise ValueError("shutdown_grace_seconds must be positive")
         if max_staging_bytes <= 0 or max_output_bytes <= 0 or max_completed_runs <= 0:
             raise ValueError("staging, output, and registry limits must be positive")
         if max_events_per_run < 4:
@@ -519,6 +598,10 @@ class ProcessSupervisor:
         )
         self.disconnect_policy = disconnect_policy
         self.terminate_grace_seconds = terminate_grace_seconds
+        #: The longest grace of any run while the service itself is ending.
+        self.shutdown_grace_seconds = (
+            terminate_grace_seconds if shutdown_grace_seconds is None else shutdown_grace_seconds
+        )
         self.max_staging_bytes = max_staging_bytes
         self.max_output_bytes = max_output_bytes
         self.max_events_per_run = max_events_per_run
@@ -526,6 +609,18 @@ class ProcessSupervisor:
         self._runs: dict[str, _RunRecord] = {}
         self._runs_lock = asyncio.Lock()
         self._closing = False
+
+    @staticmethod
+    def tree_stop_supported() -> bool:
+        """Whether a run can be ended whose launcher starts ranks in sessions of their own.
+
+        It takes a run with ``RunSpec.lifeline`` whose launcher starts its ranks
+        through :mod:`nw_capabilities.rank_guard`, which needs POSIX process
+        groups. A launcher that keeps its ranks in the run's process group, such
+        as ``tidist.loopback``, needs none of this.
+        """
+
+        return os.name != "nt"
 
     @staticmethod
     def _platform_environment() -> dict[str, str]:
@@ -602,6 +697,11 @@ class ProcessSupervisor:
                 spec.limits.max_output_bytes or self.max_output_bytes,
                 self.max_output_bytes,
             ),
+            terminate_grace_seconds=min(
+                spec.limits.terminate_grace_seconds or self.terminate_grace_seconds,
+                max(_MAX_GRACE_SECONDS, self.terminate_grace_seconds),
+            ),
+            kernels=kernel_request(spec),
         )
 
     @staticmethod
@@ -871,18 +971,46 @@ class ProcessSupervisor:
         if not _is_contained(final_path, root):
             raise RunPolicyError("opened staging source escaped its configured root")
 
-    async def start(self, spec: RunSpec) -> RunStatus:
-        """Validate, register, stage, and exec without ever invoking a shell."""
+    async def start(
+        self,
+        spec: RunSpec,
+        *,
+        refuse_busy_gpus: bool = False,
+        abandoned: Callable[[], Awaitable[bool]] | None = None,
+    ) -> RunStatus:
+        """Validate, register, stage, and exec without ever invoking a shell.
+
+        Every run holds the GPUs its spec names. ``refuse_busy_gpus`` makes this start fail
+        when an active run holds one of them; the default starts it all the same.
+
+        ``abandoned`` is asked once the run folder is staged. When it says that nobody waits
+        for this run any more, the run is cancelled before it has a process: its GPUs are free
+        again and its folder is removed.
+
+        Raises:
+            GpusInUseError: the run was refused and nothing was started.
+        """
 
         if not isinstance(spec, RunSpec):
             raise TypeError("ProcessSupervisor.start requires a validated RunSpec")
         # Resolver calls and copied-tree sizing may touch a slow filesystem.
         # Keep that work off the server event loop so /health remains live.
         prepared = await asyncio.to_thread(self._validate_spec, spec)
+        claim = gpu_claim(spec)
         async with self._runs_lock:
             if self._closing:
                 raise RuntimeError("the process supervisor is shutting down")
             self._prune_completed_locked()
+            if refuse_busy_gpus and claim is not None and claim.on_cuda:
+                # Under the lock that registers a run: of two starts at once, one sees the other.
+                refuse_gpus_in_use(
+                    claim,
+                    [
+                        record.gpu_claim
+                        for record in self._runs.values()
+                        if record.gpu_claim is not None and not record.done.is_set()
+                    ],
+                )
             run_id = uuid.uuid4().hex
             run_directory = (self.run_root / run_id).resolve()
             if not _is_contained(run_directory, self.run_root):  # pragma: no cover - uuid invariant
@@ -893,6 +1021,7 @@ class ProcessSupervisor:
                 run_directory=run_directory,
                 prepared=prepared,
                 events=OrderedRunEvents(run_id, max_events=self.max_events_per_run),
+                gpu_claim=claim,
             )
             await record.events.append(
                 RunEventKind.STARTED,
@@ -907,6 +1036,7 @@ class ProcessSupervisor:
         record.stage_task = stage_task
         try:
             await asyncio.shield(stage_task)
+            left = abandoned is not None and await abandoned()
         except asyncio.CancelledError:
             await self._terminalize_before_spawn(record, reason="start_cancelled")
             record.cleanup_task = asyncio.create_task(
@@ -920,6 +1050,9 @@ class ProcessSupervisor:
                     self._finalize_record(record)
             await self._cleanup_run_directory(record)
             return self._status(record)
+
+        if left:  # without a process, the end of this method removes the folder
+            await self._terminalize_before_spawn(record, reason="client_disconnect")
 
         caller_cancelled = False
         launch_exception: Exception | None = None
@@ -951,13 +1084,16 @@ class ProcessSupervisor:
                         _ACTIVE_PIDS.add(process.pid)
                     record.readers = (
                         asyncio.create_task(
-                            self._consume_output(record, process.stdout, LogStream.STDOUT)
+                            self._read_output(record, process.stdout, LogStream.STDOUT)
                         ),
                         asyncio.create_task(
-                            self._consume_output(record, process.stderr, LogStream.STDERR)
+                            self._read_output(record, process.stderr, LogStream.STDERR)
                         ),
                     )
                     record.monitor_task = asyncio.create_task(self._monitor(record))
+                    if self._closing:
+                        # The shutdown may have given up waiting for this start.
+                        await self._stop(record, RunEventKind.CANCELLED, "service_shutdown")
                 elif launch_exception is not None and not record.done.is_set():
                     await self._finish_failed(record, "launch_failed", None, launch_exception)
                     self._finalize_record(record)
@@ -1050,6 +1186,7 @@ class ProcessSupervisor:
             kwargs["start_new_session"] = True
             kwargs["stdin"] = asyncio.subprocess.PIPE
             status_read, status_write = os.pipe()
+            status_transport: asyncio.ReadTransport | None = None
             try:
                 try:
                     process = await asyncio.create_subprocess_exec(
@@ -1071,14 +1208,20 @@ class ProcessSupervisor:
                             "argv": list(record.spec.argv),
                             "cwd": str(cwd),
                             "env": record.prepared.environment,
+                            "terminate_grace_seconds": record.prepared.terminate_grace_seconds,
+                            "lifeline": record.spec.lifeline,
+                            "kernels": record.prepared.kernels,
                         },
                         separators=(",", ":"),
                     ).encode("utf-8")
                     process.stdin.write(payload + b"\n")
                     await process.stdin.drain()
+                    record.guard_status, status_transport = await self._open_guard_status(
+                        status_read
+                    )
                     status = await asyncio.wait_for(
-                        asyncio.to_thread(_read_guard_status, status_read),
-                        timeout=30,
+                        self._read_launch_report(record.guard_status),
+                        timeout=_LAUNCH_SECONDS,
                     )
                     if status.get("ok") is not True:
                         raise OSError(
@@ -1088,15 +1231,22 @@ class ProcessSupervisor:
                     # Keep stdin open: EOF is the exact owner-death signal that
                     # makes the guard kill only this run's process group.
                 except Exception:
+                    # EOF lets the guard end the group itself. The signal is for
+                    # a guard that is stuck; no wait here depends on the output,
+                    # which a stray descendant could hold open.
                     process.stdin.close()
-                    if process.returncode is None:
+                    if not await self._reaped(process, _REAP_SECONDS):
                         self._signal_posix_group(process.pid, signal.SIGKILL)
-                        process.kill()
-                    await process.wait()
+                        await self._reaped(process, _REAP_SECONDS)
                     raise
+                record.guard_status_transport = status_transport
+                status_transport = None
                 return process
             finally:
-                os.close(status_read)
+                if status_transport is not None:
+                    status_transport.close()
+                elif record.guard_status_transport is None:
+                    os.close(status_read)
 
         # The trusted launcher cannot create the requested descendant until it
         # receives its payload. This closes the create-to-AssignProcessToJobObject
@@ -1116,6 +1266,7 @@ class ProcessSupervisor:
                     "argv": list(record.spec.argv),
                     "cwd": str(cwd),
                     "env": record.prepared.environment,
+                    "kernels": record.prepared.kernels,
                 },
                 separators=(",", ":"),
             ).encode("utf-8")
@@ -1131,9 +1282,69 @@ class ProcessSupervisor:
                     record.windows_job = None
             if process.returncode is None:
                 process.kill()
-            await process.wait()
+            await self._reaped(process, _REAP_SECONDS)
             raise
         return process
+
+    @staticmethod
+    async def _open_guard_status(
+        status_fd: int,
+    ) -> tuple[asyncio.StreamReader, asyncio.ReadTransport]:
+        """Read the guard's status pipe in the event loop; the transport owns the pipe."""
+
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader()
+        transport, _ = await loop.connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader),
+            os.fdopen(status_fd, "rb", buffering=0),
+        )
+        return reader, transport
+
+    @staticmethod
+    async def _read_launch_report(reader: asyncio.StreamReader) -> dict[str, Any]:
+        line = await reader.readline()
+        if not line:
+            raise EOFError("run guard closed without reporting launch status")
+        value = json.loads(line)
+        if not isinstance(value, dict):
+            raise TypeError("run guard status must be an object")
+        return value
+
+    @staticmethod
+    async def _reaped(process: asyncio.subprocess.Process, timeout: float) -> bool:
+        """Wait for the process alone.
+
+        ``process.wait()`` also waits until its output is closed, and any
+        surviving descendant can keep that open for ever.
+        """
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while process.returncode is None:
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(0.01)
+        return True
+
+    async def _read_output(
+        self,
+        record: _RunRecord,
+        stream: asyncio.StreamReader | None,
+        stream_name: LogStream,
+    ) -> None:
+        """Consume one stream; an error stops the run instead of blocking it.
+
+        Without a reader the program would wait for ever on a full pipe. The
+        monitor reports the error when the run has ended.
+        """
+
+        try:
+            await self._consume_output(record, stream, stream_name)
+        except Exception:
+            await self._stop(record, RunEventKind.FAILED, "supervisor_error")
+            while stream is not None and await stream.read(64 * 1024):
+                pass
+            raise
 
     async def _consume_output(
         self,
@@ -1144,6 +1355,7 @@ class ProcessSupervisor:
         if stream is None:  # pragma: no cover - PIPE invariant
             return
         buffered = b""
+        discarding = False
         while True:
             chunk = await stream.read(4096)
             if not chunk:
@@ -1152,13 +1364,17 @@ class ProcessSupervisor:
                         record, buffered.decode("utf-8", errors="replace"), stream_name
                     )
                 return
+            if discarding:
+                # Keep reading: with a full pipe the stream never reports its end.
+                continue
             async with record.output_lock:
                 record.output_bytes += len(chunk)
                 exceeded = record.output_bytes > record.prepared.output_limit
             if exceeded:
-                await self._set_stop(record, RunEventKind.FAILED, "output_limit")
-                await self._terminate_process_tree(record)
-                return
+                await self._stop(record, RunEventKind.FAILED, "output_limit")
+                discarding = True
+                buffered = b""
+                continue
             buffered += chunk
             while b"\n" in buffered:
                 raw_line, buffered = buffered.split(b"\n", 1)
@@ -1197,7 +1413,8 @@ class ProcessSupervisor:
         try:
             relative = _relative_path(announcement.path, "artifact path")
             resolved = (record.run_directory / relative).resolve(strict=True)
-        except (OSError, RunPolicyError):
+        except (OSError, ValueError, RuntimeError):
+            # Also a NUL in the path and, before Python 3.13, a loop of symbolic links.
             await self._artifact_rejected(record, announcement.path)
             return False
         if not _is_contained(resolved, record.run_directory) or not resolved.is_file():
@@ -1254,8 +1471,7 @@ class ProcessSupervisor:
             and event.diagnostic is not None
             and event.diagnostic.code == "run_event_limit_reached"
         ):
-            await self._set_stop(record, RunEventKind.FAILED, "event_limit")
-            await self._terminate_process_tree(record)
+            await self._stop(record, RunEventKind.FAILED, "event_limit")
         return event
 
     async def _collect_declared_artifacts(self, record: _RunRecord) -> tuple[str, ...]:
@@ -1278,7 +1494,7 @@ class ProcessSupervisor:
             for candidate in record.run_directory.glob(declaration.path.replace("\\", "/")):
                 try:
                     resolved = candidate.resolve(strict=True)
-                except OSError:
+                except (OSError, RuntimeError):
                     continue
                 if not _is_contained(resolved, record.run_directory) or not resolved.is_file():
                     continue
@@ -1294,25 +1510,96 @@ class ProcessSupervisor:
                 missing.append(declaration.name)
         return tuple(found), tuple(missing)
 
+    async def _program_exit(self, record: _RunRecord) -> int | None:
+        """Return the program's exit code, or the guard's own if it died first."""
+
+        process = record.process
+        assert process is not None
+        if record.guard_status is None:
+            # ``process.wait()`` would also wait for children that hold the output.
+            while process.returncode is None:
+                await asyncio.sleep(_GUARD_POLL_SECONDS)
+            return process.returncode
+        line = await record.guard_status.readline()
+        if line:
+            return int(json.loads(line)["exit"])
+        await self._reaped(process, _REAP_SECONDS)
+        return process.returncode
+
+    @staticmethod
+    async def _finished_before(
+        tasks: Iterable[asyncio.Task[Any]],
+        deadline: Callable[[], float],
+    ) -> bool:
+        """Wait for the tasks up to a deadline that may move while waiting."""
+
+        loop = asyncio.get_running_loop()
+        while True:
+            pending = [task for task in tasks if not task.done()]
+            if not pending:
+                return True
+            remaining = deadline() - loop.time()
+            if remaining <= 0:
+                return False
+            await asyncio.wait(pending, timeout=min(remaining, 0.05))
+
     async def _monitor(self, record: _RunRecord) -> None:
         process = record.process
         assert process is not None
+        loop = asyncio.get_running_loop()
         return_code: int | None = None
+        program_exit = asyncio.create_task(self._program_exit(record))
+        stop_requested = asyncio.create_task(record.stop_requested.wait())
+        ending = (program_exit, *record.readers)
         try:
-            wall_time = record.spec.limits.wall_time_seconds
-            try:
-                if wall_time is None:
-                    return_code = await process.wait()
-                else:
-                    return_code = await asyncio.wait_for(process.wait(), timeout=wall_time)
-            except asyncio.TimeoutError:
-                await self._set_stop(record, RunEventKind.FAILED, "timeout")
-                await self._terminate_process_tree(record)
-                return_code = await process.wait()
-            await self._terminate_group_survivors(record)
-            await asyncio.gather(*record.readers)
+            done, _ = await asyncio.wait(
+                {program_exit, stop_requested},
+                timeout=record.spec.limits.wall_time_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                await self._stop(record, RunEventKind.FAILED, "timeout")
+            drained_by = loop.time() + _EXIT_DRAIN_SECONDS
+            if record.stop_requested.is_set() or not await self._finished_before(
+                ending, lambda: 0.0 if self._group_is_gone(record) else drained_by
+            ):
+                # Either a stop is under way, or the program left descendants.
+                self._request_stop(record)
+                await self._finished_before(
+                    ending,
+                    lambda: 0.0 if self._group_is_gone(record) else record.stop_deadline or 0.0,
+                )
+            self._kill_run_tree(record)
+            killed_at = loop.time()
+            clean = await self._finished_before(
+                ending,
+                lambda: (
+                    killed_at + (_SHUTDOWN_DRAIN_SECONDS if self._closing else _KILL_DRAIN_SECONDS)
+                ),
+            )
+            for reader in record.readers:
+                if not reader.done():
+                    reader.cancel()
+            if program_exit.done():
+                return_code = program_exit.result()
+            await self._reaped(process, _REAP_SECONDS)
+            if not clean:
+                # asyncio has no public way to let go of a pipe that never ends.
+                transport = getattr(process, "_transport", None)
+                if transport is not None:
+                    transport.close()
+            for reader in record.readers:
+                if reader.done() and not reader.cancelled():
+                    reader.result()
             missing = await self._collect_declared_artifacts(record)
-            if record.stop_kind == RunEventKind.CANCELLED:
+            if not clean:
+                await self._finish_failed(
+                    record,
+                    "cleanup_incomplete",
+                    return_code,
+                    details={"reason": record.stop_reason or "process_exit"},
+                )
+            elif record.stop_kind == RunEventKind.CANCELLED:
                 await self._finish_cancelled(record, return_code)
             elif record.stop_reason:
                 await self._finish_failed(record, record.stop_reason, return_code)
@@ -1328,10 +1615,19 @@ class ProcessSupervisor:
             else:
                 await record.events.append(RunEventKind.COMPLETED, exit_code=return_code)
         except Exception as exception:  # pragma: no cover - defensive terminal invariant
-            await self._finish_failed(record, "supervisor_error", return_code, exception)
+            details = {"reason": record.stop_reason} if record.stop_reason else None
+            await self._finish_failed(
+                record, "supervisor_error", return_code, exception, details=details
+            )
         finally:
+            # Also reached when the event loop is closed under a running program.
+            self._kill_run_tree(record)
+            for task in (program_exit, stop_requested, *record.readers):
+                task.cancel()
             if process.stdin is not None:
                 process.stdin.close()
+            if record.guard_status_transport is not None:
+                record.guard_status_transport.close()
             with _ACTIVE_PIDS_LOCK:
                 _ACTIVE_PIDS.discard(process.pid)
             if record.windows_job is not None:
@@ -1348,53 +1644,75 @@ class ProcessSupervisor:
                 record.stop_kind = kind
                 record.stop_reason = reason
 
-    async def _terminate_process_tree(self, record: _RunRecord) -> None:
-        process = record.process
-        if process is None:
-            return
-        async with record.terminate_lock:
-            if os.name == "nt":
-                if process.returncode is None:
-                    try:
-                        os.kill(process.pid, signal.CTRL_BREAK_EVENT)
-                    except (OSError, ProcessLookupError):
-                        process.terminate()
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.shield(process.wait()),
-                            timeout=self.terminate_grace_seconds,
-                        )
-                    except asyncio.TimeoutError:
-                        pass
-                if record.windows_job is not None:
-                    try:
-                        record.windows_job.terminate()
-                    except OSError:
-                        record.windows_job.close()
-                        record.windows_job = None
-                elif process.returncode is None:  # pragma: no cover - spawn enforces ownership
-                    process.kill()
-                await process.wait()
-                return
-            group_id = record.group_id
-            if group_id is None:
-                if process.returncode is None:
-                    process.terminate()
-                await process.wait()
-                return
-            self._signal_posix_group(group_id, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(process.wait()),
-                    timeout=self.terminate_grace_seconds,
-                )
-            except asyncio.TimeoutError:
-                pass
-            if self._posix_group_exists(group_id):
-                self._signal_posix_group(group_id, signal.SIGKILL)
-            await process.wait()
+    async def _stop(self, record: _RunRecord, kind: str, reason: str) -> None:
+        """Record why the run ends, unless a reason exists, and start its stop."""
 
-    async def _terminate_group_survivors(self, record: _RunRecord) -> None:
+        await self._set_stop(record, kind, reason)
+        self._request_stop(record)
+
+    def _request_stop(self, record: _RunRecord) -> None:
+        """Ask the program to end and set the time of the kill; the monitor waits.
+
+        A second request can only bring the kill forward, which is how the end
+        of the service shortens a stop that is already under way.
+        """
+
+        process = record.process
+        if process is None or record.tree_killed or self._group_is_gone(record):
+            return
+        grace = record.prepared.terminate_grace_seconds
+        if self._closing:
+            grace = min(grace, self.shutdown_grace_seconds)
+        deadline = asyncio.get_running_loop().time() + grace
+        first = record.stop_deadline is None
+        if record.stop_deadline is not None and record.stop_deadline <= deadline:
+            return
+        record.stop_deadline = deadline
+        if os.name == "nt":
+            if first and process.returncode is None:
+                try:
+                    os.kill(process.pid, signal.CTRL_BREAK_EVENT)
+                except (OSError, ProcessLookupError):
+                    process.terminate()
+        elif process.returncode is None:
+            assert process.stdin is not None  # PIPE invariant
+            process.stdin.write(b"stop %.3f\n" % grace)
+        elif first and record.group_id is not None:
+            # The guard was killed alone; its group can still be running.
+            self._signal_posix_group(record.group_id, signal.SIGTERM)
+        record.stop_requested.set()
+
+    @staticmethod
+    def _group_is_gone(record: _RunRecord) -> bool:
+        """Notice the end of a run group whose guard has been reaped, and forget its id.
+
+        The system may give the id to another group from then on, so nothing may
+        be sent to it any more. Until then the living guard, or a member that
+        outlived it, keeps the id reserved.
+        """
+
+        if os.name == "nt" or record.process is None or record.process.returncode is None:
+            return False
+        if record.group_id is None:
+            return True
+        try:
+            os.killpg(record.group_id, 0)
+        except ProcessLookupError:
+            with _ACTIVE_PIDS_LOCK:
+                _ACTIVE_PIDS.discard(record.group_id)
+            record.group_id = None
+            record.tree_killed = True
+            return True
+        except OSError:
+            pass
+        return False
+
+    def _kill_run_tree(self, record: _RunRecord) -> None:
+        """Kill everything the service owns of this run, once."""
+
+        if record.process is None or record.tree_killed:
+            return
+        record.tree_killed = True
         if record.windows_job is not None:
             try:
                 record.windows_job.terminate()
@@ -1402,17 +1720,12 @@ class ProcessSupervisor:
                 record.windows_job.close()
                 record.windows_job = None
             return
-        group_id = record.group_id
-        if group_id is None:
+        if os.name == "nt":  # pragma: no cover - spawn enforces ownership
+            if record.process.returncode is None:
+                record.process.kill()
             return
-        if os.name == "nt":
-            return
-        if not self._posix_group_exists(group_id):
-            return
-        self._signal_posix_group(group_id, signal.SIGTERM)
-        await asyncio.sleep(self.terminate_grace_seconds)
-        if self._posix_group_exists(group_id):
-            self._signal_posix_group(group_id, signal.SIGKILL)
+        if not self._group_is_gone(record) and record.group_id is not None:
+            self._signal_posix_group(record.group_id, signal.SIGKILL)
 
     @staticmethod
     def _signal_posix_group(group_id: int, sig: signal.Signals) -> None:
@@ -1422,14 +1735,6 @@ class ProcessSupervisor:
                 os.killpg(group_id, sig)
         except (OSError, ProcessLookupError):
             return
-
-    @staticmethod
-    def _posix_group_exists(group_id: int) -> bool:
-        try:
-            os.killpg(group_id, 0)
-        except (OSError, ProcessLookupError):
-            return False
-        return True
 
     async def _finish_cancelled(self, record: _RunRecord, exit_code: int | None) -> None:
         await record.events.append(
@@ -1454,6 +1759,9 @@ class ProcessSupervisor:
             "event_limit": "the run exceeded its retained-event limit",
             "process_exit": f"the run process exited with code {exit_code}",
             "missing_artifact": "the run did not produce every required artifact",
+            "cleanup_incomplete": (
+                "a process of the run still holds its output after the stop and may be running"
+            ),
             "supervisor_error": "the run supervisor encountered an internal error",
         }.get(reason, "the run failed")
         error_details = dict(details or {})
@@ -1479,7 +1787,7 @@ class ProcessSupervisor:
         async with record.lifecycle_lock:
             if record.done.is_set():
                 return self._status(record)
-            await self._set_stop(record, RunEventKind.CANCELLED, reason)
+            await self._stop(record, RunEventKind.CANCELLED, reason)
             if record.process is None:
                 await self._finish_cancelled(record, None)
                 self._finalize_record(record)
@@ -1490,7 +1798,6 @@ class ProcessSupervisor:
                     self._cleanup_after_staging(record, record.stage_task)
                 )
             return self._status(record)
-        await self._terminate_process_tree(record)
         await record.done.wait()
         return self._status(record)
 
@@ -1503,13 +1810,30 @@ class ProcessSupervisor:
             return
 
     async def shutdown(self) -> None:
+        """Stop every run, and return within a bound even if one does not end.
+
+        A client that ends the service kills it a few seconds later, so the
+        grace of a run is cut to ``shutdown_grace_seconds`` here.
+        """
+
         async with self._runs_lock:
             self._closing = True
-            active = [record.run_id for record in self._runs.values() if not record.done.is_set()]
-        await asyncio.gather(
-            *(self.cancel(run_id, reason="service_shutdown") for run_id in active),
-            return_exceptions=True,
+            active = [record for record in self._runs.values() if not record.done.is_set()]
+        if not active:
+            return
+        stops = [
+            asyncio.create_task(self.cancel(record.run_id, reason="service_shutdown"))
+            for record in active
+        ]
+        _, pending = await asyncio.wait(
+            stops, timeout=self.shutdown_grace_seconds + _SHUTDOWN_DRAIN_SECONDS + 0.5
         )
+        for record in active:
+            if not record.done.is_set():
+                self._kill_run_tree(record)
+        for stop in pending:
+            stop.cancel()
+        await asyncio.gather(*stops, return_exceptions=True)
 
     async def wait(self, run_id: str, *, timeout: float | None = None) -> RunEvent:
         record = self._record(run_id)

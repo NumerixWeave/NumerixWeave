@@ -51,11 +51,18 @@ class EnergyBlockVector(ABC):
     The mechanical block stores ``strain / space.strain_scale``, so :meth:`dot`
     applies only volume weights. ``self`` may alias an input; binary operations
     call :meth:`require_compatible` first.
+
+    On a grid that is split between ranks :attr:`collective` is the
+    :class:`~tisolvers.utils.collective.CollectiveSpace` of the entries this rank owns.
+    :meth:`dot`, :meth:`rms_norm`, :meth:`block_max_norms`, :meth:`all_finite` and
+    :meth:`project_damage` are then collectives over the owned entries of all ranks: every rank
+    calls them in the same order and gets the same result.
     """
 
     mechanical: Any
     damage: Any
     space: EnergyVectorSpace
+    collective: Any = None
 
     @property
     def layout_id(self) -> str:

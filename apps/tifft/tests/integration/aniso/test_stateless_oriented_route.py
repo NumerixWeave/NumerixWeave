@@ -293,6 +293,34 @@ class TestStatelessOrientedRoute:
                 f"{np.max(np.abs(dP[idx] - ref_dP)):.3e}"
             )
 
+    def test_an_anisotropic_elastic_block_gives_the_stress_and_tangent_of_the_type(self):
+        """``type: Elastic`` with an anisotropic block and ``type: ElasticAnisotropic`` are one law.
+
+        Both phases have the oblique orientation. E and nu of the block are far from C_voigt, so a
+        law built from them would show."""
+        phases = np.zeros(_DIMS, dtype=np.int32)
+        phases.reshape(-1)[1::2] = 1
+        block = ElasticAnisotropicParams(
+            model="anisotropic", C_voigt=_spd_C_voigt().tolist(), E=9.0, nu=0.2
+        )
+        elastic = MaterialConfig(
+            id=0, type="Elastic", Elastic=block, orientation=_orientation(_R_SHEAR)
+        )
+        sd, mgr, materials = _build_simdata([elastic, _aniso_cfg(1, _R_SHEAR)], phases)
+        assert sd.has_orientation
+
+        _set_strain(sd, _F_PROBE)
+        P = _run_stress(sd, mgr, materials)
+        dP = _run_tangent(sd, mgr, materials, _dF_PROBE)
+        np.testing.assert_allclose(P[phases == 0], P[phases == 1], rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(dP[phases == 0], dP[phases == 1], rtol=1e-13, atol=1e-13)
+
+        P_o, A_o = _oracle_pk1("aniso_elastic", {"C_voigt": _spd_C_voigt()}, _R_SHEAR, _F_PROBE)
+        dP_o = np.einsum("ijkl,kl->ij", A_o, _dF_PROBE)
+        for idx in np.ndindex(_DIMS):
+            assert np.allclose(P[idx], P_o, rtol=_TOL, atol=_TOL)
+            assert np.allclose(dP[idx], dP_o, rtol=_TOL, atol=_TOL)
+
     def test_oriented_hgo_fibre_per_voxel_vs_symbolic_oracle(self):
         """A per-voxel oriented HGO fibre field matches the symbolic oracle
         (HGO, law 6) at sampled (F,R) through the FFT finite-strain kernels."""

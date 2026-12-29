@@ -12,7 +12,7 @@ multi-phase phase field (`tipf`).
 
 ## Install
 
-The beta uses NW_Engine (`nw-engine` on PyPI), which supplies the `taichi` import package.
+The beta uses NW_Engine 0.2 (`nw-engine` on PyPI), which supplies the `taichi` import package.
 Its wheels are for CPython 3.12 on Linux x86_64 and aarch64 (CPU and CUDA) and on macOS
 arm64 (CPU only). There is no Windows wheel and no wheel for another Python version.
 
@@ -81,20 +81,20 @@ Application and library distribution names start with `nw-`. For example, `nw-ti
 
 | Distribution | Import | Version | Status | What it is |
 |---|---|---:|---|---|
-| `numerixweave-engine` | — | 0.1.0 | beta | NW_Engine and the three computational libraries, with optional application extras |
-| [`nw-ticonstit`](libs/ticonstit/) | `ticonstit` | 0.18.0 | beta ([stability](docs/libs/ticonstit/stability.md)) | Constitutive laws and stress integrators: elasticity, (visco)plasticity, GTN, phase-field fracture, cohesive zones, EOS, thermal |
-| [`nw-tisolvers`](libs/tisolvers/) | `tisolvers` | 0.3.0 | beta ([stability](docs/libs/tisolvers/api/stability.md)) | Matrix-free iterative solvers on Taichi fields: Krylov, Newton-Krylov, L-BFGS, multigrid, preconditioners, bound-constrained damage solvers |
-| [`nw-tiprpo`](libs/tiprpo/) | `tiprpo` | 0.6.0 | alpha | Mesh and voxel pre-processing, damage seeding, VTI/VTU/NPZ output |
-| [`nw-tifem`](apps/tifem/) | `tifem` | 0.8.0 | beta ([stability](docs/apps/tifem/api/stability.md)) | Finite elements (HEX8, HEX20, Tet4, Tet10): small-strain and total-Lagrangian mechanics, dynamics, fracture, GTN, heat transfer |
-| [`nw-tifft`](apps/tifft/) | `tifft` | 0.3.1 | beta ([stability](docs/apps/tifft/api/stability.md)) | FFT-Galerkin micromechanics and homogenization, configured by one YAML file |
-| [`nw-tipf`](apps/tipf/) | `tipf` | 0.1.3 | alpha ([stability](docs/apps/tipf/api/stability.md)) | Multi-phase, multi-species finite-difference phase field with explicit, IMEX and implicit time stepping |
-| [`nw-tidist`](libs/tidist/) | `tidist` | 0.1.0 | experimental ([stability](docs/libs/tidist/stability.md)) | Multi-process (multi-GPU) building blocks: transports, partitions, halo exchange; required by `nw-tifem` and `nw-tipf` for their experimental distributed routes |
-| [`nw-capabilities`](libs/nw-capabilities/) | `nw_capabilities` | 0.2.1 | alpha | Capability contracts and version model shared by the applications' providers and their clients; optional local service (`server` extra) |
+| `numerixweave-engine` | — | 0.2.0 | beta | NW_Engine and the three computational libraries, with optional application extras |
+| [`nw-ticonstit`](libs/ticonstit/) | `ticonstit` | 0.20.0 | beta ([stability](docs/libs/ticonstit/stability.md)) | Constitutive laws and stress integrators: elasticity, (visco)plasticity, GTN, phase-field fracture, cohesive zones, EOS, thermal |
+| [`nw-tisolvers`](libs/tisolvers/) | `tisolvers` | 0.5.0 | beta ([stability](docs/libs/tisolvers/api/stability.md)) | Matrix-free iterative solvers on Taichi fields: Krylov, Newton-Krylov, L-BFGS, multigrid, preconditioners, bound-constrained damage solvers |
+| [`nw-tiprpo`](libs/tiprpo/) | `tiprpo` | 0.7.0 | alpha | Mesh and voxel pre-processing, damage seeding, VTI/VTU/NPZ output |
+| [`nw-tifem`](apps/tifem/) | `tifem` | 0.9.0 | beta ([stability](docs/apps/tifem/api/stability.md)) | Finite elements (HEX8, HEX20, Tet4, Tet10): small-strain and total-Lagrangian mechanics, dynamics, fracture, GTN, heat transfer |
+| [`nw-tifft`](apps/tifft/) | `tifft` | 0.4.0 | beta ([stability](docs/apps/tifft/api/stability.md)) | FFT-Galerkin micromechanics and homogenization, configured by one YAML file |
+| [`nw-tipf`](apps/tipf/) | `tipf` | 0.2.0 | alpha ([stability](docs/apps/tipf/api/stability.md)) | Multi-phase, multi-species finite-difference phase field with explicit, IMEX and implicit time stepping |
+| [`nw-tidist`](libs/tidist/) | `tidist` | 0.2.0 | experimental ([stability](docs/libs/tidist/stability.md)) | Multi-process (multi-GPU) building blocks: transports, partitions, halo exchange; required by `nw-tifem` and `nw-tipf` for their experimental distributed routes and by `nw-tifft` |
+| [`nw-capabilities`](libs/nw-capabilities/) | `nw_capabilities` | 0.3.0 | alpha | Capability contracts and version model shared by the applications' providers and their clients; optional local service (`server` extra) |
 
 Each stability page lists which surfaces of a package are public,
 semi-public, experimental or internal. Under 0.x versioning a minor release may
 change the API, so the packages require each other within one minor version
-(for example `nw-ticonstit>=0.18.0,<0.19`); upgrade them together. Experimental
+(for example `nw-ticonstit>=0.20.0,<0.21`); upgrade them together. Experimental
 options may change or go in any minor release without deprecation.
 
 The libraries do not depend on each other or on the applications; the
@@ -141,7 +141,7 @@ providers. A desktop client, NumerixWeave Studio, is developed separately and
 connects to the installed service; this repository contains no GUI.
 
 ```bash
-uv sync --all-packages --extra server
+uv sync --all-packages --extra server --extra mcp
 uv run python -m nw_capabilities probe --json
 uv run python -m nw_capabilities serve --port 8765 --token local-research
 ```
@@ -208,6 +208,11 @@ use. The gmsh meshes need gmsh, which the workspace `dev` group installs
 Tests that need a gmsh mesh skip without gmsh, or fail with `NW_REQUIRE_GMSH=1`
 (see `docs/testing_strategy.md`).
 
+The meshes of demos 02 and 04 (also read by 04b) depend on the processor
+(`"processor_dependent": true` in the manifest). The results in the READMEs come from the
+mesh built on arm64; on another processor the tool prints a note, and small differences
+are expected.
+
 List the canonical parametric geometry mappings:
 
 ```bash
@@ -259,5 +264,5 @@ Developer references:
 How contributions are carried into a release is described in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Package releases use per-distribution tags such as `nw-ticonstit-v0.18.0`. See
+Package releases use per-distribution tags such as `nw-ticonstit-v0.20.0`. See
 [`MONOREPO_LAYOUT.md`](MONOREPO_LAYOUT.md) for the complete policy.

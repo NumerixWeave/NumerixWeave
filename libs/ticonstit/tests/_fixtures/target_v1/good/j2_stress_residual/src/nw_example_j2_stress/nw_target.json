@@ -1,0 +1,57 @@
+{
+  "target": "numerixweave-target/1",
+  "revision": 1,
+  "generator": {"name": "hand-written", "version": "1"},
+  "items": [
+    {
+      "kind": "local_residual/1",
+      "name": "J2StressResidual",
+      "version": "1",
+      "licence": "MIT",
+      "device": "j2_stress.py:J2StressResidual",
+      "parameters": [
+        {
+          "name": "sigma0",
+          "units": "Pa",
+          "min": 0.0,
+          "min_open": true,
+          "doc": "initial yield radius; also the residual scale"
+        },
+        {"name": "Q", "units": "Pa", "min": 0.0, "doc": "saturation of the Voce radius"},
+        {"name": "b", "units": "1", "min": 0.0, "doc": "rate of the Voce radius"},
+        {"name": "C1", "units": "Pa", "min": 0.0, "doc": "modulus of backstress 1"},
+        {"name": "gamma1", "units": "1", "min": 0.0, "doc": "recall of backstress 1"},
+        {"name": "C2", "units": "Pa", "min": 0.0, "doc": "modulus of backstress 2"},
+        {"name": "gamma2", "units": "1", "min": 0.0, "doc": "recall of backstress 2"}
+      ],
+      "less_than": [],
+      "guards": [],
+      "spec": "spec/j2_stress.yaml",
+      "reference": "reference/j2_stress.json",
+      "sha256": {
+        "j2_stress.py": "346ab1caf79595803991cccbfcab62150b4760b829dc7cde7e468f5e389d56da",
+        "reference/j2_stress.json": "ebeac19968d5cc576e7e3d16ab9edbda3227cca134ab5ee2c747ce7c2900e259",
+        "spec/j2_stress.yaml": "554bd45986f82e13566c80e78742d3a623198a0068030c5c797c4e1f3440197f"
+      },
+      "n_unknowns": 7,
+      "state": [
+        {"name": "p", "kind": "scalar", "initial": 0.0, "units": "1"},
+        {
+          "name": "X1",
+          "kind": "sym_tensor",
+          "initial": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          "units": "Pa"
+        },
+        {
+          "name": "X2",
+          "kind": "sym_tensor",
+          "initial": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+          "units": "Pa"
+        }
+      ],
+      "rate_dependent": false,
+      "tangent_symmetry": "general",
+      "stiffer_than_elastic": false
+    }
+  ]
+}
